@@ -1517,7 +1517,7 @@ namespace own_signature
 
             if (funcOp->hasAttr(OWN_DECLARED_LENDS_ATTR_NAME) && funcOp->hasAttr(OWN_DECLARED_BORROWS_ATTR_NAME))
             {
-                funcOp.emitError("'") << funcOp.getSymName()
+                funcOp.emitError() << TSLANG_CODE(20848) << "'" << funcOp.getSymName()
                                       << "' cannot say both '@" LENDS_DECORATOR "' and '@" BORROWS_DECORATOR
                                          "': its caller owns a result that borrows, and nothing of one it is lent";
                 signalPassFailure();
@@ -1526,7 +1526,7 @@ namespace own_signature
 
             if (funcOp->hasAttr(OWN_DECLARED_RECORD_ATTR_NAME) && !funcOp->hasAttr(OWN_DECLARED_LENDS_ATTR_NAME))
             {
-                funcOp.emitError("'@" RECORD_DECORATOR "' of '")
+                funcOp.emitError() << TSLANG_CODE(20849) << ("'@" RECORD_DECORATOR "' of '")
                     << funcOp.getSymName()
                     << "' says its result is a borrowing record, but no '@" LENDS_DECORATOR "' names what it borrows";
                 signalPassFailure();
@@ -1544,7 +1544,7 @@ namespace own_signature
                     !mlir::isa<mlir_ts::ClassType>(inputs.front()) ||
                     funcOp->hasAttr(OWN_DECLARED_RECORD_ATTR_NAME))
                 {
-                    funcOp.emitError("'") << funcOp.getSymName()
+                    funcOp.emitError() << TSLANG_CODE(20850) << "'" << funcOp.getSymName()
                                           << "' returns 'this', so it lends 'this' alone: '@" LENDS_DECORATOR
                                              "' cannot name another parameter, nor '@" RECORD_DECORATOR "' be said";
                     signalPassFailure();
@@ -1553,7 +1553,7 @@ namespace own_signature
 
                 if (!funcOp.isDeclaration() && !factsLocal.lookup(funcOp).itself)
                 {
-                    funcOp.emitError("'") << funcOp.getSymName()
+                    funcOp.emitError() << TSLANG_CODE(20851) << "'" << funcOp.getSymName()
                                           << "' has the result type 'this', but its body returns something else than the "
                                              "object it is called on, on some path; -mm=own takes 'this' for that object";
                     signalPassFailure();
@@ -1579,19 +1579,19 @@ namespace own_signature
                 {
                     if (lends.empty())
                     {
-                        funcOp.emitError("'") << funcOp.getSymName() << "' returns a borrow of "
+                        funcOp.emitError() << TSLANG_CODE(20852) << "'" << funcOp.getSymName() << "' returns a borrow of "
                                               << describeParams(funcOp, local.borrows)
                                               << ", which it has to say with '@" LENDS_DECORATOR "'";
                     }
                     else if (local.borrows.empty())
                     {
-                        funcOp.emitError("'@" LENDS_DECORATOR "' of '")
+                        funcOp.emitError() << TSLANG_CODE(20853) << ("'@" LENDS_DECORATOR "' of '")
                             << funcOp.getSymName() << "' names " << describeParams(funcOp, lends)
                             << ", but its body does not return a borrow of it";
                     }
                     else
                     {
-                        funcOp.emitError("'@" LENDS_DECORATOR "' of '")
+                        funcOp.emitError() << TSLANG_CODE(20854) << ("'@" LENDS_DECORATOR "' of '")
                             << funcOp.getSymName() << "' names " << describeParams(funcOp, lends)
                             << ", but its body returns a borrow of " << describeParams(funcOp, local.borrows);
                     }
@@ -1602,13 +1602,13 @@ namespace own_signature
                 {
                     if (funcOp->hasAttr(OWN_DECLARED_KEEPS_ATTR_NAME))
                     {
-                        funcOp.emitError("'@" KEEPS_DECORATOR "' of '")
+                        funcOp.emitError() << TSLANG_CODE(20855) << ("'@" KEEPS_DECORATOR "' of '")
                             << funcOp.getSymName() << "' names " << describeParams(funcOp, keeps) << ", but its body keeps "
                             << describeParams(funcOp, local.owned);
                     }
                     else
                     {
-                        funcOp.emitError("'") << funcOp.getSymName() << "' keeps " << describeParams(funcOp, local.owned)
+                        funcOp.emitError() << TSLANG_CODE(20856) << "'" << funcOp.getSymName() << "' keeps " << describeParams(funcOp, local.owned)
                                               << ", which it has to say with '@" KEEPS_DECORATOR "'";
                     }
 
@@ -1619,7 +1619,7 @@ namespace own_signature
                 {
                     // `@record` tells an importer it owns a box; an unboxed record (spec 36) owns nothing,
                     // and the importer's release of it would free what it borrows
-                    funcOp.emitError("'")
+                    funcOp.emitError() << TSLANG_CODE(20857) << "'"
                         << funcOp.getSymName() << "' returns a tuple that borrows " << describeParams(funcOp, lends)
                         << " and owns nothing, which -mm=own cannot tell another module yet";
                     signalPassFailure();
@@ -1632,14 +1632,14 @@ namespace own_signature
                     // not say it.
                     if (funcOp->hasAttr(OWN_DECLARED_RECORD_ATTR_NAME))
                     {
-                        funcOp.emitError("'@" RECORD_DECORATOR "' of '")
+                        funcOp.emitError() << TSLANG_CODE(20858) << ("'@" RECORD_DECORATOR "' of '")
                             << funcOp.getSymName() << "' says its result is a record that borrows "
                             << describeParams(funcOp, lends) << ", but its body returns a borrow of it as it is";
                         signalPassFailure();
                     }
                     else if (!executable && (funcOp->hasAttr("export") || funcOp->hasAttr(DLL_EXPORT)))
                     {
-                        funcOp.emitError("'")
+                        funcOp.emitError() << TSLANG_CODE(20859) << "'"
                             << funcOp.getSymName() << "' returns a record that borrows " << describeParams(funcOp, lends)
                             << ", which another module can learn only from '@" RECORD_DECORATOR "' beside its '@" LENDS_DECORATOR
                                "'";
@@ -1654,14 +1654,14 @@ namespace own_signature
                 auto found = borrowsFound.find(funcOp);
                 if (found == borrowsFound.end())
                 {
-                    funcOp.emitError("'@" BORROWS_DECORATOR "' of '")
+                    funcOp.emitError() << TSLANG_CODE(20860) << ("'@" BORROWS_DECORATOR "' of '")
                         << funcOp.getSymName() << "' names " << describeParams(funcOp, says)
                         << ", but it neither makes a generator whose state borrows its arguments nor returns one";
                     signalPassFailure();
                 }
                 else if (llvm::ArrayRef<int32_t>(found->second) != says)
                 {
-                    funcOp.emitError("'@" BORROWS_DECORATOR "' of '")
+                    funcOp.emitError() << TSLANG_CODE(20861) << ("'@" BORROWS_DECORATOR "' of '")
                         << funcOp.getSymName() << "' names " << describeParams(funcOp, says)
                         << ", but the state it makes borrows " << describeParams(funcOp, found->second);
                     signalPassFailure();
@@ -1700,7 +1700,7 @@ namespace own_signature
                 {
                     if (funcOp->hasAttr(name) != declaring->hasAttr(name) || declared(funcOp, name) != declared(declaring, name))
                     {
-                        funcOp.emitError("'") << funcOp.getSymName() << "' overrides '" << declaring.getSymName()
+                        funcOp.emitError() << TSLANG_CODE(20862) << "'" << funcOp.getSymName() << "' overrides '" << declaring.getSymName()
                                               << "', and has to say the same '@" KEEPS_DECORATOR "', '@" BORROWS_DECORATOR
                                                  "', '@" LENDS_DECORATOR "' and '@" RECORD_DECORATOR "'";
                         signalPassFailure();
@@ -2733,7 +2733,7 @@ namespace own_signature
                 MLIRPrinter printer{};
                 printer.printType<llvm::raw_svector_ostream>(nameStream, targetType);
 
-                auto diag = weakRefNewOp->emitError("-mm=own cannot make a WeakRef to a '")
+                auto diag = weakRefNewOp->emitError() << TSLANG_CODE(20863) << "-mm=own cannot make a WeakRef to a '"
                             << name
                             << "' in a program that shares what may hold one with another thread: a weak count is not atomic";
                 diag.attachNote(markSharedOp->getLoc()) << "shared with another thread here";

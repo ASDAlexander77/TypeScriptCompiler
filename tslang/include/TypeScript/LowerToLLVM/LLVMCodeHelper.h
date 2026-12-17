@@ -557,7 +557,7 @@ class LLVMCodeHelper : public LLVMCodeHelperBase
         // few plausible triggers (null elements, a mixed number|string union) and neither reached
         // here - documented in docs/not-implemented-audit.md as likely dead rather than confirmed.
         LLVM_DEBUG(llvm::dbgs() << "type: "; originalElementType.dump(); llvm::dbgs() << "\n";);
-        op->emitError("array literal is not supported for this element type");
+        op->emitError() << TSLANG_CODE(20009) << "array literal is not supported for this element type";
         return mlir::Value();
     }
 

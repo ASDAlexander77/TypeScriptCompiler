@@ -197,15 +197,15 @@ namespace mlirgen
         // not every TypeNode kind TS's grammar allows is handled above: say which is not
         if (kind == SyntaxKind::ImportType)
         {
-            emitError(loc(typeReferenceAST), "'import(\"...\")' types are not supported: import the type with an import declaration");
+            emitError(loc(typeReferenceAST)) << TSLANG_CODE(20715) << "'import(\"...\")' types are not supported: import the type with an import declaration";
         }
         else if (kind >= SyntaxKind::FirstJSDocNode && kind <= SyntaxKind::LastJSDocNode)
         {
-            emitError(loc(typeReferenceAST), "JSDoc type syntax ('?T', 'T!', '*', ...) is not supported: write the TypeScript type");
+            emitError(loc(typeReferenceAST)) << TSLANG_CODE(20716) << "JSDoc type syntax ('?T', 'T!', '*', ...) is not supported: write the TypeScript type";
         }
         else
         {
-            emitError(loc(typeReferenceAST), "this kind of type is not supported");
+            emitError(loc(typeReferenceAST)) << TSLANG_CODE(20717) << "this kind of type is not supported";
         }
 
         return mlir::Type();
@@ -229,7 +229,7 @@ namespace mlirgen
 
         if (genContext.inferTypes == nullptr)
         {
-            emitError(location, "infer can be used in Conditional Type only");
+            emitError(location) << TSLANG_CODE(20718) << "infer can be used in Conditional Type only";
             return mlir::Type();
         }
 
@@ -276,7 +276,7 @@ namespace mlirgen
         {
             // grammar requires an Identifier for a type parameter's name, so this should be
             // unreachable; fail cleanly instead of crashing if that ever stops being true.
-            emitError(loc(typeParameterDeclaration), "type parameter name cannot be empty");
+            emitError(loc(typeParameterDeclaration)) << TSLANG_CODE(20629) << "type parameter name cannot be empty";
             return mlir::Type();
         }
 
@@ -383,7 +383,7 @@ namespace mlirgen
 
         // TS's EntityName grammar is Identifier | QualifiedName, both handled above; fail
         // cleanly instead of crashing if this is ever reached some other way.
-        emitError(loc(node), "unsupported type name");
+        emitError(loc(node)) << TSLANG_CODE(20719) << "unsupported type name";
         return mlir::Type();
     }
 
@@ -549,7 +549,7 @@ namespace mlirgen
 
             if (reportFailure)
             {
-                emitWarning(location, "") << "Type " << to_print(type) << " does not satisfy the constraint "
+                emitWarning(location) << TSLANG_CODE(20720) << "" << "Type " << to_print(type) << " does not satisfy the constraint "
                                         << to_print(constraintType) << ".";
             }
 
@@ -718,7 +718,7 @@ namespace mlirgen
                                               size_t argsCount)
     {
         auto required = llvm::count_if(typeParams, [](auto typeParam) { return !typeParam->hasDefault(); });
-        auto diagnostic = emitError(location);
+        auto diagnostic = emitError(location) << TSLANG_CODE(20721);
         diagnostic << "expected ";
         if (static_cast<size_t>(required) != typeParams.size())
         {
@@ -1214,7 +1214,7 @@ namespace mlirgen
                 }
                 else
                 {
-                    emitError(location, "QualifiedName ") << print(qualifiedName) << " is not namespace";
+                    emitError(location) << TSLANG_CODE(20722) << "QualifiedName " << print(qualifiedName) << " is not namespace";
                     return mlir::Type();
                 }
 
@@ -1261,7 +1261,7 @@ namespace mlirgen
                 });
                 if (!argumentIsCircular)
                 {
-                    emitError(location, "generic type ") << name << " can't be found";
+                    emitError(location) << TSLANG_CODE(20723) << "generic type " << name << " can't be found";
                 }
 
                 return mlir::Type();
@@ -2455,7 +2455,7 @@ namespace mlirgen
         if (!type)
         {
             LLVM_DEBUG(llvm::dbgs() << "\n!! can't take 'keyof'\n";);
-            emitError(location, "can't take keyof");
+            emitError(location) << TSLANG_CODE(20724) << "can't take keyof";
             return mlir::Type();
         }
 
@@ -2621,7 +2621,7 @@ namespace mlirgen
 
         LLVM_DEBUG(llvm::dbgs() << "\n!! can't take 'keyof' from: " << type << "\n";);
 
-        emitError(location, "can't take keyof: ") << to_print(type);
+        emitError(location) << TSLANG_CODE(20725) << "can't take keyof: " << to_print(type);
 
         return mlir::Type();
     }
@@ -2645,7 +2645,7 @@ namespace mlirgen
 
         // unique/keyof/readonly are the only TypeOperator keywords TS's grammar allows, so this
         // should be unreachable; fail cleanly instead of crashing if that ever stops being true.
-        emitError(loc(typeOperatorNode), "unsupported type operator");
+        emitError(loc(typeOperatorNode)) << TSLANG_CODE(20726) << "unsupported type operator";
         return mlir::Type();
     }
 
@@ -2755,7 +2755,7 @@ namespace mlirgen
             // a string index signature; this compiler's indexed-access resolution only handles
             // literal keys. Fail cleanly instead of crashing.
             LLVM_DEBUG(llvm::dbgs() << "\n!! IndexedAccessType for : " << type << " index " << indexType << " is not implemeneted, index type should not be 'string' it should be literal type \n";);
-            emitError(location, "indexing a type by 'string' is not supported; use a literal key");
+            emitError(location) << TSLANG_CODE(20727) << "indexing a type by 'string' is not supported; use a literal key";
             return mlir::Type();
         }
 
@@ -2854,7 +2854,7 @@ namespace mlirgen
 
         LLVM_DEBUG(llvm::dbgs() << "\n!! IndexedAccessType for : \n\t" << type << " \n\tindex " << indexType << " is not implemeneted \n";);
 
-        emitError(location) << "indexed access is not supported on type: " << to_print(type);
+        emitError(location) << TSLANG_CODE(20728) << "indexed access is not supported on type: " << to_print(type);
         return mlir::Type();
     }
 
@@ -3226,7 +3226,7 @@ namespace mlirgen
                             // remapped key (`as` clause) for this member of the union isn't a
                             // literal - can't turn it into a field name; skip this member rather
                             // than crash, same as the "filtering out" cases above.
-                            emitError(loc(mappedTypeNode)) << "mapped type key remapping produced a non-literal name";
+                            emitError(loc(mappedTypeNode)) << TSLANG_CODE(20729) << "mapped type key remapping produced a non-literal name";
                         }
                     }
                 }
@@ -3234,7 +3234,7 @@ namespace mlirgen
                 {
                     // nameType/type shape mismatch (one is a union, the other isn't) for a
                     // remapped (`as`) mapped type key - not supported, skip rather than crash.
-                    emitError(loc(mappedTypeNode))
+                    emitError(loc(mappedTypeNode)) << TSLANG_CODE(20730)
                         << "a mapped type's 'as' clause is not supported here: its keys and their remapped names are not "
                            "both a union, or both a single name";
                 }
@@ -3286,7 +3286,7 @@ namespace mlirgen
         if (fields.size() == 0)
         {
             LLVM_DEBUG(llvm::dbgs() << "\n!! mapped type is empty for constrain: " << constrainType << ".\n";);
-            emitWarning(loc(mappedTypeNode), "mapped type is empty for constrain: ")  << constrainType;
+            emitWarning(loc(mappedTypeNode)) << TSLANG_CODE(20731) << "mapped type is empty for constrain: "  << constrainType;
         }
 
         return getTupleType(fields);            
@@ -3626,8 +3626,8 @@ namespace mlirgen
 
             if (!attr)
             {
-                emitError(loc(name), "a computed property name must be a constant (a literal, or a `const` "
-                                     "holding one), or a well-known symbol");
+                emitError(loc(name)) << TSLANG_CODE(20732) << "a computed property name must be a constant (a literal, or a `const` "
+                                     "holding one), or a well-known symbol";
             }
 
             return {attr, attr ? mlir::success() : mlir::failure()};
@@ -3680,7 +3680,7 @@ namespace mlirgen
                 // <Expression>()` below is only valid for actual Expression-kind names - a
                 // BindingPattern isn't one, and forcing the cast crashes (confirmed via repro:
                 // "dyn_cast on a non-existent value"). Fail cleanly instead.
-                emitError(loc(name), "a binding pattern cannot be used as a field name");
+                emitError(loc(name)) << TSLANG_CODE(20733) << "a binding pattern cannot be used as a field name";
                 return mlir::Attribute();
             }
 
@@ -3690,7 +3690,7 @@ namespace mlirgen
             auto attr = mcl.ExtractAttr(value);
             if (!attr)
             {
-                emitError(loc(name), "not supported name");
+                emitError(loc(name)) << TSLANG_CODE(20734) << "not supported name";
             }
 
             return attr;
@@ -3733,7 +3733,7 @@ namespace mlirgen
                 // a literal type that is not a constant (`[-x]`)
                 if (!constantOp)
                 {
-                    emitError(loc(literalTypeNode)) << "a literal type must be a constant";
+                    emitError(loc(literalTypeNode)) << TSLANG_CODE(20735) << "a literal type must be a constant";
                     return {arrayMode, mlir::failure()};
                 }
 
@@ -3806,7 +3806,7 @@ namespace mlirgen
                     // nothing was said: a variable of such a type failed as a "failed statement"
                     if (methodSignature->typeParameters.size() > 0)
                     {
-                        emitError(loc(methodSignature)) << "generic method '" << MLIRHelper::getName(methodSignature->name)
+                        emitError(loc(methodSignature)) << TSLANG_CODE(20736) << "generic method '" << MLIRHelper::getName(methodSignature->name)
                                                         << "' in a type literal is not supported yet: declare it in an interface";
                     }
 
@@ -3843,7 +3843,7 @@ namespace mlirgen
                     // nothing was said: a variable of such a type failed as a "failed statement"
                     if (typeItem.as<SignatureDeclarationBase>()->typeParameters.size() > 0)
                     {
-                        emitError(loc(typeItem)) << "a generic construct signature in a type literal is not supported yet: "
+                        emitError(loc(typeItem)) << TSLANG_CODE(20737) << "a generic construct signature in a type literal is not supported yet: "
                                                  << "declare it in an interface";
                     }
 
@@ -3871,7 +3871,7 @@ namespace mlirgen
                     // nothing was said: a variable of such a type failed as a "failed statement"
                     if (typeItem.as<SignatureDeclarationBase>()->typeParameters.size() > 0)
                     {
-                        emitError(loc(typeItem)) << "a generic call signature in a type literal is not supported yet: "
+                        emitError(loc(typeItem)) << TSLANG_CODE(20738) << "a generic call signature in a type literal is not supported yet: "
                                                  << "declare it in an interface";
                     }
 
@@ -3892,7 +3892,7 @@ namespace mlirgen
                 {
                     if (!accessor->type)
                     {
-                        emitError(loc(typeItem)) << "a get accessor in a type literal needs a return type";
+                        emitError(loc(typeItem)) << TSLANG_CODE(20739) << "a get accessor in a type literal needs a return type";
                         return mlir::failure();
                     }
 
@@ -3903,7 +3903,7 @@ namespace mlirgen
                     auto parameters = accessor->parameters;
                     if (parameters.size() != 1 || !parameters.front()->type)
                     {
-                        emitError(loc(typeItem)) << "a set accessor in a type literal needs one parameter with a type";
+                        emitError(loc(typeItem)) << TSLANG_CODE(20740) << "a set accessor in a type literal needs one parameter with a type";
                         return mlir::failure();
                     }
 
@@ -3931,7 +3931,7 @@ namespace mlirgen
             }
             else
             {
-                emitError(loc(typeItem), "this kind of member is not supported in a type literal");
+                emitError(loc(typeItem)) << TSLANG_CODE(20741) << "this kind of member is not supported in a type literal";
                 return mlir::failure();
             }
         }
@@ -4815,7 +4815,7 @@ namespace mlirgen
                 {
                     if (mlir::failed(processIntersectionType(newInterfaceInfo, type)))
                     {
-                        emitWarning(loc(intersectionTypeNode), "Intersection can't be resolved.");
+                        emitWarning(loc(intersectionTypeNode)) << TSLANG_CODE(20742) << "Intersection can't be resolved.";
                         return getIntersectionType(types);
                     }
                 }
@@ -5255,7 +5255,7 @@ namespace mlirgen
 
         LLVM_DEBUG(llvm::dbgs() << "\n!! value of literal: " << value << "\n";);
 
-        emitError(loc(literalTypeNode), "unsupported literal type");
+        emitError(loc(literalTypeNode)) << TSLANG_CODE(20743) << "unsupported literal type";
         return mlir::Type();
     }
 
@@ -5302,7 +5302,7 @@ namespace mlirgen
         auto restArrayType = dyn_cast<mlir_ts::ArrayType>(arrayType);
         if (!restArrayType)
         {
-            emitError(loc(restTypeNode)) << "a rest element must be of an array type, not '" << to_print(arrayType) << "'";
+            emitError(loc(restTypeNode)) << TSLANG_CODE(20744) << "a rest element must be of an array type, not '" << to_print(arrayType) << "'";
             return mlir::Type();
         }
 

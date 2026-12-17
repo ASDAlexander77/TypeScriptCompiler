@@ -167,6 +167,7 @@ GPU.
 | GPU kernels (`@kernel`, `gpuLaunch`) on NVIDIA, AMD and Intel GPUs | [docs/gpu.md](docs/gpu.md) |
 | NPU graphs: matrix products, convolutions, pooling, attention and element-wise math (`npuMatMul`, `npuRun`; Intel AI Boost through Level Zero) | [docs/npu.md](docs/npu.md) |
 | Building the compiler from source | [docs/building.md](docs/building.md) |
+| The numbers of tslang's errors and warnings, `tslang(N)` | [docs/diagnostic-codes.md](docs/diagnostic-codes.md) |
 | What's new and roadmap | [docs/whats-new.md](docs/whats-new.md) |
 | JavaScript built-in objects library | [Default Library repo](https://github.com/ASDAlexander77/TypeScriptCompilerDefaultLib/) |
 | How-to guides and more | [Wiki](https://github.com/ASDAlexander77/TypeScriptCompiler/wiki) |

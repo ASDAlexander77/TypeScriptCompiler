@@ -1,5 +1,8 @@
 # What's new
 
+- tslang's errors and warnings end with their number, `[tslang(20123)]`, and the VS Code extension shows them as
+  `tslang(20123)`, apart from the `ts(N)` of VS Code's own checker. A parser message keeps tsc's number (`tslang(1005)`).
+  The numbers are listed in [diagnostic-codes.md](diagnostic-codes.md).
 - `{ neg: a => -a }` in a `Record<string, (...args: number[]) => number>` gives `a` a number: it was the whole array, and the
   result garbage. `(a, b) => a + b` and `(a, ...others) => ...` are taken for such a type everywhere (#1683).
 - `return { next: () => ({ value: c++, done: false }) }` from a function that returns an `Iterator<number>` compiles: the

@@ -201,7 +201,7 @@ namespace mlirgen
         {
             if (!genContext.allowPartialResolve)
             {
-                emitError(location) << "the class of '" << to_print(value.getType()) << "' is not declared";
+                emitError(location) << TSLANG_CODE(20680) << "the class of '" << to_print(value.getType()) << "' is not declared";
             }
 
             return mlir::failure();
@@ -250,7 +250,7 @@ namespace mlirgen
             auto classType = dyn_cast<mlir_ts::ClassType>(V(result).getType());
             if (!classType || !V(result).getDefiningOp<mlir_ts::ClassRefOp>())
             {
-                emitError(location) << "'constructor' is compared with the name of a class only";
+                emitError(location) << TSLANG_CODE(20681) << "'constructor' is compared with the name of a class only";
                 return mlir::failure();
             }
 
@@ -753,7 +753,7 @@ namespace mlirgen
             {
                 if (llvm::is_contained(methods, name))
                 {
-                    emitError(location) << "reading a method through a key moves the object under -mm=own; the key set includes '"
+                    emitError(location) << TSLANG_CODE(20682) << "reading a method through a key moves the object under -mm=own; the key set includes '"
                                         << name << "'";
                     return mlir::failure();
                 }
@@ -831,7 +831,7 @@ namespace mlirgen
         {
             if (llvm::is_contained(methods, name))
             {
-                emitError(location) << "a method can't be written through a key: the key set includes '" << name << "'";
+                emitError(location) << TSLANG_CODE(20683) << "a method can't be written through a key: the key set includes '" << name << "'";
                 return mlir::failure();
             }
 

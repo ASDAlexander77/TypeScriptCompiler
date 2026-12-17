@@ -101,14 +101,16 @@ const auto TASKS_JSON_DATA = R"raw(
             },
             "problemMatcher": {
                 "owner": "tslang",
+                "source": "tslang",
                 "fileLocation": ["autoDetect", "${workspaceFolder}"],
                 "pattern": {
-                    "regexp": "^(.*?):(\\d+):(\\d+):\\s+(?:fatal\\s+)?(error|warning):\\s+(.*)$",
+                    "regexp": "^(.*?):(\\d+):(\\d+):\\s+(?:fatal\\s+)?(error|warning):\\s+(.*?)(?:\\s+\\[tslang\\((\\d+)\\)\\])?$",
                     "file": 1,
                     "line": 2,
                     "column": 3,
                     "severity": 4,
-                    "message": 5
+                    "message": 5,
+                    "code": 6
                 }
             }
         },
@@ -134,14 +136,16 @@ const auto TASKS_JSON_DATA = R"raw(
             },
             "problemMatcher": {
                 "owner": "tslang",
+                "source": "tslang",
                 "fileLocation": ["autoDetect", "${workspaceFolder}"],
                 "pattern": {
-                    "regexp": "^(.*?):(\\d+):(\\d+):\\s+(?:fatal\\s+)?(error|warning):\\s+(.*)$",
+                    "regexp": "^(.*?):(\\d+):(\\d+):\\s+(?:fatal\\s+)?(error|warning):\\s+(.*?)(?:\\s+\\[tslang\\((\\d+)\\)\\])?$",
                     "file": 1,
                     "line": 2,
                     "column": 3,
                     "severity": 4,
-                    "message": 5
+                    "message": 5,
+                    "code": 6
                 }
             }
         },
@@ -167,14 +171,16 @@ const auto TASKS_JSON_DATA = R"raw(
             },
             "problemMatcher": {
                 "owner": "tslang",
+                "source": "tslang",
                 "fileLocation": ["autoDetect", "${workspaceFolder}"],
                 "pattern": {
-                    "regexp": "^(.*?):(\\d+):(\\d+):\\s+(?:fatal\\s+)?(error|warning):\\s+(.*)$",
+                    "regexp": "^(.*?):(\\d+):(\\d+):\\s+(?:fatal\\s+)?(error|warning):\\s+(.*?)(?:\\s+\\[tslang\\((\\d+)\\)\\])?$",
                     "file": 1,
                     "line": 2,
                     "column": 3,
                     "severity": 4,
-                    "message": 5
+                    "message": 5,
+                    "code": 6
                 }
             }
         },
@@ -200,14 +206,16 @@ const auto TASKS_JSON_DATA = R"raw(
             },
             "problemMatcher": {
                 "owner": "tslang",
+                "source": "tslang",
                 "fileLocation": ["autoDetect", "${workspaceFolder}"],
                 "pattern": {
-                    "regexp": "^(.*?):(\\d+):(\\d+):\\s+(?:fatal\\s+)?(error|warning):\\s+(.*)$",
+                    "regexp": "^(.*?):(\\d+):(\\d+):\\s+(?:fatal\\s+)?(error|warning):\\s+(.*?)(?:\\s+\\[tslang\\((\\d+)\\)\\])?$",
                     "file": 1,
                     "line": 2,
                     "column": 3,
                     "severity": 4,
-                    "message": 5
+                    "message": 5,
+                    "code": 6
                 }
             }
         }        

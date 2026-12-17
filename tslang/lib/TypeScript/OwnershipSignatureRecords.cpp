@@ -670,7 +670,7 @@ namespace own_signature
             auto globalOp = addressOfOp ? module.lookupSymbol<mlir_ts::GlobalOp>(addressOfOp.getGlobalName()) : mlir_ts::GlobalOp();
             if (!globalOp || !globalOp.getSymName().ends_with("..vtbl"))
             {
-                newInterfaceOp.emitError("-mm=own: the vtable of a record that borrows its fields can't be given the box's own type tag");
+                newInterfaceOp.emitError() << TSLANG_CODE(20864) << "-mm=own: the vtable of a record that borrows its fields can't be given the box's own type tag";
                 signalPassFailure();
                 return;
             }

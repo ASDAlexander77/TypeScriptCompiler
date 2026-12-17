@@ -481,7 +481,7 @@ namespace mlirgen
 
         if (!variableDeclarationInfo.type)
         {
-            emitError(location) << "type of variable '" << variableDeclarationInfo.variableName << "' is not valid";
+            emitError(location) << TSLANG_CODE(20745) << "type of variable '" << variableDeclarationInfo.variableName << "' is not valid";
             return variableDeclarationInfo.type;
         }
 
@@ -493,7 +493,7 @@ namespace mlirgen
             && (variableDeclarationInfo.isGlobal || !variableDeclarationInfo.isConst
                 || variableDeclarationInfo.needsIdentityStorage))
         {
-            emitError(location) << "a method of a primitive value can't be stored in '"
+            emitError(location) << TSLANG_CODE(20746) << "a method of a primitive value can't be stored in '"
                                 << variableDeclarationInfo.variableName
                                 << "'; call it, keep it in a local 'const', or wrap it in an arrow function";
             return mlir::Type();
@@ -506,7 +506,7 @@ namespace mlirgen
             && (variableDeclarationInfo.isGlobal || !variableDeclarationInfo.isConst
                 || variableDeclarationInfo.needsIdentityStorage))
         {
-            emitError(location) << "a namespace is not a value and can't be stored in '"
+            emitError(location) << TSLANG_CODE(20747) << "a namespace is not a value and can't be stored in '"
                                 << variableDeclarationInfo.variableName << "'; use 'import "
                                 << variableDeclarationInfo.variableName << " = <namespace>' for another name of it";
             return mlir::Type();
@@ -1038,7 +1038,7 @@ namespace mlirgen
 
                     if (isDotDotDot)
                     {
-                        emitError(location) << "Array Binding Pattern: spread is not implemented for type: " << to_print(type);
+                        emitError(location) << TSLANG_CODE(20748) << "Array Binding Pattern: spread is not implemented for type: " << to_print(type);
                         return mlir::Value();
                     }
 
@@ -1077,7 +1077,7 @@ namespace mlirgen
                         return V(spreadValue);
                     }
 
-                    emitError(location) << "Array Binding Pattern: not implemented for type: " << to_print(type);
+                    emitError(location) << TSLANG_CODE(20749) << "Array Binding Pattern: not implemented for type: " << to_print(type);
                     return mlir::Value(); 
                 });
 
@@ -1222,7 +1222,7 @@ namespace mlirgen
             }            
             else
             {
-                emitError(location) << "an array pattern ('[a, b] = ...') of a value of type '" << to_print(init.getType())
+                emitError(location) << TSLANG_CODE(20750) << "an array pattern ('[a, b] = ...') of a value of type '" << to_print(init.getType())
                                     << "' is not supported: give it an array, a tuple or an iterable";
                 return mlir::failure();
             }
@@ -1237,7 +1237,7 @@ namespace mlirgen
 
             if (element != SyntaxKind::BindingElement)
             {
-                emitError(location) << "Array Binding Pattern: unsupported element";
+                emitError(location) << TSLANG_CODE(20751) << "Array Binding Pattern: unsupported element";
                 return mlir::failure();
             }
 
@@ -1405,7 +1405,7 @@ namespace mlirgen
                 auto index = mlir::cast<mlir::IntegerAttr>(fieldName).getValue().getSExtValue();
                 if (tupleType.getIndex(fieldName) < 0 && (index < 0 || static_cast<size_t>(index) >= tupleType.size()))
                 {
-                    emitError(location) << "a tuple of type '" << to_print(type) << "' has no element at index "
+                    emitError(location) << TSLANG_CODE(20597) << "a tuple of type '" << to_print(type) << "' has no element at index "
                                         << index;
                     return false;
                 }
@@ -1449,7 +1449,7 @@ namespace mlirgen
             }
             else
             {
-                emitError(location) << "a numeric property name can't be read from a value of type '" << to_print(type)
+                emitError(location) << TSLANG_CODE(20752) << "a numeric property name can't be read from a value of type '" << to_print(type)
                                     << "'";
                 return mlir::failure();
             }
@@ -1541,7 +1541,7 @@ namespace mlirgen
         // (it was cast to an empty tuple, with an "invalid cast" warning)
         if (isa<mlir_ts::ArrayType>(init.getType()) || isa<mlir_ts::ConstArrayType>(init.getType()))
         {
-            emitError(location) << "the rest element of an object pattern can't take the rest of an array: "
+            emitError(location) << TSLANG_CODE(20753) << "the rest element of an object pattern can't take the rest of an array: "
                                 << "use an array pattern, `[a, ...b]`";
             return mlir::failure();
         }
@@ -1550,7 +1550,7 @@ namespace mlirgen
         // empty object)
         if (isa<mlir_ts::AnyType, mlir_ts::UnknownType>(init.getType()))
         {
-            emitError(location) << "the rest of a value of type '" << to_print(init.getType())
+            emitError(location) << TSLANG_CODE(20754) << "the rest of a value of type '" << to_print(init.getType())
                                 << "' can't be taken: its fields are known at run time only; cast it to an object type first";
             return mlir::failure();
         }
@@ -1662,7 +1662,7 @@ namespace mlirgen
                 auto restType = restTypeOf(member);
                 if (!restType || !isUnionToldApartByTag(location, unionType))
                 {
-                    emitError(location) << "the rest of a value of type '" << to_print(unionType)
+                    emitError(location) << TSLANG_CODE(20755) << "the rest of a value of type '" << to_print(unionType)
                                         << "' can't be taken: narrow it to one of its types first";
                     return mlir::failure();
                 }
@@ -1946,7 +1946,7 @@ namespace mlirgen
         auto name = MLIRHelper::getName(item->name);
         for (auto read : found->second.reads)
         {
-            emitError(loc(read)) << "variable '" << name << "' is used before being assigned";
+            emitError(loc(read)) << TSLANG_CODE(20756) << "variable '" << name << "' is used before being assigned";
         }
 
         return mlir::failure();
@@ -2041,7 +2041,7 @@ namespace mlirgen
             && !item->initializer && !(varClass == VariableType::External) && !declarationMode && item->parent
             && item->parent->parent && item->parent->parent == SyntaxKind::VariableStatement)
         {
-            emitError(location) << "a destructuring declaration must have an initializer";
+            emitError(location) << TSLANG_CODE(20757) << "a destructuring declaration must have an initializer";
             return mlir::failure();
         }
 
@@ -2055,7 +2055,7 @@ namespace mlirgen
         if (mth.isNoneType(item->type) && !item->initializer && !isExternal)
         {
             auto name = MLIRHelper::getName(item->name);
-            emitError(loc(item)) << "type of variable '" << name
+            emitError(loc(item)) << TSLANG_CODE(20758) << "type of variable '" << name
                                  << "' is not provided, variable must have type or initializer";
             return mlir::failure();
         }
@@ -2082,7 +2082,7 @@ namespace mlirgen
 
             if (item->type || !isNumericOrStringLiteral(initializer))
             {
-                emitError(loc(initializer)) << "initializers are not allowed in ambient contexts, except a string or "
+                emitError(loc(initializer)) << TSLANG_CODE(20759) << "initializers are not allowed in ambient contexts, except a string or "
                                                "numeric literal of a 'const' with no type";
                 return mlir::failure();
             }
@@ -2199,7 +2199,7 @@ namespace mlirgen
                     return std::make_tuple(undefValue.getType(), V(undefValue), TypeProvided::No);
                 }
 
-                emitError(location) << "the type '" << to_print(initValue.getType()) << "' is not a value: it can't be stored in '"
+                emitError(location) << TSLANG_CODE(20760) << "the type '" << to_print(initValue.getType()) << "' is not a value: it can't be stored in '"
                                     << MLIRHelper::getName(item->name) << "'";
                 return std::make_tuple(mlir::Type(), mlir::Value(), TypeProvided::No);
             }
@@ -3877,7 +3877,7 @@ namespace mlirgen
                 // the initializer's own error
                 auto result = mlirGen(item->initializer, genContext);
                 EXIT_IF_FAILED(result)
-                emitError(location) << "Can't resolve variable '" << name << "' type";
+                emitError(location) << TSLANG_CODE(20548) << "Can't resolve variable '" << name << "' type";
                 return mlir::failure();
             }
 
@@ -4065,7 +4065,7 @@ namespace mlirgen
             if (isOuterVar && !genContext.passResult && !genContext.dummyRun && !genContext.allowPartialResolve
                 && !isGenericFunctionReference(value.first) && classStaticBlockDepth > 0)
             {
-                emitError(location) << "'" << value.second->getName()
+                emitError(location) << TSLANG_CODE(20761) << "'" << value.second->getName()
                                     << "' is a local of the function a class is declared in, read by code of the class that runs "
                                        "out of that function (a static block, a run-time computed member name): a class can't "
                                        "capture yet";
@@ -4153,7 +4153,7 @@ namespace mlirgen
         if (!typeAliasesInProgress.insert(fullName).second)
         {
             reportingCircularTypeAlias = true;
-            emitError(location) << "type alias '" << name
+            emitError(location) << TSLANG_CODE(20762) << "type alias '" << name
                                 << "' circularly references itself; use an interface or a class for a recursive type";
             reportingCircularTypeAlias = false;
             circularTypeAliases.insert(name);
@@ -4179,7 +4179,7 @@ namespace mlirgen
             auto alias = mlir_ts::RecursiveAliasType::get(builder.getContext(), builder.getStringAttr(fullName));
             if (mlir::failed(alias.setBody(type)))
             {
-                emitError(location) << "type alias '" << name << "' that names itself is declared twice with different types";
+                emitError(location) << TSLANG_CODE(20763) << "type alias '" << name << "' that names itself is declared twice with different types";
                 return mlir::Type();
             }
 
@@ -4344,7 +4344,7 @@ namespace mlirgen
             auto classInfo = getClassesMap().lookup(name);
             if (!classInfo->classType)
             {
-                emitError(location) << "can't find class: " << name << "\n";
+                emitError(location) << TSLANG_CODE(20764) << "can't find class: " << name << "\n";
                 return mlir::Type();
             }
 
@@ -4370,7 +4370,7 @@ namespace mlirgen
             auto interfaceInfo = getInterfacesMap().lookup(name);
             if (!interfaceInfo->interfaceType)
             {
-                emitError(location) << "can't find interface: " << name << "\n";
+                emitError(location) << TSLANG_CODE(20765) << "can't find interface: " << name << "\n";
                 return mlir::Type();
             }
 
@@ -4509,7 +4509,7 @@ namespace mlirgen
         }    
 
         if (!isEmbededType(name) && !circularTypeAliases.contains(name) && !valueTypesHoldingThemselves.contains(name))
-            emitError(location, "can't find type by name: ") << name;
+            emitError(location) << TSLANG_CODE(20766) << "can't find type by name: " << name;
 
         return mlir::Type();    
     }
@@ -4805,7 +4805,7 @@ namespace mlirgen
             // `super` in a class that extends nothing (`superNoModifiersCrash.ts`): read the base of an empty list
             if (!classInfo || classInfo->baseClasses.empty())
             {
-                emitError(location) << "'super' can only be used in a class that extends another";
+                emitError(location) << TSLANG_CODE(20767) << "'super' can only be used in a class that extends another";
                 return mlir::Value();
             }
 

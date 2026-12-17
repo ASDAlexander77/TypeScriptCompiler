@@ -333,7 +333,7 @@ namespace own_inference
                 if (walk.kept || !walk.returns.empty())
                 {
                     auto *at = walk.kept ? walk.kept : walk.returns.front();
-                    at->emitError("-mm=own: an object literal that borrows what its arrows capture can't outlive this function");
+                    at->emitError() << TSLANG_CODE(20770) << "-mm=own: an object literal that borrows what its arrows capture can't outlive this function";
                     signalPassFailure();
                     return;
                 }
@@ -1159,8 +1159,8 @@ namespace own_inference
             {
                 if (reporting())
                 {
-                    auto diag = viewOp->emitError("a view of an array borrows its elements, but something that may free "
-                                                  "one runs while the view is still read; read the view first, or copy it");
+                    auto diag = viewOp->emitError() << TSLANG_CODE(20771) << "a view of an array borrows its elements, but something that may free "
+                                                  "one runs while the view is still read; read the view first, or copy it";
                     diag.attachNote(freer->getLoc()) << "this may free an element";
                     signalPassFailure();
                 }
@@ -1261,8 +1261,8 @@ namespace own_inference
                 return;
             }
 
-            op->emitError("an element taken out of a rest parameter is the caller's: -mm=own lets a function take one "
-                          "only when it keeps what it takes; read it by its index instead");
+            op->emitError() << TSLANG_CODE(20772) << "an element taken out of a rest parameter is the caller's: -mm=own lets a function take one "
+                          "only when it keeps what it takes; read it by its index instead";
             signalPassFailure();
         });
     }
@@ -1300,7 +1300,7 @@ namespace own_inference
                 }
             }
 
-            op->emitError("'") << name << "' would give an element of type '" << elementType.getValue()
+            op->emitError() << TSLANG_CODE(20773) << "'" << name << "' would give an element of type '" << elementType.getValue()
                                << "' a second owner, which -mm=own cannot do; hold the elements as 'Shared<"
                                << elementType.getValue() << ">'";
             signalPassFailure();
@@ -2716,8 +2716,8 @@ namespace own_inference
 
             if (!dryRun)
             {
-                mlir::emitWarning(move->getLoc(), "-mm=own counts this object here (--own-fallback=count): the cell of a "
-                                                  "variable a closure that escapes shares with the function that declared it");
+                mlir::emitWarning(move->getLoc()) << TSLANG_CODE(20774) << "-mm=own counts this object here (--own-fallback=count): the cell of a "
+                                                  "variable a closure that escapes shares with the function that declared it";
             }
 
             return true;
@@ -3061,8 +3061,8 @@ namespace own_inference
                 if (!dryRun)
                 {
                     fn.countedParamCells.insert(varOp);
-                    mlir::emitWarning(varOp->getLoc(), "-mm=own counts this object here (--own-fallback=count): a "
-                                                       "captured parameter that is assigned holds a count of its value");
+                    mlir::emitWarning(varOp->getLoc()) << TSLANG_CODE(20775) << "-mm=own counts this object here (--own-fallback=count): a "
+                                                       "captured parameter that is assigned holds a count of its value";
                 }
 
                 return;

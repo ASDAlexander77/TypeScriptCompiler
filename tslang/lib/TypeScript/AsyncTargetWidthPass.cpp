@@ -75,7 +75,7 @@ class AsyncTargetWidthPass : public mlir::PassWrapper<AsyncTargetWidthPass, Modu
 
         if (!hasShape(i64Type))
         {
-            return funcOp.emitError("async target width: unexpected aligned_alloc declaration ")
+            return funcOp.emitError() << TSLANG_CODE(20048) << "async target width: unexpected aligned_alloc declaration "
                    << funcType << ", expected an external (i64, i64) -> ptr";
         }
 
@@ -90,7 +90,7 @@ class AsyncTargetWidthPass : public mlir::PassWrapper<AsyncTargetWidthPass, Modu
             auto operands = callOp.getArgOperands();
             if (operands.size() != 2 || operands[0].getType() != i64Type || operands[1].getType() != i64Type)
             {
-                callOp.emitError("async target width: unexpected aligned_alloc call, expected two i64 arguments");
+                callOp.emitError() << TSLANG_CODE(20049) << "async target width: unexpected aligned_alloc call, expected two i64 arguments";
                 return mlir::WalkResult::interrupt();
             }
 

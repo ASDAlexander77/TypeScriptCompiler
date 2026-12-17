@@ -624,7 +624,7 @@ class TypeDescriptorOpLowering : public TsLlvmPattern<mlir_ts::TypeDescriptorOp>
             // TypeOfOpHelper::typeDescriptorValue only builds this op when the type has a
             // name, so an empty one here means a type grew a descriptor without growing a
             // typeOf name.
-            op.emitError("no 'typeof' name for type: ") << descriptorType;
+            op.emitError() << TSLANG_CODE(20060) << "no 'typeof' name for type: " << descriptorType;
             return mlir::failure();
         }
 
@@ -697,13 +697,13 @@ class RetainOpLowering : public TsLlvmPattern<mlir_ts::RetainOp>
         {
             if (!op->hasAttr(OWN_COUNTED_ATTR_NAME))
             {
-                return op.emitError("ownership inference left a retain behind");
+                return op.emitError() << TSLANG_CODE(20061) << "ownership inference left a retain behind";
             }
 
             OwnershipRoutineLogic orl(op, rewriter, getTypeConverter(), tsLlvmContext->compileOptions);
             if (!orl.emitCountedRetainValue(op.getReference().getType(), transformed.getReference()))
             {
-                return op.emitError("-mm=own cannot count a value of type ")
+                return op.emitError() << TSLANG_CODE(20062) << "-mm=own cannot count a value of type "
                        << op.getReference().getType()
                        << " yet (--own-fallback=count): its payload is reached through a type descriptor";
             }
@@ -769,7 +769,7 @@ class ReleaseContentsOpLowering : public TsLlvmPattern<mlir_ts::ReleaseContentsO
         }
         else
         {
-            return op.emitError("ts.ReleaseContents of a type with no storage: ") << instanceType;
+            return op.emitError() << TSLANG_CODE(20063) << "ts.ReleaseContents of a type with no storage: " << instanceType;
         }
 
         if (tsLlvmContext->compileOptions.tracksOwnership())
@@ -1055,14 +1055,14 @@ class RetainSlotOpLowering : public TsLlvmPattern<mlir_ts::RetainSlotOp>
         {
             if (!op->hasAttr(OWN_COUNTED_ATTR_NAME))
             {
-                return op.emitError("ownership inference left a retain behind");
+                return op.emitError() << TSLANG_CODE(20061) << "ownership inference left a retain behind";
             }
 
             OwnershipRoutineLogic orl(op, rewriter, getTypeConverter(), tsLlvmContext->compileOptions);
             auto elementType = cast<mlir_ts::RefType>(op.getSlot().getType()).getElementType();
             if (!orl.canCountRetainOf(elementType))
             {
-                return op.emitError("-mm=own cannot count a value of type ")
+                return op.emitError() << TSLANG_CODE(20062) << "-mm=own cannot count a value of type "
                        << elementType << " yet (--own-fallback=count): its payload is reached through a type descriptor";
             }
 
@@ -1175,7 +1175,7 @@ class RetainCellOpLowering : public TsLlvmPattern<mlir_ts::RetainCellOp>
         {
             if (!op->hasAttr(OWN_COUNTED_ATTR_NAME))
             {
-                return op.emitError("ownership inference left a retain behind");
+                return op.emitError() << TSLANG_CODE(20061) << "ownership inference left a retain behind";
             }
 
             OwnershipRoutineLogic orl(op, rewriter, getTypeConverter(), tsLlvmContext->compileOptions);
@@ -1247,7 +1247,7 @@ class MakeImmortalOpLowering : public TsLlvmPattern<mlir_ts::MakeImmortalOp>
             }
             else
             {
-                return op.emitError("-mm=own cannot make a value of this type immortal");
+                return op.emitError() << TSLANG_CODE(20064) << "-mm=own cannot make a value of this type immortal";
             }
         }
 
@@ -1365,7 +1365,7 @@ class LengthOfOpLowering : public TsLlvmPattern<mlir_ts::LengthOfOp>
         // ConstArrayValueRef and Ref, none of which lowers to a { data, length } struct any more,
         // so there is no length to extract from one: refuse it rather than read a struct field
         // that is not there.
-        return op.emitError("length of a value of type ") << op.getOp().getType() << " is not supported";
+        return op.emitError() << TSLANG_CODE(20065) << "length of a value of type " << op.getOp().getType() << " is not supported";
     }
 };
 
@@ -2353,7 +2353,7 @@ class StringCompareOpLowering : public TsLlvmPattern<mlir_ts::StringCompareOp>
                     // op's opcode always comes from LogicalBinaryOp, whose only construction
                     // sites (traced across the whole codebase) use one of the 8 relational
                     // operators handled above.
-                    op->emitError("unsupported string comparison operator");
+                    op->emitError() << TSLANG_CODE(20066) << "unsupported string comparison operator";
                     return mlir::Value();
                 }
 
@@ -2394,7 +2394,7 @@ class StringCompareOpLowering : public TsLlvmPattern<mlir_ts::StringCompareOp>
                     // op's opcode always comes from LogicalBinaryOp, whose only construction
                     // sites (traced across the whole codebase) use one of the 8 relational
                     // operators handled above.
-                    op->emitError("unsupported string comparison operator");
+                    op->emitError() << TSLANG_CODE(20066) << "unsupported string comparison operator";
                     return mlir::Value();
                 }
 
@@ -2441,7 +2441,7 @@ class AnyCompareOpLowering : public TsLlvmPattern<mlir_ts::AnyCompareOp>
             case SyntaxKind::LessThanEqualsToken:
                 return rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::sle, compareResult, const0);
             default:
-                op->emitError("unsupported 'any' comparison operator");
+                op->emitError() << TSLANG_CODE(20067) << "unsupported 'any' comparison operator";
                 return mlir::Value();
             }
         };
@@ -2535,7 +2535,7 @@ class AnyCompareOpLowering : public TsLlvmPattern<mlir_ts::AnyCompareOp>
                     // code always comes from LogicalBinaryOp's opcode, whose only construction
                     // sites (traced across the whole codebase) use one of the 8 relational
                     // operators handled above.
-                    op->emitError("unsupported 'any' comparison operator");
+                    op->emitError() << TSLANG_CODE(20067) << "unsupported 'any' comparison operator";
                     return mlir::Value();
                 }
 
@@ -2583,7 +2583,7 @@ class AnyCompareOpLowering : public TsLlvmPattern<mlir_ts::AnyCompareOp>
             predicate = LLVM::FCmpPredicate::ole;
             break;
         default:
-            emitError(loc, "unsupported 'any' comparison operator");
+            emitError(loc) << TSLANG_CODE(20067) << "unsupported 'any' comparison operator";
             return mlir::Value();
         }
 
@@ -3035,7 +3035,7 @@ struct SymbolRefOpLowering : public TsLlvmPattern<mlir_ts::SymbolRefOp>
             funcType && (hasRecord(funcType.getInputs()) || hasRecord(funcType.getResults())) &&
             isCDeclaration(symbolRefOp->getParentOfType<mlir::ModuleOp>().lookupSymbol(symbolRefOp.getIdentifierAttr().getValue())))
         {
-            return symbolRefOp.emitError("a C function taking or returning a record by value can only be called, not used as a value: '")
+            return symbolRefOp.emitError() << TSLANG_CODE(20068) << "a C function taking or returning a record by value can only be called, not used as a value: '"
                    << symbolRefOp.getIdentifierAttr().getValue() << "'";
         }
 
@@ -3330,8 +3330,8 @@ static mlir::LogicalResult classifyCRecord(Operation *op, mlir::Type tsType, boo
     SmallVector<std::pair<mlir::Type, uint64_t>> fields;
     if (!flattenRecord(llvmType, 0, llvmtch, fields) || fields.empty())
     {
-        return op->emitError("a record passed by value to or returned from a C function can hold integers, pointers, floats "
-                             "and doubles only: ")
+        return op->emitError() << TSLANG_CODE(20069) << "a record passed by value to or returned from a C function can hold integers, pointers, floats "
+                             "and doubles only: "
                << tsType;
     }
 
@@ -3494,7 +3494,7 @@ static mlir::LogicalResult classifyCRecord(Operation *op, mlir::Type tsType, boo
         break;
     }
 
-    return op->emitError("a record passed by value to or returned from a C function isn't supported on this target yet");
+    return op->emitError() << TSLANG_CODE(20070) << "a record passed by value to or returned from a C function isn't supported on this target yet";
 }
 
 // How a declared C function of these parameter and result types takes and returns its records
@@ -3511,7 +3511,7 @@ static mlir::LogicalResult classifyCFunctionAbi(Operation *op, mlir::TypeRange t
 
     if (isCVarArg)
     {
-        return op->emitError("a C function with variable arguments can't take or return a record by value");
+        return op->emitError() << TSLANG_CODE(20071) << "a C function with variable arguments can't take or return a record by value";
     }
 
     SmallVector<mlir::Type> llvmParams;
@@ -3657,7 +3657,7 @@ struct FuncOpLowering : public TsLlvmPattern<mlir_ts::FuncOp>
             // a parameter type with no machine type (SignatureConversion asserted on it)
             if (!convertedType)
             {
-                return funcOp.emitError() << "parameter " << argType.index() << " of type " << argType.value()
+                return funcOp.emitError() << TSLANG_CODE(20072) << "parameter " << argType.index() << " of type " << argType.value()
                                           << " has no machine type";
             }
 
@@ -4132,7 +4132,7 @@ static LogicalResult lowerCppCallArgs(Operation *tsOp, mlir::ValueRange tsArgs, 
             auto inRegisters = size <= 16 && abi != TargetInfo::CppRecordAbi::MicrosoftX64;
             if (abi != TargetInfo::CppRecordAbi::MicrosoftX64 && abi != TargetInfo::CppRecordAbi::None && !isIntegerOnlyType(llvmType))
             {
-                return tsOp->emitError("a record with floating-point fields passed by value to a C++ method isn't supported on this target yet");
+                return tsOp->emitError() << TSLANG_CODE(20073) << "a record with floating-point fields passed by value to a C++ method isn't supported on this target yet";
             }
 
             switch (abi)
@@ -4182,7 +4182,7 @@ static LogicalResult lowerCppCallArgs(Operation *tsOp, mlir::ValueRange tsArgs, 
                 }
                 break;
             case TargetInfo::CppRecordAbi::None:
-                return tsOp->emitError("a record passed by value to a C++ method needs the MSVC ABI on x86-64, or the Itanium ABI on x86-64 or AArch64");
+                return tsOp->emitError() << TSLANG_CODE(20074) << "a record passed by value to a C++ method needs the MSVC ABI on x86-64, or the Itanium ABI on x86-64 or AArch64";
             }
 
             out.anyArgAttr |= !attrs.empty();
@@ -4232,12 +4232,12 @@ static LogicalResult lowerCppCallArgs(Operation *tsOp, mlir::ValueRange tsArgs, 
         auto size = llvmtch.getTypeAllocSizeInBytes(llvmType);
         if (!isIntegerOnlyType(llvmType))
         {
-            return tsOp->emitError("a C++ method returning a record with floating-point fields in registers isn't supported on this target yet");
+            return tsOp->emitError() << TSLANG_CODE(20075) << "a C++ method returning a record with floating-point fields in registers isn't supported on this target yet";
         }
 
         if (size > 16)
         {
-            return tsOp->emitError("a C++ method returns a record of more than 16 bytes through a pointer on this target: mark it @" CPP_NON_TRIVIAL);
+            return tsOp->emitError() << TSLANG_CODE(20076) << ("a C++ method returns a record of more than 16 bytes through a pointer on this target: mark it @" CPP_NON_TRIVIAL);
         }
 
         out.recordResult = llvmType;
@@ -6657,7 +6657,7 @@ LogicalResult NegativeOpValue(mlir_ts::ArithmeticUnaryOp &unaryOp, mlir::Value o
     }
     else
     {
-        unaryOp->emitError("unary '-'/'+' is not supported for this operand type");
+        unaryOp->emitError() << TSLANG_CODE(20077) << "unary '-'/'+' is not supported for this operand type";
         return mlir::failure();
     }
 
@@ -6687,7 +6687,7 @@ LogicalResult NegativeOpBin(mlir_ts::ArithmeticUnaryOp &unaryOp, mlir::Value ope
     }
     else
     {
-        unaryOp->emitError("unary '!'/'~' is not supported for this operand type");
+        unaryOp->emitError() << TSLANG_CODE(20078) << "unary '!'/'~' is not supported for this operand type";
         return mlir::failure();
     }
 
@@ -6719,7 +6719,7 @@ struct ArithmeticUnaryOpLowering : public TsLlvmPattern<mlir_ts::ArithmeticUnary
             // `+ - ~ !` are the complete set of opcodes MLIRGen ever constructs this op
             // with (mlirGen(PrefixUnaryExpression) routes `++`/`--` to a different op,
             // IncDecOp, and rejects any other operator before reaching codegen).
-            arithmeticUnaryOp->emitError("unsupported unary operator");
+            arithmeticUnaryOp->emitError() << TSLANG_CODE(20079) << "unsupported unary operator";
             return failure();
         }
     }
@@ -6879,7 +6879,7 @@ struct ArithmeticBinaryOpLowering : public TsLlvmPattern<mlir_ts::ArithmeticBina
             // binaryOpLogic default branch, plus a handful of synthetic-codegen sites in
             // MLIRGenClasses.cpp/MLIRGenVariables.cpp/MLIRGenImpl.h) only ever uses one of
             // the opcodes already handled above.
-            arithmeticBinaryOp->emitError("unsupported arithmetic operator");
+            arithmeticBinaryOp->emitError() << TSLANG_CODE(20080) << "unsupported arithmetic operator";
             return failure();
         }
     }
@@ -6994,7 +6994,7 @@ struct LogicalBinaryOpLowering : public TsLlvmPattern<mlir_ts::LogicalBinaryOp>
         case SyntaxKind::AmpersandAmpersandToken:
             if (!isa<mlir_ts::BooleanType>(opType1) || !isa<mlir_ts::BooleanType>(opType2))
             {
-                logicalBinaryOp->emitError("'||' and '&&' of a logical op take two booleans");
+                logicalBinaryOp->emitError() << TSLANG_CODE(20081) << "'||' and '&&' of a logical op take two booleans";
                 return failure();
             }
 
@@ -7003,7 +7003,7 @@ struct LogicalBinaryOpLowering : public TsLlvmPattern<mlir_ts::LogicalBinaryOp>
                 : rewriter.create<LLVM::AndOp>(logicalBinaryOp->getLoc(), op1, op2).getResult();
             break;
         default:
-            logicalBinaryOp->emitError("unsupported relational operator");
+            logicalBinaryOp->emitError() << TSLANG_CODE(20082) << "unsupported relational operator";
             return failure();
         }
 
@@ -7259,7 +7259,7 @@ struct LoadOpLowering : public TsLlvmPattern<mlir_ts::LoadOp>
             // LoadOp's `reference` operand is TableGen-constrained to
             // TypeScript_RefOrBoundRefOrValueRef (RefType|BoundRefType|ValueRefType),
             // enforced by the verifier - every case is handled above.
-            loadOp->emitError("unsupported reference type in load");
+            loadOp->emitError() << TSLANG_CODE(20083) << "unsupported reference type in load";
             return failure();
         }
 
@@ -8111,7 +8111,7 @@ struct ValueOrDefaultOpLowering : public TsLlvmPattern<mlir_ts::ValueOrDefaultOp
 
         if (!valueOrDefaultOp->hasAttr(EXPLICIT_CAST_ATTR_NAME))
         {
-            valueOrDefaultOp->emitWarning("casting from optional (undefined) value");
+            valueOrDefaultOp->emitWarning() << TSLANG_CODE(20084) << "casting from optional (undefined) value";
         }
 
         TypeHelper th(rewriter);
@@ -9103,7 +9103,7 @@ struct VirtualSymbolRefOpLowering : public TsLlvmPattern<mlir_ts::VirtualSymbolR
             // codebase) only ever passes an explicit RefType or a FunctionType-typed
             // FunctionEntry/MethodInfo field, despite the op's TableGen result-type
             // constraint (TypeScript_AnyRefOrCallable) technically allowing more.
-            virtualSymbolRefOp->emitError("unsupported virtual symbol reference type");
+            virtualSymbolRefOp->emitError() << TSLANG_CODE(20085) << "unsupported virtual symbol reference type";
             return failure();
         }
 
@@ -9160,7 +9160,7 @@ struct ThisVirtualSymbolRefOpLowering : public TsLlvmPattern<mlir_ts::ThisVirtua
             // the sole construction site always passes getBoundFunctionType(...)'s
             // (strongly BoundFunctionType-typed) result, despite the op's TableGen
             // result-type constraint technically allowing more.
-            thisVirtualSymbolRefOp->emitError("unsupported this-virtual symbol reference type");
+            thisVirtualSymbolRefOp->emitError() << TSLANG_CODE(20086) << "unsupported this-virtual symbol reference type";
             return failure();
         }
 
@@ -9181,7 +9181,7 @@ struct ThisSymbolRefOpLowering : public TsLlvmPattern<mlir_ts::ThisSymbolRefOp>
         auto boundFunc = dyn_cast<mlir_ts::BoundFunctionType>(thisSymbolRefOp.getType());
         if (!boundFunc)
         {
-            thisSymbolRefOp->emitError("unsupported this symbol reference type");
+            thisSymbolRefOp->emitError() << TSLANG_CODE(20087) << "unsupported this symbol reference type";
             return failure();
         }
 
@@ -10039,7 +10039,7 @@ struct GetMethodOpLowering : public TsLlvmPattern<mlir_ts::GetMethodOp>
             // stricter than that constraint requires.
             LLVM_DEBUG(llvm::dbgs() << "\n!! GetMethodOp: " << getMethodOp << " result type: " << getMethodOp.getType()
                                     << "\n");
-            getMethodOp->emitError("unsupported bound-function type in GetMethod");
+            getMethodOp->emitError() << TSLANG_CODE(20088) << "unsupported bound-function type in GetMethod";
             return failure();
         }
 
@@ -11352,7 +11352,7 @@ static LogicalResult verifyTerminatorSuccessors(Operation *op)
             LLVM_DEBUG(llvm::dbgs() << "\n!! reference to block defined in another region: "; op->dump();
                        llvm::dbgs() << "\n";);
             assert(false);
-            return op->emitError("DEBUG TEST: reference to block defined in another region");
+            return op->emitError() << TSLANG_CODE(20089) << "DEBUG TEST: reference to block defined in another region";
         }
 
     return success();
@@ -11397,7 +11397,7 @@ static LogicalResult verifyAlloca(mlir::Block *block)
                 LLVM_DEBUG(llvm::dbgs() << "\n!! in func: \n"; op->getParentOfType<LLVM::LLVMFuncOp>()->dump();
                            llvm::dbgs() << "\n";);
                 assert(false);
-                op->emitError("DEBUG TEST: operator change stack without restoring it");
+                op->emitError() << TSLANG_CODE(20090) << "DEBUG TEST: operator change stack without restoring it";
                 return;
             }
         }
@@ -11855,7 +11855,7 @@ void TypeScriptToLLVMLoweringPass::runOnOperation()
     auto dataLayoutAttr = m->getAttrOfType<mlir::StringAttr>(mlir::LLVM::LLVMDialect::getDataLayoutAttrName());
     if (!dataLayoutAttr)
     {
-        m.emitError() << "module has no '" << mlir::LLVM::LLVMDialect::getDataLayoutAttrName()
+        m.emitError() << TSLANG_CODE(20091) << "module has no '" << mlir::LLVM::LLVMDialect::getDataLayoutAttrName()
                       << "' attribute; MLIRGenModule sets it from the target triple's TargetMachine, and lowering "
                          "will not guess a layout";
         signalPassFailure();
@@ -11865,7 +11865,7 @@ void TypeScriptToLLVMLoweringPass::runOnOperation()
     auto parsedDataLayout = llvm::DataLayout::parse(dataLayoutAttr.getValue());
     if (!parsedDataLayout)
     {
-        m.emitError() << "invalid data layout '" << dataLayoutAttr.getValue()
+        m.emitError() << TSLANG_CODE(20092) << "invalid data layout '" << dataLayoutAttr.getValue()
                       << "': " << llvm::toString(parsedDataLayout.takeError());
         signalPassFailure();
         return;
@@ -11919,7 +11919,7 @@ void TypeScriptToLLVMLoweringPass::runOnOperation()
             auto isDeclared = [](mlir_ts::GlobalOp op) { return op.getInitializerRegion().empty() && !op.getValueAttr(); };
             if (existing.getType() != globalOp.getType() || (!isDeclared(existing) && !isDeclared(globalOp)))
             {
-                globalOp.emitError("'") << globalOp.getSymName() << "' binds symbol '" << dllName.getValue()
+                globalOp.emitError() << TSLANG_CODE(20093) << "'" << globalOp.getSymName() << "' binds symbol '" << dllName.getValue()
                                         << "', which another declaration has with another type or value";
                 signalPassFailure();
                 return;
@@ -11942,7 +11942,7 @@ void TypeScriptToLLVMLoweringPass::runOnOperation()
 
         if (failed(SymbolTable::replaceAllSymbolUses(globalOp, dllName, m)))
         {
-            globalOp.emitError("can't rename global to @dllname '") << dllName.getValue() << "'";
+            globalOp.emitError() << TSLANG_CODE(20094) << "can't rename global to @dllname '" << dllName.getValue() << "'";
             signalPassFailure();
             return;
         }
@@ -11988,7 +11988,7 @@ void TypeScriptToLLVMLoweringPass::runOnOperation()
         auto vacated = vacatedNames.find(dllName);
         if (vacated != vacatedNames.end())
         {
-            funcOp.emitError("'") << funcOp.getSymName() << "' binds symbol '" << dllName.getValue()
+            funcOp.emitError() << TSLANG_CODE(20095) << "'" << funcOp.getSymName() << "' binds symbol '" << dllName.getValue()
                                   << "', which @dllname/@linkname renames to '" << vacated->second.getValue() << "'";
             signalPassFailure();
             return;
@@ -12000,7 +12000,7 @@ void TypeScriptToLLVMLoweringPass::runOnOperation()
             auto existingFunc = dyn_cast<mlir_ts::FuncOp>(existingSymbol);
             if (!existingFunc)
             {
-                funcOp.emitError("'") << funcOp.getSymName() << "' binds symbol '" << dllName.getValue()
+                funcOp.emitError() << TSLANG_CODE(20096) << "'" << funcOp.getSymName() << "' binds symbol '" << dllName.getValue()
                                       << "', which is not a function";
                 signalPassFailure();
                 return;
@@ -12008,7 +12008,7 @@ void TypeScriptToLLVMLoweringPass::runOnOperation()
 
             if (existingFunc.getFunctionType() != funcOp.getFunctionType())
             {
-                funcOp.emitError("'") << funcOp.getSymName() << "' binds symbol '" << dllName.getValue()
+                funcOp.emitError() << TSLANG_CODE(20097) << "'" << funcOp.getSymName() << "' binds symbol '" << dllName.getValue()
                                       << "' with type " << funcOp.getFunctionType() << ", but '"
                                       << existingFunc.getSymName() << "' declares it with type "
                                       << existingFunc.getFunctionType();
@@ -12018,7 +12018,7 @@ void TypeScriptToLLVMLoweringPass::runOnOperation()
 
             if (!funcOp.isExternal() && !existingFunc.isExternal())
             {
-                funcOp.emitError("'") << funcOp.getSymName() << "' and '" << existingFunc.getSymName()
+                funcOp.emitError() << TSLANG_CODE(20098) << "'" << funcOp.getSymName() << "' and '" << existingFunc.getSymName()
                                       << "' both define symbol '" << dllName.getValue() << "'";
                 signalPassFailure();
                 return;
@@ -12026,7 +12026,7 @@ void TypeScriptToLLVMLoweringPass::runOnOperation()
 
             if (failed(SymbolTable::replaceAllSymbolUses(funcOp, dllName, m)))
             {
-                funcOp.emitError("can't rename function to @dllname '") << dllName.getValue() << "'";
+                funcOp.emitError() << TSLANG_CODE(20099) << "can't rename function to @dllname '" << dllName.getValue() << "'";
                 signalPassFailure();
                 return;
             }
@@ -12047,7 +12047,7 @@ void TypeScriptToLLVMLoweringPass::runOnOperation()
 
         if (failed(SymbolTable::replaceAllSymbolUses(funcOp, dllName, m)))
         {
-            funcOp.emitError("can't rename function to @dllname '") << dllName.getValue() << "'";
+            funcOp.emitError() << TSLANG_CODE(20099) << "can't rename function to @dllname '" << dllName.getValue() << "'";
             signalPassFailure();
             return;
         }

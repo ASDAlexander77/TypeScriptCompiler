@@ -86,7 +86,7 @@ class UndefLogicHelper
                 // on the exact same 8 comparison SyntaxKinds this switch handles above and
                 // never passes anything else; fail cleanly instead of crashing if that ever
                 // stops being true.
-                op->emitError("unsupported comparison operator for undefined type");
+                op->emitError() << TSLANG_CODE(20015) << "unsupported comparison operator for undefined type";
             }
 
             return undefFlagCmpResult;
@@ -120,7 +120,7 @@ class UndefLogicHelper
                     break;
                 default:
                     // same call-site-guaranteed shape as the sibling switch above.
-                    op->emitError("unsupported comparison operator for undefined type");
+                    op->emitError() << TSLANG_CODE(20015) << "unsupported comparison operator for undefined type";
                 }
 
                 return undefFlagCmpResult;

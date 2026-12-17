@@ -99,7 +99,7 @@ namespace own_inference
     {
         for (auto loc : cycleWarnings)
         {
-            mlir::emitWarning(loc, "-mm=own counts this object here (--own-fallback=count); a cycle through it is never freed");
+            mlir::emitWarning(loc) << TSLANG_CODE(20823) << "-mm=own counts this object here (--own-fallback=count); a cycle through it is never freed";
         }
 
         cycleWarnings.clear();
@@ -955,7 +955,7 @@ namespace own_inference
                 }
 
                 said.push_back({recorded.loc, recorded.message});
-                auto diag = mlir::emitError(recorded.loc) << recorded.message;
+                auto diag = mlir::emitError(recorded.loc) << TSLANG_CODE(20824) << recorded.message;
                 for (auto &[noteLoc, message] : recorded.notes)
                 {
                     diag.attachNote(noteLoc) << message;
@@ -965,7 +965,7 @@ namespace own_inference
             // (never a failure without a message: none recorded, the place the count could not be kept)
             if (said.empty())
             {
-                mlir::emitError(left->getLoc()) << "-mm=own cannot count this value here, even with --own-fallback=count";
+                mlir::emitError(left->getLoc()) << TSLANG_CODE(20825) << "-mm=own cannot count this value here, even with --own-fallback=count";
             }
 
             functionFails = true;
@@ -978,7 +978,7 @@ namespace own_inference
         {
             for (auto &error : fn.unheldErrors)
             {
-                auto diag = mlir::emitError(error.loc) << error.message;
+                auto diag = mlir::emitError(error.loc) << TSLANG_CODE(20826) << error.message;
                 for (auto &[noteLoc, message] : error.notes)
                 {
                     diag.attachNote(noteLoc) << message;
@@ -1164,7 +1164,7 @@ namespace own_inference
             auto filler = fieldAttr ? accessorFiller(fieldAttr.getValue()) : llvm::StringRef();
             if (!filler.empty())
             {
-                loadOp.emitError("'")
+                loadOp.emitError() << TSLANG_CODE(20827) << "'"
                     << fieldAttr.getValue() << "' is read through an interface, and '" << filler
                     << "' fills it with a getter, whose new value -mm=own frees only where it is read: it cannot "
                        "be returned, kept or outlive its block; read the field where it is used";
@@ -1604,7 +1604,7 @@ namespace own_inference
                 // a box taking a cell: a closure that borrows it (decideClosures) claimed it
                 if (!run.captureRetains.contains(op) && reporting())
                 {
-                    op->emitError("closures that capture a variable are not supported by -mm=own here yet");
+                    op->emitError() << TSLANG_CODE(20828) << "closures that capture a variable are not supported by -mm=own here yet";
                     signalPassFailure();
                 }
             }
@@ -1621,11 +1621,11 @@ namespace own_inference
                     auto name = varName(storeOp.getReference().getDefiningOp<mlir_ts::VariableOp>());
                     if (name == "this value")
                     {
-                        op->emitError("a parameter cannot be assigned under -mm=own yet");
+                        op->emitError() << TSLANG_CODE(20829) << "a parameter cannot be assigned under -mm=own yet";
                     }
                     else
                     {
-                        op->emitError("'") << name << "' is a parameter and cannot be assigned under -mm=own yet";
+                        op->emitError() << TSLANG_CODE(20783) << "'" << name << "' is a parameter and cannot be assigned under -mm=own yet";
                     }
 
                     signalPassFailure();
@@ -1655,8 +1655,8 @@ namespace own_inference
                     llvm::none_of(def->getUsers(), [](mlir::Operation *user) { return mlir::isa<mlir_ts::VariableOp>(user); }) &&
                     reporting())
                 {
-                    op->emitError("an Opaque only borrows what it points at, and nothing else keeps this object under "
-                                  "-mm=own: keep the object in a variable first");
+                    op->emitError() << TSLANG_CODE(20830) << "an Opaque only borrows what it points at, and nothing else keeps this object under "
+                                  "-mm=own: keep the object in a variable first";
                     signalPassFailure();
                 }
             }
@@ -1744,7 +1744,7 @@ namespace own_inference
 
                 if (newUnheld(weakRefNewOp.getTarget(), 0) && reporting())
                 {
-                    op->emitError("the @" WEAK_DECORATOR " field '")
+                    op->emitError() << TSLANG_CODE(20831) << ("the @" WEAK_DECORATOR " field '")
                         << weakFieldShortName(weakRefNewOp.getWeakField().value_or(""))
                         << "' cannot own a new object; it would be freed at once";
                     signalPassFailure();
@@ -1756,7 +1756,7 @@ namespace own_inference
                 // the delete frees it outright, as under rc
                 if (!mlir::isa<mlir_ts::ValueRefType>(deleteOp.getReference().getType()) && reporting())
                 {
-                    op->emitError("'delete' is not supported by -mm=own yet");
+                    op->emitError() << TSLANG_CODE(20832) << "'delete' is not supported by -mm=own yet";
                     signalPassFailure();
                 }
             }
@@ -3502,10 +3502,9 @@ namespace own_inference
                             ->setAttr(OWN_LENT_COUNT_ATTR_NAME, builder.getUnitAttr());
                         fn.countedValues.insert(group.begin(), group.end());
                         fn.countedValues.insert(countedUnitOf(initializer));
-                        mlir::emitWarning(varOp->getLoc(),
-                                          "-mm=own counts this object here (--own-fallback=count): it is lent by the "
+                        mlir::emitWarning(varOp->getLoc()) << TSLANG_CODE(20833) << "-mm=own counts this object here (--own-fallback=count): it is lent by the "
                                           "call that returns it, and is still used after what lends it may be released "
-                                          "or overwritten; a cycle through it is never freed");
+                                          "or overwritten; a cycle through it is never freed";
                         lentResult = true;
                     }
                 }
@@ -3761,7 +3760,7 @@ namespace own_inference
 
                 if (reportingUncounted())
                 {
-                    op->emitError("a value read out of the global '")
+                    op->emitError() << TSLANG_CODE(20822) << "a value read out of the global '"
                         << global.getGlobalName()
                         << "' is lent to a call that may release or overwrite it; -mm=own cannot prove it outlives the call";
                     signalPassFailure();
@@ -6064,9 +6063,9 @@ namespace own_inference
     {
         for (auto location : fn.heldWarnings)
         {
-            mlir::emitWarning(location, "-mm=own counts this object here and holds it until it is read again or the function "
+            mlir::emitWarning(location) << TSLANG_CODE(20834) << "-mm=own counts this object here and holds it until it is read again or the function "
                                         "returns (--own-fallback=count): it is read out of a place that may be released or "
-                                        "overwritten while it is still used; a cycle through it is never freed");
+                                        "overwritten while it is still used; a cycle through it is never freed";
         }
 
         fn.heldWarnings.clear();
@@ -6095,7 +6094,7 @@ namespace own_inference
             }
 
             auto loc = recorded.empty() ? unit.getLoc() : recorded.front()->loc;
-            auto diag = mlir::emitWarning(loc, "-mm=own counts this object here" + fallbackTag().str() +
+            auto diag = mlir::emitWarning(loc) << TSLANG_CODE(20835) << ("-mm=own counts this object here" + fallbackTag().str() +
                                                    "; a cycle through it is never freed");
             for (auto *error : recorded)
             {

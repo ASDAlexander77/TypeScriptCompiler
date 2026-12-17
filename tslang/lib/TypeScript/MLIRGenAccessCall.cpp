@@ -124,11 +124,11 @@ namespace mlirgen
                 // (the trial access ignores its errors: one that found the member private says so here)
                 if (accessDeniedAt(location))
                 {
-                    emitError(location) << deniedAccessMessage;
+                    emitError(location) << TSLANG_CODE(20100) << deniedAccessMessage;
                     return mlir::failure();
                 }
 
-                emitError(location, "Can't resolve property '") << cl.getName() << "' of type " << to_print(objectValue.getType());
+                emitError(location) << TSLANG_CODE(20101) << "Can't resolve property '" << cl.getName() << "' of type " << to_print(objectValue.getType());
                 return mlir::failure();
             }
 
@@ -601,7 +601,7 @@ namespace mlirgen
                                                  detectAccessLevel(classType, genContext), genContext);
                     }
 
-                    emitError(location) << "'" << name << "' through a value of '" << to_print(classValueType)
+                    emitError(location) << TSLANG_CODE(20102) << "'" << name << "' through a value of '" << to_print(classValueType)
                                         << "': only a static member can be reached through a class value";
                     return mlir::Value();
                 })
@@ -857,7 +857,7 @@ namespace mlirgen
             {
                 if (!cl.isAccessDenied() && !accessDeniedAt(location))
                 {
-                    emitError(location, "Can't resolve property '") << name << "' of type " << to_print(objectValue.getType());
+                    emitError(location) << TSLANG_CODE(20101) << "Can't resolve property '" << name << "' of type " << to_print(objectValue.getType());
                 }
 
                 return mlir::success();
@@ -865,7 +865,7 @@ namespace mlirgen
 
             if (!cl.isAccessDenied() && !accessDeniedAt(location) && errorsSaid(genContext) == errorsBefore)
             {
-                emitError(location, "Can't resolve property '") << name << "' of type " << to_print(objectValue.getType());
+                emitError(location) << TSLANG_CODE(20101) << "Can't resolve property '" << name << "' of type " << to_print(objectValue.getType());
             }
 
             return mlir::failure();
@@ -1051,7 +1051,7 @@ namespace mlirgen
                 return mlir::Value();
             }
 
-            emitError(location, "Class can't be found ") << classFullName;
+            emitError(location) << TSLANG_CODE(20103) << "Class can't be found " << classFullName;
             return mlir::Value();
         }
 
@@ -1060,7 +1060,7 @@ namespace mlirgen
         auto value = ClassMembersAccess(location, thisValue, classInfo, name, baseClass, argument, accessingFromLevel, genContext);
         if (!value && !accessDeniedAt(location) && errorsSaid(genContext) == errorsBefore)
         {
-            emitError(location, "Class member '") << name << "' can't be found";
+            emitError(location) << TSLANG_CODE(20104) << "Class member '" << name << "' can't be found";
         }
 
         return value;
@@ -1128,7 +1128,7 @@ namespace mlirgen
 
         if (!accessorResultType)
         {
-            emitError(location) << "can't resolve type of property";
+            emitError(location) << TSLANG_CODE(20038) << "can't resolve type of property";
             return mlir::Value();
         }
 
@@ -1221,7 +1221,7 @@ namespace mlirgen
 
                 if (!vtableAccess)
                 {
-                    emitError(location, "") << "class '" << classInfo->fullName << "' missing 'virtual table'";
+                    emitError(location) << TSLANG_CODE(20105) << "" << "class '" << classInfo->fullName << "' missing 'virtual table'";
                 }
 
                 EXIT_IF_FAILED_OR_NO_VALUE(vtableAccess)
@@ -1314,7 +1314,7 @@ namespace mlirgen
                         auto castResult = cast(location, effectiveFuncType, referenceToFuncOpaque, genContext);
                         if (castResult.failed_or_no_value())
                         {
-                            emitError(location, "Class member '") << funcName << "' can't be resolved (dynamic import)";
+                            emitError(location) << TSLANG_CODE(20106) << "Class member '" << funcName << "' can't be resolved (dynamic import)";
                             return mlir::Value();
                         }
 
@@ -1367,7 +1367,7 @@ namespace mlirgen
 
         if (classInfo->indexes.size() == 0)
         {
-            emitError(location) << "indexer is not declared";
+            emitError(location) << TSLANG_CODE(20107) << "indexer is not declared";
             return mlir::Value();
         }
 
@@ -1377,7 +1377,7 @@ namespace mlirgen
 
         if (!indexInfo.indexSignature || indexInfo.indexSignature.getNumResults() == 0)
         {
-            emitError(location) << "can't resolve type of indexer";
+            emitError(location) << TSLANG_CODE(20108) << "can't resolve type of indexer";
             return mlir::Value();
         }
 
@@ -1436,7 +1436,7 @@ namespace mlirgen
                     auto castResult = cast(location, effectiveFuncType, referenceToFuncOpaque, genContext);
                     if (castResult.failed_or_no_value())
                     {
-                        emitError(location, "Class member '") << funcName << "' can't be resolved (dynamic import)";
+                        emitError(location) << TSLANG_CODE(20106) << "Class member '" << funcName << "' can't be resolved (dynamic import)";
                         return mlir::Value();
                     }
 
@@ -1515,7 +1515,7 @@ namespace mlirgen
                 auto fieldValue = fieldResult.failed() ? mlir::Value() : V(fieldResult);
                 if (!fieldValue)
                 {
-                    emitError(location) << "Can't resolve field/property/base '" << chain->fullName
+                    emitError(location) << TSLANG_CODE(20109) << "Can't resolve field/property/base '" << chain->fullName
                                         << "' of class '" << classInfo->fullName << "'\n";
                     return mlir::Value();
                 }
@@ -1640,7 +1640,7 @@ namespace mlirgen
             return mlir::Value();
         }
 
-        emitError(location) << "can't resolve property/field/base '" << name << "' of class '" << classInfo->fullName
+        emitError(location) << TSLANG_CODE(20110) << "can't resolve property/field/base '" << name << "' of class '" << classInfo->fullName
                             << "'\n";
 
         return mlir::Value();
@@ -1716,7 +1716,7 @@ namespace mlirgen
         auto castResult = cast(location, methodInfo.funcType, referenceToFuncOpaque, genContext);
         if (castResult.failed_or_no_value())
         {
-            emitError(location, "Class member '") << funcName << "' can't be resolved (dynamic import)";
+            emitError(location) << TSLANG_CODE(20106) << "Class member '" << funcName << "' can't be resolved (dynamic import)";
             return mlir::Value();
         }
 
@@ -1733,7 +1733,7 @@ namespace mlirgen
             if (genericInterfaceInfo)
             {
                 // we can't detect value of generic interface (we can only if it is specialization)
-                emitError(location, "Interface can't be found ") << interfaceFullName;
+                emitError(location) << TSLANG_CODE(20111) << "Interface can't be found " << interfaceFullName;
                 return mlir::Value();
             }
 
@@ -1746,7 +1746,7 @@ namespace mlirgen
         auto value = InterfaceMembers(location, interfaceValue, interfaceInfo, id, argument, genContext);
         if (!value)
         {
-            emitError(location, "Interface member ") << id << " can't be found in interface '" << interfaceInfo->name << "'";
+            emitError(location) << TSLANG_CODE(20112) << "Interface member " << id << " can't be found in interface '" << interfaceInfo->name << "'";
         }
 
         return value;
@@ -2239,7 +2239,7 @@ namespace mlirgen
             // (mlirGenElementAccessTuple): a boxed object literal is a fixed-layout
             // struct, not a dynamic hash map, so a non-constant (or non-string-typed)
             // index genuinely can't resolve to a field at compile time.
-            emitError(location) << "Element access with a non-constant index is not supported on this type; "
+            emitError(location) << TSLANG_CODE(20113) << "Element access with a non-constant index is not supported on this type; "
                                     "only array types and constant string keys (obj[\"literal\"]) can be indexed";
             return ValueOrLogicalResult(mlir::failure());
         }
@@ -2310,7 +2310,7 @@ namespace mlirgen
                 {
                     if (compileOptions.memoryModel == MemoryModelOwn)
                     {
-                        emitError(location) << "reading a class by a string key gives any, which -mm=own does not allow: use a keyof key";
+                        emitError(location) << TSLANG_CODE(20114) << "reading a class by a string key gives any, which -mm=own does not allow: use a keyof key";
                         return mlir::failure();
                     }
 
@@ -2381,7 +2381,7 @@ namespace mlirgen
                 return *result;
             }
 
-            emitError(location) << "Enum reverse lookup by index is not supported";
+            emitError(location) << TSLANG_CODE(20115) << "Enum reverse lookup by index is not supported";
             return ValueOrLogicalResult(mlir::failure());
         }
         else if (auto refType = dyn_cast<mlir_ts::RefType>(arrayType))
@@ -2410,7 +2410,7 @@ namespace mlirgen
                 return *element;
             }
 
-            emitError(location) << "access expression is not applicable to " << to_print(arrayType);
+            emitError(location) << TSLANG_CODE(20116) << "access expression is not applicable to " << to_print(arrayType);
             return mlir::failure();
         }
         else
@@ -2418,7 +2418,7 @@ namespace mlirgen
             LLVM_DEBUG(llvm::dbgs() << "\n!! ElementAccessExpression: " << arrayType
                                     << "\n";);
 
-            emitError(location) << "access expression is not applicable to " << to_print(arrayType);
+            emitError(location) << TSLANG_CODE(20116) << "access expression is not applicable to " << to_print(arrayType);
             return mlir::failure();
         }
 
@@ -2605,7 +2605,7 @@ namespace mlirgen
             auto window = functionName == ".npuRunWindow";
             if (operands.size() != 3 || (window && !isNpuHalfArray(operands[0].getType())))
             {
-                emitError(location) << functionName << " is npuLaunch's own";
+                emitError(location) << TSLANG_CODE(20117) << functionName << " is npuLaunch's own";
                 return mlir::failure();
             }
 
@@ -2654,7 +2654,7 @@ namespace mlirgen
             auto arrays = gather ? 2 : 1;
             if (operands.size() != (size_t)(arrays + 3))
             {
-                emitError(location) << functionName << " is npuLaunch's own";
+                emitError(location) << TSLANG_CODE(20117) << functionName << " is npuLaunch's own";
                 return mlir::failure();
             }
 
@@ -2664,7 +2664,7 @@ namespace mlirgen
             {
                 if (!isNpuHalfArray(operands[index].getType()))
                 {
-                    emitError(location) << functionName << " is npuLaunch's own";
+                    emitError(location) << TSLANG_CODE(20117) << functionName << " is npuLaunch's own";
                     return mlir::failure();
                 }
 
@@ -2706,7 +2706,7 @@ namespace mlirgen
             auto kind = operands.size() == 5 ? npuIndexArrayKind(operands[1].getType()) : 0;
             if (operands.size() != 5 || !isNpuHalfArray(operands[0].getType()) || !kind)
             {
-                emitError(location) << functionName << " is npuLaunch's own";
+                emitError(location) << TSLANG_CODE(20117) << functionName << " is npuLaunch's own";
                 return mlir::failure();
             }
 
@@ -2750,7 +2750,7 @@ namespace mlirgen
             auto kind = operands.size() == 4 ? npuIndexArrayKind(operands[0].getType()) : 0;
             if (!kind)
             {
-                emitError(location) << functionName << " is npuLaunch's own";
+                emitError(location) << TSLANG_CODE(20117) << functionName << " is npuLaunch's own";
                 return mlir::failure();
             }
 
@@ -2799,7 +2799,7 @@ namespace mlirgen
             if (operands.size() != inputs.size() ||
                 (functionName == ".npuRunElements" && !isNpuHalfArray(operands[0].getType())))
             {
-                emitError(location) << functionName << " is npuLaunch's own";
+                emitError(location) << TSLANG_CODE(20117) << functionName << " is npuLaunch's own";
                 return mlir::failure();
             }
 
@@ -2842,7 +2842,7 @@ namespace mlirgen
         {
             if (operands.size() != 1)
             {
-                emitError(location) << functionName << " is npuLaunch's own";
+                emitError(location) << TSLANG_CODE(20117) << functionName << " is npuLaunch's own";
                 return mlir::failure();
             }
 
@@ -2882,7 +2882,7 @@ namespace mlirgen
             {
                 if (operands.empty() || !isNpuHalfArray(operands[0].getType()))
                 {
-                    emitError(location) << functionName << " is npuRun's own";
+                    emitError(location) << TSLANG_CODE(20118) << functionName << " is npuRun's own";
                     return mlir::failure();
                 }
 
@@ -2904,7 +2904,7 @@ namespace mlirgen
 
             if (operands.size() != inputs.size())
             {
-                emitError(location) << functionName << " is npuRun's own";
+                emitError(location) << TSLANG_CODE(20118) << functionName << " is npuRun's own";
                 return mlir::failure();
             }
 
@@ -2939,7 +2939,7 @@ namespace mlirgen
             if (operands.size() != 7 || !isNpuHalfArray(operands[0].getType()) ||
                 !isNpuHalfArray(operands[1].getType()) || !isNpuHalfArray(operands[2].getType()))
             {
-                emitError(location, ".npuMatMulCall(c, a, b, m, n, k, form) is npuMatMul's own");
+                emitError(location) << TSLANG_CODE(20119) << ".npuMatMulCall(c, a, b, m, n, k, form) is npuMatMul's own";
                 return mlir::failure();
             }
 
@@ -3066,13 +3066,13 @@ namespace mlirgen
         auto arrow = callExpression->arguments[0].as<FunctionLikeDeclarationBase>();
         if (arrow->asteriskToken)
         {
-            emitError(location) << builtin << "'s kernel is not a generator";
+            emitError(location) << TSLANG_CODE(20120) << builtin << "'s kernel is not a generator";
             return mlir::failure();
         }
 
         if (callExpression->arguments.size() < 2)
         {
-            emitError(location) << builtin << "(kernel, n, ...args) needs a kernel and a count";
+            emitError(location) << TSLANG_CODE(20121) << builtin << "(kernel, n, ...args) needs a kernel and a count";
             return mlir::failure();
         }
 
@@ -3188,14 +3188,14 @@ namespace mlirgen
 
         if (usesThis)
         {
-            emitError(location) << builtin << "'s kernel uses 'this', which the GPU does not have: give the kernel what "
+            emitError(location) << TSLANG_CODE(20122) << builtin << "'s kernel uses 'this', which the GPU does not have: give the kernel what "
                                               "it needs of the object";
             return mlir::failure();
         }
 
         if (!written.empty())
         {
-            emitError(location) << builtin << "'s kernel writes '" << *written.begin()
+            emitError(location) << TSLANG_CODE(20123) << builtin << "'s kernel writes '" << *written.begin()
                                 << "', a variable of the function it is written in, which the GPU does not share: "
                                    "return it (gpuReduce), or write it to an array";
             return mlir::failure();
@@ -3229,7 +3229,7 @@ namespace mlirgen
             // the index's an int; another's type is written
             if (index >= indexCount)
             {
-                emitError(location) << builtin << "'s kernel takes '" << MLIRHelper::getName(parameter->name)
+                emitError(location) << TSLANG_CODE(20124) << builtin << "'s kernel takes '" << MLIRHelper::getName(parameter->name)
                                     << "' with no type: write it (a: number[])";
                 return mlir::failure();
             }
@@ -3268,7 +3268,7 @@ namespace mlirgen
             if (isa<mlir_ts::FunctionType>(type) || isa<mlir_ts::HybridFunctionType>(type) ||
                 isa<mlir_ts::BoundFunctionType>(type))
             {
-                emitError(location) << builtin << "'s kernel calls '" << name
+                emitError(location) << TSLANG_CODE(20125) << builtin << "'s kernel calls '" << name
                                     << "', a function of the function it is written in: make it a function of the "
                                        "program's (the GPU runs those)";
                 return mlir::failure();
@@ -3521,7 +3521,7 @@ namespace mlirgen
         snippetHoles.visit(module);
         if (failedHole)
         {
-            emitError(location, "gpu snippet: a hole the call does not have");
+            emitError(location) << TSLANG_CODE(20126) << "gpu snippet: a hole the call does not have";
             return mlir::failure();
         }
 
@@ -3591,7 +3591,7 @@ namespace mlirgen
         {
             if (property != SyntaxKind::PropertyAssignment)
             {
-                emitError(location, notWritten);
+                emitError(location) << TSLANG_CODE(20127) << notWritten;
                 return mlir::failure();
             }
 
@@ -3599,7 +3599,7 @@ namespace mlirgen
             auto initializer = assignment->initializer;
             if (initializer != SyntaxKind::TrueKeyword && initializer != SyntaxKind::FalseKeyword)
             {
-                emitError(location, notWritten);
+                emitError(location) << TSLANG_CODE(20128) << notWritten;
                 return mlir::failure();
             }
 
@@ -3613,7 +3613,7 @@ namespace mlirgen
                 alignStack = value;
             else
             {
-                emitError(location) << "inline_asm's flags are volatile, intel and alignStack, not '" << name << "'";
+                emitError(location) << TSLANG_CODE(20129) << "inline_asm's flags are volatile, intel and alignStack, not '" << name << "'";
                 return mlir::failure();
             }
         }
@@ -3625,7 +3625,7 @@ namespace mlirgen
         // one flags object: an object literal before it is not an operand of the asm either
         if (arguments.back() == SyntaxKind::ObjectLiteralExpression)
         {
-            emitError(location, "inline_asm takes one flags object, its last argument");
+            emitError(location) << TSLANG_CODE(20130) << "inline_asm takes one flags object, its last argument";
             return mlir::failure();
         }
 
@@ -3657,7 +3657,7 @@ namespace mlirgen
 
         if (!asmOp)
         {
-            emitError(location, "inline_asm's flags: no asm made by the call");
+            emitError(location) << TSLANG_CODE(20131) << "inline_asm's flags: no asm made by the call";
             return mlir::failure();
         }
 
@@ -3687,7 +3687,7 @@ namespace mlirgen
 
         if (arguments.size() != 6 && arguments.size() != 7)
         {
-            emitError(location, "gpuMatMul(c, a, b, m, n, k, options?) takes 6 or 7 arguments: c = a·b of m x k and k x n");
+            emitError(location) << TSLANG_CODE(20132) << "gpuMatMul(c, a, b, m, n, k, options?) takes 6 or 7 arguments: c = a·b of m x k and k x n";
             return mlir::failure();
         }
 
@@ -3702,7 +3702,7 @@ namespace mlirgen
             auto options = arguments[6];
             if (options != SyntaxKind::ObjectLiteralExpression)
             {
-                emitError(location, notWritten);
+                emitError(location) << TSLANG_CODE(20133) << notWritten;
                 return mlir::failure();
             }
 
@@ -3710,7 +3710,7 @@ namespace mlirgen
             {
                 if (property != SyntaxKind::PropertyAssignment)
                 {
-                    emitError(location, notWritten);
+                    emitError(location) << TSLANG_CODE(20134) << notWritten;
                     return mlir::failure();
                 }
 
@@ -3718,7 +3718,7 @@ namespace mlirgen
                 auto initializer = assignment->initializer;
                 if (initializer != SyntaxKind::TrueKeyword && initializer != SyntaxKind::FalseKeyword)
                 {
-                    emitError(location, notWritten);
+                    emitError(location) << TSLANG_CODE(20135) << notWritten;
                     return mlir::failure();
                 }
 
@@ -3732,7 +3732,7 @@ namespace mlirgen
                     accumulate = value;
                 else
                 {
-                    emitError(location) << "gpuMatMul's options are transposeA, transposeB and accumulate, not '"
+                    emitError(location) << TSLANG_CODE(20136) << "gpuMatMul's options are transposeA, transposeB and accumulate, not '"
                                         << name << "'";
                     return mlir::failure();
                 }
@@ -3741,7 +3741,7 @@ namespace mlirgen
 
         if (transposeA && transposeB)
         {
-            emitError(location, "gpuMatMul takes transposeA or transposeB, not both");
+            emitError(location) << TSLANG_CODE(20137) << "gpuMatMul takes transposeA or transposeB, not both";
             return mlir::failure();
         }
 
@@ -3752,7 +3752,7 @@ namespace mlirgen
         };
         if (sameVariable(arguments[0], arguments[1]) || sameVariable(arguments[0], arguments[2]))
         {
-            emitError(location, "gpuMatMul's c must not be a or b: it is written while they are read");
+            emitError(location) << TSLANG_CODE(20138) << "gpuMatMul's c must not be a or b: it is written while they are read";
             return mlir::failure();
         }
 
@@ -3790,7 +3790,7 @@ namespace mlirgen
 
         if (elementNames[0].empty() || elementNames[0] != elementNames[1] || elementNames[0] != elementNames[2])
         {
-            auto diagnostic = emitError(location, "gpuMatMul's arrays are all float or all number: ");
+            auto diagnostic = emitError(location) << TSLANG_CODE(20139) << "gpuMatMul's arrays are all float or all number: ";
             const char *names[] = {"c", "a", "b"};
             for (auto index = 0; index < 3; index++)
             {
@@ -3911,7 +3911,7 @@ namespace mlirgen
 
         if (arguments.size() != 6 && arguments.size() != 7)
         {
-            emitError(location, "npuMatMul(c, a, b, m, n, k, options?) takes 6 or 7 arguments: c = a·b of m x k and k x n");
+            emitError(location) << TSLANG_CODE(20140) << "npuMatMul(c, a, b, m, n, k, options?) takes 6 or 7 arguments: c = a·b of m x k and k x n";
             return mlir::failure();
         }
 
@@ -3924,7 +3924,7 @@ namespace mlirgen
             auto options = arguments[6];
             if (options != SyntaxKind::ObjectLiteralExpression)
             {
-                emitError(location, notWritten);
+                emitError(location) << TSLANG_CODE(20141) << notWritten;
                 return mlir::failure();
             }
 
@@ -3932,7 +3932,7 @@ namespace mlirgen
             {
                 if (property != SyntaxKind::PropertyAssignment)
                 {
-                    emitError(location, notWritten);
+                    emitError(location) << TSLANG_CODE(20142) << notWritten;
                     return mlir::failure();
                 }
 
@@ -3940,7 +3940,7 @@ namespace mlirgen
                 auto initializer = assignment->initializer;
                 if (initializer != SyntaxKind::TrueKeyword && initializer != SyntaxKind::FalseKeyword)
                 {
-                    emitError(location, notWritten);
+                    emitError(location) << TSLANG_CODE(20143) << notWritten;
                     return mlir::failure();
                 }
 
@@ -3952,7 +3952,7 @@ namespace mlirgen
                     transposeB = value;
                 else
                 {
-                    emitError(location) << "npuMatMul's options are transposeA and transposeB, not '" << name << "'";
+                    emitError(location) << TSLANG_CODE(20144) << "npuMatMul's options are transposeA and transposeB, not '" << name << "'";
                     return mlir::failure();
                 }
             }
@@ -3960,7 +3960,7 @@ namespace mlirgen
 
         if (transposeA && transposeB)
         {
-            emitError(location, "npuMatMul takes transposeA or transposeB, not both");
+            emitError(location) << TSLANG_CODE(20145) << "npuMatMul takes transposeA or transposeB, not both";
             return mlir::failure();
         }
 
@@ -3977,7 +3977,7 @@ namespace mlirgen
         if (!allHalf)
         {
             auto diagnostic =
-                emitError(location, "npuMatMul's arrays are f16[], Float16Array or NpuArray (the NPU computes in f16): ");
+                emitError(location) << TSLANG_CODE(20146) << "npuMatMul's arrays are f16[], Float16Array or NpuArray (the NPU computes in f16): ";
             const char *names[] = {"c", "a", "b"};
             for (auto index = 0; index < 3; index++)
             {
@@ -4028,7 +4028,7 @@ namespace mlirgen
             return std::string(text);
         };
         auto unsupported = [&](const std::string &what) {
-            emitError(location) << "npuRun's arrow computes on the NPU: its parameters, numbers, + - * / **, "
+            emitError(location) << TSLANG_CODE(20147) << "npuRun's arrow computes on the NPU: its parameters, numbers, + - * / **, "
                                    "comparisons, && || ! and ? :, Math's "
                                    "abs, sqrt, exp, log, tanh, floor, ceil, max, min and pow, npuMatMul, npuConv2d, npuDepthwiseConv2d, npuConv1d, npuConv3d, npuMaxPool3d, npuAvgPool3d, npuMaxPool1d, npuAvgPool1d, npuGlobalMaxPool, npuGlobalAvgPool, "
                                    "npuMaxPool, npuAvgPool, npuBatchNorm, npuReshape, npuTranspose, npuConcat, "
@@ -4203,7 +4203,7 @@ namespace mlirgen
             auto operands = [&](size_t count) -> mlir::LogicalResult {
                 if (callArguments.size() != count)
                 {
-                    emitError(location) << "npuRun's arrow: " << name << " takes " << count
+                    emitError(location) << TSLANG_CODE(20148) << "npuRun's arrow: " << name << " takes " << count
                                         << (count == 1 ? " argument" : " arguments");
                     return mlir::failure();
                 }
@@ -4240,7 +4240,7 @@ namespace mlirgen
             {
                 if (callArguments.size() < 2)
                 {
-                    emitError(location) << "npuRun's arrow: " << name << " takes 2 arguments or more";
+                    emitError(location) << TSLANG_CODE(20149) << "npuRun's arrow: " << name << " takes 2 arguments or more";
                     return mlir::failure();
                 }
 
@@ -4287,7 +4287,7 @@ namespace mlirgen
                                       "false)";
                 if (callArguments.size() < 1 || callArguments.size() > 3)
                 {
-                    emitError(location) << "npuRun's arrow: " << name << " " << written;
+                    emitError(location) << TSLANG_CODE(20150) << "npuRun's arrow: " << name << " " << written;
                     return mlir::failure();
                 }
 
@@ -4316,7 +4316,7 @@ namespace mlirgen
 
                     if (!ok)
                     {
-                        emitError(location) << "npuRun's arrow: " << name << " " << written;
+                        emitError(location) << TSLANG_CODE(20150) << "npuRun's arrow: " << name << " " << written;
                         return mlir::failure();
                     }
                 }
@@ -4326,7 +4326,7 @@ namespace mlirgen
                     auto keep = callArguments[2];
                     if (keep != SyntaxKind::TrueKeyword && keep != SyntaxKind::FalseKeyword)
                     {
-                        emitError(location) << "npuRun's arrow: " << name << " " << written;
+                        emitError(location) << TSLANG_CODE(20150) << "npuRun's arrow: " << name << " " << written;
                         return mlir::failure();
                     }
 
@@ -4345,7 +4345,7 @@ namespace mlirgen
             {
                 if (callArguments.size() != 1)
                 {
-                    emitError(location) << "npuRun's arrow: " << name << "(x) takes the input [N, C, ...]";
+                    emitError(location) << TSLANG_CODE(20151) << "npuRun's arrow: " << name << "(x) takes the input [N, C, ...]";
                     return mlir::failure();
                 }
 
@@ -4381,8 +4381,8 @@ namespace mlirgen
 
                 if (!ok)
                 {
-                    emitError(location, "npuRun's arrow: npuGelu(x, { approximate? }?) takes approximate \"none\" "
-                                        "(exact, by default) or \"tanh\", written in the call");
+                    emitError(location) << TSLANG_CODE(20152) << "npuRun's arrow: npuGelu(x, { approximate? }?) takes approximate \"none\" "
+                                        "(exact, by default) or \"tanh\", written in the call";
                     return mlir::failure();
                 }
 
@@ -4405,7 +4405,7 @@ namespace mlirgen
                 auto epsilon = 1e-5;
                 if (count < 2 || !integerOf(callArguments[1], groups) || groups < 1)
                 {
-                    emitError(location, written);
+                    emitError(location) << TSLANG_CODE(20153) << written;
                     return mlir::failure();
                 }
 
@@ -4417,7 +4417,7 @@ namespace mlirgen
 
                 if (count != 2 && count != 4)
                 {
-                    emitError(location, written);
+                    emitError(location) << TSLANG_CODE(20154) << written;
                     return mlir::failure();
                 }
 
@@ -4445,7 +4445,7 @@ namespace mlirgen
 
                 if (count != 1 && count != 3)
                 {
-                    emitError(location, written);
+                    emitError(location) << TSLANG_CODE(20155) << written;
                     return mlir::failure();
                 }
 
@@ -4474,7 +4474,7 @@ namespace mlirgen
                                       "in the call: causal true or false, scale a number (1 / sqrt(d) by default)";
                 if (callArguments.size() != 3 && callArguments.size() != 4)
                 {
-                    emitError(location, written);
+                    emitError(location) << TSLANG_CODE(20156) << written;
                     return mlir::failure();
                 }
 
@@ -4484,7 +4484,7 @@ namespace mlirgen
                 {
                     if (callArguments[3] != SyntaxKind::ObjectLiteralExpression)
                     {
-                        emitError(location, written);
+                        emitError(location) << TSLANG_CODE(20157) << written;
                         return mlir::failure();
                     }
 
@@ -4492,7 +4492,7 @@ namespace mlirgen
                     {
                         if (property != SyntaxKind::PropertyAssignment)
                         {
-                            emitError(location, written);
+                            emitError(location) << TSLANG_CODE(20158) << written;
                             return mlir::failure();
                         }
 
@@ -4506,7 +4506,7 @@ namespace mlirgen
                             ;
                         else
                         {
-                            emitError(location) << "npuAttention's options are causal (true or false) and scale (a "
+                            emitError(location) << TSLANG_CODE(20159) << "npuAttention's options are causal (true or false) and scale (a "
                                                    "number more than 0), written in the call; not '"
                                                 << option << "' as given";
                             return mlir::failure();
@@ -4529,9 +4529,9 @@ namespace mlirgen
                 if ((callArguments.size() != 3 && callArguments.size() != 4) ||
                     (callArguments.size() == 4 && !integerOf(callArguments[3], axis)))
                 {
-                    emitError(location, "npuRun's arrow: npuScatter(x, indices, updates, axis?) takes the array, the "
+                    emitError(location) << TSLANG_CODE(20160) << "npuRun's arrow: npuScatter(x, indices, updates, axis?) takes the array, the "
                                         "indices (whole numbers, 0 or more), the updates, and the axis written in the "
-                                        "call (an integer, 0 by default)");
+                                        "call (an integer, 0 by default)";
                     return mlir::failure();
                 }
 
@@ -4555,7 +4555,7 @@ namespace mlirgen
                 if ((callArguments.size() != 2 && callArguments.size() != 3) || !integerOf(callArguments[1], k) ||
                     k < 1)
                 {
-                    emitError(location, written);
+                    emitError(location) << TSLANG_CODE(20161) << written;
                     return mlir::failure();
                 }
 
@@ -4563,7 +4563,7 @@ namespace mlirgen
                 {
                     if (callArguments[2] != SyntaxKind::ObjectLiteralExpression)
                     {
-                        emitError(location, written);
+                        emitError(location) << TSLANG_CODE(20162) << written;
                         return mlir::failure();
                     }
 
@@ -4571,7 +4571,7 @@ namespace mlirgen
                     {
                         if (property != SyntaxKind::PropertyAssignment)
                         {
-                            emitError(location, written);
+                            emitError(location) << TSLANG_CODE(20163) << written;
                             return mlir::failure();
                         }
 
@@ -4586,7 +4586,7 @@ namespace mlirgen
                             continue;
                         }
 
-                        emitError(location) << name << "'s options are axis (an integer) and largest (true or "
+                        emitError(location) << TSLANG_CODE(20164) << name << "'s options are axis (an integer) and largest (true or "
                                                        "false), written in the call, not '"
                                             << option << "'";
                         return mlir::failure();
@@ -4610,7 +4610,7 @@ namespace mlirgen
                                       "\"cubic\", and alignCorners true or false";
                 if (callArguments.size() != 2 && callArguments.size() != 3)
                 {
-                    emitError(location, written);
+                    emitError(location) << TSLANG_CODE(20165) << written;
                     return mlir::failure();
                 }
 
@@ -4621,7 +4621,7 @@ namespace mlirgen
                     auto elements = target.as<ArrayLiteralExpression>()->elements;
                     if (elements.size() < 1 || elements.size() > 5)
                     {
-                        emitError(location, written);
+                        emitError(location) << TSLANG_CODE(20166) << written;
                         return mlir::failure();
                     }
 
@@ -4631,7 +4631,7 @@ namespace mlirgen
                         int64_t size;
                         if (!integerOf(element, size) || size < 1)
                         {
-                            emitError(location, written);
+                            emitError(location) << TSLANG_CODE(20167) << written;
                             return mlir::failure();
                         }
 
@@ -4643,7 +4643,7 @@ namespace mlirgen
                     auto scale = std::stod(convertWideToUTF8(target.as<NumericLiteral>()->text));
                     if (!(scale > 0))
                     {
-                        emitError(location, written);
+                        emitError(location) << TSLANG_CODE(20168) << written;
                         return mlir::failure();
                     }
 
@@ -4651,7 +4651,7 @@ namespace mlirgen
                 }
                 else
                 {
-                    emitError(location, written);
+                    emitError(location) << TSLANG_CODE(20169) << written;
                     return mlir::failure();
                 }
 
@@ -4661,7 +4661,7 @@ namespace mlirgen
                 {
                     if (callArguments[2] != SyntaxKind::ObjectLiteralExpression)
                     {
-                        emitError(location, written);
+                        emitError(location) << TSLANG_CODE(20170) << written;
                         return mlir::failure();
                     }
 
@@ -4669,7 +4669,7 @@ namespace mlirgen
                     {
                         if (property != SyntaxKind::PropertyAssignment)
                         {
-                            emitError(location, written);
+                            emitError(location) << TSLANG_CODE(20171) << written;
                             return mlir::failure();
                         }
 
@@ -4680,7 +4680,7 @@ namespace mlirgen
                             auto text = convertWideToUTF8(initializer.as<ts::StringLiteral>()->text);
                             if (text != "nearest" && text != "linear" && text != "cubic")
                             {
-                                emitError(location) << "npuResize's mode is \"nearest\", \"linear\" or \"cubic\", "
+                                emitError(location) << TSLANG_CODE(20172) << "npuResize's mode is \"nearest\", \"linear\" or \"cubic\", "
                                                        "not \""
                                                     << text << "\"";
                                 return mlir::failure();
@@ -4693,7 +4693,7 @@ namespace mlirgen
                             align = initializer == SyntaxKind::TrueKeyword;
                         else
                         {
-                            emitError(location) << "npuResize's options are mode and alignCorners, written in the "
+                            emitError(location) << TSLANG_CODE(20173) << "npuResize's options are mode and alignCorners, written in the "
                                                    "call, not '"
                                                 << option << "'";
                             return mlir::failure();
@@ -4715,9 +4715,9 @@ namespace mlirgen
                 if ((callArguments.size() != 2 && callArguments.size() != 3) ||
                     (callArguments.size() == 3 && !integerOf(callArguments[2], axis)))
                 {
-                    emitError(location, "npuRun's arrow: npuGather(x, indices, axis?) takes the array, the indices "
+                    emitError(location) << TSLANG_CODE(20174) << "npuRun's arrow: npuGather(x, indices, axis?) takes the array, the indices "
                                         "(whole numbers, negative from the end), and the axis written in the call (an "
-                                        "integer, 0 by default)");
+                                        "integer, 0 by default)";
                     return mlir::failure();
                 }
 
@@ -4739,7 +4739,7 @@ namespace mlirgen
                                       "and value a number (constant's, 0 by default)";
                 if (callArguments.size() != 2 && callArguments.size() != 3)
                 {
-                    emitError(location, written);
+                    emitError(location) << TSLANG_CODE(20175) << written;
                     return mlir::failure();
                 }
 
@@ -4752,7 +4752,7 @@ namespace mlirgen
                     auto pairs = callArguments[1].as<ArrayLiteralExpression>()->elements;
                     if (pairs.size() < 1 || pairs.size() > 5)
                     {
-                        emitError(location, written);
+                        emitError(location) << TSLANG_CODE(20176) << written;
                         return mlir::failure();
                     }
 
@@ -4764,7 +4764,7 @@ namespace mlirgen
                             !integerOf(pair.as<ArrayLiteralExpression>()->elements[0], before) ||
                             !integerOf(pair.as<ArrayLiteralExpression>()->elements[1], after))
                         {
-                            emitError(location, written);
+                            emitError(location) << TSLANG_CODE(20177) << written;
                             return mlir::failure();
                         }
 
@@ -4773,7 +4773,7 @@ namespace mlirgen
                 }
                 else
                 {
-                    emitError(location, written);
+                    emitError(location) << TSLANG_CODE(20178) << written;
                     return mlir::failure();
                 }
 
@@ -4783,7 +4783,7 @@ namespace mlirgen
                 {
                     if (callArguments[2] != SyntaxKind::ObjectLiteralExpression)
                     {
-                        emitError(location, written);
+                        emitError(location) << TSLANG_CODE(20179) << written;
                         return mlir::failure();
                     }
 
@@ -4791,7 +4791,7 @@ namespace mlirgen
                     {
                         if (property != SyntaxKind::PropertyAssignment)
                         {
-                            emitError(location, written);
+                            emitError(location) << TSLANG_CODE(20180) << written;
                             return mlir::failure();
                         }
 
@@ -4802,7 +4802,7 @@ namespace mlirgen
                             auto text = convertWideToUTF8(initializer.as<ts::StringLiteral>()->text);
                             if (text != "constant" && text != "edge" && text != "reflect" && text != "symmetric")
                             {
-                                emitError(location) << "npuPad's mode is \"constant\", \"edge\", \"reflect\" or "
+                                emitError(location) << TSLANG_CODE(20181) << "npuPad's mode is \"constant\", \"edge\", \"reflect\" or "
                                                        "\"symmetric\", not \""
                                                     << text << "\"";
                                 return mlir::failure();
@@ -4823,7 +4823,7 @@ namespace mlirgen
 
                             if (number != SyntaxKind::NumericLiteral)
                             {
-                                emitError(location, written);
+                                emitError(location) << TSLANG_CODE(20182) << written;
                                 return mlir::failure();
                             }
 
@@ -4832,7 +4832,7 @@ namespace mlirgen
                         }
                         else
                         {
-                            emitError(location) << "npuPad's options are mode and value, not '" << option << "'";
+                            emitError(location) << TSLANG_CODE(20183) << "npuPad's options are mode and value, not '" << option << "'";
                             return mlir::failure();
                         }
                     }
@@ -4853,7 +4853,7 @@ namespace mlirgen
                 if ((callArguments.size() != 1 && callArguments.size() != 2) ||
                     callArguments[0] != SyntaxKind::ArrayLiteralExpression)
                 {
-                    emitError(location, written);
+                    emitError(location) << TSLANG_CODE(20184) << written;
                     return mlir::failure();
                 }
 
@@ -4862,7 +4862,7 @@ namespace mlirgen
                 if (parts.size() < 1 || parts.size() > 8 ||
                     (callArguments.size() == 2 && !integerOf(callArguments[1], axis)))
                 {
-                    emitError(location, written);
+                    emitError(location) << TSLANG_CODE(20185) << written;
                     return mlir::failure();
                 }
 
@@ -4880,7 +4880,7 @@ namespace mlirgen
                                       "the end of the axis by default) and the step (1 or more)";
                 if (callArguments.size() < 3 || callArguments.size() > 5)
                 {
-                    emitError(location, written);
+                    emitError(location) << TSLANG_CODE(20186) << written;
                     return mlir::failure();
                 }
 
@@ -4888,13 +4888,13 @@ namespace mlirgen
                 for (size_t index = 1; index < callArguments.size(); index++)
                     if (!integerOf(callArguments[index], values[index - 1]))
                     {
-                        emitError(location, written);
+                        emitError(location) << TSLANG_CODE(20187) << written;
                         return mlir::failure();
                     }
 
                 if (values[3] < 1)
                 {
-                    emitError(location, written);
+                    emitError(location) << TSLANG_CODE(20188) << written;
                     return mlir::failure();
                 }
 
@@ -4916,7 +4916,7 @@ namespace mlirgen
                                                 "call: integers, each axis once";
                 if (callArguments.size() != (reshape ? 2u : 1u) && callArguments.size() != 2)
                 {
-                    emitError(location) << "npuRun's arrow: " << written;
+                    emitError(location) << TSLANG_CODE(20189) << "npuRun's arrow: " << written;
                     return mlir::failure();
                 }
 
@@ -4926,14 +4926,14 @@ namespace mlirgen
                     auto sizes = callArguments[1];
                     if (sizes != SyntaxKind::ArrayLiteralExpression)
                     {
-                        emitError(location) << "npuRun's arrow: " << written;
+                        emitError(location) << TSLANG_CODE(20189) << "npuRun's arrow: " << written;
                         return mlir::failure();
                     }
 
                     auto elements = sizes.as<ArrayLiteralExpression>()->elements;
                     if (elements.size() < 1 || elements.size() > 5)
                     {
-                        emitError(location) << "npuRun's arrow: " << written;
+                        emitError(location) << TSLANG_CODE(20189) << "npuRun's arrow: " << written;
                         return mlir::failure();
                     }
 
@@ -4942,7 +4942,7 @@ namespace mlirgen
                         int64_t value;
                         if (!integerOf(element, value) || value < (reshape ? -1 : 0))
                         {
-                            emitError(location) << "npuRun's arrow: " << written;
+                            emitError(location) << TSLANG_CODE(20189) << "npuRun's arrow: " << written;
                             return mlir::failure();
                         }
 
@@ -4962,8 +4962,8 @@ namespace mlirgen
             {
                 if (callArguments.size() != 5 && callArguments.size() != 6)
                 {
-                    emitError(location, "npuRun's arrow: npuBatchNorm(x, gamma, beta, mean, variance, epsilon?) takes "
-                                        "the input [N, C, ...] and four [C]");
+                    emitError(location) << TSLANG_CODE(20190) << "npuRun's arrow: npuBatchNorm(x, gamma, beta, mean, variance, epsilon?) takes "
+                                        "the input [N, C, ...] and four [C]";
                     return mlir::failure();
                 }
 
@@ -4973,7 +4973,7 @@ namespace mlirgen
                     auto argument = callArguments[5];
                     if (argument != SyntaxKind::NumericLiteral)
                     {
-                        emitError(location, "npuRun's arrow: npuBatchNorm's epsilon is a number written in the call");
+                        emitError(location) << TSLANG_CODE(20191) << "npuRun's arrow: npuBatchNorm's epsilon is a number written in the call";
                         return mlir::failure();
                     }
 
@@ -5003,7 +5003,7 @@ namespace mlirgen
                     ", integers, the kernel given";
                 if (callArguments.size() != 2 || callArguments[1] != SyntaxKind::ObjectLiteralExpression)
                 {
-                    emitError(location) << "npuRun's arrow: " << name << "(x, { kernel, strides?, pads? }) takes the "
+                    emitError(location) << TSLANG_CODE(20192) << "npuRun's arrow: " << name << "(x, { kernel, strides?, pads? }) takes the "
                                         << "input "
                                         << (spatial == 3   ? "[N, C, D, H, W]"
                                             : spatial == 1 ? "[N, C, L]"
@@ -5018,7 +5018,7 @@ namespace mlirgen
                 {
                     if (property != SyntaxKind::PropertyAssignment)
                     {
-                        emitError(location, written);
+                        emitError(location) << TSLANG_CODE(20193) << written;
                         return mlir::failure();
                     }
 
@@ -5030,7 +5030,7 @@ namespace mlirgen
                                                             : nullptr;
                     if (!values)
                     {
-                        emitError(location) << name << "'s options are kernel, strides and pads, not '" << option
+                        emitError(location) << TSLANG_CODE(20194) << name << "'s options are kernel, strides and pads, not '" << option
                                             << "'";
                         return mlir::failure();
                     }
@@ -5056,14 +5056,14 @@ namespace mlirgen
                         ok = values == pads ? values[d] >= 0 : values[d] >= 1;
                     if (!ok)
                     {
-                        emitError(location) << written << ": kernel and strides at least 1, pads at least 0";
+                        emitError(location) << TSLANG_CODE(20195) << written << ": kernel and strides at least 1, pads at least 0";
                         return mlir::failure();
                     }
                 }
 
                 if (kernel[0] == 0)
                 {
-                    emitError(location, written);
+                    emitError(location) << TSLANG_CODE(20196) << written;
                     return mlir::failure();
                 }
 
@@ -5101,7 +5101,7 @@ namespace mlirgen
                     (depthwise ? "" : ", groups: g") + " }, integers";
                 if (callArguments.size() != 2 && callArguments.size() != 3)
                 {
-                    emitError(location) << "npuRun's arrow: " << name << "(x, w, options?) takes the input "
+                    emitError(location) << TSLANG_CODE(20197) << "npuRun's arrow: " << name << "(x, w, options?) takes the input "
                                         << (spatial == 3   ? "[N, C, D, H, W]"
                                             : spatial == 1 ? "[N, C, L]"
                                                            : "[N, C, H, W]")
@@ -5120,7 +5120,7 @@ namespace mlirgen
                     auto options = callArguments[2];
                     if (options != SyntaxKind::ObjectLiteralExpression)
                     {
-                        emitError(location, written);
+                        emitError(location) << TSLANG_CODE(20198) << written;
                         return mlir::failure();
                     }
 
@@ -5128,7 +5128,7 @@ namespace mlirgen
                     {
                         if (property != SyntaxKind::PropertyAssignment)
                         {
-                            emitError(location, written);
+                            emitError(location) << TSLANG_CODE(20199) << written;
                             return mlir::failure();
                         }
 
@@ -5138,7 +5138,7 @@ namespace mlirgen
                         {
                             if (!integerOf(initializer, groups) || groups < 1)
                             {
-                                emitError(location) << written << ": groups at least 1";
+                                emitError(location) << TSLANG_CODE(20200) << written << ": groups at least 1";
                                 return mlir::failure();
                             }
 
@@ -5151,7 +5151,7 @@ namespace mlirgen
                                                                   : nullptr;
                         if (!values)
                         {
-                            emitError(location) << name << "'s options are strides, pads, dilations"
+                            emitError(location) << TSLANG_CODE(20201) << name << "'s options are strides, pads, dilations"
                                                 << (depthwise ? "" : " and groups") << ", not '" << option << "'";
                             return mlir::failure();
                         }
@@ -5176,7 +5176,7 @@ namespace mlirgen
                             ok = values == pads ? values[d] >= 0 : values[d] >= 1;
                         if (!ok)
                         {
-                            emitError(location) << written << ": strides and dilations at least 1, pads at least 0";
+                            emitError(location) << TSLANG_CODE(20202) << written << ": strides and dilations at least 1, pads at least 0";
                             return mlir::failure();
                         }
                     }
@@ -5198,7 +5198,7 @@ namespace mlirgen
             {
                 if (callArguments.size() != 2 && callArguments.size() != 3)
                 {
-                    emitError(location, "npuRun's arrow: npuMatMul(x, y, options?) takes the two matrices");
+                    emitError(location) << TSLANG_CODE(20203) << "npuRun's arrow: npuMatMul(x, y, options?) takes the two matrices";
                     return mlir::failure();
                 }
 
@@ -5211,7 +5211,7 @@ namespace mlirgen
                     auto options = callArguments[2];
                     if (options != SyntaxKind::ObjectLiteralExpression)
                     {
-                        emitError(location, notWritten);
+                        emitError(location) << TSLANG_CODE(20204) << notWritten;
                         return mlir::failure();
                     }
 
@@ -5223,7 +5223,7 @@ namespace mlirgen
                         if (!initializer ||
                             (initializer != SyntaxKind::TrueKeyword && initializer != SyntaxKind::FalseKeyword))
                         {
-                            emitError(location, notWritten);
+                            emitError(location) << TSLANG_CODE(20205) << notWritten;
                             return mlir::failure();
                         }
 
@@ -5235,7 +5235,7 @@ namespace mlirgen
                             transposeB = value;
                         else
                         {
-                            emitError(location) << "npuMatMul's options are transposeA and transposeB, not '"
+                            emitError(location) << TSLANG_CODE(20144) << "npuMatMul's options are transposeA and transposeB, not '"
                                                 << option << "'";
                             return mlir::failure();
                         }
@@ -5348,7 +5348,7 @@ namespace mlirgen
         if (arguments.size() < 3 || (arguments[1] != SyntaxKind::ArrowFunction &&
                                      arguments[1] != SyntaxKind::FunctionExpression))
         {
-            emitError(location, usage);
+            emitError(location) << TSLANG_CODE(20206) << usage;
             return mlir::failure();
         }
 
@@ -5356,7 +5356,7 @@ namespace mlirgen
         auto inputCount = arguments.size() - 2;
         if (arrow->parameters.size() != inputCount)
         {
-            emitError(location) << "npuRun's arrow takes " << arrow->parameters.size()
+            emitError(location) << TSLANG_CODE(20207) << "npuRun's arrow takes " << arrow->parameters.size()
                                 << (arrow->parameters.size() == 1 ? " parameter" : " parameters") << ", and is given "
                                 << inputCount << (inputCount == 1 ? " input" : " inputs");
             return mlir::failure();
@@ -5364,7 +5364,7 @@ namespace mlirgen
 
         if (inputCount > 8)
         {
-            emitError(location, "npuRun takes 8 inputs at most");
+            emitError(location) << TSLANG_CODE(20208) << "npuRun takes 8 inputs at most";
             return mlir::failure();
         }
 
@@ -5387,8 +5387,8 @@ namespace mlirgen
 
         if (!body)
         {
-            emitError(location, "npuRun's arrow is one expression: `(x, ...) => expression` or "
-                                "`{ return expression; }`");
+            emitError(location) << TSLANG_CODE(20209) << "npuRun's arrow is one expression: `(x, ...) => expression` or "
+                                "`{ return expression; }`";
             return mlir::failure();
         }
 
@@ -5404,8 +5404,8 @@ namespace mlirgen
             if (!listed || body != SyntaxKind::ArrayLiteralExpression || resultList.size() != bodyList.size() ||
                 resultList.size() < 1 || resultList.size() > 8)
             {
-                emitError(location, "npuRun's results: a list of 1 to 8 arrays, [r0, r1, ...], and the arrow a list of "
-                                    "as many expressions, (x, ...) => [e0, e1, ...]");
+                emitError(location) << TSLANG_CODE(20210) << "npuRun's results: a list of 1 to 8 arrays, [r0, r1, ...], and the arrow a list of "
+                                    "as many expressions, (x, ...) => [e0, e1, ...]";
                 return mlir::failure();
             }
 
@@ -5429,7 +5429,7 @@ namespace mlirgen
                                 : NodeArray<Expression>();
             if (input != SyntaxKind::ArrayLiteralExpression || elements.size() < 2 || elements.size() > 6)
             {
-                emitError(location) << "npuRun's input " << index + 1
+                emitError(location) << TSLANG_CODE(20211) << "npuRun's input " << index + 1
                                     << " is written in the call as [array, its sizes (1 to 5)]";
                 return mlir::failure();
             }
@@ -5444,7 +5444,7 @@ namespace mlirgen
             if (!isNpuHalfArray(type))
             {
                 auto diagnostic =
-                    emitError(location, "npuRun's arrays are f16[], Float16Array or NpuArray (the NPU computes in f16): ");
+                    emitError(location) << TSLANG_CODE(20212) << "npuRun's arrays are f16[], Float16Array or NpuArray (the NPU computes in f16): ";
                 if (index < results.size())
                 {
                     if (results.size() == 1)
@@ -5518,8 +5518,8 @@ namespace mlirgen
         auto &arguments = callExpression->arguments;
         if (arguments.size() < 2 || arguments[0] != SyntaxKind::Identifier)
         {
-            emitError(location, "npuLaunch(kernel, n, ...arguments) takes a @kernel function, the number of elements, "
-                                "and the kernel's arguments after its index");
+            emitError(location) << TSLANG_CODE(20213) << "npuLaunch(kernel, n, ...arguments) takes a @kernel function, the number of elements, "
+                                "and the kernel's arguments after its index";
             return mlir::failure();
         }
 
@@ -5527,7 +5527,7 @@ namespace mlirgen
         auto found = gpuKernelFunctions.find(kernelName);
         if (found == gpuKernelFunctions.end() || !found->second->body || found->second->body != SyntaxKind::Block)
         {
-            emitError(location) << "npuLaunch: '" << kernelName << "' is not a @kernel function";
+            emitError(location) << TSLANG_CODE(20214) << "npuLaunch: '" << kernelName << "' is not a @kernel function";
             return mlir::failure();
         }
 
@@ -5535,7 +5535,7 @@ namespace mlirgen
         auto &kernelParameters = kernel->parameters;
         if (kernelParameters.size() < 2 || kernelParameters.size() != arguments.size() - 1)
         {
-            emitError(location) << "npuLaunch: '" << kernelName << "' takes its index and "
+            emitError(location) << TSLANG_CODE(20215) << "npuLaunch: '" << kernelName << "' takes its index and "
                                 << (kernelParameters.size() ? kernelParameters.size() - 1 : 0)
                                 << " arguments; the call gives " << arguments.size() - 2;
             return mlir::failure();
@@ -5544,11 +5544,11 @@ namespace mlirgen
         std::string roundedNumber; // a parameter numberText refused: an f16 or a float
         auto failAt = [&](Node node, const std::string &what) {
             if (!roundedNumber.empty())
-                emitError(loc(node)) << "npuLaunch: '" << kernelName << "' runs on the NPU element-wise, so an index is "
+                emitError(loc(node)) << TSLANG_CODE(20216) << "npuLaunch: '" << kernelName << "' runs on the NPU element-wise, so an index is "
                                      << "made of int and number parameters: '" << roundedNumber << "' rounds it on the "
                                      << "CPU, declare it number";
             else
-                emitError(loc(node)) << "npuLaunch: '" << kernelName << "' runs on the NPU element-wise, " << what;
+                emitError(loc(node)) << TSLANG_CODE(20217) << "npuLaunch: '" << kernelName << "' runs on the NPU element-wise, " << what;
             return mlir::failure();
         };
         // an int[] or number[] used other than as an index array: an array of the NPU's is f16
@@ -5585,7 +5585,7 @@ namespace mlirgen
                 continue;
             }
 
-            emitError(location) << "npuLaunch: '" << name << "' of '" << kernelName
+            emitError(location) << TSLANG_CODE(20218) << "npuLaunch: '" << name << "' of '" << kernelName
                                 << "' is an f16[], Float16Array or NpuArray (the NPU computes in f16), a number, or an int[] or "
                                    "number[] an index array, not '"
                                 << (type ? to_print(type) : std::string("?")) << "'";
@@ -5593,7 +5593,7 @@ namespace mlirgen
         }
 
         notIndexUse = [&](Node node, const std::string &name) {
-            emitError(loc(node)) << "npuLaunch: '" << name << "' of '" << kernelName
+            emitError(loc(node)) << TSLANG_CODE(20219) << "npuLaunch: '" << name << "' of '" << kernelName
                                  << "' is an f16[], Float16Array or NpuArray (the NPU computes in f16) or a number, not '"
                                  << typeText[parameterOf[name]] << "': an int[] or number[] is read only, as "
                                  << name << "[" << indexName << "] or at an index made of " << indexName
@@ -7548,14 +7548,14 @@ namespace mlirgen
 
         if (values.written.empty())
         {
-            emitError(location) << "npuLaunch: '" << kernelName << "' writes none of its arrays";
+            emitError(location) << TSLANG_CODE(20220) << "npuLaunch: '" << kernelName << "' writes none of its arrays";
             return mlir::failure();
         }
 
         for (auto &name : values.written)
             if (windowed.count(name))
             {
-                emitError(location) << "npuLaunch: '" << kernelName << "' runs on the NPU element-wise, so it reads "
+                emitError(location) << TSLANG_CODE(20221) << "npuLaunch: '" << kernelName << "' runs on the NPU element-wise, so it reads "
                                     << "another element than " << indexName << " only of an array it does not "
                                     << "write: '" << name << "' is written";
                 return mlir::failure();
@@ -7563,7 +7563,7 @@ namespace mlirgen
 
         if (values.written.size() > 8)
         {
-            emitError(location) << "npuLaunch: '" << kernelName << "' writes " << values.written.size()
+            emitError(location) << TSLANG_CODE(20222) << "npuLaunch: '" << kernelName << "' writes " << values.written.size()
                                 << " arrays; a graph gives 8 results at most";
             return mlir::failure();
         }
@@ -7648,7 +7648,7 @@ namespace mlirgen
         }
         if (operationCount > 490 || renumbered.size() > 12000)
         {
-            emitError(location) << "npuLaunch: '" << kernelName << "' makes a graph of " << operationCount
+            emitError(location) << TSLANG_CODE(20223) << "npuLaunch: '" << kernelName << "' makes a graph of " << operationCount
                                 << " constants and operations; the NPU's takes 490 at most (an unrolled loop grows "
                                    "with each pass)";
             return mlir::failure();
@@ -7656,7 +7656,7 @@ namespace mlirgen
 
         if (inputs.size() > 32)
         {
-            emitError(location) << "npuLaunch: '" << kernelName << "' reads " << inputs.size()
+            emitError(location) << TSLANG_CODE(20224) << "npuLaunch: '" << kernelName << "' reads " << inputs.size()
                                 << " arrays, numbers, shifted arrays and index comparisons; a graph takes 32 inputs "
                                    "at most";
             return mlir::failure();
@@ -7873,7 +7873,7 @@ namespace mlirgen
                                                "elements to keep, p(x) or p(x, i)";
             if (arguments.size() != 2 || !isCallback(arguments[1]))
             {
-                emitError(location, usage);
+                emitError(location) << TSLANG_CODE(20225) << usage;
                 return mlir::failure();
             }
 
@@ -7881,7 +7881,7 @@ namespace mlirgen
             auto count = parameterCount(arguments[1]);
             if (!elementType || count < 1 || count > 2)
             {
-                emitError(location, usage);
+                emitError(location) << TSLANG_CODE(20226) << usage;
                 return mlir::failure();
             }
 
@@ -7896,7 +7896,7 @@ namespace mlirgen
             auto resultType = evaluate(call(nf.createParenthesizedExpression(arguments[1]), probeArguments), genContext);
             if (!resultType)
             {
-                emitError(location, usage);
+                emitError(location) << TSLANG_CODE(20227) << usage;
                 return mlir::failure();
             }
 
@@ -7909,7 +7909,7 @@ namespace mlirgen
                 mth.ownsHeapMemory(location, resultType) && !isa<mlir_ts::ObjectType>(resultType) &&
                 !isa<mlir_ts::ClassType>(resultType))
             {
-                emitError(location) << "gpuMap's function returns a number, an integer, a float or a boolean under "
+                emitError(location) << TSLANG_CODE(20228) << "gpuMap's function returns a number, an integer, a float or a boolean under "
                                        "-mm=own, not '"
                                     << to_print(resultType) << "'";
                 return mlir::failure();
@@ -8129,7 +8129,7 @@ BLANKSif (__n > 0) {
 
             if (!isa<mlir_ts::BooleanType>(resultType))
             {
-                emitError(location) << "gpuFilter's function says which elements to keep: it returns a boolean, not '"
+                emitError(location) << TSLANG_CODE(20229) << "gpuFilter's function says which elements to keep: it returns a boolean, not '"
                                     << to_print(resultType) << "'";
                 return mlir::failure();
             }
@@ -8176,7 +8176,7 @@ if (__n > 0) {
             if (arguments.size() < 3 || !isCallback(arguments[0]) || !isCallback(arguments[2]) ||
                 parameterCount(arguments[2]) != 2)
             {
-                emitError(location, usage);
+                emitError(location) << TSLANG_CODE(20230) << usage;
                 return mlir::failure();
             }
 
@@ -8209,7 +8209,7 @@ if (__n > 0) {
             }
             else if (arguments.size() > 3)
             {
-                emitError(location, "gpuFold's arrow kernel takes no arguments: it uses the variables it needs");
+                emitError(location) << TSLANG_CODE(20231) << "gpuFold's arrow kernel takes no arguments: it uses the variables it needs";
                 return mlir::failure();
             }
 
@@ -8219,7 +8219,7 @@ if (__n > 0) {
             auto resultType = evaluate(call(nf.createParenthesizedExpression(kernel), probeArguments), genContext);
             if (!resultType)
             {
-                emitError(location, usage);
+                emitError(location) << TSLANG_CODE(20232) << usage;
                 return mlir::failure();
             }
 
@@ -8234,7 +8234,7 @@ if (__n > 0) {
 
             if (!classResult && !gpuElementSize(resultType))
             {
-                emitError(location) << "gpuFold's kernel returns a number, an integer, a float, a boolean, or a tuple "
+                emitError(location) << TSLANG_CODE(20233) << "gpuFold's kernel returns a number, an integer, a float, a boolean, or a tuple "
                                        "or object type of those, not '"
                                     << to_print(resultType) << "'";
                 return mlir::failure();
@@ -8328,7 +8328,7 @@ const __result = __from[0];
                 auto ownsObject = mth.ownsHeapMemory(location, resultType);
                 if (ownsObject && !isa<mlir_ts::ObjectType>(resultType) && !classResult)
                 {
-                    emitError(location) << "gpuFold's value is a number, an integer, a float, a boolean, an object type "
+                    emitError(location) << TSLANG_CODE(20234) << "gpuFold's value is a number, an integer, a float, a boolean, an object type "
                                            "of those or a class under -mm=own, not '"
                                         << to_print(resultType) << "'";
                     return mlir::failure();
@@ -8449,14 +8449,14 @@ const __result: __R = __bufA.pop();
         if (arguments.size() < 2 || arguments.size() > 3 || (!withValues && arguments.size() != 2) ||
             ((int)arguments.size() > compareAt && parameterCount(arguments[compareAt]) != 2))
         {
-            emitError(location, usage);
+            emitError(location) << TSLANG_CODE(20235) << usage;
             return mlir::failure();
         }
 
         auto elementType = elementTypeOf(arguments[0]);
         if (!elementType)
         {
-            emitError(location, usage);
+            emitError(location) << TSLANG_CODE(20236) << usage;
             return mlir::failure();
         }
 
@@ -8475,7 +8475,7 @@ const __result: __R = __bufA.pop();
             auto isFloat = isa<mlir_ts::NumberType>(elementType) || isa<mlir::FloatType>(elementType);
             if (!isFloat && !isa<mlir::IntegerType>(elementType))
             {
-                emitError(location) << "gpuSort(keys, values) sorts keys of numbers, floats or integers by their "
+                emitError(location) << TSLANG_CODE(20237) << "gpuSort(keys, values) sorts keys of numbers, floats or integers by their "
                                        "order, not '"
                                     << to_print(elementType) << "': give it compare(x, y) too";
                 return mlir::failure();
@@ -8555,7 +8555,7 @@ if (__n > 1) {
             auto valuesType = elementTypeOf(arguments[1]);
             if (!valuesType)
             {
-                emitError(location, usage);
+                emitError(location) << TSLANG_CODE(20238) << usage;
                 return mlir::failure();
             }
 
@@ -8685,13 +8685,13 @@ if (__n > 1) {
 
         if (operands.size() < 1 + dimensions)
         {
-            emitError(location) << builtin << "(kernel, n, ...args) needs a kernel and " << (reduce ? "a count" : "a thread count");
+            emitError(location) << TSLANG_CODE(20239) << builtin << "(kernel, n, ...args) needs a kernel and " << (reduce ? "a count" : "a thread count");
             return mlir::failure();
         }
 
         if (reduce && dimensions > 1)
         {
-            emitError(location) << builtin << " takes a count, not a grid: " << builtin << "(kernel, n, ...args)";
+            emitError(location) << TSLANG_CODE(20240) << builtin << " takes a count, not a grid: " << builtin << "(kernel, n, ...args)";
             return mlir::failure();
         }
 
@@ -8699,7 +8699,7 @@ if (__n > 1) {
         auto kernelType = dyn_cast<mlir_ts::FunctionType>(operands[0].getType());
         if (!symbolRefOp || !kernelType)
         {
-            emitError(location) << builtin << "'s first argument must name a @kernel function";
+            emitError(location) << TSLANG_CODE(20241) << builtin << "'s first argument must name a @kernel function";
             return mlir::failure();
         }
 
@@ -8708,7 +8708,7 @@ if (__n > 1) {
         {
             if (!kernelOp->hasAttr("tslang.gpu_kernel"))
             {
-                emitError(location, "'") << kernelName << "' is not a @kernel function";
+                emitError(location) << TSLANG_CODE(20242) << "'" << kernelName << "' is not a @kernel function";
                 return mlir::failure();
             }
 
@@ -8718,7 +8718,7 @@ if (__n > 1) {
             {
                 if (block.getValue() == "?")
                 {
-                    emitError(location, "'") << kernelName
+                    emitError(location) << TSLANG_CODE(20243) << "'" << kernelName
                                              << "' has a block that is not one: @kernel({ block: n }), { block: [x, "
                                                 "y] } or { block: [x, y, z] }, constants, 1024 threads at most (z 64 "
                                                 "at most)";
@@ -8728,14 +8728,14 @@ if (__n > 1) {
                 auto blockDimensions = (unsigned)block.getValue().count(',') + 1;
                 if (reduce)
                 {
-                    emitError(location) << builtin << " runs '"
+                    emitError(location) << TSLANG_CODE(20244) << builtin << " runs '"
                         << kernelName << "' in blocks of its own: give it no { block } (gpuLaunch takes one)";
                     return mlir::failure();
                 }
 
                 if (blockDimensions > 1 && blockDimensions != dimensions)
                 {
-                    emitError(location, "'") << kernelName << "' has a block of " << blockDimensions
+                    emitError(location) << TSLANG_CODE(20245) << "'" << kernelName << "' has a block of " << blockDimensions
                                              << " dimensions ([" << block.getValue() << "]), which tiles a grid of "
                                              << blockDimensions << ": gpuLaunch(" << kernelName
                                              << (blockDimensions == 2 ? ", [w, h], ...)" : ", [w, h, d], ...)");
@@ -8749,9 +8749,9 @@ if (__n > 1) {
             llvm::any_of(inputs.take_front(dimensions), [](mlir::Type type) { return !isa<mlir::IntegerType>(type); }))
         {
             if (dimensions == 1)
-                emitError(location, "a @kernel function takes the thread's index (int) first");
+                emitError(location) << TSLANG_CODE(20246) << "a @kernel function takes the thread's index (int) first";
             else
-                emitError(location, "a @kernel launched on a grid of ")
+                emitError(location) << TSLANG_CODE(20247) << "a @kernel launched on a grid of "
                     << dimensions << " takes its " << (dimensions == 2 ? "x and y" : "x, y and z") << " (ints) first";
             return mlir::failure();
         }
@@ -8764,7 +8764,7 @@ if (__n > 1) {
             if (!resultType || !(isa<mlir_ts::NumberType>(resultType) || isa<mlir::FloatType>(resultType)
                                  || isa<mlir::IntegerType>(resultType)))
             {
-                emitError(location) << builtin << " " << reduces << " what its kernel returns: '"
+                emitError(location) << TSLANG_CODE(20248) << builtin << " " << reduces << " what its kernel returns: '"
                     << kernelName << "' has to return a number (number, float or an integer)";
                 return mlir::failure();
             }
@@ -8772,7 +8772,7 @@ if (__n > 1) {
             // a sum of bytes wraps at 256, and a GPU's atomics on them are not everywhere (Intel's SPIR-V)
             if (auto integerType = dyn_cast<mlir::IntegerType>(resultType); integerType && integerType.getWidth() < 32)
             {
-                emitError(location) << builtin << (sum ? " adds up" : " takes") << " 32- and 64-bit numbers: '"
+                emitError(location) << TSLANG_CODE(20249) << builtin << (sum ? " adds up" : " takes") << " 32- and 64-bit numbers: '"
                     << kernelName << "' returns an integer of " << integerType.getWidth() << " bits (return an int)";
                 return mlir::failure();
             }
@@ -8780,7 +8780,7 @@ if (__n > 1) {
 
         if (operands.size() - 1 - dimensions != inputs.size() - dimensions)
         {
-            emitError(location) << builtin << " passes " << operands.size() - 1 - dimensions << " arguments to '"
+            emitError(location) << TSLANG_CODE(20250) << builtin << " passes " << operands.size() - 1 - dimensions << " arguments to '"
                                 << kernelName << "', which takes " << inputs.size() - dimensions;
             return mlir::failure();
         }
@@ -8830,7 +8830,7 @@ if (__n > 1) {
                                                    typedElement.isF64()));
                 if (!sameElements)
                 {
-                    emitError(location, "'") << kernelName << "' takes '" << to_print(type) << "' where a '"
+                    emitError(location) << TSLANG_CODE(20251) << "'" << kernelName << "' takes '" << to_print(type) << "' where a '"
                                              << to_print(operand.getType()) << "' is given";
                     return mlir::failure();
                 }
@@ -8850,7 +8850,7 @@ if (__n > 1) {
                 auto arrayType = dyn_cast<mlir_ts::ArrayType>(type);
                 if (!arrayType || arrayType.getElementType() != gpuArrayType.getElementType())
                 {
-                    emitError(location, "'") << kernelName << "' takes '" << to_print(type) << "' where a '"
+                    emitError(location) << TSLANG_CODE(20251) << "'" << kernelName << "' takes '" << to_print(type) << "' where a '"
                                              << to_print(gpuArrayType) << "' is given";
                     return mlir::failure();
                 }
@@ -8878,9 +8878,9 @@ if (__n > 1) {
                 hasObjectArguments = true;
                 if (!size)
                 {
-                    emitError(location, "a class object given to a @kernel has fields of numbers, booleans, tuples "
+                    emitError(location) << TSLANG_CODE(20252) << "a class object given to a @kernel has fields of numbers, booleans, tuples "
                                         "and object types of them, arrays of those, or other such objects (or arrays "
-                                        "of them): ")
+                                        "of them): "
                         << to_print(objectType) << " has another";
                     return mlir::failure();
                 }
@@ -8943,7 +8943,7 @@ if (__n > 1) {
                 tuplePrinter.objectTypesAreReferences = true;
                 tuplePrinter.printType<raw_svector_ostream>(
                     tupleOut, arrayType ? (mlir::Type)mlir_ts::ArrayType::get(elementObject.getStorageType()) : elementObject.getStorageType());
-                emitError(location, "a @kernel takes an object type as an array's elements ('")
+                emitError(location) << TSLANG_CODE(20253) << "a @kernel takes an object type as an array's elements ('"
                     << to_print(type) << "[]', each object's fields copied in and back), not one object; give a "
                                          "named tuple, '"
                     << tupleText << "', whose fields the kernel is given by value";
@@ -8953,8 +8953,8 @@ if (__n > 1) {
             // a scalar that is none of those is 1; an array's kind is its element's size (1 for a byte's)
             if (isa<mlir_ts::ArrayType>(type) ? kind == 0 : kind == 1)
             {
-                emitError(location, "a @kernel parameter is a number, or an array of numbers or of tuples and object "
-                                    "types of numbers: ")
+                emitError(location) << TSLANG_CODE(20254) << "a @kernel parameter is a number, or an array of numbers or of tuples and object "
+                                    "types of numbers: "
                     << type;
                 return mlir::failure();
             }
@@ -9239,7 +9239,7 @@ function __gpu_sort_T(__a: T[]) {
 
             if (typeName.empty())
             {
-                emitError(location, functionName + "(a) takes an array of numbers, floats or 32-bit integers");
+                emitError(location) << TSLANG_CODE(20255) << (functionName + "(a) takes an array of numbers, floats or 32-bit integers");
                 return mlir::failure();
             }
 
@@ -9279,7 +9279,7 @@ function __gpu_sort_T(__a: T[]) {
         {
             if (operands.size() != 1)
             {
-                emitError(location, "gpuSeed(s) takes the seed, a number: gpuSeed(42)");
+                emitError(location) << TSLANG_CODE(20256) << "gpuSeed(s) takes the seed, a number: gpuSeed(42)";
                 return mlir::failure();
             }
 
@@ -9331,7 +9331,7 @@ function __gpu_sort_T(__a: T[]) {
                 accumulating = floatAttr.getValueAsDouble() != 0;
             if (elementName.empty() || !form || !accumulate)
             {
-                emitError(location, ".gpuMatMulCall(c, a, b, m, n, k, form, accumulate) is gpuMatMul's own");
+                emitError(location) << TSLANG_CODE(20257) << ".gpuMatMulCall(c, a, b, m, n, k, form, accumulate) is gpuMatMul's own";
                 return mlir::failure();
             }
 
@@ -9369,7 +9369,7 @@ function __gpu_sort_T(__a: T[]) {
                                                   : mlir_ts::ArrayType();
             if (!arrayType || !orderType)
             {
-                emitError(location, ".gpuPermute(a, order) takes an array and an int[] of its order");
+                emitError(location) << TSLANG_CODE(20258) << ".gpuPermute(a, order) takes an array and an int[] of its order";
                 return mlir::failure();
             }
 
@@ -9389,7 +9389,7 @@ function __gpu_sort_T(__a: T[]) {
             auto classInfo = classType ? getClassInfoByFullName(classType.getName().getValue()) : ClassInfo::TypePtr();
             if (!classInfo)
             {
-                emitError(location, ".gpuBlank(a) takes an array of class objects, not ")
+                emitError(location) << TSLANG_CODE(20259) << ".gpuBlank(a) takes an array of class objects, not "
                     << (operands.empty() ? std::string("nothing") : to_print(operands[0].getType()));
                 return mlir::failure();
             }
@@ -9408,7 +9408,7 @@ function __gpu_sort_T(__a: T[]) {
                                      : mlir_ts::ClassStorageType();
             if (!storage)
             {
-                emitError(location, ".gpuCopyFields(to, from) takes two objects of a class");
+                emitError(location) << TSLANG_CODE(20260) << ".gpuCopyFields(to, from) takes two objects of a class";
                 return mlir::failure();
             }
 
@@ -9429,7 +9429,7 @@ function __gpu_sort_T(__a: T[]) {
                                      : mlir_ts::ClassStorageType();
             if (!storage)
             {
-                emitError(location) << functionName << " takes an object of a class";
+                emitError(location) << TSLANG_CODE(20261) << functionName << " takes an object of a class";
                 return mlir::failure();
             }
 
@@ -9469,7 +9469,7 @@ function __gpu_sort_T(__a: T[]) {
                                                   : mlir_ts::ArrayType();
             if (operands.size() != 1)
             {
-                emitError(location, ".gpuBack(a) takes an array");
+                emitError(location) << TSLANG_CODE(20262) << ".gpuBack(a) takes an array";
                 return mlir::failure();
             }
 
@@ -9490,7 +9490,7 @@ function __gpu_sort_T(__a: T[]) {
         {
             if (!operands.empty())
             {
-                emitError(location, "gpuSync() takes no arguments");
+                emitError(location) << TSLANG_CODE(20263) << "gpuSync() takes no arguments";
                 return mlir::failure();
             }
 
@@ -9500,7 +9500,7 @@ function __gpu_sort_T(__a: T[]) {
 
         if (operands.size() != 1)
         {
-            emitError(location, "gpuTime(fn) takes the function to time: gpuTime(() => gpuLaunch(k, n, a))");
+            emitError(location) << TSLANG_CODE(20264) << "gpuTime(fn) takes the function to time: gpuTime(() => gpuLaunch(k, n, a))";
             return mlir::failure();
         }
 
@@ -9667,7 +9667,7 @@ function __gpu_sort_T(__a: T[]) {
 
         if (operands.size() != 1)
         {
-            emitError(location, "gpuBatch(fn) takes the function to run");
+            emitError(location) << TSLANG_CODE(20265) << "gpuBatch(fn) takes the function to run";
             return mlir::failure();
         }
 
@@ -10001,7 +10001,7 @@ function __gpu_sort_T(__a: T[]) {
 
         if (genContext.funcOp && genContext.funcOp->hasAttr("tslang.gpu_kernel"))
         {
-            emitError(location) << functionName << " is for the CPU's code: a kernel is given the GpuArray as an array";
+            emitError(location) << TSLANG_CODE(20266) << functionName << " is for the CPU's code: a kernel is given the GpuArray as an array";
             return mlir::failure();
         }
 
@@ -10012,8 +10012,8 @@ function __gpu_sort_T(__a: T[]) {
         auto elementCheck = [&](mlir::Type elementType) {
             if (!gpuElementSize(elementType))
             {
-                emitError(location, "a GpuArray's elements are numbers (number, float, int, ...) or tuples and "
-                                    "object types of those, not '")
+                emitError(location) << TSLANG_CODE(20267) << "a GpuArray's elements are numbers (number, float, int, ...) or tuples and "
+                                    "object types of those, not '"
                     << to_print(elementType) << "'";
                 return false;
             }
@@ -10026,7 +10026,7 @@ function __gpu_sort_T(__a: T[]) {
             const char *usage = "gpuArray(array) copies an array of numbers to the GPU, gpuArray<T>(n) makes n zeros there";
             if (operands.size() != 1 || typeArguments.size() > 1)
             {
-                emitError(location, usage);
+                emitError(location) << TSLANG_CODE(20268) << usage;
                 return mlir::failure();
             }
 
@@ -10079,7 +10079,7 @@ function __gpu_sort_T(__a: T[]) {
             auto operandType = mth.wideStorageType(mth.stripLiteralType(operand.getType()));
             if (!(isa<mlir_ts::NumberType>(operandType) || isa<mlir::IntegerType>(operandType)))
             {
-                emitError(location, usage);
+                emitError(location) << TSLANG_CODE(20269) << usage;
                 return mlir::failure();
             }
 
@@ -10112,7 +10112,7 @@ function __gpu_sort_T(__a: T[]) {
         auto argumentCount = isFree || readsNew ? 1u : 2u;
         if ((!writesPart && operands.size() != argumentCount) || !typeArguments.empty())
         {
-            emitError(location) << functionName
+            emitError(location) << TSLANG_CODE(20270) << functionName
                                 << (isFree                          ? "(gpuArray) takes the GpuArray to free"
                                     : functionName == "gpuRead" ? "(gpuArray[, array]) takes a GpuArray, and the "
                                                                     "array of its elements to read into"
@@ -10134,7 +10134,7 @@ function __gpu_sort_T(__a: T[]) {
         auto gpuArrayType = dyn_cast<mlir_ts::GpuArrayType>(operands[0].getType());
         if (!gpuArrayType)
         {
-            emitError(location) << functionName << " takes a GpuArray (made by gpuArray) first, not '"
+            emitError(location) << TSLANG_CODE(20271) << functionName << " takes a GpuArray (made by gpuArray) first, not '"
                                 << to_print(operands[0].getType()) << "'";
             return mlir::failure();
         }
@@ -10170,7 +10170,7 @@ function __gpu_sort_T(__a: T[]) {
         auto operandArrayType = dyn_cast<mlir_ts::ArrayType>(mth.stripLiteralType(operands[1].getType()));
         if (!operandArrayType || operandArrayType.getElementType() != elementType)
         {
-            emitError(location) << functionName << " copies between a '" << to_print(gpuArrayType) << "' and a '"
+            emitError(location) << TSLANG_CODE(20272) << functionName << " copies between a '" << to_print(gpuArrayType) << "' and a '"
                                 << to_print(arrayType) << "', not a '" << to_print(operands[1].getType()) << "'";
             return mlir::failure();
         }
@@ -10215,7 +10215,7 @@ function __gpu_sort_T(__a: T[]) {
             auto type = mth.wideStorageType(mth.stripLiteralType(place.getType()));
             if (!(isa<mlir_ts::NumberType>(type) || isa<mlir::IntegerType>(type)))
             {
-                emitError(location) << functionName << "(d, array, at, from, count): '"
+                emitError(location) << TSLANG_CODE(20273) << functionName << "(d, array, at, from, count): '"
                                     << (i == 0 ? "at" : i == 1 ? "from" : "count") << "' is a number, not a '"
                                     << to_print(place.getType()) << "'";
                 return mlir::failure();
@@ -10279,7 +10279,7 @@ function __gpu_sort_T(__a: T[]) {
     {
         if (genContext.funcOp && genContext.funcOp->hasAttr("tslang.gpu_kernel"))
         {
-            emitError(location) << functionName << " is for the CPU's code: a kernel is given the NpuArray as an array";
+            emitError(location) << TSLANG_CODE(20274) << functionName << " is for the CPU's code: a kernel is given the NpuArray as an array";
             return mlir::failure();
         }
 
@@ -10297,8 +10297,8 @@ function __gpu_sort_T(__a: T[]) {
         if (functionName == "npuArray")
         {
             auto wrong = [&]() {
-                emitError(location, "npuArray(array) copies an f16[] or Float16Array to the NPU (it computes in f16), "
-                                    "npuArray(n) makes n zeros there; not '")
+                emitError(location) << TSLANG_CODE(20275) << "npuArray(array) copies an f16[] or Float16Array to the NPU (it computes in f16), "
+                                    "npuArray(n) makes n zeros there; not '"
                     << (operands.size() == 1 ? to_print(operands[0].getType()) : std::to_string(operands.size()) + " arguments")
                     << "'";
                 return mlir::failure();
@@ -10336,7 +10336,7 @@ function __gpu_sort_T(__a: T[]) {
         auto writesPart = functionName == "npuWrite" && operands.size() >= 3 && operands.size() <= 5;
         if ((!writesPart && operands.size() != (isFree || readsNew ? 1u : 2u)) || !typeArguments.empty())
         {
-            emitError(location) << functionName
+            emitError(location) << TSLANG_CODE(20276) << functionName
                                 << (isFree                      ? "(npuArray) takes the NpuArray to free"
                                     : functionName == "npuRead" ? "(npuArray[, array]) takes an NpuArray, and the f16[] "
                                                                   "to read into"
@@ -10356,7 +10356,7 @@ function __gpu_sort_T(__a: T[]) {
 
         if (!isa<mlir_ts::NpuArrayType>(operands[0].getType()))
         {
-            emitError(location) << functionName << " takes an NpuArray (made by npuArray) first, not '"
+            emitError(location) << TSLANG_CODE(20277) << functionName << " takes an NpuArray (made by npuArray) first, not '"
                                 << to_print(operands[0].getType()) << "'";
             return mlir::failure();
         }
@@ -10391,7 +10391,7 @@ function __gpu_sort_T(__a: T[]) {
         {
             if (!isCpuArray(operands[1].getType()))
             {
-                emitError(location) << functionName << " copies between an 'NpuArray' and an f16[] or Float16Array, not a '"
+                emitError(location) << TSLANG_CODE(20278) << functionName << " copies between an 'NpuArray' and an f16[] or Float16Array, not a '"
                                     << to_print(operands[1].getType()) << "'";
                 return mlir::failure();
             }
@@ -10466,7 +10466,7 @@ function __gpu_sort_T(__a: T[]) {
                                       : "gpuShared<T>(n) takes the element type and a constant count: gpuShared<number>(256)";
             if (typeArguments.size() != 1 || operands.size() != 1)
             {
-                emitError(location, usage);
+                emitError(location) << TSLANG_CODE(20279) << usage;
                 return mlir::failure();
             }
 
@@ -10485,7 +10485,7 @@ function __gpu_sort_T(__a: T[]) {
                 elementSize = integerType.getWidth() / 8;
             if (elementSize != 2 && elementSize != 4 && elementSize != 8)
             {
-                emitError(location) << functionName << "'s elements are numbers (number, float, int, ...), not '"
+                emitError(location) << TSLANG_CODE(20280) << functionName << "'s elements are numbers (number, float, int, ...), not '"
                                      << to_print(elementType) << "'";
                 return mlir::failure();
             }
@@ -10507,7 +10507,7 @@ function __gpu_sort_T(__a: T[]) {
             auto most = local ? 16 * 1024 : 48 * 1024;
             if (!count || *count <= 0 || *count * elementSize > most)
             {
-                emitError(location, usage) << ", of " << most / 1024 << " KB at most";
+                emitError(location) << TSLANG_CODE(20281) << usage << ", of " << most / 1024 << " KB at most";
                 return mlir::failure();
             }
 
@@ -10539,7 +10539,7 @@ function __gpu_sort_T(__a: T[]) {
         {
             if (!operands.empty())
             {
-                emitError(location) << functionName << "() takes no arguments";
+                emitError(location) << TSLANG_CODE(20282) << functionName << "() takes no arguments";
                 return mlir::failure();
             }
 
@@ -10565,7 +10565,7 @@ function __gpu_sort_T(__a: T[]) {
                 dimension = (int64_t)floatAttr.getValueAsDouble();
             if (operands.size() != 1 || (!integerAttr && !floatAttr) || dimension < 0 || dimension > 2)
             {
-                emitError(location) << functionName << "(d) takes the block's dimension, a constant: 0 (x), 1 (y) or 2 (z)";
+                emitError(location) << TSLANG_CODE(20283) << functionName << "(d) takes the block's dimension, a constant: 0 (x), 1 (y) or 2 (z)";
                 return mlir::failure();
             }
         }
@@ -10685,8 +10685,8 @@ function __gpu_sort_T(__a: T[]) {
             auto type = operand.getType();
             if (!gpuPrintable(operand))
             {
-                emitError(location, "print in a kernel prints numbers, booleans and literal text (`print(\"x =\", x)`, "
-                                    "not a string made in the kernel): '")
+                emitError(location) << TSLANG_CODE(20284) << "print in a kernel prints numbers, booleans and literal text (`print(\"x =\", x)`, "
+                                    "not a string made in the kernel): '"
                     << to_print(type) << "' is the CPU's";
                 return mlir::failure();
             }
@@ -10990,14 +10990,14 @@ function __gpu_sort_T(__a: T[]) {
         if (!classInfo || classInfo->isDeclaration || classInfo->isImport || classInfo->isDynamicImport ||
             classInfo->isCppVTable || classInfo->isValue)
         {
-            emitError(location) << what << " returns an object of '" << to_print(classType)
+            emitError(location) << TSLANG_CODE(20285) << what << " returns an object of '" << to_print(classType)
                                 << "', a class the GPU's results cannot be made of (a class of this program's)";
             return mlir::failure();
         }
 
         if (classInfo->isAbstract)
         {
-            emitError(location) << what << " returns an object of the abstract class '" << to_print(classType)
+            emitError(location) << TSLANG_CODE(20286) << what << " returns an object of the abstract class '" << to_print(classType)
                                 << "': the results are made as objects of the class it returns";
             return mlir::failure();
         }
@@ -11008,7 +11008,7 @@ function __gpu_sort_T(__a: T[]) {
             {
                 if (base != other.get() && base == classInfo.get())
                 {
-                    emitError(location) << what << " returns an object of '" << to_print(classType)
+                    emitError(location) << TSLANG_CODE(20287) << what << " returns an object of '" << to_print(classType)
                                         << "', which '" << to_print(other->classType)
                                         << "' extends: the results are made as objects of the class it returns, and "
                                            "a subclass's object would lose its own fields";
@@ -11033,7 +11033,7 @@ function __gpu_sort_T(__a: T[]) {
                 if (!gpuElementSize(field.type))
                 {
                     auto name = dyn_cast_or_null<mlir::StringAttr>(field.id);
-                    emitError(location) << what << " returns an object of '" << to_print(classType)
+                    emitError(location) << TSLANG_CODE(20288) << what << " returns an object of '" << to_print(classType)
                                         << "', whose field '" << (name ? name.getValue() : StringRef("?"))
                                         << "' is not a number, an integer, a float, a boolean or a tuple of those: "
                                            "the GPU copies the results' fields";
@@ -11223,7 +11223,7 @@ function __gpu_sort_T(__a: T[]) {
         auto literal = literalOf(element, "__o", "__t");
         if (literal.empty())
         {
-            emitError(location, "a @kernel takes an array of an object type whose fields are named: '") << objectText << "[]'";
+            emitError(location) << TSLANG_CODE(20289) << "a @kernel takes an array of an object type whose fields are named: '" << objectText << "[]'";
             return mlir::failure();
         }
 
@@ -11261,7 +11261,7 @@ function __gpu_sort_T(__a: T[]) {
         unpack = theModule.lookupSymbol<mlir_ts::FuncOp>(unpackName);
         if (!pack || !unpack)
         {
-            emitError(location, "gpuLaunch: the copies of '") << objectText << "[]' were not made";
+            emitError(location) << TSLANG_CODE(20290) << "gpuLaunch: the copies of '" << objectText << "[]' were not made";
             return mlir::failure();
         }
 
@@ -11311,7 +11311,7 @@ function __gpu_sort_T(__a: T[]) {
         {
             if (!operands.empty())
             {
-                emitError(location) << functionName << "() takes no arguments";
+                emitError(location) << TSLANG_CODE(20282) << functionName << "() takes no arguments";
                 return mlir::failure();
             }
 
@@ -11323,7 +11323,7 @@ function __gpu_sort_T(__a: T[]) {
         {
             if (operands.size() != 1)
             {
-                emitError(location) << functionName << "(p) takes one argument, whether it is true for the thread";
+                emitError(location) << TSLANG_CODE(20291) << functionName << "(p) takes one argument, whether it is true for the thread";
                 return mlir::failure();
             }
 
@@ -11338,7 +11338,7 @@ function __gpu_sort_T(__a: T[]) {
         // gpuShuffle(v, lane), gpuShuffleDown(v, delta), gpuShuffleXor(v, mask): v a number of 4 or 8 bytes
         if (operands.size() != 2)
         {
-            emitError(location) << functionName << "(v, "
+            emitError(location) << TSLANG_CODE(20292) << functionName << "(v, "
                                 << (functionName == "gpuShuffle" ? "lane" : functionName == "gpuShuffleXor" ? "mask" : "delta")
                                 << ") takes the value and an int";
             return mlir::failure();
@@ -11354,7 +11354,7 @@ function __gpu_sort_T(__a: T[]) {
             typeName = (integerType.isUnsigned() ? "u" : integerType.isSigned() ? "s" : "i") + std::to_string(integerType.getWidth());
         if (typeName.empty())
         {
-            emitError(location) << functionName << "'s value is a number of 4 or 8 bytes (number, float, int, ...), not '"
+            emitError(location) << TSLANG_CODE(20293) << functionName << "'s value is a number of 4 or 8 bytes (number, float, int, ...), not '"
                                 << to_print(operands[0].getType()) << "'";
             return mlir::failure();
         }
@@ -11647,7 +11647,7 @@ function __gpu_sort_T(__a: T[]) {
             if (found != gpuClampedParams.end() &&
                 found->second.count(MLIRHelper::getName(arguments.front().as<Identifier>())))
             {
-                emitError(location) << "Atomics." << op << " does not take a Uint8ClampedArray (JavaScript's does not "
+                emitError(location) << TSLANG_CODE(20294) << "Atomics." << op << " does not take a Uint8ClampedArray (JavaScript's does not "
                                     "either): use a Uint8Array";
                 return mlir::failure();
             }
@@ -11666,14 +11666,14 @@ function __gpu_sort_T(__a: T[]) {
         auto integerType = dyn_cast<mlir::IntegerType>(elementType);
         if (!isFloat && !integerType)
         {
-            emitError(location) << "Atomics." << op << " on an array takes an array of numbers or of integers, not of '"
+            emitError(location) << TSLANG_CODE(20295) << "Atomics." << op << " on an array takes an array of numbers or of integers, not of '"
                                 << to_print(elementType) << "'";
             return mlir::failure();
         }
 
         if (arguments.size() != operation->arguments)
         {
-            emitError(location) << "Atomics." << op << " takes " << operation->arguments << " arguments: "
+            emitError(location) << TSLANG_CODE(20296) << "Atomics." << op << " takes " << operation->arguments << " arguments: "
                                 << (operation->arguments == 2   ? "(array, index)"
                                     : operation->arguments == 3 ? "(array, index, value)"
                                                                 : "(array, index, expectedValue, replacementValue)");
@@ -11683,7 +11683,7 @@ function __gpu_sort_T(__a: T[]) {
         auto isRmw = operation->signedCode >= 0;
         if (isFloat && ((isRmw && operation->floatCode < 0) || op == "compareExchange"))
         {
-            emitError(location) << "Atomics." << op << " takes an array of integers, not of '" << to_print(elementType)
+            emitError(location) << TSLANG_CODE(20297) << "Atomics." << op << " takes an array of integers, not of '" << to_print(elementType)
                                 << "'";
             return mlir::failure();
         }
@@ -11794,7 +11794,7 @@ function __gpu_sort_T(__a: T[]) {
 
             if (!arrayRef)
             {
-                emitError(location) << "Can't get reference of the array, ensure const array is not used";
+                emitError(location) << TSLANG_CODE(20020) << "Can't get reference of the array, ensure const array is not used";
                 return mlir::failure();
             }
 
@@ -11805,7 +11805,7 @@ function __gpu_sort_T(__a: T[]) {
             {
                 if (index >= (int)arguments.size() || arguments[index] == SyntaxKind::SpreadElement)
                 {
-                    emitError(location) << "splice with spread items needs its start and delete count as arguments of their own";
+                    emitError(location) << TSLANG_CODE(20298) << "splice with spread items needs its start and delete count as arguments of their own";
                     return mlir::failure();
                 }
 
@@ -12159,7 +12159,7 @@ function __gpu_sort_T(__a: T[]) {
             // the collector, so a call to it was an unresolved symbol at link time instead
             if (!compileOptions.needsGCRuntime() && symbolRefOp.getIdentifier().starts_with("GC_"))
             {
-                emitError(location, "") << "'" << symbolRefOp.getIdentifier()
+                emitError(location) << TSLANG_CODE(20299) << "" << "'" << symbolRefOp.getIdentifier()
                                          << "' is part of the garbage collector, which -mm="
                                          << memoryModelName(compileOptions.memoryModel)
                                          << " does not have; it needs -mm=gc, as does WeakRef, which is built on it";
@@ -12479,7 +12479,7 @@ function __gpu_sort_T(__a: T[]) {
                 return CONSTRUCTOR_NAME;
             }
 
-            auto diagnostic = emitError(location);
+            auto diagnostic = emitError(location) << TSLANG_CODE(20300);
             diagnostic << "no constructor of '" << classInfo->name << "' takes these arguments (";
             for (auto [index, type] : llvm::enumerate(argumentTypes))
             {
@@ -12674,7 +12674,7 @@ function __gpu_sort_T(__a: T[]) {
                 return funcRefValue;
             }
 
-            auto diagnostic = emitError(location);
+            auto diagnostic = emitError(location) << TSLANG_CODE(20301);
             diagnostic << (best.empty() ? "no overload of '" : "the call of '") << name
                        << (best.empty() ? "' takes these arguments (" : "' is ambiguous: its arguments (");
             for (auto [index, operand] : llvm::enumerate(operands))
@@ -12834,7 +12834,7 @@ function __gpu_sort_T(__a: T[]) {
         SmallVector<mlir::Value, 4> operands;
         if (mlir::failed(mlirGenOperands(arguments, operands, funcType, genContext, 1/*this params shift*/)))
         {
-            emitError(location) << "Call constructor: can't resolve values of all parameters";
+            emitError(location) << TSLANG_CODE(20302) << "Call constructor: can't resolve values of all parameters";
             return mlir::failure();
         }
 
@@ -12862,7 +12862,7 @@ function __gpu_sort_T(__a: T[]) {
             {
                 if (!genContext.allowPartialResolve)
                 {
-                    emitError(location) << "Call Constructor: can't find constructor";
+                    emitError(location) << TSLANG_CODE(20303) << "Call Constructor: can't find constructor";
                 }
 
                 return mlir::failure();
@@ -12871,7 +12871,7 @@ function __gpu_sort_T(__a: T[]) {
             auto &constructorInfo = classInfo->methods[constructorIndex];
             if (detectAccessLevel(classInfo->classType, genContext) < classInfo->constructorAccessLevel)
             {
-                emitError(location, "Class constructor is not accessible");
+                emitError(location) << TSLANG_CODE(20304) << "Class constructor is not accessible";
                 return mlir::failure();
             }
 
@@ -12922,7 +12922,7 @@ function __gpu_sort_T(__a: T[]) {
                 // first one destroys without freeing: one call can't mean the same under both
                 if (isCppDestructorMethod(funcRefValue))
                 {
-                    emitError(location) << "a C++ destructor (@" CPP_DESTRUCTOR ") can't be called: release the object the way "
+                    emitError(location) << TSLANG_CODE(20305) << "a C++ destructor (@" CPP_DESTRUCTOR ") can't be called: release the object the way "
                                         << "the C++ library does";
                     return;
                 }
@@ -13048,7 +13048,7 @@ function __gpu_sort_T(__a: T[]) {
                 }
                 else
                 {
-                    emitError(location, "calling an extension function given as a value is not supported: call it on its object");
+                    emitError(location) << TSLANG_CODE(20306) << "calling an extension function given as a value is not supported: call it on its object";
                     value = mlir::Value();
                 }
             })
@@ -13114,12 +13114,12 @@ function __gpu_sort_T(__a: T[]) {
                     // couldn't produce a reference for this super()-call target, so
                     // there's nothing sensible to construct a call from - fail cleanly
                     // instead of crashing.
-                    emitError(location, "not supported function type");
+                    emitError(location) << TSLANG_CODE(20307) << "not supported function type";
                     value = mlir::Value();
                 }
             })
             .Default([&](auto type) {
-                emitError(location, "not supported function type");
+                emitError(location) << TSLANG_CODE(20307) << "not supported function type";
                 value = mlir::Value();
             });
 
@@ -13284,7 +13284,7 @@ function __gpu_sort_T(__a: T[]) {
         {
             auto accessingFromLevel = detectAccessLevel(mlir::cast<mlir_ts::ClassType>(effectiveThisValue.getType()), genContext);
             if (accessingFromLevel < classInfo->constructorAccessLevel) {
-                emitError(location, "Class constructor is not accessible");
+                emitError(location) << TSLANG_CODE(20304) << "Class constructor is not accessible";
                 return mlir::failure();
             }
 
@@ -13293,7 +13293,7 @@ function __gpu_sort_T(__a: T[]) {
 
             if (!propAccess && !genContext.allowPartialResolve)
             {
-                emitError(location) << "Call Constructor: can't find constructor";
+                emitError(location) << TSLANG_CODE(20303) << "Call Constructor: can't find constructor";
             }
 
             EXIT_IF_FAILED_OR_NO_VALUE(propAccess)
@@ -13323,7 +13323,7 @@ function __gpu_sort_T(__a: T[]) {
             SmallVector<mlir::Value, 4> operands;
             if (mlir::failed(mlirGenOperands(arguments, operands, funcType, genContext)))
             {
-                emitError(location) << "Call constructor: can't resolve values of all parameters";
+                emitError(location) << TSLANG_CODE(20302) << "Call constructor: can't resolve values of all parameters";
                 return mlir::failure();
             }
 
@@ -13385,11 +13385,11 @@ function __gpu_sort_T(__a: T[]) {
                 auto genericClassInfo = getGenericClassInfoByFullName(classType.getName().getValue());
                 if (genericClassInfo)
                 {
-                    emitError(location) << "Generic class '"<< to_print(classType) << "' is missing type arguments ";
+                    emitError(location) << TSLANG_CODE(20308) << "Generic class '"<< to_print(classType) << "' is missing type arguments ";
                     return mlir::failure(); 
                 }
 
-                emitError(location) << "Can't find class " << to_print(classType);
+                emitError(location) << TSLANG_CODE(20309) << "Can't find class " << to_print(classType);
                 return mlir::failure();
             }
 
@@ -13450,7 +13450,7 @@ function __gpu_sort_T(__a: T[]) {
                     SmallVector<mlir::Value, 4> operands;
                     if (mlir::failed(mlirGenOperands(arguments, operands, funcValueRef, genContext, 1/*this params shift*/)))
                     {
-                        emitError(location) << "Call constructor: can't resolve values of all parameters";
+                        emitError(location) << TSLANG_CODE(20302) << "Call constructor: can't resolve values of all parameters";
                         return mlir::failure();
                     }
 
@@ -13480,11 +13480,11 @@ function __gpu_sort_T(__a: T[]) {
                 auto genericClassInfo = getGenericClassInfoByFullName(classType.getName().getValue());
                 if (genericClassInfo)
                 {
-                    emitError(location) << "Generic class '"<< to_print(classType) << "' is missing type arguments ";
+                    emitError(location) << TSLANG_CODE(20308) << "Generic class '"<< to_print(classType) << "' is missing type arguments ";
                     return mlir::failure(); 
                 }
 
-                emitError(location) << "Can't find class " << to_print(classType);
+                emitError(location) << TSLANG_CODE(20309) << "Can't find class " << to_print(classType);
                 return mlir::Value(); 
             }
 
@@ -13499,24 +13499,24 @@ function __gpu_sort_T(__a: T[]) {
         {
             if (isa<mlir_ts::AnyType, mlir_ts::UnknownType>(typeOfInstance))
             {
-                emitError(location) << "'new' on a value of type '" << to_print(typeOfInstance)
+                emitError(location) << TSLANG_CODE(20310) << "'new' on a value of type '" << to_print(typeOfInstance)
                                     << "' is not supported: its class is known at run time only; give it a class type ('typeof C')";
             }
             else if (auto namespaceType = dyn_cast<mlir_ts::NamespaceType>(typeOfInstance))
             {
                 if (namespaceType.getName().getValue() == "Promise")
                 {
-                    emitError(location) << "'new Promise(executor)' is not supported: a promise is the value it settles with. Write an "
+                    emitError(location) << TSLANG_CODE(20311) << "'new Promise(executor)' is not supported: a promise is the value it settles with. Write an "
                                            "async function that returns the value, or throws";
                 }
                 else
                 {
-                    emitError(location) << "'" << namespaceType.getName().getValue() << "' is a namespace, not a class: 'new' needs a class";
+                    emitError(location) << TSLANG_CODE(20312) << "'" << namespaceType.getName().getValue() << "' is a namespace, not a class: 'new' needs a class";
                 }
             }
             else
             {
-                emitError(location) << "'new' on a value of type '" << to_print(typeOfInstance) << "' is not supported: it is not a class";
+                emitError(location) << TSLANG_CODE(20313) << "'new' on a value of type '" << to_print(typeOfInstance) << "' is not supported: it is not a class";
             }
 
             return mlir::failure();
@@ -13656,7 +13656,7 @@ function __gpu_sort_T(__a: T[]) {
         auto offsetArgs = isa<mlir_ts::BoundFunctionType>(newCtorMethod.getType()) ? 1 : 0;
         if (mlir::failed(mlirGenOperands(arguments, operands, newCtorMethod.getType(), genContext, offsetArgs)))
         {
-            emitError(location) << "Call new instance: can't resolve values of all parameters";
+            emitError(location) << TSLANG_CODE(20314) << "Call new instance: can't resolve values of all parameters";
             return mlir::failure();
         }
 
@@ -14010,7 +14010,7 @@ function __gpu_sort_T(__a: T[]) {
             auto assign = resolveIdentifier(spreadLocation, OBJECT_DICTIONARY_ASSIGN_NAME, genContext);
             if (!assign)
             {
-                emitError(spreadLocation) << "a spread of a dictionary needs the default library's '"
+                emitError(spreadLocation) << TSLANG_CODE(20315) << "a spread of a dictionary needs the default library's '"
                                           << OBJECT_DICTIONARY_ASSIGN_NAME << "', which is not there";
                 return mlir::failure();
             }
@@ -14028,7 +14028,7 @@ function __gpu_sort_T(__a: T[]) {
         llvm::SmallVector<mlir_ts::FieldInfo> fields;
         if (mlir::failed(mth.getFields(spreadValue.getType(), fields)))
         {
-            emitError(spreadLocation) << "a spread into a dictionary of a value of type '"
+            emitError(spreadLocation) << TSLANG_CODE(20316) << "a spread into a dictionary of a value of type '"
                                       << to_print(spreadValue.getType()) << "' is not supported";
             return mlir::failure();
         }
@@ -14038,7 +14038,7 @@ function __gpu_sort_T(__a: T[]) {
             auto name = dyn_cast_or_null<mlir::StringAttr>(field.id);
             if (!name)
             {
-                emitError(spreadLocation) << "a field of '" << to_print(spreadValue.getType())
+                emitError(spreadLocation) << TSLANG_CODE(20317) << "a field of '" << to_print(spreadValue.getType())
                                           << "' has no name a dictionary can hold";
                 return mlir::failure();
             }
@@ -14084,7 +14084,7 @@ function __gpu_sort_T(__a: T[]) {
             auto name = dyn_cast_or_null<mlir::StringAttr>(field.id);
             if (!name)
             {
-                emitError(location) << "a field of '" << to_print(srcTupleType) << "' has no name a dictionary can hold";
+                emitError(location) << TSLANG_CODE(20317) << "a field of '" << to_print(srcTupleType) << "' has no name a dictionary can hold";
                 return mlir::failure();
             }
 
@@ -14280,7 +14280,7 @@ function __gpu_sort_T(__a: T[]) {
                     return std::nullopt;
                 }
 
-                emitError(loc(property)) << "an object literal that makes a dictionary (a key known only at run time, or a "
+                emitError(loc(property)) << TSLANG_CODE(20318) << "an object literal that makes a dictionary (a key known only at run time, or a "
                                             "dictionary spread into it) can hold only properties and spreads";
                 return ValueOrLogicalResult(mlir::failure());
             }
@@ -14316,7 +14316,7 @@ function __gpu_sort_T(__a: T[]) {
                     llvm::SmallVector<mlir_ts::FieldInfo> fields;
                     if (!spreadType || mlir::failed(mth.getFields(spreadType, fields)))
                     {
-                        emitError(loc(property)) << "a spread into a dictionary of a value of type '" << to_print(spreadType)
+                        emitError(loc(property)) << TSLANG_CODE(20316) << "a spread into a dictionary of a value of type '" << to_print(spreadType)
                                                  << "' is not supported";
                         return ValueOrLogicalResult(mlir::failure());
                     }
@@ -14342,7 +14342,7 @@ function __gpu_sort_T(__a: T[]) {
             dictionaryType = getObjectDictionaryType(location, valueType, genContext);
             if (!dictionaryType)
             {
-                emitError(location) << "a key known only at run time makes a dictionary, the default library's '"
+                emitError(location) << TSLANG_CODE(20319) << "a key known only at run time makes a dictionary, the default library's '"
                                     << OBJECT_DICTIONARY_CLASS_NAME << "', which is not there";
                 return ValueOrLogicalResult(mlir::failure());
             }
@@ -14415,7 +14415,7 @@ function __gpu_sort_T(__a: T[]) {
                 auto nameAttr = dyn_cast_or_null<mlir::StringAttr>(TupleFieldName(name, genContext));
                 if (!nameAttr)
                 {
-                    emitError(loc(property)) << "a key a dictionary can't hold";
+                    emitError(loc(property)) << TSLANG_CODE(20320) << "a key a dictionary can't hold";
                     return ValueOrLogicalResult(mlir::failure());
                 }
 

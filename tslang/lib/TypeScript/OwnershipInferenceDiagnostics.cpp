@@ -464,8 +464,8 @@ namespace own_inference
                 setAttrTracked(op, OWN_COUNTED_ATTR_NAME);
                 if (!dryRun)
                 {
-                    mlir::emitWarning(op->getLoc(), "-mm=own counts this object here (--own-fallback=count): a closure "
-                                                    "stores or returns the value of a variable it captured");
+                    mlir::emitWarning(op->getLoc()) << TSLANG_CODE(20776) << "-mm=own counts this object here (--own-fallback=count): a closure "
+                                                    "stores or returns the value of a variable it captured";
                 }
 
                 return;
@@ -482,8 +482,8 @@ namespace own_inference
             setAttrTracked(op, OWN_COUNTED_ATTR_NAME);
             if (!dryRun)
             {
-                mlir::emitWarning(op->getLoc(), "-mm=own counts this object here (--own-fallback=count): an object literal "
-                                                "holds values this function does not own");
+                mlir::emitWarning(op->getLoc()) << TSLANG_CODE(20777) << "-mm=own counts this object here (--own-fallback=count): an object literal "
+                                                "holds values this function does not own";
             }
 
             return;
@@ -524,7 +524,7 @@ namespace own_inference
         if (!value || !reportShapeOfSecondReference(op, rootOf(value), name))
         {
             fn.armedSubject = subject;
-            auto diag = op->emitError(name == "this value" ? std::string("a value") : ("'" + name + "'").str())
+            auto diag = op->emitError() << TSLANG_CODE(20778) << (name == "this value" ? std::string("a value") : ("'" + name + "'").str())
                         << " takes a second reference; -mm=own cannot prove a move or a borrow here yet";
             noteLostFacts(diag);
         }
@@ -541,8 +541,8 @@ namespace own_inference
         if (auto boundOp = root.getDefiningOp<mlir_ts::CreateBoundFunctionOp>();
             !countsFallback && boundOp && boundOp.getThisVal().getDefiningOp<mlir_ts::ExtractInterfaceThisOp>())
         {
-            op->emitError("a method read through an interface cannot be stored or returned under -mm=own yet: "
-                          "call it where it is read, or take the method from the class");
+            op->emitError() << TSLANG_CODE(20779) << "a method read through an interface cannot be stored or returned under -mm=own yet: "
+                          "call it where it is read, or take the method from the class";
             return true;
         }
 
@@ -555,7 +555,7 @@ namespace own_inference
             auto param = borrowedParam(root);
             if (auto *other = otherReturn(param))
             {
-                auto diag = op->emitError("'") << f.getName()
+                auto diag = op->emitError() << TSLANG_CODE(20780) << "'" << f.getName()
                                                << "' returns a borrow of its argument on some paths and another value on "
                                                   "others; -mm=own cannot tell its callers whether they own the result";
                 diag.attachNote(other->getLoc())
@@ -607,7 +607,7 @@ namespace own_inference
                 // --own-fallback=count: offered to the count - rc's retain of the parameter's copy for the box is kept, an
                 // extra owner the box's release gives back, and the caller keeps its own (own fallback closures design, PR 1)
                 fn.armedSubject = fn.shapeSubject;
-                auto diag = op->emitError("a closure that escapes owns what it captures, but -mm=own cannot move ");
+                auto diag = op->emitError() << TSLANG_CODE(20781) << "a closure that escapes owns what it captures, but -mm=own cannot move ";
                 if (captured.empty())
                 {
                     diag << "this variable";
@@ -628,7 +628,7 @@ namespace own_inference
             // the check is (reportSecondReference).
             fn.armedSubject = fn.shapeSubject;
 
-            auto diag = op->emitError("'") << (name == "this value" ? paramName(param) : name);
+            auto diag = op->emitError() << TSLANG_CODE(20782) << "'" << (name == "this value" ? paramName(param) : name);
             if (isReturned(root))
             {
                 diag << "' is a parameter, returned here, but -mm=own cannot tell the callers of "
@@ -683,7 +683,7 @@ namespace own_inference
             if (argument && argument.getOwner()->isEntryBlock() &&
                 mlir::isa<mlir_ts::FuncOp>(argument.getOwner()->getParentOp()) && !countsParamCell(slot))
             {
-                op->emitError("'") << varName(slot) << "' is a parameter and cannot be assigned under -mm=own yet";
+                op->emitError() << TSLANG_CODE(20783) << "'" << varName(slot) << "' is a parameter and cannot be assigned under -mm=own yet";
                 return true;
             }
 
@@ -691,7 +691,7 @@ namespace own_inference
             // catch or finally clause, whose release would be a call inside an exception funclet
             if (!slot.getInitializer())
             {
-                op->emitError("'") << varName(slot)
+                op->emitError() << TSLANG_CODE(20784) << "'" << varName(slot)
                                    << "' owns nothing under -mm=own (it is declared without a value, or in a catch or "
                                       "finally clause), so it cannot be given a new value here";
                 return true;
@@ -701,7 +701,7 @@ namespace own_inference
         // merged from branches or loop iterations
         if (auto argument = mlir::dyn_cast<mlir::BlockArgument>(root); argument && !argument.getOwner()->isEntryBlock())
         {
-            op->emitError(name == "this value" ? std::string("a value") : ("'" + name + "'").str())
+            op->emitError() << TSLANG_CODE(20785) << (name == "this value" ? std::string("a value") : ("'" + name + "'").str())
                 << " is merged from several branches (`?:`, `&&`, `||`, `??`, a loop); -mm=own cannot "
                    "prove which one owns it yet";
             return true;
@@ -724,13 +724,13 @@ namespace own_inference
                     fn.armedSubject = retainSlotOp.getSlot();
                 }
 
-                op->emitError("'") << name << "' borrows the global '" << addressOfOp.getGlobalName()
+                op->emitError() << TSLANG_CODE(20786) << "'" << name << "' borrows the global '" << addressOfOp.getGlobalName()
                                    << "', but -mm=own cannot prove the global keeps its value while '" << name
                                    << "' is used: a call or an assignment may overwrite it";
                 return true;
             }
 
-            op->emitError("'") << name << "' borrows the global '" << addressOfOp.getGlobalName()
+            op->emitError() << TSLANG_CODE(20787) << "'" << name << "' borrows the global '" << addressOfOp.getGlobalName()
                                << "' and cannot be stored, returned or captured";
             return true;
         }
@@ -740,11 +740,11 @@ namespace own_inference
         {
             if (name == "this value")
             {
-                op->emitError("a value that borrows a captured variable cannot be stored, returned or captured");
+                op->emitError() << TSLANG_CODE(20788) << "a value that borrows a captured variable cannot be stored, returned or captured";
             }
             else
             {
-                op->emitError("'") << name << "' borrows a captured variable and cannot be stored, returned or captured";
+                op->emitError() << TSLANG_CODE(20789) << "'" << name << "' borrows a captured variable and cannot be stored, returned or captured";
             }
             return true;
         }
@@ -761,8 +761,8 @@ namespace own_inference
         if (record && !isOwningVariable(record) && record.getInitializer() &&
             record.getInitializer().getDefiningOp<mlir_ts::ConstantOp>())
         {
-            op->emitError("an object literal that holds a value it owns is moved only into a local or "
-                          "returned as it is; -mm=own cannot move it here yet");
+            op->emitError() << TSLANG_CODE(20790) << "an object literal that holds a value it owns is moved only into a local or "
+                          "returned as it is; -mm=own cannot move it here yet";
             return true;
         }
 
@@ -833,7 +833,7 @@ namespace own_inference
             return;
         }
 
-        auto diag = move->emitError("'") << name
+        auto diag = move->emitError() << TSLANG_CODE(20791) << "'" << name
                                          << "' is moved here on some paths only; -mm=own cannot release it "
                                             "on the others yet";
         diag.attachNote(exit->getLoc()) << "returns here without moving it; the caller gave it up";
@@ -882,7 +882,7 @@ namespace own_inference
                 }
             }
 
-            auto diag = op->emitError("a ") << printed(shared) << " in a union with ";
+            auto diag = op->emitError() << TSLANG_CODE(20792) << "a " << printed(shared) << " in a union with ";
             if (owning)
             {
                 diag << "'" << printed(owning) << "', which -mm=own does not count,";
@@ -926,7 +926,7 @@ namespace own_inference
         auto callee = calleeName(call);
         // a value no variable holds is just "an argument"
         auto argument = name == "this value" ? std::string("an argument") : ("argument '" + name + "'").str();
-        auto diag = call->emitError(argument) << " is given to '" << (callee.empty() ? "a function" : callee)
+        auto diag = call->emitError() << TSLANG_CODE(20793) << argument << " is given to '" << (callee.empty() ? "a function" : callee)
                                               << "', which keeps it, but -mm=own cannot move it here: this "
                                                  "function does not own it";
         noteLostFacts(diag);
@@ -1056,7 +1056,7 @@ namespace own_inference
         auto where = place ? describePlace(place) : std::string("a field");
         auto kept = cycleMove->getAttrOfType<mlir::LocationAttr>(OWN_CYCLE_MOVE_ATTR_NAME);
         auto self = !kept || kept == cycleMove->getLoc();
-        auto diag = cycleMove->emitError("ownership cycle: ")
+        auto diag = cycleMove->emitError() << TSLANG_CODE(20794) << "ownership cycle: "
                     << moved << " is moved into " << where << ", " << (self ? "a place in itself" : "inside an object it already owns")
                     << "; -mm=own cannot free a cycle";
         if (!self)
@@ -1163,8 +1163,8 @@ namespace own_inference
         }
 
         auto diag = named == "this value"
-                        ? mlir::emitError(useSite.location) << "a value is used here after it was moved"
-                        : mlir::emitError(useSite.location) << "'" << named << "' is used here after its value was moved";
+                        ? mlir::emitError(useSite.location) << TSLANG_CODE(20795) << "a value is used here after it was moved"
+                        : mlir::emitError(useSite.location) << TSLANG_CODE(20796) << "'" << named << "' is used here after its value was moved";
         diag.attachNote(moveSite.location) << "value moved here";
         if (!moveSite.name.empty())
         {
@@ -1183,7 +1183,7 @@ namespace own_inference
         }
 
         auto moveSite = captureSiteOf(move);
-        auto diag = mlir::emitError(moveSite.location) << "'" << namedByCapture(name, moveSite, moveSite)
+        auto diag = mlir::emitError(moveSite.location) << TSLANG_CODE(20797) << "'" << namedByCapture(name, moveSite, moveSite)
                                                        << "' is moved inside a loop but was made outside it; only a borrow "
                                                           "could do that, and -mm=own cannot prove one yet";
         if (!moveSite.name.empty())
@@ -1215,7 +1215,7 @@ namespace own_inference
         // an owner no variable holds either: "the value it borrows"
         if (owner == "this value")
         {
-            auto diag = mlir::emitError(location, name == "this value" ? std::string("a value") : ("'" + name + "'").str())
+            auto diag = mlir::emitError(location) << TSLANG_CODE(20798) << (name == "this value" ? std::string("a value") : ("'" + name + "'").str())
                         << " is used here after the value it borrows is released or overwritten";
             diag.attachNote(end->getLoc()) << "the value it borrows is released or overwritten here";
             signalPassFailure();
@@ -1223,9 +1223,9 @@ namespace own_inference
         }
 
         auto diag = name == "this value"
-                        ? mlir::emitError(location, "a value that borrows '") << owner << "' is used here after '" << owner
+                        ? mlir::emitError(location) << TSLANG_CODE(20799) << "a value that borrows '" << owner << "' is used here after '" << owner
                                                                              << "' is released or overwritten"
-                        : mlir::emitError(location, "'") << name << "' borrows '" << owner << "' but is used here after '" << owner
+                        : mlir::emitError(location) << TSLANG_CODE(20800) << "'" << name << "' borrows '" << owner << "' but is used here after '" << owner
                                                          << "' is released or overwritten";
         diag.attachNote(end->getLoc()) << "'" << owner << "' is released or overwritten here";
         signalPassFailure();
@@ -1245,7 +1245,7 @@ namespace own_inference
         }
 
         auto callee = calleeName(call);
-        auto diag = call->emitError("'") << weakFieldShortName(read.getWeakField().value_or("")) << "' is a @" WEAK_DECORATOR
+        auto diag = call->emitError() << TSLANG_CODE(20801) << "'" << weakFieldShortName(read.getWeakField().value_or("")) << "' is a @" WEAK_DECORATOR
                                          << " field and " << (callee.empty() ? std::string("the call") : "'" + callee + "'")
                                          << " may free objects; the call could free the object it runs on";
         diag.attachNote(call->getLoc()) << "'@" NO_DROPS_DECORATOR "' on the method, or '@" FINAL_DECORATOR
@@ -1264,9 +1264,9 @@ namespace own_inference
         // a value no variable holds - a read given straight to a call, a returned field - is described
         // by what it borrows
         auto diag = name == "this value"
-                        ? use->emitError("a value that borrows ") << place
+                        ? use->emitError() << TSLANG_CODE(20802) << "a value that borrows " << place
                                                                   << " is used here after it may be released or overwritten"
-                        : use->emitError("'") << name << "' borrows " << place
+                        : use->emitError() << TSLANG_CODE(20803) << "'" << name << "' borrows " << place
                                               << " but is used here after it may be released or overwritten";
         diag.attachNote(drop->getLoc()) << "it may be released or overwritten here";
         // why a call of a method that writes nothing may: an override (TSLANG 48)
@@ -1303,7 +1303,7 @@ namespace own_inference
             return;
         }
 
-        op->emitError("'") << name << "' borrows " << place << " and cannot be assigned; -mm=own cannot prove that yet";
+        op->emitError() << TSLANG_CODE(20804) << "'" << name << "' borrows " << place << " and cannot be assigned; -mm=own cannot prove that yet";
         signalPassFailure();
     }
 
@@ -1314,7 +1314,7 @@ namespace own_inference
             return;
         }
 
-        taker->emitError("'") << name
+        taker->emitError() << TSLANG_CODE(20805) << "'" << name
                               << "' is moved here, but it is given a value it borrows elsewhere; -mm=own cannot tell whether it owns what it holds";
         signalPassFailure();
     }
@@ -1410,8 +1410,8 @@ namespace own_inference
         }
 
         auto diag = name == "this value"
-                        ? op->emitError("a value that borrows ") << place << " cannot be stored, returned or captured"
-                        : op->emitError("'") << name << "' borrows " << place << " and cannot be stored, returned or captured";
+                        ? op->emitError() << TSLANG_CODE(20806) << "a value that borrows " << place << " cannot be stored, returned or captured"
+                        : op->emitError() << TSLANG_CODE(20807) << "'" << name << "' borrows " << place << " and cannot be stored, returned or captured";
         noteLostFacts(diag);
         signalPassFailure();
     }
@@ -1426,13 +1426,13 @@ namespace own_inference
         // no local borrows it by name: another of its reads does (TSLANG 47 named it 'another variable')
         if (borrower.empty())
         {
-            op->emitError("'") << owner << "' is moved here while another read of it still borrows it; a borrowed "
+            op->emitError() << TSLANG_CODE(20808) << "'" << owner << "' is moved here while another read of it still borrows it; a borrowed "
                                            "value cannot be moved";
             signalPassFailure();
             return;
         }
 
-        op->emitError("'") << owner << "' is moved here while '" << borrower
+        op->emitError() << TSLANG_CODE(20809) << "'" << owner << "' is moved here while '" << borrower
                            << "' borrows it; a borrowed value cannot be moved";
         signalPassFailure();
     }
@@ -1447,9 +1447,9 @@ namespace own_inference
 
         // an owner no variable holds (a tuple a call returned, destructured): a temporary
         auto diag = owner == "this value"
-                        ? op->emitError(name == "this value" ? std::string("a value") : ("'" + name + "'").str())
+                        ? op->emitError() << TSLANG_CODE(20810) << (name == "this value" ? std::string("a value") : ("'" + name + "'").str())
                               << " borrows a temporary and cannot be stored, returned or captured"
-                        : op->emitError(name == "this value" ? std::string("a value that borrows '") : ("'" + name + "' borrows '").str())
+                        : op->emitError() << TSLANG_CODE(20811) << (name == "this value" ? std::string("a value that borrows '") : ("'" + name + "' borrows '").str())
                               << owner << (name == "this value" ? "' cannot" : "' and cannot") << " be stored, returned or captured";
         noteLostFacts(diag);
         signalPassFailure();
@@ -1463,7 +1463,7 @@ namespace own_inference
             return;
         }
 
-        op->emitError("'") << name << "' borrows '" << owner << "' and cannot be assigned; -mm=own cannot prove that yet";
+        op->emitError() << TSLANG_CODE(20812) << "'" << name << "' borrows '" << owner << "' and cannot be assigned; -mm=own cannot prove that yet";
         signalPassFailure();
     }
 
@@ -1474,8 +1474,8 @@ namespace own_inference
             return;
         }
 
-        auto diag = capture->emitError("a closure that escapes owns what it captures, but -mm=own cannot move this "
-                                       "variable into it: ")
+        auto diag = capture->emitError() << TSLANG_CODE(20813) << "a closure that escapes owns what it captures, but -mm=own cannot move this "
+                                       "variable into it: "
                     << why;
         diag.attachNote(escape->getLoc()) << "the closure escapes here";
         signalPassFailure();
@@ -1491,7 +1491,7 @@ namespace own_inference
 
         auto useSite = captureSiteOf(use);
         auto captureSite = captureSiteOf(capture);
-        auto diag = mlir::emitError(useSite.location) << "'" << namedByCapture(name, captureSite, useSite)
+        auto diag = mlir::emitError(useSite.location) << TSLANG_CODE(20814) << "'" << namedByCapture(name, captureSite, useSite)
                                                       << "' is captured by a closure that escapes, and is still used here";
         diag.attachNote(captureSite.location) << "the closure takes it here";
         diag.attachNote() << CLOSURES_SHARE_NOTE;
@@ -1506,7 +1506,7 @@ namespace own_inference
             return;
         }
 
-        auto diag = use->emitError("'") << closure << "' borrows '" << captured << "', which it captures, but runs here after '"
+        auto diag = use->emitError() << TSLANG_CODE(20815) << "'" << closure << "' borrows '" << captured << "', which it captures, but runs here after '"
                                         << captured << "' is released";
         diag.attachNote(end->getLoc()) << "'" << captured << "' is released here";
         signalPassFailure();
@@ -1519,7 +1519,7 @@ namespace own_inference
             return;
         }
 
-        op->emitError("'") << captured << "' is captured by a closure, but -mm=own cannot tell who owns its value here";
+        op->emitError() << TSLANG_CODE(20816) << "'" << captured << "' is captured by a closure, but -mm=own cannot tell who owns its value here";
         signalPassFailure();
     }
 
@@ -1532,10 +1532,9 @@ namespace own_inference
         {
             if (!dryRun && !quiet)
             {
-                auto diag = mlir::emitWarning(made->getLoc(),
-                                              "-mm=own lets this value leave the generator whose variable it reads "
+                auto diag = mlir::emitWarning(made->getLoc()) << TSLANG_CODE(20817) << "-mm=own lets this value leave the generator whose variable it reads "
                                               "(--own-fallback=count), as -mm=rc does: it must not be used after the "
-                                              "generator is gone");
+                                              "generator is gone";
                 diag.attachNote(leaves->getLoc()) << "it leaves the generator here";
             }
 
@@ -1547,9 +1546,9 @@ namespace own_inference
             return;
         }
 
-        auto diag = made->emitError("a value that reads a variable of the generator it was made in cannot leave the "
+        auto diag = made->emitError() << TSLANG_CODE(20818) << "a value that reads a variable of the generator it was made in cannot leave the "
                                     "generator: -mm=own has it borrow the variable. It can be called, kept in a "
-                                    "variable of the generator, or given to a function that does not keep it");
+                                    "variable of the generator, or given to a function that does not keep it";
         diag.attachNote(leaves->getLoc()) << "it leaves the generator here";
         signalPassFailure();
     }
@@ -1561,7 +1560,7 @@ namespace own_inference
             return;
         }
 
-        op->emitError("'") << name
+        op->emitError() << TSLANG_CODE(20819) << "'" << name
                            << "' is a captured parameter and cannot be assigned under -mm=own: its value is the "
                               "caller's";
         signalPassFailure();
@@ -1576,7 +1575,7 @@ namespace own_inference
         }
 
         auto moveSite = captureSiteOf(move);
-        auto diag = mlir::emitError(moveSite.location) << "'" << namedByCapture(name, moveSite, moveSite)
+        auto diag = mlir::emitError(moveSite.location) << TSLANG_CODE(20791) << "'" << namedByCapture(name, moveSite, moveSite)
                                                        << "' is moved here on some paths only; -mm=own cannot release it "
                                                           "on the others yet";
         diag.attachNote(release->getLoc()) << "released here on every path";
@@ -1699,7 +1698,7 @@ namespace own_inference
                 continue;
             }
 
-            auto diag = mlir::emitWarning(count.loc, count.message);
+            auto diag = mlir::emitWarning(count.loc) << TSLANG_CODE(20820) << count.message;
             if (count.event)
             {
                 diag.attachNote(count.event->first) << "it may be released or overwritten here";

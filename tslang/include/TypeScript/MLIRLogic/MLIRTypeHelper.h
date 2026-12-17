@@ -390,7 +390,7 @@ class MLIRTypeHelper
                                                      StringRef interfaceName)
     {
         auto name = isa<mlir::StringAttr>(id) ? mlir::cast<mlir::StringAttr>(id).getValue() : StringRef();
-        emitError(location) << "field '" << name << "' must be declared '" << name << "?: " << valueType.getName().getValue()
+        emitError(location) << TSLANG_CODE(20044) << "field '" << name << "' must be declared '" << name << "?: " << valueType.getName().getValue()
                             << "' to implement the optional @" VALUE_DECORATOR " member '" << name << "' of '" << interfaceName << "'";
     }
 
@@ -2059,7 +2059,7 @@ class MLIRTypeHelper
                                 return {emptyFieldInfo, mlir::failure()};
                             }
 
-                            emitError(location) << "field " << id << " not matching type: " << fieldType << " and "
+                            emitError(location) << TSLANG_CODE(20045) << "field " << id << " not matching type: " << fieldType << " and "
                                                 << foundField.type << " in interface '" << newInterfacePtr->fullName
                                                 << "' for object '" << to_print(tupleStorageType) << "'";
 
@@ -2077,7 +2077,7 @@ class MLIRTypeHelper
 
                 if (!isConditional && !suppressErrors)
                 {
-                    emitError(location) << id << " field can't be found for interface '"
+                    emitError(location) << TSLANG_CODE(20046) << id << " field can't be found for interface '"
                                         << newInterfacePtr->fullName << "' in object '" << to_print(tupleStorageType) << "'";
                     return {emptyFieldInfo, mlir::failure()};
                 }
@@ -2102,7 +2102,7 @@ class MLIRTypeHelper
 
                         if (!suppressErrors)
                         {
-                            emitError(location) << "method " << id << " not matching type: " << to_print(funcType) << " and "
+                            emitError(location) << TSLANG_CODE(20047) << "method " << id << " not matching type: " << to_print(funcType) << " and "
                                                 << to_print(foundField.type) << " in interface '" << newInterfacePtr->fullName
                                                 << "' for object '" << to_print(tupleStorageType) << "'";
 

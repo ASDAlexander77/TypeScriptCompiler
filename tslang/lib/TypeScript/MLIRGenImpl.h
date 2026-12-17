@@ -817,7 +817,7 @@ class MLIRGenImpl
             if (lastTimeNotResolved > 0 && lastTimeNotResolved == notResolved)
             {
                 // class can depends on other class declarations
-                emitError(errorLocation, "can't resolve dependencies in namespace");
+                emitError(errorLocation) << TSLANG_CODE(20544) << "can't resolve dependencies in namespace";
                 return mlir::failure();
             }
         } while (notResolved > 0);
@@ -2533,7 +2533,7 @@ class MLIRGenImpl
         // `delete o.f` ends the field's owner under -mm=own (TS2704), in the constructor too
         if (deleting)
         {
-            emitError(location) << "the operand of a 'delete' operator cannot be '" << name.getValue()
+            emitError(location) << TSLANG_CODE(20545) << "the operand of a 'delete' operator cannot be '" << name.getValue()
                                 << "', a read-only property of '" << declaring->name << "'";
             return mlir::failure();
         }
@@ -2546,7 +2546,7 @@ class MLIRGenImpl
             return mlir::success();
         }
 
-        emitError(location) << "cannot assign to '" << name.getValue() << "' because it is a read-only property of '"
+        emitError(location) << TSLANG_CODE(20546) << "cannot assign to '" << name.getValue() << "' because it is a read-only property of '"
                             << declaring->name << "'";
         return mlir::failure();
     }
@@ -2591,7 +2591,7 @@ class MLIRGenImpl
             name = dyn_cast_or_null<mlir::StringAttr>(storageType.getFields()[position].id);
         }
 
-        emitError(location) << "cannot assign to '" << (name ? name.getValue() : StringRef("?"))
+        emitError(location) << TSLANG_CODE(20547) << "cannot assign to '" << (name ? name.getValue() : StringRef("?"))
                             << "': the fields of a @" VALUE_DECORATOR " type are readonly";
         return mlir::failure();
     }
@@ -3520,7 +3520,7 @@ class MLIRGenImpl
             {
                 if (!genContext.allowPartialResolve && errorsSaid(genContext) == errorsBefore)
                 {
-                    emitError(location) << "Can't resolve variable '" << variableName << "' type";
+                    emitError(location) << TSLANG_CODE(20548) << "Can't resolve variable '" << variableName << "' type";
                 }
 
                 return mlir::failure();
@@ -3528,7 +3528,7 @@ class MLIRGenImpl
 
             if (isa<mlir_ts::VoidType>(type))
             {
-                emitError(location) << "variable '" << variableName << "' can't be 'void' type";
+                emitError(location) << TSLANG_CODE(20549) << "variable '" << variableName << "' can't be 'void' type";
                 return mlir::failure();
             }
 
@@ -3538,7 +3538,7 @@ class MLIRGenImpl
             // read before it was set.
             if (isa<mlir_ts::NeverType>(type) && !init)
             {
-                emitError(location) << "variable '" << variableName << "' can't be 'never' type without an initializer";
+                emitError(location) << TSLANG_CODE(20550) << "variable '" << variableName << "' can't be 'never' type without an initializer";
                 return mlir::failure();
             }
 
@@ -3548,7 +3548,7 @@ class MLIRGenImpl
                 && init.getDefiningOp<mlir_ts::ConstantOp>()
                 && isa<mlir::DictionaryAttr>(init.getDefiningOp<mlir_ts::ConstantOp>().getValue()))
             {
-                emitError(location) << "variable '" << variableName << "' can't hold the enum '"
+                emitError(location) << TSLANG_CODE(20551) << "variable '" << variableName << "' can't hold the enum '"
                                     << enumType.getName().getValue() << "' itself: use 'const', or its members";
                 return mlir::failure();
             }
@@ -3814,7 +3814,7 @@ class MLIRGenImpl
         {
             if (auto fieldName = fieldInferredFromIntegerLiteral(propertyRefOp); !fieldName.empty())
             {
-                emitWarning(location) << "a '" << to_print(valueType) << "' is stored in the '" << to_print(destType)
+                emitWarning(location) << TSLANG_CODE(20552) << "a '" << to_print(valueType) << "' is stored in the '" << to_print(destType)
                                       << "' field '" << fieldName << "', so any fraction is dropped: the field's type was "
                                       << "inferred from an integer literal. Declare it 'number' (e.g. `" << fieldName
                                       << ": number = ...`) to keep fractions";
@@ -3828,7 +3828,7 @@ class MLIRGenImpl
             return;
         }
 
-        emitWarning(location) << "a '" << to_print(valueType) << "' is stored in a '" << to_print(destType)
+        emitWarning(location) << TSLANG_CODE(20553) << "a '" << to_print(valueType) << "' is stored in a '" << to_print(destType)
                               << "', so any fraction is dropped: the variable's type was inferred from an integer literal. "
                               << "Declare it 'number' (e.g. `let s: number = 0`) to keep fractions";
     }
@@ -4151,7 +4151,7 @@ class MLIRGenImpl
         if (mth.isGenericType(variableDeclarationInfo.type))
         {
             genContext.postponedMessages->clear();
-            emitError(location) << "variable '" 
+            emitError(location) << TSLANG_CODE(20554) << "variable '" 
                 << variableDeclarationInfo.variableName << "' is referencing generic type." 
                 << (mth.isAnyFunctionType(variableDeclarationInfo.type) ? " use 'const' instead of 'let'" : "");
             return mlir::failure();
@@ -4373,7 +4373,7 @@ class MLIRGenImpl
         // (A call of a function returning nothing is `undefined`, not this.)
         if (variableDeclarationInfo.initial && mth.isNoneType(variableDeclarationInfo.type))
         {
-            emitError(location) << "the type of '" << variableDeclarationInfo.variableName
+            emitError(location) << TSLANG_CODE(20555) << "the type of '" << variableDeclarationInfo.variableName
                                 << "' can't be resolved from its value";
             return mlir::failure();
         }
@@ -4623,7 +4623,7 @@ class MLIRGenImpl
                     // (`declare const wat: Wat<number>` of `typeof Class<T> & typeof fn<T>` aborted in lowering)
                     if (mth.isGenericType(variableDeclarationInfo.type))
                     {
-                        emitError(location) << "variable '" << variableDeclarationInfo.variableName
+                        emitError(location) << TSLANG_CODE(20556) << "variable '" << variableDeclarationInfo.variableName
                                             << "' is referencing generic type.";
                         return mlir::failure();
                     }
@@ -4632,7 +4632,7 @@ class MLIRGenImpl
                     // layout: the lowering aborted on it
                     if (isa<mlir_ts::IntersectionType>(variableDeclarationInfo.type))
                     {
-                        emitError(location) << "variable '" << variableDeclarationInfo.variableName << "' of type '"
+                        emitError(location) << TSLANG_CODE(20557) << "variable '" << variableDeclarationInfo.variableName << "' of type '"
                                             << to_print(variableDeclarationInfo.type)
                                             << "' is not supported: the intersection has no single type";
                         return mlir::failure();
@@ -5101,7 +5101,7 @@ class MLIRGenImpl
                     if (!isa<mlir_ts::OptionalType>(type) && !isa<mlir_ts::AnyType>(type) &&
                         !hasModifier(parent, SyntaxKind::DeclareKeyword) && !MLIRHelper::hasDecorator(parent, DLL_IMPORT))
                     {
-                        emitWarning(loc(item), "'let' does not have initializer, use undefined union type '<type> | undefined'.");
+                        emitWarning(loc(item)) << TSLANG_CODE(20558) << "'let' does not have initializer, use undefined union type '<type> | undefined'.";
                     }
                 }
             }
@@ -5483,7 +5483,7 @@ class MLIRGenImpl
             return mlir::success();
         }
 
-        emitError(location) << "type '" << to_print(valueType) << "' is not assignable to type '"
+        emitError(location) << TSLANG_CODE(20363) << "type '" << to_print(valueType) << "' is not assignable to type '"
                             << to_print(destType) << "'";
         return mlir::failure();
     }
@@ -5582,7 +5582,7 @@ class MLIRGenImpl
         }
         else
         {
-            emitError(loc(objectBindingElement)) << "can't resolve type for binding pattern '"
+            emitError(loc(objectBindingElement)) << TSLANG_CODE(20559) << "can't resolve type for binding pattern '"
                                                 << fieldId << "', provide default initializer";
             return mlir::failure();
         }
@@ -5886,7 +5886,7 @@ class MLIRGenImpl
             {
                 if (argExpr != SyntaxKind::StringLiteral)
                 {
-                    emitError(loc(argExpr)) << "'@" << name << "' takes the names of parameters as strings: '@" << name << "(\""
+                    emitError(loc(argExpr)) << TSLANG_CODE(20560) << "'@" << name << "' takes the names of parameters as strings: '@" << name << "(\""
                                             << (argExpr == SyntaxKind::Identifier
                                                     ? MLIRHelper::getName(argExpr.as<Node>(), stringAllocator)
                                                     : argExpr == SyntaxKind::ThisKeyword ? StringRef("this") : StringRef("p"))
@@ -5907,14 +5907,14 @@ class MLIRGenImpl
             {
                 if (llvm::any_of(attrs, [](mlir::NamedAttribute &attr) { return attr.getName() == OWN_DECLARED_RECORD_ATTR_NAME; }))
                 {
-                    emitError(location) << "'@" RECORD_DECORATOR "' is given twice";
+                    emitError(location) << TSLANG_CODE(20561) << "'@" RECORD_DECORATOR "' is given twice";
                     result = mlir::failure();
                     return;
                 }
 
                 if (!args.empty())
                 {
-                    emitError(location) << "'@" RECORD_DECORATOR "' names no parameter: '@" LENDS_DECORATOR
+                    emitError(location) << TSLANG_CODE(20562) << "'@" RECORD_DECORATOR "' names no parameter: '@" LENDS_DECORATOR
                                            "' names those the record borrows";
                     result = mlir::failure();
                     return;
@@ -5970,7 +5970,7 @@ class MLIRGenImpl
             {
                 if (!args.empty())
                 {
-                    emitError(location) << "'@" COPIES_DECORATOR "' names no parameter";
+                    emitError(location) << TSLANG_CODE(20563) << "'@" COPIES_DECORATOR "' names no parameter";
                     result = mlir::failure();
                     return;
                 }
@@ -5995,14 +5995,14 @@ class MLIRGenImpl
                                                               : OWN_DECLARED_LENDS_ATTR_NAME;
             if (llvm::any_of(attrs, [&](mlir::NamedAttribute &attr) { return attr.getName() == attrName; }))
             {
-                emitError(location) << "'@" << name << "' is given twice";
+                emitError(location) << TSLANG_CODE(20561) << "'@" << name << "' is given twice";
                 result = mlir::failure();
                 return;
             }
 
             if (args.empty())
             {
-                emitError(location) << "'@" << name << "' names no parameter";
+                emitError(location) << TSLANG_CODE(20563) << "'@" << name << "' names no parameter";
                 result = mlir::failure();
                 return;
             }
@@ -6015,7 +6015,7 @@ class MLIRGenImpl
                 auto found = llvm::find_if(params, [&](auto &param) { return param->getName() == arg; });
                 if (found == params.end())
                 {
-                    emitError(location) << "'@" << name << "' names '" << arg << "', which is not a parameter of this function";
+                    emitError(location) << TSLANG_CODE(20564) << "'@" << name << "' names '" << arg << "', which is not a parameter of this function";
                     result = mlir::failure();
                     return;
                 }
@@ -6265,7 +6265,7 @@ class MLIRGenImpl
             {
                 if (functionLikeDeclarationBaseAST->body)
                 {
-                    emitWarning(location, "'@" NO_DROPS_DECORATOR "' is ignored on a function with a body");
+                    emitWarning(location) << TSLANG_CODE(20565) << ("'@" NO_DROPS_DECORATOR "' is ignored on a function with a body");
                 }
                 else
                 {
@@ -6275,7 +6275,7 @@ class MLIRGenImpl
 
             if (name == OWNED_DECORATOR && functionLikeDeclarationBaseAST->body)
             {
-                emitWarning(location, "'@" OWNED_DECORATOR "' is ignored on a function with a body");
+                emitWarning(location) << TSLANG_CODE(20565) << ("'@" OWNED_DECORATOR "' is ignored on a function with a body");
             }
 
             if (name == "used") {
@@ -7395,7 +7395,7 @@ class MLIRGenImpl
             {
                 if (!genContext.allowPartialResolve)
                 {
-                    emitError(location) << "'return' must have value";
+                    emitError(location) << TSLANG_CODE(20566) << "'return' must have value";
                     return mlir::failure();
                 }
             }
@@ -7416,7 +7416,7 @@ class MLIRGenImpl
 
         if (!expressionValue)
         {
-            emitError(location) << "'return' must have value";
+            emitError(location) << TSLANG_CODE(20566) << "'return' must have value";
             builder.create<mlir_ts::ReturnOp>(location);
             return genContext.passResult ? mlir::success() : mlir::failure();
         }
@@ -7429,7 +7429,7 @@ class MLIRGenImpl
                 return mlir::success();
             }
 
-            emitError(location) << "can't find return variable, seems your function type has 'void' return type.";
+            emitError(location) << TSLANG_CODE(20567) << "can't find return variable, seems your function type has 'void' return type.";
             return mlir::failure();
         }
 
@@ -9147,7 +9147,7 @@ class MLIRGenImpl
                     else if (typePredicateType.getParameterIndex() < 0)
                     {
                         // `value is T` on a function with no parameter `value` (TS1225)
-                        emitError(loc(expr)) << "cannot find parameter '" << typePredicateType.getParameterName().getValue()
+                        emitError(loc(expr)) << TSLANG_CODE(20568) << "cannot find parameter '" << typePredicateType.getParameterName().getValue()
                                              << "' of the type predicate";
                         return mlir::failure();
                     }
@@ -9698,7 +9698,7 @@ class MLIRGenImpl
             // previousConditionOrFirstBranchOp is only ever assigned a CondBranchOp or BranchOp
             // (both cases a few lines below), both handled above; fail cleanly instead of
             // crashing if that ever stops being true.
-            emitError(location, "unsupported switch-case jump operation");
+            emitError(location) << TSLANG_CODE(20569) << "unsupported switch-case jump operation";
         };
 
         // condition
@@ -9743,7 +9743,7 @@ class MLIRGenImpl
             auto caseKind = primitiveKind(caseValue.getType());
             if (switchKind && caseKind && switchKind != caseKind)
             {
-                emitError(loc(caseExpr)) << "Type '" << to_print(caseValue.getType()) << "' is not comparable to type '"
+                emitError(loc(caseExpr)) << TSLANG_CODE(20570) << "Type '" << to_print(caseValue.getType()) << "' is not comparable to type '"
                                          << to_print(switchValue.getType()) << "'";
                 return mlir::failure();
             }
@@ -9982,7 +9982,7 @@ class MLIRGenImpl
                             {
                                 SmallVector<char> res;
                                 intAttr.getValue().toString(res, 10, false);
-                                emitError(location) << "can't apply '-'. Too big value: " << std::string(res.data(), res.size()) << "";
+                                emitError(location) << TSLANG_CODE(20571) << "can't apply '-'. Too big value: " << std::string(res.data(), res.size()) << "";
                                 return mlir::Value();
                             }
 
@@ -10064,7 +10064,7 @@ class MLIRGenImpl
                 // constant-folding fast path) guards the call with the exact same 4-operator
                 // check (+ - ~ !) as the cases above; fail cleanly instead of crashing if that
                 // guard and this switch ever drift apart.
-                emitError(location, "unsupported prefix unary operator on a constant");
+                emitError(location) << TSLANG_CODE(20572) << "unsupported prefix unary operator on a constant";
         }
 
         return value;
@@ -10953,7 +10953,7 @@ class MLIRGenImpl
 
         if (!declared)
         {
-            emitError(loc(binaryExpressionAST->left))
+            emitError(loc(binaryExpressionAST->left)) << TSLANG_CODE(20573)
                 << "Private identifier '" << privateName << "' is not declared in the enclosing class";
             return mlir::failure();
         }
@@ -10964,7 +10964,7 @@ class MLIRGenImpl
         auto classRefType = evaluate(className, genContext);
         if (!classRefType || mth.wideStorageType(classRefType) != classInfo->classType)
         {
-            emitError(location) << "'" << privateName << " in obj' is not supported here: the class '"
+            emitError(location) << TSLANG_CODE(20574) << "'" << privateName << " in obj' is not supported here: the class '"
                                 << classInfo->name << "' can't be named from this place";
             return mlir::failure();
         }
@@ -10979,7 +10979,7 @@ class MLIRGenImpl
         if (mth.isNumericType(rightBaseType) || isa<mlir_ts::StringType>(rightBaseType)
             || isa<mlir_ts::BooleanType>(rightBaseType) || isa<mlir_ts::BigIntType>(rightBaseType))
         {
-            emitError(loc(binaryExpressionAST->right), "The right-hand side of an 'in' expression must not be a primitive: '")
+            emitError(loc(binaryExpressionAST->right)) << TSLANG_CODE(20575) << "The right-hand side of an 'in' expression must not be a primitive: '"
                 << to_print(rightType) << "'";
             return mlir::failure();
         }
@@ -11073,7 +11073,7 @@ class MLIRGenImpl
                 return mlirGenAnyKey(location, boxed, leftExpressionValue, ANY_KEYS_OP_HAS, genContext);
             }
 
-            emitError(loc(binaryExpressionAST->left), "'k in obj' with a key known only at run time is not supported here: the key must be a constant");
+            emitError(loc(binaryExpressionAST->left)) << TSLANG_CODE(20576) << "'k in obj' with a key known only at run time is not supported here: the key must be a constant";
             return mlir::failure();
         }
 
@@ -11083,7 +11083,7 @@ class MLIRGenImpl
         if (mth.isNumericType(rightBaseType) || isa<mlir_ts::BooleanType>(rightBaseType)
             || isa<mlir_ts::BigIntType>(rightBaseType))
         {
-            emitError(loc(binaryExpressionAST->right), "The right-hand side of an 'in' expression must not be a primitive: '")
+            emitError(loc(binaryExpressionAST->right)) << TSLANG_CODE(20575) << "The right-hand side of an 'in' expression must not be a primitive: '"
                 << to_print(rightExpressionValue.getType()) << "'";
             return mlir::failure();
         }
@@ -11132,7 +11132,7 @@ class MLIRGenImpl
 
             if (!constantOp || !interfacesWithKey(location, unionType, constantOp.getValue(), withKey))
             {
-                emitError(loc(binaryExpressionAST->right))
+                emitError(loc(binaryExpressionAST->right)) << TSLANG_CODE(20577)
                     << "'k in obj' of a union '" << to_print(unionType) << "' is not supported: only a union of interfaces is";
                 return mlir::failure();
             }
@@ -11189,7 +11189,7 @@ class MLIRGenImpl
             return mlirGenBooleanValue(loc(binaryExpressionAST->right), hasField);
         }
 
-        emitError(location) << "'k in obj' of a value of type '" << to_print(rightExpressionValue.getType())
+        emitError(location) << TSLANG_CODE(20578) << "'k in obj' of a value of type '" << to_print(rightExpressionValue.getType())
                             << "' is not supported";
         return mlir::failure();
     }
@@ -11218,7 +11218,7 @@ class MLIRGenImpl
         if (!result.value)
         {
             // postponed like every message: shown only if the module then fails to compile
-            emitError(location, "the condition has no value");
+            emitError(location) << TSLANG_CODE(20579) << "the condition has no value";
             return mlir::failure();
         }
 
@@ -11478,7 +11478,7 @@ class MLIRGenImpl
         auto classType = dyn_cast<mlir_ts::ClassType>(classRefVal.getType());
         if (!classType)
         {
-            emitError(location, "instanceof: ") << to_print(classRefVal.getType()) << " is not a class";
+            emitError(location) << TSLANG_CODE(20580) << "instanceof: " << to_print(classRefVal.getType()) << " is not a class";
             return mlir::failure();
         }
 
@@ -11497,7 +11497,7 @@ class MLIRGenImpl
 
             if (!genContext.allowPartialResolve)
             {
-                emitError(location) << "instanceof: class '" << to_print(classType) << "' is not declared";
+                emitError(location) << TSLANG_CODE(20581) << "instanceof: class '" << to_print(classType) << "' is not declared";
             }
 
             return mlir::failure();
@@ -11527,7 +11527,7 @@ class MLIRGenImpl
 
         if (!isa<mlir_ts::StringType>(rttiOfClassValue.getType()))
         {
-            emitError(location, "unsupported RTTI value type ") << to_print(rttiOfClassValue.getType());
+            emitError(location) << TSLANG_CODE(20582) << "unsupported RTTI value type " << to_print(rttiOfClassValue.getType());
             return mlir::failure();
         }
 
@@ -11730,7 +11730,7 @@ class MLIRGenImpl
             auto isObject = kind == 1;
             if (kind < 0)
             {
-                emitError(location) << "'instanceof Object' of a value of type '" << to_print(leftType)
+                emitError(location) << TSLANG_CODE(20583) << "'instanceof Object' of a value of type '" << to_print(leftType)
                                     << "' is not supported: it is known from the type only, and this one may or may not be an object";
                 return mlir::failure();
             }
@@ -11778,7 +11778,7 @@ class MLIRGenImpl
         auto rightType = resultRightValue.getType();
         if (mth.isNoneType(rightType))
         {
-            emitError(location, "type of instanceOf can't be resolved.");
+            emitError(location) << TSLANG_CODE(20584) << "type of instanceOf can't be resolved.";
             return mlir::failure();
         }
 
@@ -11789,7 +11789,7 @@ class MLIRGenImpl
             && (mth.isNumericType(rightBaseType) || isa<mlir_ts::StringType>(rightBaseType)
                 || isa<mlir_ts::BooleanType>(rightBaseType) || isa<mlir_ts::BigIntType>(rightBaseType)))
         {
-            emitError(loc(binaryExpressionAST->right), "The right-hand side of an 'instanceof' expression must be a class, not '")
+            emitError(loc(binaryExpressionAST->right)) << TSLANG_CODE(20585) << "The right-hand side of an 'instanceof' expression must be a class, not '"
                 << to_print(rightType) << "'";
             return mlir::failure();
         }
@@ -11798,7 +11798,7 @@ class MLIRGenImpl
 
         if (isCppVTableClass(rightType) || isCppVTableClass(resultLeftfType))
         {
-            emitError(location, "instanceof can't be used with a @" CPP_VTABLE " class: its objects are C++ objects, with no type information");
+            emitError(location) << TSLANG_CODE(20586) << ("instanceof can't be used with a @" CPP_VTABLE " class: its objects are C++ objects, with no type information");
             return mlir::failure();
         }
 
@@ -11807,7 +11807,7 @@ class MLIRGenImpl
         {
             if (auto classInfo = getClassInfoByFullName(classType.getName().getValue()); classInfo && classInfo->isValue)
             {
-                emitError(location) << "instanceof can't be used with the @" VALUE_DECORATOR " class '" << classInfo->name
+                emitError(location) << TSLANG_CODE(20587) << "instanceof can't be used with the @" VALUE_DECORATOR " class '" << classInfo->name
                                     << "': its values have no type information";
                 return mlir::failure();
             }
@@ -11915,7 +11915,7 @@ class MLIRGenImpl
         if (auto objectType = dyn_cast<mlir_ts::ObjectType>(resultLeftfType);
             objectType && isa<mlir_ts::AnyType>(objectType.getStorageType()) && isa<mlir_ts::ClassType>(rightType))
         {
-            emitError(location) << "'instanceof' of a value of type 'object' is not supported: an 'object' carries no type "
+            emitError(location) << TSLANG_CODE(20588) << "'instanceof' of a value of type 'object' is not supported: an 'object' carries no type "
                                    "information; give the value the type 'any', the class, or a union of classes";
             return mlir::failure();
         }
@@ -11944,7 +11944,7 @@ class MLIRGenImpl
                     result += rightStr;
                     break;
                 default:
-                    emitError(location) << "can't do binary operation on constants: " << leftConstOp.getValueAttr() << " and " << rightConstOp.getValueAttr() << "";
+                    emitError(location) << TSLANG_CODE(20589) << "can't do binary operation on constants: " << leftConstOp.getValueAttr() << " and " << rightConstOp.getValueAttr() << "";
                     return mlir::failure();
             }
 
@@ -11991,7 +11991,7 @@ class MLIRGenImpl
                 result = leftInt ^ rightInt;
                 break;
             default:
-                emitError(location) << "can't do binary operation on constants: " << leftConstOp.getValueAttr() << " and " << rightConstOp.getValueAttr() << "";
+                emitError(location) << TSLANG_CODE(20589) << "can't do binary operation on constants: " << leftConstOp.getValueAttr() << " and " << rightConstOp.getValueAttr() << "";
                 return mlir::failure();
             }
 
@@ -12015,14 +12015,14 @@ class MLIRGenImpl
             auto castStatus = APFloat::opInvalidOp == leftFloat.convertToInteger(leftAPInt, APFloat::rmTowardZero, &ignored);
             if (castStatus)
             {
-                emitError(location) << "can't do binary operation on constants: " << leftConstOp.getValueAttr() << " and " << rightConstOp.getValueAttr() << "";
+                emitError(location) << TSLANG_CODE(20589) << "can't do binary operation on constants: " << leftConstOp.getValueAttr() << " and " << rightConstOp.getValueAttr() << "";
                 return mlir::failure();
             }
 
             castStatus = APFloat::opInvalidOp == rightFloat.convertToInteger(rightAPInt, APFloat::rmTowardZero, &ignored);
             if (castStatus)
             {
-                emitError(location) << "can't do binary operation on constants: " << leftConstOp.getValueAttr() << " and " << rightConstOp.getValueAttr() << "";
+                emitError(location) << TSLANG_CODE(20589) << "can't do binary operation on constants: " << leftConstOp.getValueAttr() << " and " << rightConstOp.getValueAttr() << "";
                 return mlir::failure();
             }
 
@@ -12059,7 +12059,7 @@ class MLIRGenImpl
                 resultAPInt = leftAPInt ^ rightAPInt;
                 break;
             default:
-                emitError(location) << "can't do binary operation on constants: " << leftConstOp.getValueAttr() << " and " << rightConstOp.getValueAttr() << "";
+                emitError(location) << TSLANG_CODE(20589) << "can't do binary operation on constants: " << leftConstOp.getValueAttr() << " and " << rightConstOp.getValueAttr() << "";
                 return mlir::failure();
             }
 
@@ -12074,7 +12074,7 @@ class MLIRGenImpl
                         APFloat::rmNearestTiesToEven);
                 if (castStatus)
                 {
-                    emitError(location) << "can't do binary operation on constants: " << leftConstOp.getValueAttr() << " and " << rightConstOp.getValueAttr() << "";
+                    emitError(location) << TSLANG_CODE(20589) << "can't do binary operation on constants: " << leftConstOp.getValueAttr() << " and " << rightConstOp.getValueAttr() << "";
                     return mlir::failure();
                 }
                 break;
@@ -12155,8 +12155,8 @@ class MLIRGenImpl
     {
         if (interfaceSymbolRefOp.getOptional().value_or(false))
         {
-            emitError(location, "an optional function-typed interface field can't be assigned through the "
-                                "interface; assign it on the object");
+            emitError(location) << TSLANG_CODE(20590) << "an optional function-typed interface field can't be assigned through the "
+                                "interface; assign it on the object";
             return mlir::failure();
         }
 
@@ -12672,7 +12672,7 @@ class MLIRGenImpl
             auto arrayValueLoaded = mcl.GetReferenceFromValue(location, lengthOf.getOp());
             if (!arrayValueLoaded)
             {
-                emitError(location) << "Can't get reference of the array, ensure const array is not used";
+                emitError(location) << TSLANG_CODE(20020) << "Can't get reference of the array, ensure const array is not used";
                 return mlir::failure();
             }
 
@@ -12703,7 +12703,7 @@ class MLIRGenImpl
             // `p[i]` of a `Ref<T>` is the reference to the element (as a read gives it), not the element
             if (leftExpressionValueBeforeCast.getDefiningOp<mlir_ts::PointerOffsetRefOp>())
             {
-                emitError(location, "indexing a 'Ref<T>' gives a reference to the element; store through it with 'Deref(p[i]) = value'");
+                emitError(location) << TSLANG_CODE(20591) << "indexing a 'Ref<T>' gives a reference to the element; store through it with 'Deref(p[i]) = value'";
                 return mlir::failure();
             }
 
@@ -12718,7 +12718,7 @@ class MLIRGenImpl
     // accessor: said by what it names (all this said was "saving to constant object").
     void emitCantAssignTo(mlir::Location location, mlir::Value target)
     {
-        auto error = emitError(location);
+        auto error = emitError(location) << TSLANG_CODE(20592);
         error << "can't assign to ";
         auto type = target.getType();
         if (auto classRef = target.getDefiningOp<mlir_ts::ClassRefOp>())
@@ -12856,7 +12856,7 @@ class MLIRGenImpl
             auto name = MLIRHelper::getName(leftExpression.as<Identifier>());
             if (auto declared = symbolTable.lookup(name); declared.second && declared.second->getConstAssignedOnce())
             {
-                emitError(location) << "can't assign to '" << name << "': it is a constant";
+                emitError(location) << TSLANG_CODE(20593) << "can't assign to '" << name << "': it is a constant";
                 return mlir::failure();
             }
         }
@@ -13626,7 +13626,7 @@ class MLIRGenImpl
                 // iterator-protocol handling `for...of` already has elsewhere, which this
                 // assignment path never gained - a real, scoped gap, not dead code.
                 hasUnsupportedType = true;
-                emitError(location) << "array destructuring assignment is not supported for type: " << to_print(type);
+                emitError(location) << TSLANG_CODE(20594) << "array destructuring assignment is not supported for type: " << to_print(type);
             });
 
         if (hasUnsupportedType)
@@ -13824,7 +13824,7 @@ class MLIRGenImpl
                     {
                         if (restTupleType.size() != tupleType.size() - index)
                         {
-                            emitError(location) << "the rest of a tuple has " << (tupleType.size() - index)
+                            emitError(location) << TSLANG_CODE(20595) << "the rest of a tuple has " << (tupleType.size() - index)
                                                 << " element(s), and '" << to_print(restTupleType) << "' takes "
                                                 << restTupleType.size();
                             return mlir::failure();
@@ -13858,7 +13858,7 @@ class MLIRGenImpl
 
                     if (!restArrayType)
                     {
-                        emitError(location) << "the rest of a tuple can only be given to an array, not to '"
+                        emitError(location) << TSLANG_CODE(20596) << "the rest of a tuple can only be given to an array, not to '"
                                             << to_print(restTargetValue.getType()) << "'";
                         return mlir::failure();
                     }
@@ -13937,7 +13937,7 @@ class MLIRGenImpl
                 // (`[a, b, c] = t` of a `[number, number]` failed without an error)
                 if (index >= tupleType.size())
                 {
-                    emitError(loc(leftItem)) << "a tuple of type '" << to_print(tupleType) << "' has no element at index "
+                    emitError(loc(leftItem)) << TSLANG_CODE(20597) << "a tuple of type '" << to_print(tupleType) << "' has no element at index "
                                              << index;
                     return mlir::failure();
                 }
@@ -14053,7 +14053,7 @@ class MLIRGenImpl
                 auto ident = resolveIdentifier(location, varName, genContext);
                 if (!ident)
                 {
-                    emitError(location, "can't resolve name: ") << varName;
+                    emitError(location) << TSLANG_CODE(20506) << "can't resolve name: " << varName;
                     return mlir::failure();
                 }
 
@@ -14138,7 +14138,7 @@ class MLIRGenImpl
                 llvm::SmallVector<mlir_ts::FieldInfo> restFields;
                 if (mlir::failed(mth.getFields(restSource.getType(), sourceFields)))
                 {
-                    emitError(location) << "the rest of a value of type '" << to_print(rightExpressionValue.getType())
+                    emitError(location) << TSLANG_CODE(20598) << "the rest of a value of type '" << to_print(rightExpressionValue.getType())
                                         << "' can't be taken: give it an object";
                     return mlir::failure();
                 }
@@ -14164,7 +14164,7 @@ class MLIRGenImpl
             else
             {
                 // the rest of an array in an object pattern, a method or an accessor in a pattern
-                emitError(location, "rest destructuring in an object destructuring assignment is not supported");
+                emitError(location) << TSLANG_CODE(20599) << "rest destructuring in an object destructuring assignment is not supported";
                 return mlir::failure();
             }
         }
@@ -14352,7 +14352,7 @@ class MLIRGenImpl
         if (isLeftUnion && isRightUnion)
         {
             // TODO: finish cast between unions
-            emitError(location, "Binary Operation") << "can't be applied to different union types. Apply type cast before usage";            
+            emitError(location) << TSLANG_CODE(20600) << "Binary Operation" << "can't be applied to different union types. Apply type cast before usage";            
             return mlir::failure();
         }
 
@@ -14889,8 +14889,8 @@ class MLIRGenImpl
                 // two `any`s added may be numbers or strings, which is known only at run time
                 if (opCode == SyntaxKind::PlusToken && isa<mlir_ts::AnyType>(other.getType()))
                 {
-                    emitError(location, "'+' of two values of type 'any' is not supported: cast one of them to "
-                                        "'number' or 'string'");
+                    emitError(location) << TSLANG_CODE(20601) << "'+' of two values of type 'any' is not supported: cast one of them to "
+                                        "'number' or 'string'";
                     return mlir::failure();
                 }
 
@@ -15532,7 +15532,7 @@ class MLIRGenImpl
             };
             if (!isStrict && (holdsNull(leftUnion) || holdsNull(rightUnion)))
             {
-                emitError(location) << "'==' of '" << to_print(leftExpressionValue.getType()) << "' and '"
+                emitError(location) << TSLANG_CODE(20602) << "'==' of '" << to_print(leftExpressionValue.getType()) << "' and '"
                                     << to_print(rightExpressionValue.getType()) << "' is not supported, both may be null or undefined: use '==='";
                 return mlir::failure();
             }
@@ -16170,7 +16170,7 @@ class MLIRGenImpl
             os << " and its subclasses";
         }
 
-        emitError(location) << deniedAccessMessage;
+        emitError(location) << TSLANG_CODE(20603) << deniedAccessMessage;
         deniedAccessAt = location;
     }
 
@@ -16223,7 +16223,7 @@ class MLIRGenImpl
                     // feature path (see the sibling TODO on the variable-level version
                     // in MLIRGenVariables.cpp), not a normal-program crash. Fail
                     // gracefully rather than crash either way.
-                    emitError(location, "Static field ") << fieldInfo.id << " access on a dynamically-imported class is not supported";
+                    emitError(location) << TSLANG_CODE(20604) << "Static field " << fieldInfo.id << " access on a dynamically-imported class is not supported";
                     return mlir::Value();
                 }
             }
@@ -16302,7 +16302,7 @@ class MLIRGenImpl
                     auto globalFuncVar = resolveFullNameIdentifier(location, funcName, false, genContext);
                     if (!globalFuncVar)
                     {
-                        emitError(location, "Class member '") << funcName << "' can't be resolved (dynamic import)";
+                        emitError(location) << TSLANG_CODE(20106) << "Class member '" << funcName << "' can't be resolved (dynamic import)";
                         return mlir::Value();
                     }
 
@@ -16344,7 +16344,7 @@ class MLIRGenImpl
 
             if (!vtableAccess)
             {
-                emitError(location,"") << "class '" << classInfo->fullName << "' missing 'virtual table'";
+                emitError(location) << TSLANG_CODE(20105) << "" << "class '" << classInfo->fullName << "' missing 'virtual table'";
             }
 
             EXIT_IF_FAILED_OR_NO_VALUE(vtableAccess)                    
@@ -16385,7 +16385,7 @@ class MLIRGenImpl
 
                 if (!vtableAccess)
                 {
-                    emitError(location,"") << "class '" << classInfo->fullName << "' missing 'virtual table'";
+                    emitError(location) << TSLANG_CODE(20105) << "" << "class '" << classInfo->fullName << "' missing 'virtual table'";
                 }
 
                 EXIT_IF_FAILED_OR_NO_VALUE(vtableAccess)
@@ -16457,7 +16457,7 @@ class MLIRGenImpl
                     auto castResult = cast(location, effectiveFuncType, referenceToFuncOpaque, genContext);
                     if (castResult.failed_or_no_value())
                     {
-                        emitError(location, "Class member '") << funcName << "' can't be resolved (dynamic import)";
+                        emitError(location) << TSLANG_CODE(20106) << "Class member '" << funcName << "' can't be resolved (dynamic import)";
                         return mlir::Value();
                     }
 
@@ -16864,7 +16864,7 @@ class MLIRGenImpl
             }
             else
             {
-                emitError(location) << "Can't find method " << accessorInfo->getMethod << " in interface '" << to_print(interfaceInfo->interfaceType) << "'";
+                emitError(location) << TSLANG_CODE(20605) << "Can't find method " << accessorInfo->getMethod << " in interface '" << to_print(interfaceInfo->interfaceType) << "'";
                 return mlir::Value();
             }
         }
@@ -16882,7 +16882,7 @@ class MLIRGenImpl
             }
             else
             {
-                emitError(location) << "Can't find method " << accessorInfo->setMethod << " in interface '" << to_print(interfaceInfo->interfaceType) << "'";
+                emitError(location) << TSLANG_CODE(20605) << "Can't find method " << accessorInfo->setMethod << " in interface '" << to_print(interfaceInfo->interfaceType) << "'";
                 return mlir::Value();
             }
         }
@@ -16909,13 +16909,13 @@ class MLIRGenImpl
 
         if (!indexInfo)
         {
-            emitError(location) << "indexer is not declared";
+            emitError(location) << TSLANG_CODE(20107) << "indexer is not declared";
             return mlir::Value();            
         }
 
         if (!indexInfo->indexSignature || indexInfo->indexSignature.getNumResults() == 0)
         {
-            emitError(location) << "can't resolve type of indexer";
+            emitError(location) << TSLANG_CODE(20108) << "can't resolve type of indexer";
             return mlir::Value();
         }
 
@@ -16935,7 +16935,7 @@ class MLIRGenImpl
             }
             else
             {
-                emitError(location) << "Can't find method " << INDEX_ACCESS_GET_FIELD_NAME << " in interface '" << to_print(interfaceInfo->interfaceType) << "'";
+                emitError(location) << TSLANG_CODE(20605) << "Can't find method " << INDEX_ACCESS_GET_FIELD_NAME << " in interface '" << to_print(interfaceInfo->interfaceType) << "'";
                 return mlir::Value();
             }
         }
@@ -16953,7 +16953,7 @@ class MLIRGenImpl
             }
             else
             {
-                emitError(location) << "Can't find method " << INDEX_ACCESS_SET_FIELD_NAME << " in interface '" << to_print(interfaceInfo->interfaceType) << "'";
+                emitError(location) << TSLANG_CODE(20605) << "Can't find method " << INDEX_ACCESS_SET_FIELD_NAME << " in interface '" << to_print(interfaceInfo->interfaceType) << "'";
                 return mlir::Value();
             }
         }
@@ -17086,7 +17086,7 @@ class MLIRGenImpl
             // a runtime-computed (non-constant) index genuinely can't resolve to a
             // specific field, so this is a real language limitation, not a missing code
             // path. Fail with a clear diagnostic instead of crashing.
-            emitError(location) << "Element access with a non-constant index is not supported on this type; "
+            emitError(location) << TSLANG_CODE(20606) << "Element access with a non-constant index is not supported on this type; "
                                     "only array types and constant keys (obj[\"literal\"]) can be indexed";
             return ValueOrLogicalResult(mlir::failure());
         }
@@ -17629,7 +17629,7 @@ class MLIRGenImpl
                 || (isa<mlir_ts::ArrayType>(calledFuncType.getInputs().back())
                     && isa<mlir_ts::NeverType>(mlir::cast<mlir_ts::ArrayType>(calledFuncType.getInputs().back()).getElementType()))))
         {
-            emitError(location) << "a function with a rest parameter of type 'never' can't be called";
+            emitError(location) << TSLANG_CODE(20607) << "a function with a rest parameter of type 'never' can't be called";
             return mlir::failure();
         }
 
@@ -17689,7 +17689,7 @@ class MLIRGenImpl
                         }
                         else if (varArgOperands.size() != tupleType.size())
                         {
-                            emitError(location) << "expected " << tupleType.size() << " arguments for the rest parameter, but got "
+                            emitError(location) << TSLANG_CODE(20608) << "expected " << tupleType.size() << " arguments for the rest parameter, but got "
                                                 << varArgOperands.size();
                             return mlir::failure();
                         }
@@ -17853,7 +17853,7 @@ class MLIRGenImpl
         auto maxCount = paramsEnd - hiddenOperandsCount;
         auto gotCount = operandsCount - hiddenOperandsCount;
 
-        auto diag = emitError(location) << "Expected ";
+        auto diag = emitError(location) << TSLANG_CODE(20609) << "Expected ";
         if (isVarArg)
         {
             diag << "at least " << minCount;
@@ -18729,7 +18729,7 @@ class MLIRGenImpl
                 // as an assignment of one to the other is (checkStringNumberAssignment)
                 if (isStringNumberMismatch(value.getType(), argTypeDestFuncType, genContext))
                 {
-                    emitError(location) << "argument of type '" << to_print(value.getType())
+                    emitError(location) << TSLANG_CODE(20610) << "argument of type '" << to_print(value.getType())
                                         << "' is not assignable to parameter of type '" << to_print(argTypeDestFuncType) << "'";
                     return mlir::failure();
                 }
@@ -18742,8 +18742,8 @@ class MLIRGenImpl
                 auto closureAsFunctionPointer = [&](mlir::Type valueType) {
                     if (isa<mlir_ts::BoundFunctionType>(valueType) && isa<mlir_ts::FunctionType>(argTypeDestFuncType))
                     {
-                        emitError(location, "a closure or a bound method can't be used as a plain function pointer: "
-                                            "the pointer carries no captured variables and no 'this'");
+                        emitError(location) << TSLANG_CODE(20611) << "a closure or a bound method can't be used as a plain function pointer: "
+                                            "the pointer carries no captured variables and no 'this'";
                         return true;
                     }
 
@@ -18797,7 +18797,7 @@ class MLIRGenImpl
         // an instance whose class is still being made has no vtable field to store into yet
         if (!vtableRefVal)
         {
-            emitError(location) << "class '" << classInfo->fullName << "' has no virtual table to set yet";
+            emitError(location) << TSLANG_CODE(20612) << "class '" << classInfo->fullName << "' has no virtual table to set yet";
             return mlir::failure();
         }
 
@@ -20263,7 +20263,7 @@ class MLIRGenImpl
                     // either the next() return type has no 'value' field, or (per the Default
                     // case above) wasn't a Tuple/ConstTuple at all - a malformed/non-standard
                     // iterator protocol implementation. Fail cleanly instead of crashing.
-                    emitError(location, "spread source's iterator does not implement the expected 'next(): {value, done}' shape");
+                    emitError(location) << TSLANG_CODE(20613) << "spread source's iterator does not implement the expected 'next(): {value, done}' shape";
                     return mlir::failure();
                 }
 
@@ -20341,7 +20341,7 @@ class MLIRGenImpl
         }
 
         LLVM_DEBUG(llvm::dbgs() << "\n!! spread element type: " << type << "\n";);
-        emitError(location, "can't estimate element of array");
+        emitError(location) << TSLANG_CODE(20614) << "can't estimate element of array";
 
         return mlir::failure();
     }
@@ -20521,7 +20521,7 @@ class MLIRGenImpl
             recevierContext.nextTupleField();
             if (!isa<mlir_ts::OptionalType>(recevierContext.receiverElementType))
             {
-                emitError(location, "value is not provided for non-optional type");
+                emitError(location) << TSLANG_CODE(20615) << "value is not provided for non-optional type";
                 return mlir::failure();
             }
 
@@ -20692,7 +20692,7 @@ class MLIRGenImpl
                 auto castAttr = mth.convertAttrIntoType(constOp.getValueAttr(), arrayInfo.arrayElementType, builder);
                 if (!castAttr)
                 {
-                    emitError(location, "can't cast array literal element to '") << arrayInfo.arrayElementType << "'";
+                    emitError(location) << TSLANG_CODE(20616) << "can't cast array literal element to '" << arrayInfo.arrayElementType << "'";
                     return mlir::failure();
                 }
 
@@ -20736,7 +20736,7 @@ class MLIRGenImpl
         // TypeData::Array before an ArrayInfo reaches this function, so this
         // should be unreachable; fail gracefully rather than crash if that
         // invariant is ever violated by a future caller.
-        emitError(location, "unsupported array literal shape");
+        emitError(location) << TSLANG_CODE(20617) << "unsupported array literal shape";
         return mlir::failure();
     }
 
@@ -20906,7 +20906,7 @@ class MLIRGenImpl
                         return mth.ownsHeapMemory(location, type) && !isa<mlir_ts::StringType>(type);
                     }))
                 {
-                    emitError(location) << "-mm=own: an element of '" << to_print(tupleType)
+                    emitError(location) << TSLANG_CODE(20618) << "-mm=own: an element of '" << to_print(tupleType)
                                         << "' would have two owners as an element of an array; give it an array type";
                     return mlir::Value();
                 }
@@ -21342,7 +21342,7 @@ class MLIRGenImpl
                     // TupleType branch above), so this should be unreachable; fail gracefully
                     // rather than crash if that invariant is ever violated by a future producer.
                     LLVM_DEBUG(llvm::dbgs() << "\n!! array spread value type: " << val.value.getType() << "\n";);
-                    emitError(location, "unsupported array spread element type");
+                    emitError(location) << TSLANG_CODE(20619) << "unsupported array spread element type";
                     return mlir::failure();
                 }
                 
@@ -21658,7 +21658,7 @@ class MLIRGenImpl
             if (oli.hasSpreadMethods && fieldIndex + 1 < oli.fieldInfos.size()
                 && !isa<mlir_ts::FunctionType>(oli.fieldInfos[fieldIndex].type))
             {
-                emitError(loc(oli.objectLiteral)) << "the method " << fieldId << " can't replace the field of the object spread before it, "
+                emitError(loc(oli.objectLiteral)) << TSLANG_CODE(20620) << "the method " << fieldId << " can't replace the field of the object spread before it, "
                                                      "whose methods read the fields after it";
                 return mlir::failure();
             }
@@ -22259,7 +22259,7 @@ class MLIRGenImpl
                 return mlir::success();
             }
 
-            emitError(loc(initializer)) << "type '" << to_print(value.getType()) << "' is not assignable to type '"
+            emitError(loc(initializer)) << TSLANG_CODE(20363) << "type '" << to_print(value.getType()) << "' is not assignable to type '"
                                         << to_print(fieldType) << "'";
             return mlir::failure();
         };
@@ -22499,7 +22499,7 @@ class MLIRGenImpl
                                         // a computed name that is not a constant (`[SYMBOL]: string`, a Symbol())
                                         if (!fieldInfo.id)
                                         {
-                                            emitError(location) << "can't spread '" << to_print(interfaceType)
+                                            emitError(location) << TSLANG_CODE(20621) << "can't spread '" << to_print(interfaceType)
                                                                 << "': a field's name is not a constant";
                                             return mlir::failure();
                                         }
@@ -22514,7 +22514,7 @@ class MLIRGenImpl
                                         // a field it can't read (`[SYMBOL]: string`, a symbol key)
                                         if (!propertyAccess)
                                         {
-                                            emitError(location) << "can't spread the field '" << fieldInfo.id << "' of '"
+                                            emitError(location) << TSLANG_CODE(20622) << "can't spread the field '" << fieldInfo.id << "' of '"
                                                                 << to_print(interfaceType) << "'";
                                             return mlir::failure();
                                         }
@@ -22585,7 +22585,7 @@ class MLIRGenImpl
                                     && !genContext.dummyRun)
                                 {
                                     // (laid out otherwise, the method can't read the new object)
-                                    emitWarning(location) << "the method " << fieldInfo.id << " copied by this spread keeps the old object as its "
+                                    emitWarning(location) << TSLANG_CODE(20623) << "the method " << fieldInfo.id << " copied by this spread keeps the old object as its "
                                                              "'this': write the spread first, in a literal given no type";
                                 }
 
@@ -22621,7 +22621,7 @@ class MLIRGenImpl
                         // spread would need to synthesize numeric-string-keyed fields "0","1",...)
                         // rather than an unreachable state - fail with a clear diagnostic instead
                         // of crashing until it's implemented.
-                        emitError(location) << "Spread in an object literal is not supported for type: " << to_print(type);
+                        emitError(location) << TSLANG_CODE(20624) << "Spread in an object literal is not supported for type: " << to_print(type);
                         return mlir::failure();
                     });
 
@@ -22637,7 +22637,7 @@ class MLIRGenImpl
                 // ShorthandPropertyAssignment | SpreadAssignment | MethodDeclaration |
                 // GetAccessor | SetAccessor) is fully handled above; fail cleanly instead of
                 // crashing if that ever stops being true.
-                emitError(location, "unsupported object literal member");
+                emitError(location) << TSLANG_CODE(20625) << "unsupported object literal member";
                 return ValueOrLogicalResult(mlir::failure());
             }
 
@@ -22649,7 +22649,7 @@ class MLIRGenImpl
             // ("failed to legalize operation 'ts.NamespaceRef'")
             if (itemValue && isa<mlir_ts::NamespaceType>(itemValue.getType()))
             {
-                emitError(location) << "a namespace is not a value and can't be stored in a field of an object literal";
+                emitError(location) << TSLANG_CODE(20626) << "a namespace is not a value and can't be stored in a field of an object literal";
                 return ValueOrLogicalResult(mlir::failure());
             }
 
@@ -22771,7 +22771,7 @@ class MLIRGenImpl
                 // a computed name that is not a constant (`get [k]() {}`) has no field name
                 if (!fieldId)
                 {
-                    emitError(loc(funcLikeDecl->name), "the name of an object literal member must be a constant");
+                    emitError(loc(funcLikeDecl->name)) << TSLANG_CODE(20627) << "the name of an object literal member must be a constant";
                     return mlir::failure();
                 }
 
@@ -22780,7 +22780,7 @@ class MLIRGenImpl
                     auto stringAttr = dyn_cast<mlir::StringAttr>(fieldId);
                     if (!stringAttr)
                     {
-                        emitError(loc(funcLikeDecl->name), "the name of an accessor in an object literal must be a string");
+                        emitError(loc(funcLikeDecl->name)) << TSLANG_CODE(20628) << "the name of an accessor in an object literal must be a string";
                         return mlir::failure();
                     }
 
@@ -23090,7 +23090,7 @@ class MLIRGenImpl
         }
         else
         {
-            emitError(loc(typeParameter), "type parameter name cannot be empty");
+            emitError(loc(typeParameter)) << TSLANG_CODE(20629) << "type parameter name cannot be empty";
             return std::make_shared<TypeParameterDOM>("");
         }
     }
@@ -23313,7 +23313,7 @@ class MLIRGenImpl
         }
         else
         {
-            emitError(loc(typeAliasDeclarationAST), "type alias name cannot be empty");
+            emitError(loc(typeAliasDeclarationAST)) << TSLANG_CODE(20630) << "type alias name cannot be empty";
         }
 
         return mlir::failure();
@@ -23334,7 +23334,7 @@ class MLIRGenImpl
         // e.g. `import fs = require("fs")` (SyntaxKind::ExternalModuleReference) -
         // tslang compiles as one flat program with no Node.js-style dynamic
         // require() at all, so there is nothing sensible to resolve this to.
-        emitError(loc(moduleReference), "'import X = require(...)' is not supported");
+        emitError(loc(moduleReference)) << TSLANG_CODE(20631) << "'import X = require(...)' is not supported";
         return mlir::failure();
     }
 
@@ -23349,7 +23349,7 @@ class MLIRGenImpl
             auto expression = importEqualsDeclarationAST->moduleReference.as<ExternalModuleReference>()->expression;
             if (expression != SyntaxKind::StringLiteral)
             {
-                emitError(loc(importEqualsDeclarationAST->moduleReference), "the module of 'require(...)' must be a string literal");
+                emitError(loc(importEqualsDeclarationAST->moduleReference)) << TSLANG_CODE(20632) << "the module of 'require(...)' must be a string literal";
                 return mlir::failure();
             }
 
@@ -23401,7 +23401,7 @@ class MLIRGenImpl
             auto value = V(result);
             if (!value)
             {
-                emitError(loc(importEqualsDeclarationAST->moduleReference), "the import-equals target is not resolved");
+                emitError(loc(importEqualsDeclarationAST->moduleReference)) << TSLANG_CODE(20633) << "the import-equals target is not resolved";
                 return mlir::failure();
             }
 
@@ -23429,7 +23429,7 @@ class MLIRGenImpl
                 return mlir::success();
             }
 
-            emitError(loc(importEqualsDeclarationAST), "this import-equals target is not supported");
+            emitError(loc(importEqualsDeclarationAST)) << TSLANG_CODE(20634) << "this import-equals target is not supported";
             return mlir::failure();
         }
 
@@ -24200,7 +24200,7 @@ class MLIRGenImpl
                     if (!isa<mlir_ts::ArrayType>(restType)
                         && !(tupleType && calledType.getNumInputs() - restIndex <= tupleType.size()))
                     {
-                        emitError(location) << "'" << fieldName << "' takes more parameters than the rest parameter it is called "
+                        emitError(location) << TSLANG_CODE(20635) << "'" << fieldName << "' takes more parameters than the rest parameter it is called "
                                             << "through has";
                         return mlir::failure();
                     }
@@ -24530,7 +24530,7 @@ class MLIRGenImpl
             // @final (TSLANG 48): a method no subclass overrides, which an abstract one cannot be
             if (isFinal && isAbstract)
             {
-                emitError(location) << "method '" << methodName << "' cannot be both abstract and @" FINAL_DECORATOR;
+                emitError(location) << TSLANG_CODE(20636) << "method '" << methodName << "' cannot be both abstract and @" FINAL_DECORATOR;
                 return false;
             }
 
@@ -24539,7 +24539,7 @@ class MLIRGenImpl
                 if (auto finalOwner = finalMethodOwner(newClassPtr, methodName))
                 {
                     auto isAccessor = classMember == SyntaxKind::GetAccessor || classMember == SyntaxKind::SetAccessor;
-                    emitError(location) << (isAccessor ? "accessor '" : "method '") << getName() << "' overrides the @" FINAL_DECORATOR
+                    emitError(location) << TSLANG_CODE(20637) << (isAccessor ? "accessor '" : "method '") << getName() << "' overrides the @" FINAL_DECORATOR
                                         << (isAccessor ? " accessor of '" : " method of '") << finalOwner->name << "'";
                     return false;
                 }
@@ -24612,7 +24612,7 @@ class MLIRGenImpl
                             auto name = names && index < static_cast<int32_t>(names.size())
                                             ? mlir::dyn_cast<mlir::StringAttr>(names[index])
                                             : mlir::StringAttr();
-                            auto diag = emitError(location) << "'@lends' of '" << funcOp.getSymName() << "' names ";
+                            auto diag = emitError(location) << TSLANG_CODE(20638) << "'@lends' of '" << funcOp.getSymName() << "' names ";
                             if (name)
                             {
                                 diag << "'" << name.getValue() << "'";
@@ -24644,7 +24644,7 @@ class MLIRGenImpl
                         // the class's declaration is printed from a 32-bit mask
                         if (index >= 32)
                         {
-                            emitError(location) << "'@" IMMORTALIZES_DECORATOR "' of '" << funcOp.getSymName()
+                            emitError(location) << TSLANG_CODE(20639) << "'@" IMMORTALIZES_DECORATOR "' of '" << funcOp.getSymName()
                                                 << "' names an argument past the 32nd";
                             return false;
                         }
@@ -24673,7 +24673,7 @@ class MLIRGenImpl
                             false);                    
                     if (indexer.indexSignature != signatureFromGetFunc)
                     {
-                        emitError(location) << "'get' method is not matching 'index' definition";
+                        emitError(location) << TSLANG_CODE(20640) << "'get' method is not matching 'index' definition";
                         return false;
                     }
 
@@ -24692,7 +24692,7 @@ class MLIRGenImpl
                             false);
                     if (indexer.indexSignature != signatureFromSetFunc)
                     {
-                        emitError(location) << "'set' method is not matching 'index' definition";
+                        emitError(location) << TSLANG_CODE(20641) << "'set' method is not matching 'index' definition";
                         return false;
                     }
 
@@ -25292,13 +25292,13 @@ class MLIRGenImpl
         // `box: Box<L>`: the specialized generic's type is made from L's, so L cannot hold it
         if (!frame.generic.empty())
         {
-            emitError(frame.location) << "@" VALUE_DECORATOR " type '" << frame.ownerName << "' reaches itself through '" << through
+            emitError(frame.location) << TSLANG_CODE(20642) << "@" VALUE_DECORATOR " type '" << frame.ownerName << "' reaches itself through '" << through
                                       << "' in the type arguments of '" << frame.generic
                                       << "'; a @" VALUE_DECORATOR " type cannot hold a generic type made from it";
             return;
         }
 
-        emitError(frame.location) << "@" VALUE_DECORATOR " type '" << frame.ownerName << "' contains itself through '"
+        emitError(frame.location) << TSLANG_CODE(20643) << "@" VALUE_DECORATOR " type '" << frame.ownerName << "' contains itself through '"
                                   << through << "'; a value cannot hold itself";
     }
 
@@ -25393,7 +25393,7 @@ class MLIRGenImpl
     {
         if (methodName.empty())
         {
-            emitError(location, "interface method name cannot be empty");
+            emitError(location) << TSLANG_CODE(20644) << "interface method name cannot be empty";
             return mlir::failure();
         }
 
@@ -25508,7 +25508,7 @@ class MLIRGenImpl
 
             if (!allErasable)
             {
-                emitError(location) << "generic method '" << methodName
+                emitError(location) << TSLANG_CODE(20645) << "generic method '" << methodName
                                     << "' in an interface: a type parameter can only be the whole type of a parameter "
                                        "or of the result, not part of one ('T[]', '[A, B]', 'Box<T>')";
                 return mlir::failure();
@@ -26092,7 +26092,7 @@ class MLIRGenImpl
         auto copied = ownCopyObject(location, value);
         if (copied)
         {
-            emitWarning(location, "") << "Cloned object is used: -mm=own copies the object of global '"
+            emitWarning(location) << TSLANG_CODE(20646) << "" << "Cloned object is used: -mm=own copies the object of global '"
                                       << addressOfOp.getGlobalName() << "' here, which another global cannot share";
         }
 
@@ -26696,20 +26696,20 @@ class MLIRGenImpl
     {
         if (indexSignature->parameters.size() != 1)
         {
-            emitError(loc(indexSignature)) << "an index signature must have exactly one parameter";
+            emitError(loc(indexSignature)) << TSLANG_CODE(20647) << "an index signature must have exactly one parameter";
             return mlir::failure();
         }
 
         auto parameter = indexSignature->parameters.front();
         if (parameter->questionToken)
         {
-            emitError(loc(parameter)) << "an index signature parameter can't be optional";
+            emitError(loc(parameter)) << TSLANG_CODE(20648) << "an index signature parameter can't be optional";
             return mlir::failure();
         }
 
         if (parameter->dotDotDotToken)
         {
-            emitError(loc(parameter)) << "an index signature parameter can't be a rest parameter";
+            emitError(loc(parameter)) << TSLANG_CODE(20649) << "an index signature parameter can't be a rest parameter";
             return mlir::failure();
         }
 
@@ -26810,7 +26810,7 @@ class MLIRGenImpl
                 llvm::raw_string_ostream sloc(loc);
                 printLocation(sloc, previousVariable.getLoc(), path, true);
                 sloc.flush();
-                emitWarning(location, "") << "variable "<< name << " redeclared. Previous declaration: " << sloc.str();                
+                emitWarning(location) << TSLANG_CODE(20650) << "" << "variable "<< name << " redeclared. Previous declaration: " << sloc.str();                
             }
         }
 
@@ -27026,13 +27026,13 @@ class MLIRGenImpl
 
         if (!cppNameError.empty())
         {
-            emitError(location) << "@" CPP_NAME ": " << cppNameError;
+            emitError(location) << TSLANG_CODE(20387) << "@" CPP_NAME ": " << cppNameError;
             return mlir::failure();
         }
 
         if (!second.empty())
         {
-            emitError(location) << "conflicting @dllname/@linkname: '" << first << "' vs '" << second << "'";
+            emitError(location) << TSLANG_CODE(20651) << "conflicting @dllname/@linkname: '" << first << "' vs '" << second << "'";
             return mlir::failure();
         }
 
@@ -29381,7 +29381,7 @@ class MLIRGenImpl
         auto id = sourceMgr.AddIncludeFile(fullPath.str(), SMLoc(), ignored);
         if (!id)
         {
-            emitError(location, "can't open file: ") << fullPath;
+            emitError(location) << TSLANG_CODE(20652) << "can't open file: " << fullPath;
             return {SourceFile(), {}};
         }
 
@@ -29392,7 +29392,7 @@ class MLIRGenImpl
         // functions nothing defines and nothing loads.
         if (isLibraryDeclarationsText(sourceBuf->getBuffer()))
         {
-            emitError(location) << "'" << fullPath << "' holds the declarations of a shared library, which `import` "
+            emitError(location) << TSLANG_CODE(20653) << "'" << fullPath << "' holds the declarations of a shared library, which `import` "
                                    "reads beside the library; the library itself is not there";
             return {SourceFile(), {}};
         }
@@ -30338,7 +30338,7 @@ class MLIRGenImpl
             excessiveInstantiationLocation = location;
         }
 
-        emitError(location) << "Type instantiation is excessively deep and possibly infinite";
+        emitError(location) << TSLANG_CODE(20654) << "Type instantiation is excessively deep and possibly infinite";
     }
 
     // the error of an instantiation past the limits, if there was one: it fails the module
@@ -30351,7 +30351,7 @@ class MLIRGenImpl
 
         auto location = *excessiveInstantiationLocation;
         excessiveInstantiationLocation.reset();
-        emitError(location) << "Type instantiation is excessively deep and possibly infinite";
+        emitError(location) << TSLANG_CODE(20654) << "Type instantiation is excessively deep and possibly infinite";
         return 1;
     }
 

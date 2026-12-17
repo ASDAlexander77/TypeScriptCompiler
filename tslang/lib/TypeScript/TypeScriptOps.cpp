@@ -634,7 +634,7 @@ LogicalResult mlir_ts::CastOp::verify()
         auto result = mth.TestFunctionTypesMatchWithObjectMethods(getLoc(), inFuncType, resFuncType);
         if (::typescript::MatchResultType::Match != result.result)
         {
-            emitError("can't cast function type ") << inFuncType << "[" << inFuncType.getNumInputs() << "] to type " << resFuncType
+            emitError() << TSLANG_CODE(20867) << "can't cast function type " << inFuncType << "[" << inFuncType.getNumInputs() << "] to type " << resFuncType
                                                        << "[" << resFuncType.getNumInputs() << "]";
             return failure();
         }
@@ -1132,7 +1132,7 @@ LogicalResult mlir_ts::InvokeOp::verify()
     Block *unwindDestBlock = getUnwindDest();
     if (unwindDestBlock->empty())
     {
-        return emitError("must have at least one operation in unwind destination");
+        return emitError() << TSLANG_CODE(20868) << "must have at least one operation in unwind destination";
     }
 
     // In unwind destination, first operation must be LandingpadOp

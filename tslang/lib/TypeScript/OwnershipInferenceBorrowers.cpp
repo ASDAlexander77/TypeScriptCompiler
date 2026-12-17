@@ -175,7 +175,7 @@ namespace own_inference
                 {
                     auto name = varName(local);
                     auto callee = calleeName(call);
-                    call->emitError("'") << name << "' is lent to '" << (callee.empty() ? "a function" : callee)
+                    call->emitError() << TSLANG_CODE(20768) << "'" << name << "' is lent to '" << (callee.empty() ? "a function" : callee)
                                          << "', which may run a closure that gives '" << name
                                          << "' a new value; -mm=own cannot prove it outlives the call";
                     signalPassFailure();
@@ -185,7 +185,7 @@ namespace own_inference
                     // (--own-fallback=count: the `let` is the report's subject - counted, USER RULING 2026-12-09)
                     auto name = varName(local);
                     auto callee = calleeName(call);
-                    auto diag = call->emitError("'")
+                    auto diag = call->emitError() << TSLANG_CODE(20769) << "'"
                                 << name << "' is lent to '" << (callee.empty() ? "a function" : callee)
                                 << "', but is given a new value before the call takes it; -mm=own cannot prove "
                                    "it outlives the call";

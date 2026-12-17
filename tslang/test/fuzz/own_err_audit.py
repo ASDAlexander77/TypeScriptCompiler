@@ -30,6 +30,8 @@ ERROR = re.compile(r"^.*?\.ts:\d+:\d+: error: (.*)$")
 
 def elide(message):
     """The message with its names, numbers and types elided, so files refused for the same reason group together."""
+    # (the message's number, [tslang(N)] at its end, goes: the source is searched for the text)
+    message = re.sub(r"\s*\[tslang\(\d+\)\]$", "", message)
     # (a quoted name starts after a space, an open bracket or the start, so "X's" in a word is left alone)
     message = re.sub(r"(?:(?<=^)|(?<=[\s(\[]))'[^']*'(?=[\s.,;:)\]]|$)", "'X'", message)
     message = re.sub(r"`[^`]*`", "`X`", message)

@@ -5,8 +5,11 @@ Shows tslang's own errors and warnings in the editor while you type: integer lit
 It runs `tslang --emit=check -` on the open file's text (unsaved edits included). That reads the
 file, reports what a build would, and writes nothing.
 
-VS Code's own TypeScript checking keeps running beside it. tslang's messages are marked `tslang`
-in the Problems panel.
+VS Code's own TypeScript checking keeps running beside it. tslang's messages are marked
+`tslang(N)` in the Problems panel, VS Code's own `ts(N)`: N is the message's number, listed in
+[docs/diagnostic-codes.md](../../docs/diagnostic-codes.md). A parser message keeps tsc's number
+(`tslang(1005)` is tsc's TS1005). A message with no number (a compiler that predates the numbers,
+or one of MLIR's own) is marked `tslang`.
 
 ## Install
 

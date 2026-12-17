@@ -464,7 +464,7 @@ namespace own_signature
             auto declared = funcOp->getAttrOfType<mlir::DenseI32ArrayAttr>(OWN_DECLARED_IMMORTALIZES_ATTR_NAME);
             if (declared && llvm::ArrayRef<int32_t>(computed) != declared.asArrayRef())
             {
-                funcOp.emitError("'@" IMMORTALIZES_DECORATOR "' of '")
+                funcOp.emitError() << TSLANG_CODE(20843) << ("'@" IMMORTALIZES_DECORATOR "' of '")
                     << funcOp.getSymName() << "' names " << describe(funcOp, declared.asArrayRef())
                     << ", but its body keeps for good " << describe(funcOp, computed);
                 failed = true;
@@ -481,7 +481,7 @@ namespace own_signature
                                                                : ("'" + funcOp.getSymName() + "'").str();
             if (takesAddress(funcOp, module))
             {
-                funcOp.emitError(named) << " keeps " << describe(funcOp, computed)
+                funcOp.emitError() << TSLANG_CODE(20844) << named << " keeps " << describe(funcOp, computed)
                                       << " for good, but -mm=own cannot make every caller make it immortal: the function is "
                                          "called through a value";
                 failed = true;
@@ -490,7 +490,7 @@ namespace own_signature
             // 2026-12-10, closesByExport)
             else if (!declared && open.contains(funcOp) && !openByExport.contains(funcOp))
             {
-                funcOp.emitError(named) << " keeps " << describe(funcOp, computed)
+                funcOp.emitError() << TSLANG_CODE(20845) << named << " keeps " << describe(funcOp, computed)
                                       << " for good, but -mm=own cannot tell its callers in other modules; '@" IMMORTALIZES_DECORATOR
                                          "' would say it in its signature";
                 failed = true;
@@ -504,8 +504,8 @@ namespace own_signature
             calleesImmortalize(call.callees, disagree);
             if (disagree)
             {
-                call.op->emitError("the functions this call may reach do not all keep the same arguments for good; -mm=own "
-                                   "cannot make what it passes immortal");
+                call.op->emitError() << TSLANG_CODE(20846) << "the functions this call may reach do not all keep the same arguments for good; -mm=own "
+                                   "cannot make what it passes immortal";
                 failed = true;
             }
         }
@@ -530,7 +530,7 @@ namespace own_signature
                 makeImmortal(kept, /*assumed=*/false);
                 return;
             case KeptKind::Unknown:
-                site->emitError("-mm=own cannot make the value ") << where << " immortal here: it is not made here, nor a parameter";
+                site->emitError() << TSLANG_CODE(20847) << "-mm=own cannot make the value " << where << " immortal here: it is not made here, nor a parameter";
                 failed = true;
                 return;
             }
@@ -579,8 +579,8 @@ namespace own_signature
                 auto params = calleesImmortalize(resolve(op), disagree);
                 if (disagree)
                 {
-                    op->emitError("the functions this call may reach do not all keep the same arguments for good; -mm=own "
-                                  "cannot make what it passes immortal");
+                    op->emitError() << TSLANG_CODE(20846) << "the functions this call may reach do not all keep the same arguments for good; -mm=own "
+                                  "cannot make what it passes immortal";
                     failed = true;
                     continue;
                 }

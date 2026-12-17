@@ -497,7 +497,7 @@ namespace own_signature
                     continue;
                 }
 
-                retainOp.emitError("the initializer of global '")
+                retainOp.emitError() << TSLANG_CODE(20837) << "the initializer of global '"
                     << globalOp.getSymName() << "' takes a second reference; -mm=own cannot prove a move or a borrow here yet";
                 signalPassFailure();
             }
@@ -553,14 +553,14 @@ namespace own_signature
                     result.getDefiningOp()->setAttr(OWN_COUNTED_BOUND_ATTR_NAME, builder.getUnitAttr());
                 }
 
-                mlir::emitWarning(resultOp.getLoc(), "-mm=own counts this object here (--own-fallback=count); a cycle through "
+                (mlir::emitWarning(resultOp.getLoc()) << TSLANG_CODE(20838) << "-mm=own counts this object here (--own-fallback=count); a cycle through "
                                                      "it is never freed")
                         .attachNote(resultOp.getLoc())
                     << "the initializer of global '" << globalOp.getSymName() << "' reads a value another owner keeps";
                 return;
             }
 
-            resultOp.emitError("the initializer of global '")
+            resultOp.emitError() << TSLANG_CODE(20839) << "the initializer of global '"
                 << globalOp.getSymName()
                 << "' reads a value another owner keeps; -mm=own cannot make a global a second owner";
             signalPassFailure();
@@ -729,7 +729,7 @@ namespace own_signature
                     continue;
                 }
 
-                call.op->emitError("a value read out of the global '")
+                call.op->emitError() << TSLANG_CODE(20822) << "a value read out of the global '"
                     << global.getGlobalName()
                     << "' is lent to a call that may release or overwrite it; -mm=own cannot prove it outlives the call";
                 signalPassFailure();
@@ -863,7 +863,7 @@ namespace own_signature
                         builder.setInsertionPointAfter(op);
                         auto retainOp = builder.create<mlir_ts::RetainOp>(op->getLoc(), result);
                         retainOp->setAttr(OWN_COUNTED_ATTR_NAME, builder.getUnitAttr());
-                        mlir::emitWarning(op->getLoc(), "-mm=own counts this object here (--own-fallback=count); a cycle "
+                        (mlir::emitWarning(op->getLoc()) << TSLANG_CODE(20840) << "-mm=own counts this object here (--own-fallback=count); a cycle "
                                                         "through it is never freed")
                                 .attachNote(op->getLoc())
                             << "the initializer of global '" << globalOp.getSymName() << "' holds the result of '"
@@ -872,7 +872,7 @@ namespace own_signature
                     }
                     else
                     {
-                        op->emitError("the initializer of global '")
+                        op->emitError() << TSLANG_CODE(20841) << "the initializer of global '"
                             << globalOp.getSymName() << "' holds the result of '" << calleeName
                             << "', which borrows its argument; a global cannot hold a borrow under -mm=own";
                         signalPassFailure();
@@ -889,7 +889,7 @@ namespace own_signature
                     if (index < 0 || index >= static_cast<int32_t>(args.size()) ||
                         !given.insert(rootOf(args[index])).second || !moveIntoCallee(op, args[index]))
                     {
-                        op->emitError("the initializer of global '")
+                        op->emitError() << TSLANG_CODE(20842) << "the initializer of global '"
                             << globalOp.getSymName() << "' gives '" << calleeName
                             << "' a value it keeps, but -mm=own cannot move it there";
                         signalPassFailure();

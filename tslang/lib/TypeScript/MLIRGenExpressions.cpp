@@ -227,18 +227,18 @@ namespace mlirgen
         else if (kind == SyntaxKind::ImportKeyword)
         {
             // the callee of `import("./m")`
-            emitError(loc(expressionAST)) << "dynamic 'import()' is not supported: use an import declaration";
+            emitError(loc(expressionAST)) << TSLANG_CODE(20457) << "dynamic 'import()' is not supported: use an import declaration";
             return ValueOrLogicalResult(mlir::failure());
         }
         else if (kind == SyntaxKind::MetaProperty)
         {
-            emitError(loc(expressionAST)) << "'new.target' and 'import.meta' are not supported";
+            emitError(loc(expressionAST)) << TSLANG_CODE(20458) << "'new.target' and 'import.meta' are not supported";
             return ValueOrLogicalResult(mlir::failure());
         }
         else if (kind == SyntaxKind::PrivateIdentifier)
         {
             // the left side of `#field in obj`
-            emitError(loc(expressionAST)) << "'#name in obj' is not supported";
+            emitError(loc(expressionAST)) << TSLANG_CODE(20459) << "'#name in obj' is not supported";
             return ValueOrLogicalResult(mlir::failure());
         }
 
@@ -249,7 +249,7 @@ namespace mlirgen
         // (not an Expression kind at all) ends up passed to this dispatcher. Fail cleanly instead
         // of crashing rather than trying to guess every non-Expression node kind that could land
         // here.
-        emitError(loc(expressionAST)) << "this kind of expression is not supported here";
+        emitError(loc(expressionAST)) << TSLANG_CODE(20460) << "this kind of expression is not supported here";
         return ValueOrLogicalResult(mlir::failure());
     }
 
@@ -296,7 +296,7 @@ namespace mlirgen
             }
             else
             {
-                emitError(location) << "can't find generic function: " << funcName;
+                emitError(location) << TSLANG_CODE(20461) << "can't find generic function: " << funcName;
                 return mlir::failure();
             }
         }
@@ -365,7 +365,7 @@ namespace mlirgen
             }
             else
             {
-                emitError(location) << "can't find generic function: " << funcName;
+                emitError(location) << TSLANG_CODE(20461) << "can't find generic function: " << funcName;
                 return mlir::failure();
             }
         }
@@ -511,16 +511,16 @@ namespace mlirgen
         auto supportedYield = supportedYields.find(yieldExpressionAST.operator->());
         if (supportedYield == supportedYields.end())
         {
-            emitError(location, "a yield inside an expression is not supported: the expression's other operands "
-                                "do not survive the generator resuming; assign the yield to a variable first");
+            emitError(location) << TSLANG_CODE(20462) << "a yield inside an expression is not supported: the expression's other operands "
+                                "do not survive the generator resuming; assign the yield to a variable first";
             return mlir::failure();
         }
 
         if (!!(yieldExpressionAST->internalFlags & InternalFlags::YieldInCatch))
         {
-            emitError(location, "a yield in a catch block of a generator is not supported: the generator can't resume "
+            emitError(location) << TSLANG_CODE(20463) << "a yield in a catch block of a generator is not supported: the generator can't resume "
                                 "inside the block's exception handler; keep what the catch needs in a variable and "
-                                "yield after the try statement");
+                                "yield after the try statement";
             return mlir::failure();
         }
 
@@ -529,7 +529,7 @@ namespace mlirgen
             // it gives back nothing yet: it can only stand as a statement of its own
             if (supportedYield->second)
             {
-                emitError(location, "the value of yield* is not supported");
+                emitError(location) << TSLANG_CODE(20464) << "the value of yield* is not supported";
                 return mlir::failure();
             }
 
@@ -629,7 +629,7 @@ namespace mlirgen
             if (compileOptions.memoryModel == MemoryModelOwn && supportedYield->second && !isa<mlir_ts::SharedType>(sentType) && !isa<mlir_ts::StringType>(sentType) &&
                 mth.ownsHeapMemory(location, sentType))
             {
-                emitError(location) << "-mm=own: a value of type '" << to_print(sentType)
+                emitError(location) << TSLANG_CODE(20465) << "-mm=own: a value of type '" << to_print(sentType)
                                     << "' sent by next() is kept by the generator, and its callers can't be made to give it "
                                        "up: give the generator's TNext as Shared<" << to_print(sentType) << ">";
                 return mlir::failure();
@@ -1133,7 +1133,7 @@ namespace mlirgen
         default:
             // `+ - ~ ! ++ --` are the complete set of TS prefix-unary operators, all handled
             // above; fail cleanly instead of crashing if that ever stops being true.
-            emitError(location, "unsupported prefix unary operator");
+            emitError(location) << TSLANG_CODE(20466) << "unsupported prefix unary operator";
             return ValueOrLogicalResult(mlir::failure());
         }
     }
@@ -1185,7 +1185,7 @@ namespace mlirgen
         default:
             // `++ --` are the complete set of TS postfix-unary operators, both handled above;
             // fail cleanly instead of crashing if that ever stops being true.
-            emitError(location, "unsupported postfix unary operator");
+            emitError(location) << TSLANG_CODE(20467) << "unsupported postfix unary operator";
             return ValueOrLogicalResult(mlir::failure());
         }
     }
@@ -2004,7 +2004,7 @@ namespace mlirgen
             && (MLIRTypeHelper::holdsValueType(leftExpressionValue.getType()) || MLIRTypeHelper::holdsValueType(rightExpressionValue.getType()))
             && !isNullish(leftExpressionValue) && !isNullish(rightExpressionValue))
         {
-            emitError(location) << "a @" VALUE_DECORATOR " type has no identity; compare its fields";
+            emitError(location) << TSLANG_CODE(20468) << "a @" VALUE_DECORATOR " type has no identity; compare its fields";
             return mlir::failure();
         }
 
@@ -2719,7 +2719,7 @@ namespace mlirgen
             auto function = resolveIdentifier(location, name, genContext);
             if (!function)
             {
-                emitError(location) << "'Object." << method << "' needs the default library's '" << name
+                emitError(location) << TSLANG_CODE(20469) << "'Object." << method << "' needs the default library's '" << name
                                     << "', which is not there";
             }
 
@@ -2846,7 +2846,7 @@ namespace mlirgen
         {
             if (arguments.size() != 1 || arguments[0] != SyntaxKind::NullKeyword)
             {
-                emitError(location) << "'Object.create' of a prototype is not supported: an object has no prototype here "
+                emitError(location) << TSLANG_CODE(20470) << "'Object.create' of a prototype is not supported: an object has no prototype here "
                                        "to read the keys it has not got from. Make the object, a class instance or a "
                                        "literal, or give it null for a dictionary of 'any'";
                 return mlir::failure();
@@ -2916,7 +2916,7 @@ namespace mlirgen
             auto objectType = evaluate(arguments[0], genContext);
             if (!readsOnly(arguments[0]))
             {
-                emitError(location) << "'Object.defineProperty' of what an expression gives is not supported: give it a "
+                emitError(location) << TSLANG_CODE(20471) << "'Object.defineProperty' of what an expression gives is not supported: give it a "
                                        "variable or a field holding the object";
                 return mlir::failure();
             }
@@ -2924,7 +2924,7 @@ namespace mlirgen
             if (!plain || !valueExpression || !objectType
                 || !(dictionaryClassInfoOf(objectType, genContext) || isa<mlir_ts::AnyType>(objectType)))
             {
-                emitError(location) << "'Object.defineProperty' is supported for a dictionary or an 'any' given a "
+                emitError(location) << TSLANG_CODE(20472) << "'Object.defineProperty' is supported for a dictionary or an 'any' given a "
                                        "literal descriptor of a 'value' (and 'writable', 'enumerable', 'configurable', "
                                        "which are not kept); a getter, a setter, or another object is not";
                 return mlir::failure();
@@ -3121,7 +3121,7 @@ namespace mlirgen
 
             if (!valueType)
             {
-                emitError(location) << "'Object.fromEntries' of a value of type '" << to_print(entriesType)
+                emitError(location) << TSLANG_CODE(20473) << "'Object.fromEntries' of a value of type '" << to_print(entriesType)
                                     << "' is not supported: give it an array of [key, value] pairs";
                 return mlir::failure();
             }
@@ -3227,7 +3227,7 @@ namespace mlirgen
             auto target = V(targetResult);
             if (!dictionaryClassInfoOf(target.getType(), genContext))
             {
-                emitError(location) << "'Object.assign' into a value of type '" << to_print(target.getType())
+                emitError(location) << TSLANG_CODE(20474) << "'Object.assign' into a value of type '" << to_print(target.getType())
                                     << "' is not supported: its keys are fixed when it is made; give it a dictionary";
                 return mlir::failure();
             }
@@ -3363,7 +3363,7 @@ namespace mlirgen
             {
                 if (closeLevel)
                 {
-                    emitError(location) << "'Object." << method << "' of a dictionary needs the default library's '"
+                    emitError(location) << TSLANG_CODE(20475) << "'Object." << method << "' of a dictionary needs the default library's '"
                                         << OBJECT_DICTIONARY_CLASS_NAME << "' with 'close' and 'closed', which are not there";
                     return mlir::failure();
                 }
@@ -3502,7 +3502,7 @@ namespace mlirgen
         SmallVector<std::string> keys;
         if (!forInFieldKeys(objectValue.getType(), keys))
         {
-            emitError(location) << "'Object." << method << "' of a value of type '" << to_print(objectValue.getType())
+            emitError(location) << TSLANG_CODE(20476) << "'Object." << method << "' of a value of type '" << to_print(objectValue.getType())
                                 << "' is not supported: its keys are not known; give it an object or a tuple";
             return mlir::failure();
         }
@@ -4195,7 +4195,7 @@ namespace mlirgen
             if (extents.size() < 2 || extents.size() > 3
                 || llvm::any_of(extents, [](auto element) { return element == SyntaxKind::SpreadElement; }))
             {
-                emitError(location, "gpuLaunch(kernel, [w, h], ...args) or [w, h, d]: a grid has 2 or 3 extents");
+                emitError(location) << TSLANG_CODE(20477) << "gpuLaunch(kernel, [w, h], ...args) or [w, h, d]: a grid has 2 or 3 extents";
                 return mlir::failure();
             }
 
@@ -4216,7 +4216,7 @@ namespace mlirgen
             {
                 if (callExpression->arguments[argument] == SyntaxKind::SpreadElement)
                 {
-                    emitError(location, "gpuLaunch's arguments are written out, not spread");
+                    emitError(location) << TSLANG_CODE(20478) << "gpuLaunch's arguments are written out, not spread";
                     return mlir::failure();
                 }
 
@@ -4297,7 +4297,7 @@ namespace mlirgen
                             : (size_t)2;
                     if (fieldCount != 1)
                     {
-                        emitError(location) << "Array.from of an array-like object is supported for { length: n } only "
+                        emitError(location) << TSLANG_CODE(20479) << "Array.from of an array-like object is supported for { length: n } only "
                                                "(its elements, each undefined): give it an array or another iterable";
                         return mlir::failure();
                     }
@@ -4524,12 +4524,12 @@ namespace mlirgen
                     {
                         if (isPrototypeMethod)
                         {
-                            emitError(location) << "'Object." << method << "' is not supported: an object has no prototype "
+                            emitError(location) << TSLANG_CODE(20480) << "'Object." << method << "' is not supported: an object has no prototype "
                                                 << "here. Its class or its literal decides what it has";
                         }
                         else
                         {
-                            emitError(location) << "'Object." << method << "' is not supported: an object here keeps no "
+                            emitError(location) << TSLANG_CODE(20481) << "'Object." << method << "' is not supported: an object here keeps no "
                                                 << "property descriptors, and its symbol keys are fields as its other keys "
                                                 << "are. Read the fields (Object.keys, Object.entries)";
                         }
@@ -4665,14 +4665,14 @@ namespace mlirgen
                 // through the adapter its function was boxed with (user ruling 11-18); not under -mm=own yet
                 if (compileOptions.memoryModel == MemoryModelOwn)
                 {
-                    emitError(location, "a value of type 'any' can't be called under -mm=own: give it a function type");
+                    emitError(location) << TSLANG_CODE(20482) << "a value of type 'any' can't be called under -mm=own: give it a function type";
                     return mlir::failure();
                 }
 
                 return mlirGenAnyCall(location, funcResult, callExpression, genContext);
             }
 
-            emitError(location) << "not a function to call: a value of type '" << to_print(funcType) << "'";
+            emitError(location) << TSLANG_CODE(20483) << "not a function to call: a value of type '" << to_print(funcType) << "'";
             return mlir::failure();
         }
 
@@ -5454,7 +5454,7 @@ namespace mlirgen
     {
         if (callExpression->arguments.size() > 1 || (isFor && callExpression->arguments.size() != 1))
         {
-            emitError(location) << (isFor ? "'Symbol.for' takes one argument" : "'Symbol' takes at most one argument");
+            emitError(location) << TSLANG_CODE(20484) << (isFor ? "'Symbol.for' takes one argument" : "'Symbol' takes at most one argument");
             return mlir::failure();
         }
 
@@ -5478,7 +5478,7 @@ namespace mlirgen
             auto stringAttr = dyn_cast_or_null<mlir::StringAttr>(attr);
             if (!stringAttr)
             {
-                emitError(loc(callExpression->arguments.front()))
+                emitError(loc(callExpression->arguments.front())) << TSLANG_CODE(20485)
                     << "the description of a symbol must be a constant string: a symbol is known at compile time";
                 return mlir::failure();
             }
@@ -5579,7 +5579,7 @@ namespace mlirgen
     {
         if (callExpression->arguments.size() != 1)
         {
-            emitError(location, "Shared.count(handle) takes one argument");
+            emitError(location) << TSLANG_CODE(20486) << "Shared.count(handle) takes one argument";
             return mlir::failure();
         }
 
@@ -5613,7 +5613,7 @@ namespace mlirgen
 
         if (!isa<mlir_ts::SharedType>(handle.getType()))
         {
-            emitError(location, "Shared.count takes a Shared<T>, not ") << to_print(handle.getType());
+            emitError(location) << TSLANG_CODE(20487) << "Shared.count takes a Shared<T>, not " << to_print(handle.getType());
             return mlir::failure();
         }
 
@@ -5628,7 +5628,7 @@ namespace mlirgen
     {
         if (callExpression->arguments.size() != 1)
         {
-            emitError(location, "Shared.share(value) takes one argument");
+            emitError(location) << TSLANG_CODE(20488) << "Shared.share(value) takes one argument";
             return mlir::failure();
         }
 
@@ -5732,9 +5732,9 @@ namespace mlirgen
 
             if (inKernel)
             {
-                emitError(location, "a kernel makes an array of a constant length (`new Array<number>(16)`, at most "
+                emitError(location) << TSLANG_CODE(20489) << "a kernel makes an array of a constant length (`new Array<number>(16)`, at most "
                                     "4096) of numbers, integers, floats or booleans: one of a length known only "
-                                    "when it runs, or of other elements, needs the CPU's heap");
+                                    "when it runs, or of other elements, needs the CPU's heap";
                 return mlir::failure();
             }
         }
@@ -5749,7 +5749,7 @@ namespace mlirgen
                 "BigInt64Array", "BigUint64Array"};
             if (typedArrays.count(name))
             {
-                emitError(location, "a kernel cannot make a typed array ('") << name
+                emitError(location) << TSLANG_CODE(20490) << "a kernel cannot make a typed array ('" << name
                     << "' is made on the CPU's heap): make an array of a constant length, `new Array<float>(16)`, or "
                        "pass the typed array to the kernel";
                 return mlir::failure();
@@ -5817,7 +5817,7 @@ namespace mlirgen
         if (isa<mlir_ts::FunctionType>(value.getType()) || isa<mlir_ts::HybridFunctionType>(value.getType())
             || isa<mlir_ts::BoundFunctionType>(value.getType()))
         {
-            emitError(location) << "'new' on a function is not supported: declare a class with a constructor";
+            emitError(location) << TSLANG_CODE(20491) << "'new' on a function is not supported: declare a class with a constructor";
             return mlir::failure();
         }
 
@@ -6005,13 +6005,13 @@ namespace mlirgen
     {
         if (newExpression->arguments.size() != 1)
         {
-            emitError(location, "new Shared(value) takes one argument");
+            emitError(location) << TSLANG_CODE(20492) << "new Shared(value) takes one argument";
             return mlir::failure();
         }
 
         if (newExpression->typeArguments.size() > 1)
         {
-            emitError(location, "Shared<T> takes one type argument");
+            emitError(location) << TSLANG_CODE(20493) << "Shared<T> takes one type argument";
             return mlir::failure();
         }
 
@@ -6058,13 +6058,13 @@ namespace mlirgen
     {
         if (compileOptions.isRefCounted())
         {
-            emitError(location, "WeakRef is not supported under -mm=rc; use -mm=gc, -mm=own or -mm=none");
+            emitError(location) << TSLANG_CODE(20494) << "WeakRef is not supported under -mm=rc; use -mm=gc, -mm=own or -mm=none";
             return mlir::failure();
         }
 
         if (newExpression->arguments.size() != 1 || newExpression->typeArguments.size() > 1)
         {
-            emitError(location, "new WeakRef(target) takes one argument and one type argument");
+            emitError(location) << TSLANG_CODE(20495) << "new WeakRef(target) takes one argument and one type argument";
             return mlir::failure();
         }
 
@@ -6106,7 +6106,7 @@ namespace mlirgen
                        mlir::isa<mlir_ts::ClassType>(mth.stripOptionalType(NonNullableTypes(value.getType())));
         if (!compileOptions.needsGCRuntime() && !isClass)
         {
-            emitError(location, "WeakRef needs a class object");
+            emitError(location) << TSLANG_CODE(20496) << "WeakRef needs a class object";
             return mlir::failure();
         }
 
@@ -6142,7 +6142,7 @@ namespace mlirgen
         weakRefType = mlir::dyn_cast<mlir_ts::WeakRefType>(nonNullType);
         if (!weakRefType)
         {
-            emitError(location, "deref() of a value that is no WeakRef");
+            emitError(location) << TSLANG_CODE(20497) << "deref() of a value that is no WeakRef";
             return mlir::failure();
         }
 
@@ -6194,7 +6194,7 @@ namespace mlirgen
             {
                 // `delete n` of a local holding a number: nothing to free (a class instance, an
                 // array or a value made by `new`, which can be freed, took the paths above)
-                emitError(location, "The operand of a 'delete' operator must be a property reference");
+                emitError(location) << TSLANG_CODE(20498) << "The operand of a 'delete' operator must be a property reference";
                 return mlir::failure();
             }
             else
@@ -6222,7 +6222,7 @@ namespace mlirgen
                     return assigned.failed() ? mlir::failure() : mlir::success();
                 }
 
-                emitError(location, "the operand of a 'delete' operator must be optional");
+                emitError(location) << TSLANG_CODE(20499) << "the operand of a 'delete' operator must be optional";
                 return mlir::failure();
             }
         }
@@ -6261,8 +6261,8 @@ namespace mlirgen
             auto reference = mcl.GetReferenceFromValue(location, place);
             if (!reference || !isOwningSlot(location, reference))
             {
-                emitError(location, "'delete' of a value this function does not own: under -mm=own only a local or a field "
-                                    "that owns its value can be deleted");
+                emitError(location) << TSLANG_CODE(20500) << "'delete' of a value this function does not own: under -mm=own only a local or a field "
+                                    "that owns its value can be deleted";
                 return mlir::failure();
             }
 
@@ -6794,7 +6794,7 @@ namespace mlirgen
 
         if (!mth.isAnyFunctionType(callee.getType()))
         {
-            emitError(location, "is not callable");
+            emitError(location) << TSLANG_CODE(20501) << "is not callable";
             return mlir::failure();
         }
 
@@ -6842,7 +6842,7 @@ namespace mlirgen
         // (12345678901234567890n printed -6101065172474983726).
         if (newVal.getActiveBits() > 63)
         {
-            emitError(loc(bigIntLiteral)) << "bigint literal '" << convertWideToUTF8(bigIntLiteral->text)
+            emitError(loc(bigIntLiteral)) << TSLANG_CODE(20502) << "bigint literal '" << convertWideToUTF8(bigIntLiteral->text)
                                           << "' is out of range: a bigint is a 64-bit signed integer";
             return mlir::failure();
         }
@@ -8294,14 +8294,14 @@ namespace mlirgen
     {
         if (genContext.bodyIsArrow)
         {
-            emitError(location) << "'arguments' in an arrow function is not supported: use a rest parameter, "
+            emitError(location) << TSLANG_CODE(20503) << "'arguments' in an arrow function is not supported: use a rest parameter, "
                                 << "`(...args) => ...`";
             return mlir::failure();
         }
 
         if (!genContext.bodyFuncProto)
         {
-            emitError(location) << "'arguments' can only be used in a function";
+            emitError(location) << TSLANG_CODE(20504) << "'arguments' can only be used in a function";
             return mlir::failure();
         }
 
@@ -8349,7 +8349,7 @@ namespace mlirgen
             {
                 if (!isa<mlir_ts::ArrayType>(value.getType()))
                 {
-                    emitError(location) << "'arguments' of a function whose rest parameter is not an array is not supported";
+                    emitError(location) << TSLANG_CODE(20505) << "'arguments' of a function whose rest parameter is not an array is not supported";
                     return mlir::failure();
                 }
 
@@ -8566,13 +8566,13 @@ namespace mlirgen
         // as embeded type "index"
         if (!isEmbededType(name) && !circularTypeAliases.contains(name) && !valueTypesHoldingThemselves.contains(name))
         {
-            emitError(location, "can't resolve name: ") << name;
+            emitError(location) << TSLANG_CODE(20506) << "can't resolve name: " << name;
         }
         else if (isEmbededType(name))
         {
             // a caller that tries a type next (`new Array<number>()`) succeeds and the module shows no
             // diagnostics; one that doesn't said only "failed statement" (`Object.freeze(...)`, `x = Object`)
-            emitError(location) << "'" << name << "' is a type here, not a value";
+            emitError(location) << TSLANG_CODE(20507) << "'" << name << "' is a type here, not a value";
         }
 
         return mlir::failure();
@@ -8635,7 +8635,7 @@ namespace mlirgen
         // statement failed without an error)
         if (classExpressionAST->typeParameters.size() > 0)
         {
-            emitError(location) << "a generic class expression is not a value: declare it as a class (`class "
+            emitError(location) << TSLANG_CODE(20508) << "a generic class expression is not a value: declare it as a class (`class "
                                 << (classExpressionAST->name ? MLIRHelper::getName(classExpressionAST->name) : std::string("C"))
                                 << "<T> { ... }`) and use it with its type arguments";
         }

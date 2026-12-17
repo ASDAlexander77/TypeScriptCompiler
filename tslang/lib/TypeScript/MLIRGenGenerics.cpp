@@ -1045,7 +1045,7 @@ namespace mlirgen
         // error instead of reaching here - this specific shape (functionRefValue resolving to
         // neither a CreateBoundFunctionOp-wrapped nor a bare SymbolRefOp) remains unconfirmed.
         // Fail cleanly instead of crashing.
-        emitError(location, "unsupported generic function reference");
+        emitError(location) << TSLANG_CODE(20526) << "unsupported generic function reference";
         return mlir::Type();
     }
 
@@ -1064,7 +1064,7 @@ namespace mlirgen
         {
             if (!genContext.dummyRun)
             {
-                emitError(location) << "can't instantiate specialized arrow function.";
+                emitError(location) << TSLANG_CODE(20527) << "can't instantiate specialized arrow function.";
             }
 
             return mlir::Type();
@@ -1222,7 +1222,7 @@ namespace mlirgen
         auto symbolOp = currValue.getDefiningOp<mlir_ts::SymbolRefOp>();
         if (!symbolOp)
         {
-            emitError(currValue.getLoc()) << "generic function should be used in 'const' variable declaration.";
+            emitError(currValue.getLoc()) << TSLANG_CODE(20528) << "generic function should be used in 'const' variable declaration.";
             return mlir::failure();            
         }
 
@@ -1232,7 +1232,7 @@ namespace mlirgen
         auto functionGenericTypeInfo = getGenericFunctionInfoByFullName(functionName);
         if (!functionGenericTypeInfo)
         {
-            emitError(location) << "can't find information about generic function. " << functionName;
+            emitError(location) << TSLANG_CODE(20529) << "can't find information about generic function. " << functionName;
             return mlir::failure();            
         }
 
@@ -1264,7 +1264,7 @@ namespace mlirgen
         if (mlir::failed(processTypeArgumentsFromFunctionParameters(
             functionGenericTypeInfo->functionDeclaration, funcGenContext)))
         {
-            emitError(location) << "can't instantiate specialized function from function parameters.";
+            emitError(location) << TSLANG_CODE(20530) << "can't instantiate specialized function from function parameters.";
             return mlir::failure();
         }
 
@@ -1288,7 +1288,7 @@ namespace mlirgen
                 mlirGenFunctionLikeDeclaration(functionGenericTypeInfo->functionDeclaration, funcGenContext);
             if (mlir::failed(result))
             {
-                emitError(location) << "can't instantiate specialized function.";
+                emitError(location) << TSLANG_CODE(20531) << "can't instantiate specialized function.";
                 return mlir::failure();
             }
 
@@ -1296,7 +1296,7 @@ namespace mlirgen
             // a `let`/`var` with no declared type): it stays generic, which only a `const` can hold
             if (!specFuncOp)
             {
-                emitError(currValue.getLoc()) << "generic function should be used in 'const' variable declaration.";
+                emitError(currValue.getLoc()) << TSLANG_CODE(20528) << "generic function should be used in 'const' variable declaration.";
                 return mlir::failure();
             }
 
@@ -1326,7 +1326,7 @@ namespace mlirgen
                         // a CreateBoundFunctionOp's result can only ever be BoundFunctionType or
                         // HybridFunctionType by construction, both handled above; fail cleanly
                         // instead of crashing if that ever stops being true.
-                        emitError(location) << "unsupported bound function type: " << to_print(type);
+                        emitError(location) << TSLANG_CODE(20532) << "unsupported bound function type: " << to_print(type);
                     });
             }
 
@@ -1754,7 +1754,7 @@ namespace mlirgen
                 if (totalProcessed > funcOp->getParams().size() + 100)
                 {
                     // defensive only: with params counted exactly once this is unreachable
-                    emitError(location) << "loop detected.";
+                    emitError(location) << TSLANG_CODE(20533) << "loop detected.";
                     return mlir::failure();
                 }
             } while (true);
@@ -1811,7 +1811,7 @@ namespace mlirgen
         if (genericTypeGenContext.typeParamsWithArgs.size() < typeParams.size())
         {
             // no resolve needed, this type without param
-            emitError(location) << "not all types could be inferred";
+            emitError(location) << TSLANG_CODE(20534) << "not all types could be inferred";
             return mlir::failure();
         }
 
@@ -1841,7 +1841,7 @@ namespace mlirgen
         auto functionGenericTypeInfo = getGenericFunctionInfoByFullName(name);
         if (!functionGenericTypeInfo)
         {
-            emitError(location) << "can't find information about generic function. " << name;
+            emitError(location) << TSLANG_CODE(20529) << "can't find information about generic function. " << name;
             return {mlir::failure(), mlir_ts::FunctionType(), ""};
         }
 
@@ -1872,7 +1872,7 @@ namespace mlirgen
                 return {mlir::success(), funcType, anyFullName};
             }
 
-            emitError(location) << "can't instantiate '" << name << "' with 'any' while it is being instantiated";
+            emitError(location) << TSLANG_CODE(20535) << "can't instantiate '" << name << "' with 'any' while it is being instantiated";
             return {mlir::failure(), mlir_ts::FunctionType(), ""};
         }
 
@@ -1984,7 +1984,7 @@ namespace mlirgen
                 {
                     // neither a default nor a constraint: TS infers `unknown`, which a native
                     // function can't be specialised for
-                    emitError(location) << "generic type arguments for '" << name << "' cannot be inferred";
+                    emitError(location) << TSLANG_CODE(20536) << "generic type arguments for '" << name << "' cannot be inferred";
                     return {mlir::failure(), mlir_ts::FunctionType(), ""};
                 }
             }
@@ -2157,7 +2157,7 @@ namespace mlirgen
                 // `f<T>` calling `f<T[]>` would make instances without end
                 if (functionGenericTypeInfo->processing.size() >= MAX_NESTED_GENERIC_INSTANCES)
                 {
-                    emitError(location) << "can't instantiate '" << functionGenericTypeInfo->name << "': more than "
+                    emitError(location) << TSLANG_CODE(20537) << "can't instantiate '" << functionGenericTypeInfo->name << "': more than "
                                         << MAX_NESTED_GENERIC_INSTANCES
                                         << " of its instances are being made at once, one calling the next";
                     return {mlir::failure(), mlir_ts::FunctionType(), ""};
@@ -2176,7 +2176,7 @@ namespace mlirgen
                     if (functionGenericTypeInfo->calledBeforeTyped.contains(fullName)
                         && !functionGenericTypeInfo->functionDeclaration->type)
                     {
-                        emitError(location) << "'" << functionGenericTypeInfo->name
+                        emitError(location) << TSLANG_CODE(20538) << "'" << functionGenericTypeInfo->name
                                             << "' calls itself, and its return type is found from its body: "
                                                "declare its return type";
                     }
@@ -2216,11 +2216,11 @@ namespace mlirgen
                 return {mlir::success(), funcOp.getFunctionType(), funcOp.getName().str()};
             }
 
-            emitError(location) << "can't instantiate specialized function [" << name << "].";
+            emitError(location) << TSLANG_CODE(20539) << "can't instantiate specialized function [" << name << "].";
             return {mlir::failure(), mlir_ts::FunctionType(), ""};
         }
 
-        emitError(location) << "can't find generic [" << name << "] function.";
+        emitError(location) << TSLANG_CODE(20540) << "can't find generic [" << name << "] function.";
         return {mlir::failure(), mlir_ts::FunctionType(), ""};
     }
 
@@ -2301,7 +2301,7 @@ namespace mlirgen
                 continue;
             }
 
-            emitError(location) << "-mm=own: '" << genericClassInfo->name << "' cannot hold '" << to_print(type)
+            emitError(location) << TSLANG_CODE(20541) << "-mm=own: '" << genericClassInfo->name << "' cannot hold '" << to_print(type)
                                 << "' (its '" << typeParam->getName()
                                 << "'): an element has to be a value, a string, an any or a Shared<T> handle; use 'Shared<"
                                 << to_print(type) << ">'";
@@ -2502,7 +2502,7 @@ namespace mlirgen
             if (count > 99)
             {
                 count--;
-                emitError(location) << "can't instantiate type. '" << genericClassType
+                emitError(location) << TSLANG_CODE(20542) << "can't instantiate type. '" << genericClassType
                                     << "'. Circular initialization is detected.";
                 return {mlir::failure(), mlir::Type()};
 
@@ -3149,7 +3149,7 @@ namespace mlirgen
                 // reference that isn't a plain SymbolRefOp/ThisSymbolRefOp) - it resolves via
                 // SymbolRefOp too and didn't reach here, so this branch's reachability is
                 // unconfirmed. Fail cleanly instead of crashing regardless.
-                emitError(location, "unsupported generic function reference");
+                emitError(location) << TSLANG_CODE(20526) << "unsupported generic function reference";
                 return mlir::failure();
             }
 
@@ -3157,7 +3157,7 @@ namespace mlirgen
                 instantiateSpecializedFunction(location, funcName, typeArguments, skipThisParam, operands, initSpecGenContext);
             if (mlir::failed(result))
             {
-                emitError(location) << "can't instantiate function. '" << funcName
+                emitError(location) << TSLANG_CODE(20543) << "can't instantiate function. '" << funcName
                                     << "' not all generic types can be identified";
                 return mlir::failure();
             }

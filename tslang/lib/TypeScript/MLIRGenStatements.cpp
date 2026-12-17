@@ -898,7 +898,7 @@ namespace mlirgen
                 if (!genContext.dummyRun && !genContext.allowPartialResolve)
                 {
                     // class can depends on other class declarations
-                    emitError(errorLocation, "can't resolve dependencies in namespace");
+                    emitError(errorLocation) << TSLANG_CODE(20544) << "can't resolve dependencies in namespace";
                 }
 
                 return mlir::failure();
@@ -1346,7 +1346,7 @@ namespace mlirgen
 
             // a file's own `export default <expression>` is an exported constant by now (lowerDefaultExports);
             // one in a `declare module "m" { ... }` is not
-            emitError(loc(statementAST), statementAST.as<ExportAssignment>()->isExportEquals
+            emitError(loc(statementAST)) << TSLANG_CODE(20704) << (statementAST.as<ExportAssignment>()->isExportEquals
                 ? "'export =' is not supported"
                 : "'export default <expression>' is not supported here: only at a file's top level");
             return mlir::failure();
@@ -1357,7 +1357,7 @@ namespace mlirgen
             return mlirGenWithStatement(statementAST.as<WithStatement>(), genContext);
         }
 
-        emitError(loc(statementAST), "this kind of statement is not supported");
+        emitError(loc(statementAST)) << TSLANG_CODE(20705) << "this kind of statement is not supported";
         return mlir::failure();
     }
 
@@ -1385,7 +1385,7 @@ namespace mlirgen
             && !isa<mlir_ts::TupleType>(objectType) && !isa<mlir_ts::ConstTupleType>(objectType)
             && !isa<mlir_ts::ObjectType>(objectType))
         {
-            emitError(loc(withStatementAST->expression))
+            emitError(loc(withStatementAST->expression)) << TSLANG_CODE(20706)
                 << "'with' over a value of type '" << to_print(objectType)
                 << "' is not supported: which names in it are its properties is known from its type only; give it a "
                    "class, an interface or an object type";
@@ -1644,7 +1644,7 @@ namespace mlirgen
         {
             if (!!(returnStatementAST->internalFlags & InternalFlags::GeneratorReturnOfOtherType))
             {
-                emitError(location) << "a value returned by a generator typed Generator<T, TReturn> with a TReturn other "
+                emitError(location) << TSLANG_CODE(20707) << "a value returned by a generator typed Generator<T, TReturn> with a TReturn other "
                                        "than T is not supported: next() gives `{ value: T }` - return it as a T, or "
                                        "yield it";
                 return mlir::failure();
@@ -1778,7 +1778,7 @@ namespace mlirgen
                 // forward instead of asking again.
                 if (!genContext.allowPartialResolve)
                 {
-                    emitError(location, "No return value");
+                    emitError(location) << TSLANG_CODE(20708) << "No return value";
                 }
 
                 return mlir::failure();
@@ -3185,7 +3185,7 @@ namespace mlirgen
             EXIT_IF_FAILED(iterated)
             if (noValueCall && V(iterated))
             {
-                emitError(loc(forInStatementAST->expression)) << "the type of the value 'for...in' walks is not known";
+                emitError(loc(forInStatementAST->expression)) << TSLANG_CODE(20709) << "the type of the value 'for...in' walks is not known";
                 return mlir::failure();
             }
 
@@ -3228,7 +3228,7 @@ namespace mlirgen
         auto interfaceValue = iteratedType && isInterfaceOrMissing(iteratedType);
         if (interfaceValue && compileOptions.memoryModel == MemoryModelOwn)
         {
-            emitError(location) << "'for...in' of a value of type '" << to_print(iteratedType)
+            emitError(location) << TSLANG_CODE(20710) << "'for...in' of a value of type '" << to_print(iteratedType)
                                 << "' is not supported under -mm=own: the keys are those of the object it holds, known at run time only";
             return mlir::failure();
         }
@@ -3711,7 +3711,7 @@ namespace mlirgen
         auto label = MLIRHelper::getName(continueStatementAST->label);
         if (label.empty() && !hasEnclosingJumpTarget(continueStatementAST, true))
         {
-            emitError(location, "A 'continue' statement can only be used within an enclosing iteration statement");
+            emitError(location) << TSLANG_CODE(20051) << "A 'continue' statement can only be used within an enclosing iteration statement";
             return mlir::failure();
         }
 
@@ -3725,7 +3725,7 @@ namespace mlirgen
         // TypeScript doesn't have (tests/00break_continue.ts)
         if (!label.empty() && !llvm::is_contained(activeLabels, label))
         {
-            emitError(location, "A 'continue' statement can only jump to a label of an enclosing statement");
+            emitError(location) << TSLANG_CODE(20711) << "A 'continue' statement can only jump to a label of an enclosing statement";
             return mlir::failure();
         }
         label = resolveLoopLabelAlias(label);
@@ -3760,7 +3760,7 @@ namespace mlirgen
         auto label = MLIRHelper::getName(breakStatementAST->label);
         if (label.empty() && !hasEnclosingJumpTarget(breakStatementAST, false))
         {
-            emitError(location, "A 'break' statement can only be used within an enclosing iteration or switch statement");
+            emitError(location) << TSLANG_CODE(20050) << "A 'break' statement can only be used within an enclosing iteration or switch statement";
             return mlir::failure();
         }
 
@@ -3773,7 +3773,7 @@ namespace mlirgen
 
         if (!label.empty() && !llvm::is_contained(activeLabels, label))
         {
-            emitError(location, "A 'break' statement can only jump to a label of an enclosing statement");
+            emitError(location) << TSLANG_CODE(20712) << "A 'break' statement can only jump to a label of an enclosing statement";
             return mlir::failure();
         }
         label = resolveLoopLabelAlias(label);
@@ -4585,7 +4585,7 @@ namespace mlirgen
         {
             if (!mlirGenRttiForType(location, exception.getType()))
             {
-                emitError(location, "Not supported type in throw");
+                emitError(location) << TSLANG_CODE(20328) << "Not supported type in throw";
                 return mlir::failure();
             }
         }
@@ -4890,7 +4890,7 @@ namespace mlirgen
                 auto valueType = evaluate(returnStatementAST->expression, genContext);
                 if (valueType && mth.ownsHeapMemory(loc(returnStatementAST), valueType))
                 {
-                    emitError(loc(returnStatementAST))
+                    emitError(loc(returnStatementAST)) << TSLANG_CODE(20713)
                         << "-mm=own: a value of type '" << to_print(valueType)
                         << "' returned through a finally block that yields is not supported yet: return it after the "
                            "try statement, or yield it";
@@ -5277,7 +5277,7 @@ namespace mlirgen
                 {
                     if (!mlirGenRttiForType(location, varInfo.getType()))
                     {
-                        emitError(location, "Not supported type in catch");
+                        emitError(location) << TSLANG_CODE(20714) << "Not supported type in catch";
                         return mlir::failure();
                     }
                 }

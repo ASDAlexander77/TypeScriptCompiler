@@ -425,8 +425,8 @@ namespace own_inference
         auto mixed = [&](mlir::Operation *op, mlir::Operation *at) {
             if (reported.insert(at).second && reporting())
             {
-                op->emitError("a value that borrows what it holds and owns nothing (a tuple that holds a borrow) meets "
-                              "a value that owns a block here; -mm=own cannot release them alike");
+                op->emitError() << TSLANG_CODE(20836) << "a value that borrows what it holds and owns nothing (a tuple that holds a borrow) meets "
+                              "a value that owns a block here; -mm=own cannot release them alike";
                 signalPassFailure();
             }
         };

@@ -469,7 +469,7 @@ namespace mlirgen
                 type = receiverParameterType(genContext.receiverFuncType, index, isMultiArgs);
                 if (!type)
                 {
-                    emitError(location) << "can't resolve type for parameter '" << namePtr << "', the receiver function has less parameters.";
+                    emitError(location) << TSLANG_CODE(20509) << "can't resolve type for parameter '" << namePtr << "', the receiver function has less parameters.";
                     return {mlir::failure(), isGenericTypes, params};                    
                 }
 
@@ -515,26 +515,26 @@ namespace mlirgen
                     if (!genContext.allowPartialResolve && !genContext.dummyRun)
                     {
                         auto funcName = MLIRHelper::getName(parametersContextAST->name);
-                        emitError(loc(arg))
+                        emitError(loc(arg)) << TSLANG_CODE(20510)
                             << "type of parameter '" << namePtr
                             << "' is not provided, parameter must have type or initializer, function: " << funcName;
                     }
                     return {mlir::failure(), isGenericTypes, params};
 #else
-                    emitWarning(loc(parametersContextAST)) << "type for parameter '" << namePtr << "' is any";
+                    emitWarning(loc(parametersContextAST)) << TSLANG_CODE(20511) << "type for parameter '" << namePtr << "' is any";
                     type = getAnyType();
 #endif
                 }
                 else
                 {
-                    emitError(location) << "can't resolve type for parameter '" << namePtr << "'";
+                    emitError(location) << TSLANG_CODE(20512) << "can't resolve type for parameter '" << namePtr << "'";
                     return {mlir::failure(), isGenericTypes, params};
                 }
             }
 
             if (isa<mlir_ts::VoidType>(type))
             {
-                emitError(location, "'Void' can't be used as parameter type");
+                emitError(location) << TSLANG_CODE(20513) << "'Void' can't be used as parameter type";
                 return {mlir::failure(), isGenericTypes, params};
             }
 
@@ -543,7 +543,7 @@ namespace mlirgen
             // express) stays an error.
             if (isa<mlir_ts::NeverType>(type) && !(typeParameter && typeParameter == SyntaxKind::NeverKeyword))
             {
-                emitError(location, "'Never' can't be used as parameter type");
+                emitError(location) << TSLANG_CODE(20514) << "'Never' can't be used as parameter type";
                 return {mlir::failure(), isGenericTypes, params};
             }
 
@@ -555,7 +555,7 @@ namespace mlirgen
                     || isa<mlir_ts::BooleanType>(restBaseType) || isa<mlir_ts::BigIntType>(restBaseType)
                     || isa<mlir_ts::CharType>(restBaseType)))
             {
-                emitError(loc(arg)) << "A rest parameter must be of an array type, not '" << to_print(type) << "'";
+                emitError(loc(arg)) << TSLANG_CODE(20515) << "A rest parameter must be of an array type, not '" << to_print(type) << "'";
                 return {mlir::failure(), isGenericTypes, params};
             }
 
@@ -1238,7 +1238,7 @@ namespace mlirgen
                             foundNames += " " + variable.getKey().str();
                         }
 
-                        emitError(loc(functionLikeDeclarationBaseAST))
+                        emitError(loc(functionLikeDeclarationBaseAST)) << TSLANG_CODE(20516)
                             << "TSLANG_CHECK_DRY_RUN_SKIP: the captures of '" << fullName << "' scanned:" << scannedNames
                             << "; its dry run finds:" << foundNames << " (or other first reads)";
                     }
@@ -1251,7 +1251,7 @@ namespace mlirgen
                     auto found = funcProto->getReturnType();
                     if ((found && !isa<mlir_ts::VoidType>(found)) || funcProto->getHasCapturedVars() || funcProto->getHasExtraFields())
                     {
-                        emitError(loc(functionLikeDeclarationBaseAST))
+                        emitError(loc(functionLikeDeclarationBaseAST)) << TSLANG_CODE(20517)
                             << "TSLANG_CHECK_DRY_RUN_SKIP: '" << fullName << "' was taken as void with no dry run, and its dry run finds "
                             << (found ? to_print(found) : std::string("no result"))
                             << (funcProto->getHasCapturedVars() ? ", captures" : "")
@@ -1967,7 +1967,7 @@ namespace mlirgen
                         return mlir::failure();
                     }
 
-                    emitError(loc(functionLikeDeclarationBaseAST)) << "'return' is not found in function or return type can't be resolved";
+                    emitError(loc(functionLikeDeclarationBaseAST)) << TSLANG_CODE(20518) << "'return' is not found in function or return type can't be resolved";
                     return mlir::failure();
                 }
 
@@ -2031,7 +2031,7 @@ namespace mlirgen
                     std::string captured = passResult->outerVariables.begin()->getKey().str();
                     auto classInfo = getClassInfoByFullName(mlir::cast<mlir_ts::ClassType>(genContext.thisType).getName().getValue());
                     std::string className = classInfo ? classInfo->name.str() : to_print(genContext.thisType);
-                    emitError(loc(functionLikeDeclarationBaseAST))
+                    emitError(loc(functionLikeDeclarationBaseAST)) << TSLANG_CODE(20519)
                         << "a member of class '" << className.c_str() << "' reads '" << captured.c_str()
                         << "', a local of the function the class is declared in: a class can't capture yet";
                     return mlir::failure();
@@ -2150,7 +2150,7 @@ namespace mlirgen
                     return mlir::success();
                 }
 
-                emitError(loc(functionDeclarationAST))
+                emitError(loc(functionDeclarationAST)) << TSLANG_CODE(20520)
                     << "'" << name << "' is declared again with another signature: a declared function is one external "
                     << "symbol, so it can't have overloads. Declare it once, with optional or union parameters, or "
                     << "give each signature a name of its own and bind them with @linkname";
@@ -3232,7 +3232,7 @@ namespace mlirgen
                     return mlir::success();
                 }
 
-                emitError(location) << "can't find return variable";
+                emitError(location) << TSLANG_CODE(20521) << "can't find return variable";
                 return mlir::failure();
             }
 
@@ -3316,7 +3316,7 @@ namespace mlirgen
         if (firstIndex + funcProto->getParams().size() > arguments.size())
         {
             auto &firstExtraParam = funcProto->getParams()[std::max(0, (int)arguments.size() - firstIndex)];
-            emitError(firstExtraParam->getLoc()) << "function '" << funcProto->getName()
+            emitError(firstExtraParam->getLoc()) << TSLANG_CODE(20522) << "function '" << funcProto->getName()
                                            << "' has more parameters than another declaration of the same name";
             return mlir::failure();
         }
@@ -3491,7 +3491,7 @@ namespace mlirgen
             return mlir::success();
         }
 
-        emitError(location) << "The 'this' context of type '" << to_print(receiverType)
+        emitError(location) << TSLANG_CODE(20523) << "The 'this' context of type '" << to_print(receiverType)
                             << "' is not assignable to method's 'this' of type '" << to_print(found->getValue()) << "'";
         return mlir::failure();
     }
@@ -4491,7 +4491,7 @@ namespace mlirgen
                     auto valueType = mlir::cast<mlir_ts::RefType>(field.type).getElementType();
                     auto classInfo = getValueClassInfo(valueType);
                     auto className = classInfo ? classInfo->name.str() : to_print(valueType);
-                    emitError(use->getLoc()) << "a closure that captures 'this' of the @" VALUE_DECORATOR " class '"
+                    emitError(use->getLoc()) << TSLANG_CODE(20524) << "a closure that captures 'this' of the @" VALUE_DECORATOR " class '"
                                              << className << "' can only be called inside its constructor";
                     result = mlir::failure();
                 }
@@ -4555,7 +4555,7 @@ namespace mlirgen
 
                 break;
             case SyntaxKind::ThisKeyword:
-                emitError(loc(node)) << "'this' of the @" VALUE_DECORATOR " class '" << className
+                emitError(loc(node)) << TSLANG_CODE(20525) << "'this' of the @" VALUE_DECORATOR " class '" << className
                                      << "' is not a value until its constructor returns; read 'this.f'";
                 result = mlir::failure();
                 return undefined;
