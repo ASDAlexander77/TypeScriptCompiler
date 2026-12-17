@@ -1223,6 +1223,11 @@ if (gpu_any_backend)
         set_tests_properties(test-gpu-compile-gpuarray-const-capture PROPERTIES
                              PASS_REGULAR_EXPRESSION "[.]entry [^(]*twice"
                              FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|warning:" TIMEOUT 300)
+        add_test(NAME test-gpu-compile-matmul-loop
+                 COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib --gpu-arch=sm_75 "${gpu_compile_dir}/matmul_loop.ts" -o -)
+        set_tests_properties(test-gpu-compile-matmul-loop PROPERTIES
+                             PASS_REGULAR_EXPRESSION "call void @__tslang_gpu_run"
+                             FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|warning:" TIMEOUT 300)
         add_test(NAME test-gpu-compile-matmul-kinds
                  COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib --gpu-arch=sm_75 "${gpu_compile_dir}/matmul_kinds.ts" -o -)
         set_tests_properties(test-gpu-compile-matmul-kinds PROPERTIES
