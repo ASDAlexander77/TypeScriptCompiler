@@ -2126,6 +2126,10 @@ namespace mlirgen
         {
             literalValue = false;
         }
+        else if (!literalValue.has_value() && isTypeOfTestOfInterfacesOnly(ifStatementAST->expression, genContext))
+        {
+            literalValue = true;
+        }
 
         // default implementation of IfOp
         if (condValue.getType() != getBooleanType())

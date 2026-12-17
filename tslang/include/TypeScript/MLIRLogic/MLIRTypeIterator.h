@@ -21,8 +21,6 @@ class MLIRTypeIterator
     std::function<bool(mlir::Type)> f;
     mlir::SetVector<mlir::Type> stack;
     mlir::SmallPtrSet<mlir::Type, 32> usedTypes;
-    // a type walked already is skipped and the walk goes on (forEachAll); by default it ends the walk
-    bool continueAfterUsed = false;
 
     MLIRTypeIterator(std::function<bool(mlir::Type)> f_) : f(f_), usedTypes()
     {
@@ -58,7 +56,9 @@ class MLIRTypeIterator
         }
         else
         {
-            return continueAfterUsed;
+            // walked already: the walk goes on after it (it ended there, and `{ a: { x: number }; b: { x: number } }[K]`
+            // was no generic type, its K never reached, #1758)
+            return true;
         }
 
         auto result = llvm::TypeSwitch<mlir::Type, bool>(def)
@@ -473,19 +473,11 @@ class MLIRTypeIteratorLogic
     {
     }
 
+    // every type in it: what is in a type met again is walked once
     void forEach(mlir::Type type, std::function<bool(mlir::Type)> f)
     {
         MLIRTypeIterator iter(f, getClassInfoByFullName, getGenericClassInfoByFullName, 
             getInterfaceInfoByFullName, getGenericInterfaceInfoByFullName);
-        iter.iterate(type);
-    }
-
-    // every type in it, each once: a type met again does not end the walk, as it does forEach's
-    void forEachAll(mlir::Type type, std::function<bool(mlir::Type)> f)
-    {
-        MLIRTypeIterator iter(f, getClassInfoByFullName, getGenericClassInfoByFullName,
-            getInterfaceInfoByFullName, getGenericInterfaceInfoByFullName);
-        iter.continueAfterUsed = true;
         iter.iterate(type);
     }
 

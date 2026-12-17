@@ -8302,9 +8302,24 @@ namespace mlirgen
                 auto assertedObjects = valueIsAsserted && targetUnion && llvm::all_of(unionType.getTypes(), [](mlir::Type member) {
                     return isa<mlir_ts::ObjectType, mlir_ts::TupleType, mlir_ts::ConstTupleType>(member);
                 });
-                if ((hasUnsupportedType || widensIntoTarget || assertedObjects) && isUnionToldApartByTag(location, unionType))
+                // ...and several object types, one of which the target union has with other fields (`R<number, never>` given
+                // where `R<number, string>` is expected, #1755): `typeof` says "object" of each
+                auto otherObjects = targetUnion && llvm::count_if(unionType.getTypes(), [](mlir::Type member) {
+                                                       return isa<mlir_ts::ObjectType>(member); }) > 1
+                    && llvm::any_of(unionType.getTypes(), [&](mlir::Type member) {
+                           return isa<mlir_ts::ObjectType>(member) && !llvm::is_contained(targetUnion.getTypes(), member);
+                       });
+                if ((hasUnsupportedType || widensIntoTarget || assertedObjects || otherObjects) && isUnionToldApartByTag(location, unionType))
                 {
                     return mlirGenOfUnionMember(location, type, value, [&](mlir::Value memberValue) -> ValueOrLogicalResult {
+                        // `{ ok: false, error: never }` is of no object: its branch is never taken
+                        auto objectType = dyn_cast<mlir_ts::ObjectType>(memberValue.getType());
+                        auto tupleType = objectType ? dyn_cast<mlir_ts::TupleType>(objectType.getStorageType()) : mlir_ts::TupleType();
+                        if (tupleType && llvm::any_of(tupleType.getFields(), [](auto &field) { return isa<mlir_ts::NeverType>(field.type); }))
+                        {
+                            return V(builder.create<mlir_ts::DefaultOp>(location, type));
+                        }
+
                         return cast(location, type, memberValue, genContext);
                     }, genContext);
                 }

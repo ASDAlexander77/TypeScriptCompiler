@@ -736,6 +736,70 @@ namespace mlirgen
         }
     }
 
+    // `class Maybe<T> { static some<T>(v: T): Maybe<T> { ... } }`: the method's T hides the class's. An instantiation knows
+    // type parameters by name, and took one for the other ("can't find generic function", #1754): the method's is renamed
+    static void renameTypeParametersHidingClass(SourceFile sourceFile)
+    {
+        auto renameIn = [](ClassLikeDeclaration classDeclaration) {
+            llvm::StringSet<> classNames;
+            for (auto typeParameter : classDeclaration->typeParameters)
+            {
+                classNames.insert(MLIRHelper::getName(typeParameter->name));
+            }
+
+            if (classNames.empty())
+            {
+                return;
+            }
+
+            for (auto member : classDeclaration->members)
+            {
+                if (member != SyntaxKind::MethodDeclaration)
+                {
+                    continue;
+                }
+
+                llvm::StringSet<> hiding;
+                for (auto typeParameter : member.as<MethodDeclaration>()->typeParameters)
+                {
+                    auto name = MLIRHelper::getName(typeParameter->name);
+                    if (classNames.contains(name))
+                    {
+                        hiding.insert(name);
+                    }
+                }
+
+                if (hiding.empty())
+                {
+                    continue;
+                }
+
+                auto rename = [&](Node nameNode) {
+                    if (nameNode == SyntaxKind::Identifier && hiding.contains(MLIRHelper::getName(nameNode)))
+                    {
+                        auto identifier = nameNode.as<Identifier>();
+                        identifier->escapedText = identifier->escapedText + S(".own");
+                    }
+                };
+                VisitorAST types([&](Node node) {
+                    if (node == SyntaxKind::TypeParameter)
+                    {
+                        rename(node.as<TypeParameterDeclaration>()->name);
+                    }
+                    else if (node == SyntaxKind::TypeReference)
+                    {
+                        rename(node.as<TypeReferenceNode>()->typeName);
+                    }
+                });
+                types.visit(member);
+            }
+        };
+        FilterVisitorAST<ClassLikeDeclaration> declarations(SyntaxKind::ClassDeclaration, renameIn);
+        declarations.visit(sourceFile);
+        FilterVisitorAST<ClassLikeDeclaration> expressions(SyntaxKind::ClassExpression, renameIn);
+        expressions.visit(sourceFile);
+    }
+
     // A function that returns nothing and calls itself in a function of its body (`function walk(t) { t.kids.forEach(k =>
     // walk(k)); }`): the arrow's type is that of the call, which is found only with the body's. It is `void`, as its own
     // statements say (#1576).
@@ -812,6 +876,7 @@ namespace mlirgen
 
         widenOverloadImplementations(sourceFile);
         declareVoidOfRecursiveFunctions(sourceFile);
+        renameTypeParametersHidingClass(sourceFile);
         lowerExpandoAssignments(sourceFile);
         for (auto statement : sourceFile->statements)
         {

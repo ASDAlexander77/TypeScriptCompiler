@@ -350,10 +350,12 @@ namespace mlirgen
             // `function mk<T>(xs: T[]) { return new Holder(xs); }` called from `main`). Generated into this module,
             // what it put in fullNameGlobalsMap went with the dry run's scope, and the real body generated the class
             // again: "redefinition of symbol named 'Holder<si32>..rtti'". It is generated for real there, as the
-            // real body would: then the real body finds it generated.
+            // real body would: then the real body finds it generated. (Not into the module an
+            // expression is evaluated in for its type, which is erased: marked as generated, it was half made by the next dry run
+            // of the real module and then made again. `class L<T> { m = new Bx<T>(); }`, #1753.)
             if (genContext.allowPartialResolve && discoveryDepth == 0
                 && newClassPtr->processingAtEvaluation < ProcessingStages::Processing
-                && newClassPtr->processing < ProcessingStages::Processing)
+                && newClassPtr->processing < ProcessingStages::Processing && theModule != tempModule)
             {
                 GenContext realGenContext{};
                 realGenContext.rootContext = genContext.rootContext;

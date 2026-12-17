@@ -148,6 +148,22 @@ class TypeOfOpHelper
     // interface a union holds.
     static uint32_t layoutIdOf(mlir::Type type)
     {
+        // an object literal's fields have names, a tuple's (`[1, "a"]`) have none: LAYOUT_HAS_NAMES says which, and so
+        // whether two boxes are compared as references or by their values (AnyCompareOp)
+        auto hasNames = [](auto tupleType) { return !tupleType.getFields().empty() && tupleType.getFields().front().id; };
+        auto tupleIsOfNames = false;
+        auto isTuple = false;
+        if (auto tupleType = dyn_cast<mlir_ts::TupleType>(type))
+        {
+            isTuple = true;
+            tupleIsOfNames = hasNames(tupleType);
+        }
+        else if (auto constTupleType = dyn_cast<mlir_ts::ConstTupleType>(type))
+        {
+            isTuple = true;
+            tupleIsOfNames = hasNames(constTupleType);
+        }
+
         std::string text;
         llvm::raw_string_ostream os(text);
         if (auto interfaceType = dyn_cast<mlir_ts::InterfaceType>(type))
@@ -188,7 +204,12 @@ class TypeOfOpHelper
         }
 
         auto id = (uint32_t)llvm::xxh3_64bits(os.str());
-        return id ? id : 1;
+        if (isTuple)
+        {
+            id = tupleIsOfNames ? (id | LAYOUT_HAS_NAMES) : (id & ~(uint32_t)LAYOUT_HAS_NAMES);
+        }
+
+        return id ? id : 2;
     }
 
     std::string typeOfAsString(mlir::Type type)
