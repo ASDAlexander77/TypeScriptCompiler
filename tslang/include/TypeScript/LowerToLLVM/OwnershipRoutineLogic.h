@@ -969,7 +969,7 @@ class OwnershipRoutineLogic
     static bool isPlainBlockType(mlir::Type type)
     {
         return isa<mlir_ts::StringType>(type) || isa<mlir_ts::ClassType>(type) || isa<mlir_ts::SharedType>(type) ||
-               isa<mlir_ts::GpuArrayType>(type) ||
+               isa<mlir_ts::GpuArrayType, mlir_ts::NpuArrayType>(type) ||
                isa<mlir_ts::ObjectType>(type) || isa<mlir_ts::AnyType>(type) || isa<mlir_ts::UnknownType>(type);
     }
 
@@ -2785,14 +2785,16 @@ class OwnershipRoutineLogic
         }
 
         // a GpuArray's handle (gpuArray, under -mm=rc: the GPU runtime's counted block): the last reference gives the
-        // array's GPU memory back, and the handle, through the runtime (GpuRuntime.c's __tslang_gpu_array_release)
-        if (isa<mlir_ts::GpuArrayType>(type))
+        // array's GPU memory back, and the handle, through the runtime (GpuRuntime.c's __tslang_gpu_array_release); an
+        // NpuArray's the same (NpuRuntime.c's __tslang_npu_array_release)
+        if (isa<mlir_ts::GpuArrayType, mlir_ts::NpuArrayType>(type))
         {
             auto handle = rewriter.create<LLVM::LoadOp>(loc, ptrTy, slotPtr);
             emitIfLastReference(handle, [&]() {
                 LLVMCodeHelperBase ch(op, rewriter, typeConverter, compileOptions);
                 auto releaseFunc = ch.getOrInsertFunction(
-                    "__tslang_gpu_array_release", th.getFunctionType(th.getVoidType(), {ptrTy}));
+                    isa<mlir_ts::NpuArrayType>(type) ? "__tslang_npu_array_release" : "__tslang_gpu_array_release",
+                    th.getFunctionType(th.getVoidType(), {ptrTy}));
                 rewriter.create<LLVM::CallOp>(loc, releaseFunc, ValueRange{handle});
             }, /*counted=*/true);
             return;
@@ -2966,7 +2968,7 @@ class OwnershipRoutineLogic
         // instances, a Shared<T> handle, and an "any" box
         if (isa<mlir_ts::StringType>(type) || isa<mlir_ts::ClassType>(type) || isa<mlir_ts::SharedType>(type) ||
             isa<mlir_ts::ObjectType>(type) || isa<mlir_ts::AnyType>(type) || isa<mlir_ts::UnknownType>(type) ||
-            isa<mlir_ts::GpuArrayType>(type))
+            isa<mlir_ts::GpuArrayType, mlir_ts::NpuArrayType>(type))
         {
             // a retain --own-fallback=count kept adds an extra owner (but to a handle's rc count)
             if (countedRetains && !isa<mlir_ts::SharedType>(type))
@@ -3462,8 +3464,8 @@ class OwnershipRoutineLogic
             return;
         }
 
-        // a GpuArray's handle holds nothing the program counts
-        if (isa<mlir_ts::GpuArrayType>(type))
+        // a GpuArray's or an NpuArray's handle holds nothing the program counts
+        if (isa<mlir_ts::GpuArrayType, mlir_ts::NpuArrayType>(type))
         {
             auto handle = rewriter.create<LLVM::LoadOp>(loc, ptrTy, slotPtr);
             emitMarkBlockShared(handle, [&]() {});

@@ -8,6 +8,7 @@
 # scaled index, against the CPU), npu_values.ts (the index as
 # a value, against the CPU), npu_index_values.ts (an int[]'s elements as values), npu_loop_bounds.ts (loops bounded by a
 # parameter), npu_sparse.ts (an int[] at other elements than i), npu_ints.ts (ints past 2048, changed by ifs and loops), npu_batches.ts (npuRun of batches run in parts), npu_views.ts (npuRun of inputs reshaped, transposed and sliced),
+# npu_array.ts (NpuArrays against f16[]s, bit for bit),
 # npu_pools.ts (poolings, pads, resizes, 3-D convolutions and batched products the NPU's compiler gets wrong), npu_calls.ts (kernels calling functions, inlined, against the CPU), npu_index.ts (gathers by int[] and number[] index arrays and through locals, against
 # the CPU), npu_loops.ts (kernels with loops, unrolled, against the CPU), and npu_groups.ts (calls one after another
 # run as one graph, against the CPU; TSLANG_NPU_GROUP=0 runs them one at a time, the same results).
@@ -32,7 +33,7 @@ endfunction()
 
 # the NPU computes in f16: float[] (or number[]) arrays are an error, not narrowed
 tslang_add_npu_error_test(float-arrays float_arrays.ts
-    "npuMatMul's arrays are f16\\[\\] or Float16Array \\(the NPU computes in f16\\): c is 'f32\\[\\]', a is 'f32\\[\\]', b is 'f32\\[\\]'")
+    "npuMatMul's arrays are f16\\[\\], Float16Array or NpuArray \\(the NPU computes in f16\\): c is 'f32\\[\\]', a is 'f32\\[\\]', b is 'f32\\[\\]'")
 tslang_add_npu_error_test(both-transposes both_transposes.ts "npuMatMul takes transposeA or transposeB, not both")
 tslang_add_npu_error_test(unknown-option unknown_option.ts
     "npuMatMul's options are transposeA and transposeB, not 'accumulate'")
@@ -60,7 +61,7 @@ tslang_add_npu_error_test(run-inputs run_inputs.ts "npuRun's arrow takes 2 param
 tslang_add_npu_error_test(run-input-form run_input_form.ts
     "npuRun's input 1 is written in the call as \\[array, its sizes \\(1 to 5\\)\\]")
 tslang_add_npu_error_test(run-numbers run_numbers.ts
-    "npuRun's arrays are f16\\[\\] or Float16Array \\(the NPU computes in f16\\): input 1 is 'number\\[\\]'")
+    "npuRun's arrays are f16\\[\\], Float16Array or NpuArray \\(the NPU computes in f16\\): input 1 is 'number\\[\\]'")
 
 # npuRun's conditions: comparisons, && || ! and ? : (a select), and a condition left as the result
 add_test(NAME test-npu-compile-run-conditions
@@ -278,7 +279,7 @@ set_tests_properties(test-npu-compile-launch-int-count PROPERTIES
 tslang_add_npu_error_test(launch-int-long launch_int_long.ts
     "npuLaunch: 'k' runs on the NPU element-wise, so an int is made on the CPU, in a text this one's is too long for")
 tslang_add_npu_error_test(launch-index-f16 launch_index_f16.ts
-    "npuLaunch: 'idx' of 'chase' is an f16\\[\\] or Float16Array .* is read only, as idx\\[i\\] or at an index made of i and numbers")
+    "npuLaunch: 'idx' of 'chase' is an f16\\[\\], Float16Array or NpuArray .* is read only, as idx\\[i\\] or at an index made of i and numbers")
 tslang_add_npu_error_test(launch-loop-inputs launch_loop_inputs.ts
     "npuLaunch: 'blur7' reads 49 arrays, numbers, shifted arrays and index comparisons; a graph takes 32 inputs at most")
 tslang_add_npu_error_test(launch-loop-passes launch_loop_passes.ts
@@ -300,7 +301,7 @@ set_tests_properties(test-npu-compile-launch-unrolled PROPERTIES
                      PASS_REGULAR_EXPRESSION "p0 p0 mul s0 g0 mul s1 g1 mul s2 p1 add s3 p2 add s4.*call void @__tslang_npu_run_window\\(ptr [^,]+, i32 1, i32 3\\).*call void @__tslang_npu_run_window\\(ptr [^,]+, i32 2, i32 3\\)"
                      FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
 tslang_add_npu_error_test(launch-numbers launch_numbers.ts
-    "npuLaunch: 'x' of 'twice' is an f16\\[\\] or Float16Array \\(the NPU computes in f16\\) or a number, not 'number\\[\\]'")
+    "npuLaunch: 'x' of 'twice' is an f16\\[\\], Float16Array or NpuArray \\(the NPU computes in f16\\) or a number, not 'number\\[\\]'")
 tslang_add_npu_error_test(launch-not-kernel launch_not_kernel.ts "npuLaunch: 'twice' is not a @kernel function")
 
 # convolutions, pooling, batch normalization, reductions, reshapes, transposes, concatenations, slices, gathers, scatters, pads, resizes, top-k, layer and group norm, attention and GELU: conv<strides>,<pads>,<dilations> and r<name><axis>k<keepDims>
@@ -424,6 +425,26 @@ add_test(NAME test-npu-compile-float16array
 set_tests_properties(test-npu-compile-float16array PROPERTIES
                      PASS_REGULAR_EXPRESSION "call void @__tslang_npu_run_input\\(ptr %\\.gpu\\.view[^,]*, i32 2.*call void @__tslang_npu_run_end\\(ptr %\\.gpu\\.view.*call void @__tslang_npu_matmul\\(ptr %\\.gpu\\.view"
                      FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}|@\"__tslang_gpu_view" TIMEOUT 120)
+# NpuArray: made, read, written and freed by the runtime's calls, and given to every kind of NPU call as its view; the
+# collector's functions passed under gc, the counted handle under rc and own; and its errors
+foreach(npu_array_mm gc rc own)
+    set(npu_array_handle "GC_malloc_atomic")
+    if (NOT npu_array_mm STREQUAL "gc")
+        set(npu_array_handle "__tslang_npu_array_counted_alloc")
+    endif()
+    add_test(NAME test-npu-compile-array-${npu_array_mm}
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=${npu_array_mm} "${npu_compile_dir}/array.ts" -o -)
+    set_tests_properties(test-npu-compile-array-${npu_array_mm} PROPERTIES
+                         PASS_REGULAR_EXPRESSION "@\\.npu\\.collector = [^\n]*@${npu_array_handle}.*call ptr @__tslang_npu_array_new\\(ptr [^\n]*, i64 0, ptr @\\.npu\\.collector\\).*call ptr @__tslang_npu_array_new\\(ptr null, i64 4, ptr @\\.npu\\.collector\\).*call ptr @__tslang_npu_array_view.*call void @__tslang_npu_run_end.*call ptr @__tslang_npu_array_view.*call void @__tslang_npu_matmul.*call void @__tslang_npu_array_write.*call void @__tslang_npu_array_read.*call void @__tslang_npu_array_free"
+                         FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}|@__tslang_npu_array_from|@__tslang_npu_array_zeros" TIMEOUT 120)
+endforeach()
+tslang_add_npu_error_test(array-index array_index.ts "access expression is not applicable to NpuArray")
+tslang_add_npu_error_test(array-cpu array_cpu.ts
+    "an 'NpuArray' lives on the NPU and can't be given for 'f16\\[\\]': npuRun, npuMatMul and npuLaunch take it")
+tslang_add_npu_error_test(array-given array_given.ts "a 'f16\\[\\]' can't be given for 'NpuArray': npuArray\\(...\\) makes one")
+tslang_add_npu_error_test(array-floats array_floats.ts
+    "npuArray\\(array\\) copies an f16\\[\\] or Float16Array to the NPU .*; not 'f32\\[\\]'")
+tslang_add_npu_error_test(array-in-kernel array_in_kernel.ts "npuArray is for the CPU's code")
 # -mm=rc: the same calls as under gc
 add_test(NAME test-npu-compile-matmul-rc
          COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=rc "${npu_compile_dir}/matmul.ts" -o -)

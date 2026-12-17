@@ -299,7 +299,7 @@ class TypeOfOpHelper
 
         // A Shared<T> handle (own spec 23.2) is what JavaScript's `typeof` calls a wrapper object.
         // Its descriptor is keyed by the type, so Shared<A> and Shared<B> still get distinct ones.
-        if (isa<mlir_ts::SharedType, mlir_ts::WeakRefType, mlir_ts::GpuArrayType>(type))
+        if (isa<mlir_ts::SharedType, mlir_ts::WeakRefType, mlir_ts::GpuArrayType, mlir_ts::NpuArrayType>(type))
         {
             return "object";
         }

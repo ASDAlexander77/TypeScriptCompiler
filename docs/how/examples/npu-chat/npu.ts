@@ -1,5 +1,6 @@
 // SmolLM2-135M on the NPU (model.ts is the same on the CPU): 32 tokens of a prompt at once, and then one at a time. A
-// layer is one graph, which the NPU's compiler makes once: the 30 differ in their weights alone, and those are inputs.
+// layer is one graph, which the NPU's compiler makes once: the 30 differ in their weights alone, and those are inputs,
+// each an NpuArray: in memory the NPU reads itself, not copied at every call.
 // The keys and values of the tokens before are kept here, and a mask hides the places none has yet.
 
 import { width, inner, layers, heads, groups, size, vocab } from "./model";
@@ -34,34 +35,34 @@ function halves(w: f16[], count: int, last: int): f16[] {
 }
 
 class NpuLayer {
-    norm1: f16[];
-    q1: f16[];
-    q2: f16[];
-    k1: f16[];
-    k2: f16[];
-    v: f16[];
-    o: f16[];
-    norm2: f16[];
-    gate: f16[];
-    up: f16[];
-    down: f16[];
+    norm1: NpuArray;
+    q1: NpuArray;
+    q2: NpuArray;
+    k1: NpuArray;
+    k2: NpuArray;
+    v: NpuArray;
+    o: NpuArray;
+    norm2: NpuArray;
+    gate: NpuArray;
+    up: NpuArray;
+    down: NpuArray;
     keys = zeros(groups * places * size);
     values = zeros(groups * places * size);
 
     constructor(w: Weights, i: int) {
         const at = "model.layers." + i + ".";
         const q = w.half(at + "self_attn.q_proj.weight"), k = w.half(at + "self_attn.k_proj.weight");
-        this.q1 = halves(q, heads, 0);
-        this.q2 = halves(q, heads, 1);
-        this.k1 = halves(k, groups, 0);
-        this.k2 = halves(k, groups, 1);
-        this.norm1 = w.half(at + "input_layernorm.weight");
-        this.v = w.half(at + "self_attn.v_proj.weight");
-        this.o = w.half(at + "self_attn.o_proj.weight");
-        this.norm2 = w.half(at + "post_attention_layernorm.weight");
-        this.gate = w.half(at + "mlp.gate_proj.weight");
-        this.up = w.half(at + "mlp.up_proj.weight");
-        this.down = w.half(at + "mlp.down_proj.weight");
+        this.q1 = npuArray(halves(q, heads, 0));
+        this.q2 = npuArray(halves(q, heads, 1));
+        this.k1 = npuArray(halves(k, groups, 0));
+        this.k2 = npuArray(halves(k, groups, 1));
+        this.norm1 = npuArray(w.half(at + "input_layernorm.weight"));
+        this.v = npuArray(w.half(at + "self_attn.v_proj.weight"));
+        this.o = npuArray(w.half(at + "self_attn.o_proj.weight"));
+        this.norm2 = npuArray(w.half(at + "post_attention_layernorm.weight"));
+        this.gate = npuArray(w.half(at + "mlp.gate_proj.weight"));
+        this.up = npuArray(w.half(at + "mlp.up_proj.weight"));
+        this.down = npuArray(w.half(at + "mlp.down_proj.weight"));
     }
 }
 
@@ -76,7 +77,8 @@ function turns(cos: f16[], sin: f16[], at: int, count: int, place: int) {
 
 export class NpuModel {
     private embedding: f16[];
-    private norm: f16[];
+    private words: NpuArray; // the same, which the NPU reads
+    private norm: NpuArray;
     private layer: NpuLayer[] = [];
     private x = zeros(width);
     private n = zeros(width);
@@ -102,7 +104,8 @@ export class NpuModel {
 
     constructor(w: Weights) {
         this.embedding = w.half("model.embed_tokens.weight");
-        this.norm = w.half("model.norm.weight");
+        this.words = npuArray(this.embedding);
+        this.norm = npuArray(w.half("model.norm.weight"));
         for (let i = 0; i < layers; i++) this.layer.push(new NpuLayer(w, i));
         for (let i = 0; i < places; i++) this.mask[i] = -10000;
     }
@@ -218,10 +221,10 @@ export class NpuModel {
 
     private ended() {
         const x = this.x, n = this.n;
-        const norm = this.norm, embedding = this.embedding, logits = this.logits;
+        const norm = this.norm, words = this.words, logits = this.logits;
         npuRun(n, (x, w) => (x / 64) / npuReduceMax(Math.abs(x / 64), 1, true) /
             Math.sqrt(npuMean(((x / 64) / npuReduceMax(Math.abs(x / 64), 1, true)) ** 2, 1, true)) * w,
             [x, 1, width], [norm, width]);
-        npuRun(logits, (n, e) => npuMatMul(n, e, { transposeB: true }), [n, 1, width], [embedding, vocab, width]);
+        npuRun(logits, (n, e) => npuMatMul(n, e, { transposeB: true }), [n, 1, width], [words, vocab, width]);
     }
 }

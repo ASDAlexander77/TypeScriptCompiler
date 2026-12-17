@@ -10952,6 +10952,11 @@ static void populateTypeScriptConversionPatterns(LLVMTypeConverter &converter, m
         return LLVM::LLVMPointerType::get(m.getContext());
     });
 
+    // NpuArray: a pointer to the NPU runtime's record of the array
+    converter.addConversion([&](mlir_ts::NpuArrayType type) {
+        return LLVM::LLVMPointerType::get(m.getContext());
+    });
+
     // GpuArray<T>: a pointer to the GPU runtime's record of the array
     converter.addConversion([&](mlir_ts::GpuArrayType type) {
         return LLVM::LLVMPointerType::get(m.getContext());

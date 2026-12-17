@@ -565,6 +565,9 @@ class MLIRPrinter
                 printType(out, t.getElementType());
                 out << ">";
             })
+            .template Case<mlir_ts::NpuArrayType>([&](auto t) {
+                out << "NpuArray";
+            })
             .template Case<mlir_ts::GpuArrayType>([&](auto t) {
                 out << "GpuArray<";
                 printType(out, t.getElementType());

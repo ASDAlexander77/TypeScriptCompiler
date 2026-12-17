@@ -133,6 +133,14 @@ extern "C" void __tslang_gpu_freeing(const void *block);
 extern "C" void __tslang_gpu_hold(const void *key, void *owner, const char *tag);
 extern "C" void __tslang_gpu_keep(const void *key);
 extern "C" void __tslang_gpu_own(void);
+extern "C" void *__tslang_npu_array_new(const void *from, int64_t length, const void *collector);
+extern "C" int64_t __tslang_npu_array_length(void *array);
+extern "C" void *__tslang_npu_array_view(void *array);
+extern "C" void __tslang_npu_array_read(void *array, void *host);
+extern "C" void __tslang_npu_array_write(void *array, void *host);
+extern "C" void __tslang_npu_array_free(void *array);
+extern "C" void *__tslang_npu_array_counted_alloc(size_t bytes);
+extern "C" void __tslang_npu_array_release(void *given);
 extern "C" void __tslang_npu_matmul(void *c, void *a, void *b, int m, int n, int k, int form);
 extern "C" void __tslang_npu_run_begin(const char *program);
 extern "C" void __tslang_npu_run_input(void *array, int rank, int d0, int d1, int d2, int d3, int d4);
@@ -1399,6 +1407,22 @@ static std::unique_ptr<llvm::orc::LLJIT> createJit(llvm::orc::JITTargetMachineBu
             llvm::orc::ExecutorAddr::fromPtr(&__tslang_gpu_keep), llvm::JITSymbolFlags::Exported};
         dynamicLibrarySymbols[interner("__tslang_gpu_own")] = {
             llvm::orc::ExecutorAddr::fromPtr(&__tslang_gpu_own), llvm::JITSymbolFlags::Exported};
+        dynamicLibrarySymbols[interner("__tslang_npu_array_new")] = {
+            llvm::orc::ExecutorAddr::fromPtr(&__tslang_npu_array_new), llvm::JITSymbolFlags::Exported};
+        dynamicLibrarySymbols[interner("__tslang_npu_array_length")] = {
+            llvm::orc::ExecutorAddr::fromPtr(&__tslang_npu_array_length), llvm::JITSymbolFlags::Exported};
+        dynamicLibrarySymbols[interner("__tslang_npu_array_view")] = {
+            llvm::orc::ExecutorAddr::fromPtr(&__tslang_npu_array_view), llvm::JITSymbolFlags::Exported};
+        dynamicLibrarySymbols[interner("__tslang_npu_array_read")] = {
+            llvm::orc::ExecutorAddr::fromPtr(&__tslang_npu_array_read), llvm::JITSymbolFlags::Exported};
+        dynamicLibrarySymbols[interner("__tslang_npu_array_write")] = {
+            llvm::orc::ExecutorAddr::fromPtr(&__tslang_npu_array_write), llvm::JITSymbolFlags::Exported};
+        dynamicLibrarySymbols[interner("__tslang_npu_array_free")] = {
+            llvm::orc::ExecutorAddr::fromPtr(&__tslang_npu_array_free), llvm::JITSymbolFlags::Exported};
+        dynamicLibrarySymbols[interner("__tslang_npu_array_counted_alloc")] = {
+            llvm::orc::ExecutorAddr::fromPtr(&__tslang_npu_array_counted_alloc), llvm::JITSymbolFlags::Exported};
+        dynamicLibrarySymbols[interner("__tslang_npu_array_release")] = {
+            llvm::orc::ExecutorAddr::fromPtr(&__tslang_npu_array_release), llvm::JITSymbolFlags::Exported};
         dynamicLibrarySymbols[interner("__tslang_npu_matmul")] = {
             llvm::orc::ExecutorAddr::fromPtr(&__tslang_npu_matmul), llvm::JITSymbolFlags::Exported};
         dynamicLibrarySymbols[interner("__tslang_npu_run_begin")] = {

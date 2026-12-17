@@ -1568,8 +1568,10 @@ namespace mlirgen
         }
 
         // a GpuArray (docs/gpu.md) is the GPU's: it is no array of the CPU's, nor anything else but a GpuArray of
-        // its own elements (an optional of one, or a union with one, keeps it as it is)
-        if (isa<mlir_ts::GpuArrayType>(valueType) && !isa<mlir_ts::OptionalType>(type) && !isa<mlir_ts::UnionType>(type))
+        // its own elements (an optional of one, or a union with one, keeps it as it is; as a condition it is whether
+        // there is one, #1658)
+        if (isa<mlir_ts::GpuArrayType>(valueType) &&
+            !isa<mlir_ts::OptionalType, mlir_ts::UnionType, mlir_ts::BooleanType>(type))
         {
             emitError(location) << "a '" << to_print(valueType) << "' lives on the GPU and can't be given for '"
                                 << to_print(type) << "': gpuLaunch a kernel with it, or gpuRead it into an array";
@@ -1581,6 +1583,23 @@ namespace mlirgen
         {
             emitError(location) << "a '" << to_print(valueType) << "' can't be given for '" << to_print(type)
                                 << "': gpuArray(...) makes one";
+            return mlir::failure();
+        }
+
+        // an NpuArray (docs/npu.md): the same
+        if (isa<mlir_ts::NpuArrayType>(valueType) &&
+            !isa<mlir_ts::OptionalType, mlir_ts::UnionType, mlir_ts::BooleanType>(type))
+        {
+            emitError(location) << "an 'NpuArray' lives on the NPU and can't be given for '" << to_print(type)
+                                << "': npuRun, npuMatMul and npuLaunch take it, and npuRead reads it into an array";
+            return mlir::failure();
+        }
+
+        if (isa<mlir_ts::NpuArrayType>(type) &&
+            !isa<mlir_ts::NullType, mlir_ts::UndefinedType, mlir_ts::OptionalType, mlir_ts::UnionType>(valueType))
+        {
+            emitError(location) << "a '" << to_print(valueType)
+                                << "' can't be given for 'NpuArray': npuArray(...) makes one";
             return mlir::failure();
         }
 

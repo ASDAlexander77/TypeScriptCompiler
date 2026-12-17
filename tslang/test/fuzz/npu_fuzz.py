@@ -852,6 +852,15 @@ function zeros(n: int): f16[] {
     return a;
 }
 
+// (--arrays) other bits: no result left to show, which is a wrong one
+function same(got: f16[], y: f16[]) {
+    for (let i = 0; i < y.length; i++)
+        if (!(got[i] == y[i]) && !(got[i] != got[i] && y[i] != y[i])) {
+            y.length = 0;
+            return;
+        }
+}
+
 function show(seed: int, y: f16[]) {
     let s = "#" + seed;
     for (let i = 0; i < y.length; i++) {
@@ -863,7 +872,7 @@ function show(seed: int, y: f16[]) {
 """
 
 
-def program_of(graphs):
+def program_of(graphs, arrays=False):
     text = [PRELUDE]
     for g in graphs:
         text.append("\nfunction g%d() {" % g.seed)
@@ -874,6 +883,17 @@ def program_of(graphs):
         text.append("    npuRun(y, (%s) => %s,\n        %s);" % (
             ", ".join("i%d" % k for k in range(len(g.inputs))), g.result.text,
             ", ".join("[a%d, %s]" % (k, ", ".join(map(str, shape))) for k, (_, shape) in enumerate(g.inputs))))
+        if arrays:
+            # the same with NpuArrays, which must give the same bits: half of the inputs, then all, and the result
+            for k in range(len(g.inputs)):
+                text.append("    const d%d = npuArray(a%d);" % (k, k))
+            text.append("    const z = npuArray(%d);" % n)
+            for some in (2, 1):
+                text.append("    npuRun(z, (%s) => %s,\n        %s);" % (
+                    ", ".join("i%d" % k for k in range(len(g.inputs))), g.result.text,
+                    ", ".join("[%s%d, %s]" % ("ad"[k % some == 0], k, ", ".join(map(str, shape)))
+                              for k, (_, shape) in enumerate(g.inputs))))
+                text.append("    same(npuRead(z), y);")
         text.append("    show(%d, y);\n}" % g.seed)
     text.append("\nfunction main() {\n%s}\n" % "".join("    g%d();\n" % g.seed for g in graphs))
     return "\n".join(text)
@@ -912,7 +932,7 @@ def run_program(graphs, options, work):
     source = os.path.join(work, "g%d_%d.ts" % (graphs[0].seed, len(graphs)))
     exe = source[:-3] + ".exe"
     with open(source, "w", newline="\n") as f:
-        f.write(program_of(graphs))
+        f.write(program_of(graphs, options.arrays))
     compiled = subprocess.run([options.tslang, "--emit=exe", "--opt", source, "-o", exe], capture_output=True,
                               text=True, timeout=300)
     if compiled.returncode:
@@ -973,6 +993,7 @@ def main():
     parser.add_argument("--ops", default="", help="of: " + ", ".join(NAMES))
     parser.add_argument("--batch", type=int, default=20, help="graphs a program")
     parser.add_argument("--timeout", type=int, default=300, help="seconds a program may take")
+    parser.add_argument("--arrays", action="store_true", help="each graph with NpuArrays too, the same bits")
     parser.add_argument("--show", action="store_true", help="print each graph's text")
     parser.add_argument("--dry", action="store_true", help="make and compile the programs, run none")
     parser.add_argument("--work", default="", help="a directory to keep the programs in")

@@ -725,6 +725,12 @@ if (gpu_any_backend)
     if (gpu_array_environment)
         set_tests_properties(test-gpu-compile-array PROPERTIES ENVIRONMENT "${gpu_array_environment}")
     endif()
+    # an optional one as a condition (#1658)
+    add_test(NAME test-gpu-compile-array-condition
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/array_condition.ts" -o -)
+    set_tests_properties(test-gpu-compile-array-condition PROPERTIES
+                         PASS_REGULAR_EXPRESSION "call void @__tslang_gpu_array_free"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR" TIMEOUT 120)
     foreach(gpu_array_error
             "array_index|access expression is not applicable to GpuArray<number>"
             "array_element|'k' takes 'number\\[\\]' where a 'GpuArray<f32>' is given"

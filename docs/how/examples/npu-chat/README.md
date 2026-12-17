@@ -6,7 +6,7 @@ weights with the design of Llama, read from its Hugging Face files and run on an
 ```
 > chat smollm2 "What is the capital of France?"
 The capital of France is Paris.
-NPU: read 37 tokens in 124 ms, wrote 7 in 276 ms, 39.4 ms a token
+NPU: read 37 tokens in 85 ms, wrote 7 in 163 ms, 23.3 ms a token
 ```
 
 It is a small model: it writes fluent text, and is often wrong or repeats itself.
@@ -32,15 +32,15 @@ chat smollm2 "What is the capital of France?"
 ```
 
 The first run of all waits a few seconds while the NPU's driver compiles the graphs; they are kept on disk. The program
-takes about 950 MB of memory. A question and its answer are 255 tokens at most (`places` in `npu.ts`).
+takes about 1.2 GB of memory. A question and its answer are 255 tokens at most (`places` in `npu.ts`).
 
 `--cpu` after the question answers it on the CPU as well, and compares. On a Core Ultra 9 285K, for "Explain in a few
 sentences why the sky is blue, and why it is red at sunset.":
 
 | | NPU | CPU, one thread |
 |---|---|---|
-| reads 49 tokens | 123 ms | 2516 ms |
-| writes 88 tokens | 3374 ms (38 ms each) | 4707 ms (53 ms each) |
+| reads 49 tokens | 76 ms | 2349 ms |
+| writes 88 tokens | 1961 ms (22 ms each) | 4539 ms (52 ms each) |
 
 The CPU would have written 87 of the 88 tokens. The CPU's code is plain loops on one thread, so a tuned library on all
 cores is faster than that.
@@ -48,9 +48,10 @@ cores is faster than that.
 ## How it runs
 
 A layer is 7 `npuRun` calls one after another, which the runtime makes one graph. The weights are inputs, so one graph
-serves all 30 layers. A prompt is read 32 tokens at once, by another such graph; an answer is written a token at a time,
-and then most of the time goes to moving the 270 MB of weights, which each token needs once, however many are read
-together. That is why reading is so much faster.
+serves all 30 layers. They are `NpuArray`s ([docs/npu.md](../../../npu.md)): in memory the NPU reads itself, and not
+copied at each call, which took most of as long again (a token took 37 to 40 ms). A prompt is read 32 tokens at once,
+by another such graph; an answer is written a token at a time, and each needs all 270 MB of weights once, however many
+are read together. That is why reading is so much faster.
 
 Three things a model in `f16` needs:
 

@@ -56,8 +56,22 @@ static double npuNow(void)
 static void *npuLoad(const char *name) { return dlopen(name, RTLD_NOW); }
 static void *npuSym(void *lib, const char *name) { return dlsym(lib, name); }
 static const char *npuLoaderName = "libze_loader.so.1";
-static pthread_mutex_t npuLock = PTHREAD_MUTEX_INITIALIZER;
-static void npuEnter(void) { pthread_mutex_lock(&npuLock); }
+// (taken again by the thread that has it, as Windows' critical section: an NpuArray released within a call)
+static pthread_mutex_t npuLock;
+static pthread_once_t npuLockOnce = PTHREAD_ONCE_INIT;
+static void npuLockInit(void)
+{
+    pthread_mutexattr_t attributes;
+    pthread_mutexattr_init(&attributes);
+    pthread_mutexattr_settype(&attributes, PTHREAD_MUTEX_RECURSIVE);
+    pthread_mutex_init(&npuLock, &attributes);
+    pthread_mutexattr_destroy(&attributes);
+}
+static void npuEnter(void)
+{
+    pthread_once(&npuLockOnce, npuLockInit);
+    pthread_mutex_lock(&npuLock);
+}
 static void npuLeave(void) { pthread_mutex_unlock(&npuLock); }
 static double npuNow(void)
 {
@@ -2912,9 +2926,19 @@ static char *npuProgramXml(const NpuProgram *program, size_t *size, uint8_t **we
 
 // ---- graphs: one per program and input shapes, kept for the run
 
+// a graph's execution with NpuArrays as its inputs (npuBoundList)
+typedef struct
+{
+    void *arguments[NPU_MAX_INPUTS]; // each input's memory: an NpuArray's, or the graph's own buffer
+    ze_handle list;
+    uint64_t lastUse;
+} NpuBoundList;
+
 typedef struct
 {
     char *key;             // the program and the input shapes
+    NpuBoundList *bound;
+    int boundCount, boundRoom;
     int inputs;
     size_t inputBytes[NPU_MAX_INPUTS];
     int results;
@@ -3398,6 +3422,9 @@ static void npuCopyIn(const NpuGraph *entry, int i, const char *data)
 
 static void npuDropGraph(NpuGraph *entry)
 {
+    for (int b = 0; b < entry->boundCount; b++)
+        npu.zeCommandListDestroy(entry->bound[b].list);
+    free(entry->bound);
     if (entry->list)
         npu.zeCommandListDestroy(entry->list);
     if (entry->graph)
@@ -3494,6 +3521,200 @@ static NpuGraph *npuGraphFor(NpuProgram *program, const char *key)
         "pfnAppendGraphExecute failed");
     NPU(npu.zeCommandListClose(entry->list), "zeCommandListClose failed");
     return entry;
+}
+
+// ---- NpuArray: arrays in memory the NPU reads itself, for as long as the program keeps them
+//
+// npuArray(a) / npuArray(n) make one (MLIRGenImpl::mlirGenNpuArray): its elements are in host memory of Level Zero's,
+// which a graph takes as an input where it is. A call is given its view (__tslang_npu_array_view), an f16[] like any
+// other: everything that copies from or to an array does so with it, and only a call run whole takes the memory itself
+// (npuRunCall), by a command list recorded for those inputs and kept (npuBoundList). Results are always copied out of
+// the graph's own buffers, so a call may write an NpuArray it reads.
+//
+// The program holds a handle, the runtime a record, as a GpuArray's (GpuRuntime.c): under -mm=gc the handle is the
+// collector's, the record's `link` cleared when it is gone, and npuArraySweep, at the next npuArray, gives the memory
+// back; under -mm=rc and own the handle is a counted block whose last release does (__tslang_npu_array_release).
+//
+// A view's memory must stay until the call is run, at its group's end maybe, though the program may hold the handle no
+// longer: the thread keeps its views, each a pin of its array, until no call of its own waits (npuViewsDone).
+typedef struct
+{
+    void *(*alloc)(size_t);                          // GC_malloc_atomic, or __tslang_npu_array_counted_alloc
+    int (*link)(void **link, const void *object);    // GC_general_register_disappearing_link, or NULL
+    void (*collect)(void);                           // GC_gcollect, or NULL
+} NpuCollector;
+
+typedef struct NpuArray
+{
+    void *link;            // the program's handle; NULL when it is gone
+    struct NpuArray *next; // every record, for npuArraySweep
+    int freed;             // npuFree'd: the memory goes when nothing has it pinned
+    volatile long pins;    // the views calls not run yet have
+    size_t bytes;
+    int64_t word;          // a heap block's word, before the header: immortal (Defines.h, HEAP_BLOCK_IMMORTAL), so
+                           // that -mm=rc's and own's retains and releases of the view leave it alone
+    TsArray view;
+} NpuArray;
+
+typedef struct
+{
+    uint32_t magic;
+    NpuArray *array;
+} NpuArrayHandle;
+
+#define NPU_ARRAY_MAGIC 0x4e505541u // "NPUA"
+
+static NpuArray *npuArrays;
+static size_t npuArrayBytes, npuArrayBytesSinceCollect, npuArrayBytesAfterCollect;
+#define NPU_ARRAY_COLLECT_MIN ((size_t)256 << 20)
+
+static NPU_THREAD_LOCAL NpuArray **npuViews;
+static NPU_THREAD_LOCAL int npuViewCount, npuViewRoom;
+
+static void npuPin(NpuArray *array, long by)
+{
+#ifdef _WIN32
+    InterlockedExchangeAdd(&array->pins, by);
+#else
+    __atomic_fetch_add(&array->pins, by, __ATOMIC_SEQ_CST);
+#endif
+}
+
+static void npuViewsDone(void)
+{
+    for (int v = 0; v < npuViewCount; v++)
+        npuPin(npuViews[v], -1);
+    npuViewCount = 0;
+}
+
+// whether the memory is the start of an NpuArray's this thread's calls were given
+static int npuIsArrayMemory(const void *data)
+{
+    for (int v = 0; v < npuViewCount; v++)
+        if (npuViews[v]->view.data == data)
+            return 1;
+    return 0;
+}
+
+static NpuArray *npuArrayCheck(void *given, const char *what)
+{
+    NpuArrayHandle *handle = (NpuArrayHandle *)given;
+    if (!handle || handle->magic != NPU_ARRAY_MAGIC)
+    {
+        fprintf(stderr, "tslang npu: %s was given an NpuArray that npuArray() did not make (%s)\n", what,
+                handle ? "not one" : "null");
+        exit(1);
+    }
+    if (handle->array->freed)
+    {
+        fprintf(stderr, "tslang npu: %s was given an NpuArray after npuFree()\n", what);
+        exit(1);
+    }
+    return handle->array;
+}
+
+// the array's memory given back; first the command lists that take it, as its address may be another array's next
+static void npuArrayDrop(NpuArray *array)
+{
+    if (!array->view.data)
+        return;
+    for (int g = 0; g < NPU_GRAPHS; g++)
+    {
+        NpuGraph *entry = &npuGraphs[g];
+        for (int b = 0; b < entry->boundCount; b++)
+        {
+            int takes = 0;
+            for (int i = 0; i < entry->inputs; i++)
+                takes |= entry->bound[b].arguments[i] == array->view.data;
+            if (takes)
+            {
+                npu.zeCommandListDestroy(entry->bound[b].list);
+                entry->bound[b--] = entry->bound[--entry->boundCount];
+            }
+        }
+    }
+    npu.zeMemFree(npu.context, array->view.data);
+    array->view.data = NULL;
+    npuArrayBytes -= array->bytes;
+}
+
+// the memory of the NpuArrays the program no longer holds, or has freed, given back
+static void npuArraySweep(void)
+{
+    for (NpuArray **at = &npuArrays; *at;)
+    {
+        NpuArray *array = *at;
+        int held = *(void *volatile *)&array->link != NULL;
+        if (array->pins == 0 && (array->freed || !held))
+            npuArrayDrop(array);
+        if (held || array->view.data)
+        {
+            at = &array->next;
+            continue;
+        }
+        *at = array->next;
+        free(array);
+    }
+}
+
+static void npuArrayCollect(const NpuCollector *collector)
+{
+    if (collector->collect)
+        collector->collect();
+    npuArraySweep();
+    npuArrayBytesSinceCollect = 0;
+    npuArrayBytesAfterCollect = npuArrayBytes;
+}
+
+// most lists a graph keeps: a model's layers, each with weights of its own, are one graph with a list a layer
+#define NPU_BOUND_LISTS 256
+
+// the graph's execution with these inputs: recorded at its first call, and kept until one of the arrays is freed or
+// the graph is dropped
+static ze_handle npuBoundList(NpuGraph *entry, void *const *arguments)
+{
+    size_t size = sizeof(void *) * (size_t)entry->inputs;
+    NpuBoundList *oldest = NULL;
+    for (int b = 0; b < entry->boundCount; b++)
+    {
+        NpuBoundList *bound = &entry->bound[b];
+        if (memcmp(bound->arguments, arguments, size) == 0)
+        {
+            bound->lastUse = ++npuUses;
+            return bound->list;
+        }
+        if (!oldest || bound->lastUse < oldest->lastUse)
+            oldest = bound;
+    }
+
+    NpuBoundList *bound = oldest;
+    if (entry->boundCount == NPU_BOUND_LISTS)
+        npu.zeCommandListDestroy(bound->list);
+    else
+    {
+        if (entry->boundCount == entry->boundRoom)
+        {
+            entry->boundRoom = entry->boundRoom ? entry->boundRoom * 2 : 4;
+            entry->bound = realloc(entry->bound, sizeof(NpuBoundList) * (size_t)entry->boundRoom);
+            if (!entry->bound)
+                npuStop("out of memory", 0);
+        }
+        bound = &entry->bound[entry->boundCount++];
+    }
+
+    memcpy(bound->arguments, arguments, size);
+    bound->lastUse = ++npuUses;
+    // (a list keeps the arguments the graph had when it was recorded: all are set each time)
+    for (int i = 0; i < entry->inputs + entry->results; i++)
+        NPU(npu.graph->pfnSetArgumentValue(entry->graph, (uint32_t)i,
+                                           i < entry->inputs ? arguments[i] : entry->buffers[i]),
+            "pfnSetArgumentValue failed");
+    ze_command_list_desc_t listDesc = {ZE_STRUCTURE_TYPE_COMMAND_LIST_DESC, NULL, npu.ordinal, 0};
+    NPU(npu.zeCommandListCreate(npu.context, npu.device, &listDesc, &bound->list), "zeCommandListCreate failed");
+    NPU(npu.graph->pfnAppendGraphExecute(bound->list, entry->graph, NULL, NULL, 0, NULL),
+        "pfnAppendGraphExecute failed");
+    NPU(npu.zeCommandListClose(bound->list), "zeCommandListClose failed");
+    return bound->list;
 }
 
 // ---- a call: begin(program), an input at a time, end(result); the lock held from begin to end
@@ -4133,10 +4354,24 @@ static void npuRunCall(TsArray *result, const char *what)
         return;
     }
 
+    // an NpuArray's memory is the input itself (but one of whose elements the graph takes others, or in another order)
+    void *arguments[NPU_MAX_INPUTS];
+    int bound = 0;
     for (int i = 0; i < entry->inputs; i++)
-        npuCopyIn(entry, i, (const char *)npuCall.arrays[entry->sources[i]]->data);
+    {
+        void *data = npuCall.arrays[entry->sources[i]]->data;
+        arguments[i] = entry->buffers[i];
+        if (!entry->indices[i] && npuIsArrayMemory(data))
+        {
+            arguments[i] = data;
+            bound++;
+        }
+        else
+            npuCopyIn(entry, i, data);
+    }
+    ze_handle list = bound ? npuBoundList(entry, arguments) : entry->list;
     double copiedIn = npuNow();
-    NPU(npu.zeCommandQueueExecuteCommandLists(npu.queue, 1, &entry->list, NULL), "running the graph");
+    NPU(npu.zeCommandQueueExecuteCommandLists(npu.queue, 1, &list, NULL), "running the graph");
     NPU(npu.zeCommandQueueSynchronize(npu.queue, UINT64_MAX), "running the graph");
     double ran = npuNow();
     for (int r = 0; r < entry->results; r++)
@@ -4765,12 +5000,174 @@ static void npuGroupFlush(void)
     npuGroupCount = 0;
 }
 
+// the thread's calls that wait for their group's end, run before an NpuArray is read, written or freed: they were
+// written before it. (Not while the thread makes a call: npuGroupFlush would use its npuCall.)
+static void npuArrayReady(void)
+{
+    if (npuGroupCount && npuGroupDepth)
+        npuGroupFlush();
+    if (npuGroupCount == 0)
+        npuViewsDone();
+}
+
+static void *npuArrayMemory(size_t bytes)
+{
+    void *data = NULL;
+    ze_host_mem_alloc_desc_t hostDesc = {ZE_STRUCTURE_TYPE_HOST_MEM_ALLOC_DESC, NULL, 0};
+    return npu.zeMemAllocHost(npu.context, &hostDesc, bytes ? bytes : 2, 4096, &data) == 0 ? data : NULL;
+}
+
+TSLANG_NPU_EXPORT void *__tslang_npu_array_new(const TsArray *from, int64_t length, const NpuCollector *collector)
+{
+    npuEnter();
+    npuNoNpu();
+    npuArrayReady();
+    if (from)
+        length = from->length;
+    if (length < 0)
+    {
+        fprintf(stderr, "tslang npu: npuArray(n) of %lld elements\n", (long long)length);
+        exit(1);
+    }
+
+    // (the collector runs on the CPU's allocations, and a handle is a few bytes of them: __tslang_gpu_array_new)
+    size_t bytes = (size_t)length * 2;
+    size_t limit = npuArrayBytesAfterCollect > NPU_ARRAY_COLLECT_MIN ? npuArrayBytesAfterCollect : NPU_ARRAY_COLLECT_MIN;
+    if (npuArrayBytesSinceCollect + bytes >= limit)
+        npuArrayCollect(collector);
+    else
+        npuArraySweep();
+
+    NpuArray *array = calloc(1, sizeof(NpuArray));
+    NpuArrayHandle *handle = collector->alloc(sizeof(NpuArrayHandle));
+    if (!array || !handle)
+        npuStop("out of memory", 0);
+    array->view.data = npuArrayMemory(bytes);
+    if (!array->view.data)
+    {
+        npuArrayCollect(collector);
+        array->view.data = npuArrayMemory(bytes);
+    }
+    if (!array->view.data)
+    {
+        fprintf(stderr, "tslang npu: npuArray: no memory for %lld elements\n", (long long)length);
+        exit(1);
+    }
+    if (from)
+        memcpy(array->view.data, from->data, bytes);
+    else
+        memset(array->view.data, 0, bytes);
+    array->view.length = array->view.capacity = length;
+    array->word = -1;
+    array->bytes = bytes;
+    npuArrayBytes += bytes;
+    npuArrayBytesSinceCollect += bytes;
+
+    handle->magic = NPU_ARRAY_MAGIC;
+    handle->array = array;
+    array->link = handle;
+    if (collector->link)
+        collector->link(&array->link, handle);
+    array->next = npuArrays;
+    npuArrays = array;
+    npuLeave();
+    return handle;
+}
+
+TSLANG_NPU_EXPORT int64_t __tslang_npu_array_length(void *handle)
+{
+    return npuArrayCheck(handle, "NpuArray.length")->view.length;
+}
+
+// the f16[] a call is given for it (within the call: nothing here takes the lock or runs a group)
+TSLANG_NPU_EXPORT TsArray *__tslang_npu_array_view(void *handle)
+{
+    NpuArray *array = npuArrayCheck(handle, "an NPU call");
+    npuPin(array, 1);
+    if (npuViewCount == npuViewRoom)
+    {
+        npuViewRoom = npuViewRoom ? npuViewRoom * 2 : 64;
+        npuViews = realloc(npuViews, sizeof(NpuArray *) * (size_t)npuViewRoom);
+        if (!npuViews)
+            npuStop("out of memory", 0);
+    }
+    npuViews[npuViewCount++] = array;
+    return &array->view;
+}
+
+static void npuArrayCopy(void *handle, TsArray *host, int toHost)
+{
+    const char *what = toHost ? "npuRead" : "npuWrite";
+    npuEnter();
+    npuArrayReady();
+    NpuArray *array = npuArrayCheck(handle, what);
+    if (!host || host->length != array->view.length)
+    {
+        fprintf(stderr, "tslang npu: %s copies between an NpuArray of %lld and an array of the same length, not of %lld\n",
+                what, (long long)array->view.length, host ? (long long)host->length : 0LL);
+        exit(1);
+    }
+    if (toHost)
+        memcpy(host->data, array->view.data, array->bytes);
+    else
+        memcpy(array->view.data, host->data, array->bytes);
+    npuLeave();
+}
+
+TSLANG_NPU_EXPORT void __tslang_npu_array_read(void *handle, TsArray *host) { npuArrayCopy(handle, host, 1); }
+
+TSLANG_NPU_EXPORT void __tslang_npu_array_write(void *handle, TsArray *host) { npuArrayCopy(handle, host, 0); }
+
+// the array's memory given back, or left for the next sweep when a call of another thread's still has it
+static void npuArrayRelease(NpuArray *array)
+{
+    if (array->freed)
+        return;
+    npuArrayReady();
+    npuArrayBytesSinceCollect -= array->bytes < npuArrayBytesSinceCollect ? array->bytes : npuArrayBytesSinceCollect;
+    array->freed = 1;
+    if (array->pins == 0)
+        npuArrayDrop(array);
+}
+
+TSLANG_NPU_EXPORT void __tslang_npu_array_free(void *handle)
+{
+    npuEnter();
+    npuArrayRelease(npuArrayCheck(handle, "npuFree"));
+    npuLeave();
+}
+
+// -mm=rc and own: the handle is a counted block, its count in the word in front, one when made (the stubs that make
+// one say their result is owned), and its last release comes here (OwnershipRoutineLogic, NpuArrayType)
+TSLANG_NPU_EXPORT void *__tslang_npu_array_counted_alloc(size_t bytes)
+{
+    char *block = calloc(1, sizeof(intptr_t) + bytes);
+    if (!block)
+        return NULL;
+    *(intptr_t *)block = 1;
+    return block + sizeof(intptr_t);
+}
+
+TSLANG_NPU_EXPORT void __tslang_npu_array_release(void *given)
+{
+    NpuArrayHandle *handle = (NpuArrayHandle *)given;
+    if (!handle || handle->magic != NPU_ARRAY_MAGIC)
+        return;
+    npuEnter();
+    npuArrayRelease(handle->array);
+    handle->array->link = NULL; // the record goes at the next sweep
+    npuLeave();
+    handle->magic = 0;
+    free((char *)handle - sizeof(intptr_t));
+}
+
 // the call npuCall holds: kept for its group's end, or run
 static void npuSubmit(TsArray *result, const char *what)
 {
     if (npuGroupDepth == 0)
     {
         npuRunCall(result, what);
+        npuViewsDone();
         return;
     }
 
@@ -4828,8 +5225,11 @@ TSLANG_NPU_EXPORT void __tslang_npu_group_flush(void)
     {
         npuEnter();
         npuGroupFlush();
+        npuViewsDone();
         npuLeave();
     }
+    else
+        npuViewsDone();
 }
 
 TSLANG_NPU_EXPORT void __tslang_npu_run_end(TsArray *result)
@@ -4861,6 +5261,7 @@ TSLANG_NPU_EXPORT void __tslang_npu_run_end(TsArray *result)
     for (int o = 0; o < owned; o++)
         free(npuCall.ownedArrays[o].data);
     npuCall.owned = 0;
+    npuViewsDone();
     npuLeave();
 }
 
@@ -4870,7 +5271,11 @@ TSLANG_NPU_EXPORT void __tslang_npu_matmul(TsArray *c, TsArray *a, TsArray *b, i
                                            int32_t form)
 {
     if (m <= 0 || n <= 0)
+    {
+        if (npuGroupCount == 0)
+            npuViewsDone();
         return;
+    }
     if (form < 0 || form > 2)
         npuStop("npuMatMul's form is not one it knows", (NpuResult)form);
     if (k <= 0)

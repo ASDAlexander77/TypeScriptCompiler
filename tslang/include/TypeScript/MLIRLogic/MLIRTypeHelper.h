@@ -5289,7 +5289,7 @@ protected:
 
         // a GpuArray's handle: a counted block of the GPU runtime's under -mm=rc (its release gives the GPU memory
         // back, OwnershipRoutineLogic); gpuArray is refused under -mm=own
-        if (isa<mlir_ts::GpuArrayType>(type))
+        if (isa<mlir_ts::GpuArrayType, mlir_ts::NpuArrayType>(type))
         {
             return true;
         }

@@ -31,7 +31,7 @@ Two examples run whole models: [npu-adder](how/examples/npu-adder/README.md), a 
 - The matrices are flat `f16[]` arrays or `Float16Array`s (a subarray too: its own elements are read or written,
   not a copy), row-major, all three. The NPU computes in `f16`, so arrays of `number` or
   `float` are an error, not narrowed without being asked:
-  `npuMatMul's arrays are f16[] or Float16Array (the NPU computes in f16): c is 'f32[]', ...`.
+  `npuMatMul's arrays are f16[], Float16Array or NpuArray (the NPU computes in f16): c is 'f32[]', ...`.
 - `m`, `n` and `k` are `int`s of 0 or more, and the arrays at least as long as their matrices: otherwise a
   `RangeError` (`npuMatMul: a has 10 elements, m x k is 12`), as for `gpuMatMul`. A longer array is fine: its start is
   used. With `m` or `n` of 0 nothing is done; with `k` of 0, `c` is zeros (the empty sum).
@@ -543,6 +543,36 @@ On the 285K, two kernels one after another (`first` then `second` above), warm: 
 call's fixed cost, about 0.1 ms here, and the intermediate arrays' copies. `test/npu/npu_groups.ts` checks groups
 against the same kernels on the CPU.
 
+## Arrays that stay on the NPU: `NpuArray`
+
+A call copies its arrays into memory the NPU reads. An array many calls read unchanged, as a model's weights, can be
+in such memory once:
+
+```ts
+const weights = npuArray(w);          // a copy of an f16[] or Float16Array; npuArray(n) is n zeros
+npuRun(y, (x, w) => npuMatMul(x, w), [x, 1, 576], [weights, 576, 576]);  // w is not copied
+npuWrite(weights, w);                 // other numbers, as many
+const back = npuRead(weights);        // a new f16[]; npuRead(weights, a) reads into a
+npuFree(weights);                     // the memory given back now
+```
+
+- `npuRun`, `npuMatMul` and `npuLaunch` take one wherever they take an `f16[]`, as an input or a result, with the same
+  results and checks. `weights.length` is its number of elements, and it may be longer than the call's sizes. It is an
+  array of `f16`, so its type is `NpuArray` alone.
+- The CPU's code does not read or write its elements: `weights[0]` is an error, and so is giving it for an `f16[]`.
+- Only a call's **inputs** are used where they are. A result is copied out as for any array, so a call may write an
+  array it reads. These inputs are copied too: those of a call run in parts or in stages (below and above), one the
+  graph takes reordered or in part (a transposed view), and what a kernel reads at another element than `i`.
+- A call records its graph for the `NpuArray`s it is given, the first time, about 0.1 ms, and keeps that (256 a graph).
+  So it is for arrays that last over many calls: for one call, an `f16[]` is as fast.
+- An `NpuArray` the program no longer holds gives its memory back: under `-mm=gc` when the collector finds it gone,
+  under `-mm=rc` and `-mm=own` with its last reference. Using one after `npuFree` stops the program with a message.
+
+What it saves is the copies, so it depends on how much a call computes with what it reads. A language model writing one
+token reads each weight once: [SmolLM2-135M](how/examples/npu-chat/README.md), 270 MB of weights, writes a token in 22 to
+23 ms with its weights in `NpuArray`s and in 37 to 40 ms without, on the 285K. `test/npu/npu_array.ts` compares every kind of
+call with the same call on `f16[]`s, bit for bit.
+
 ## Precision
 
 A kernel's division may round its `f16` result one step from the CPU's (`s / 9`: the NPU multiplies by the
@@ -575,7 +605,7 @@ the interface OpenVINO's own NPU plugin uses. `npuMatMul` is the program `p0 p1 
   none. A file's name has a hash of the program and sizes, and the compiler's and the driver's versions (a driver
   update compiles again); the file starts with the program and sizes it is for.
 - **The arrays are copied** into memory the NPU reads, and the result back out, for each call (for each group of
-  calls one after another, above); `TSLANG_NPU_VERBOSE=1` shows the copies' time and the graph's apart.
+  calls one after another, above), but for inputs that are `NpuArray`s; `TSLANG_NPU_VERBOSE=1` shows the copies' time and the graph's apart.
 - **One call at a time**: calls from several threads wait for each other.
 - `TSLANG_NPU_VERBOSE=1` prints the NPU, its driver's versions, and for each product whether its graph was compiled or
   loaded, and how long it ran; `TSLANG_NPU_VERBOSE=2` the graphs' IR too.
@@ -603,10 +633,10 @@ times the integrated GPU's `float` products here (in `f16`). A discrete GPU is f
 
 - `npuLaunch` of kernels with a loop of unknown length (more than 64 passes, or no most passes), or that read an
   element at an index made of an `f16` (`x[i + x[i]]`, `x[2 * half[i]]`).
-- Arrays kept on the NPU between calls that are not one after another (as `GpuArray`s are on the GPU): each such call
-  copies. Measured on the 285K the copies are 5 to 20% of a call, as the NPU shares the CPU's memory.
+- Results written straight into an `NpuArray`, part of one written (`npuWrite` writes all of it), and one of another
+  type than `f16`.
 - Other NPUs: AMD's and Qualcomm's have no Level Zero driver (DirectML reaches them on Windows).
 - Tests on CI, which has no NPU: `test/npu/CMakeLists.txt` compiles the calls and checks the errors; `npu_matmul.ts`,
   `npu_run.ts`, `npu_conv_reduce.ts`, `npu_kernels.ts`, `npu_stencils.ts`, `npu_gather.ts`, `npu_index.ts`,
-  `npu_rows.ts`, `npu_values.ts`, `npu_index_values.ts`, `npu_loops.ts`, `npu_loop_bounds.ts`, `npu_sparse.ts`, `npu_ints.ts`, `npu_batches.ts`, `npu_views.ts`, `npu_pools.ts`, `npu_calls.ts`
+  `npu_rows.ts`, `npu_values.ts`, `npu_index_values.ts`, `npu_loops.ts`, `npu_loop_bounds.ts`, `npu_sparse.ts`, `npu_ints.ts`, `npu_batches.ts`, `npu_views.ts`, `npu_pools.ts`, `npu_calls.ts`, `npu_array.ts`
   and `npu_groups.ts` run by hand, and so does `test/fuzz/npu_fuzz.py`.

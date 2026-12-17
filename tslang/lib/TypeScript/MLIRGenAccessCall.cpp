@@ -485,6 +485,17 @@ namespace mlirgen
                         location, mlir_ts::RefType::get(elementType), objectValue);
                     return builder.create<mlir_ts::LoadOp>(location, elementType, valueRef);
                 })
+                // `d.length` of an NpuArray (its elements are read by npuRead)
+                .Case<mlir_ts::NpuArrayType>([&](auto npuArrayType) -> mlir::Value {
+                    if (name != LENGTH_FIELD_NAME)
+                    {
+                        return mlir::Value();
+                    }
+
+                    auto length = npuArrayFunction(location, "__tslang_npu_array_length", {npuArrayType},
+                                                   builder.getIndexType());
+                    return builder.create<mlir_ts::CallOp>(location, length, mlir::ValueRange{objectValue}).getResult(0);
+                })
                 // `d.length` of a GpuArray (its elements are the GPU's, read by gpuRead or a kernel)
                 .Case<mlir_ts::GpuArrayType>([&](auto) -> mlir::Value {
                     if (name != LENGTH_FIELD_NAME)
@@ -2971,6 +2982,12 @@ namespace mlirgen
             return mlirGenGpuArray(location, functionName, typeArguments, operands, genContext);
         }
 
+        if (functionName == "npuArray" || functionName == "npuRead" || functionName == "npuWrite" ||
+            functionName == "npuFree")
+        {
+            return mlirGenNpuArray(location, functionName, typeArguments, operands, genContext);
+        }
+
         if (functionName == "gpuThreadIndex" || functionName == "gpuBlockIndex" || functionName == "gpuBlockSize" ||
             functionName == "gpuBarrier" || functionName == "gpuShared" || functionName == "gpuLocal")
         {
@@ -3958,7 +3975,7 @@ namespace mlirgen
         if (!allHalf)
         {
             auto diagnostic =
-                emitError(location, "npuMatMul's arrays are f16[] or Float16Array (the NPU computes in f16): ");
+                emitError(location, "npuMatMul's arrays are f16[], Float16Array or NpuArray (the NPU computes in f16): ");
             const char *names[] = {"c", "a", "b"};
             for (auto index = 0; index < 3; index++)
             {
@@ -5236,7 +5253,8 @@ namespace mlirgen
         return unsupported("this expression");
     }
 
-    // An array the NPU reads or writes: an f16[], or a Float16Array (its elements a binary16's bits, f16 to the NPU)
+    // An array the NPU reads or writes: an f16[], a Float16Array (its elements a binary16's bits, f16 to the NPU), or an
+    // NpuArray
     bool MLIRGenImpl::isNpuHalfArray(mlir::Type type)
     {
         if (!type)
@@ -5244,6 +5262,8 @@ namespace mlirgen
         type = mth.stripLiteralType(type);
         if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(type))
             type = optionalType.getElementType();
+        if (isa<mlir_ts::NpuArrayType>(type))
+            return true;
         mlir::Type element;
         if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(type))
             element = arrayType.getElementType();
@@ -5286,10 +5306,26 @@ namespace mlirgen
     }
 
     // The f16[] the runtime is given for such an array: an f16[] as it is, a Float16Array's view (its own elements,
-    // a subarray's too: mlirGenTypedArrayView), for the call it is made for
+    // a subarray's too: mlirGenTypedArrayView), an NpuArray's (its memory, which the runtime knows and does not copy),
+    // for the call it is made for
     ValueOrLogicalResult MLIRGenImpl::npuHalfArray(mlir::Location location, mlir::Value array,
                                                    const GenContext &genContext)
     {
+        if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(array.getType());
+            optionalType && isa<mlir_ts::NpuArrayType>(optionalType.getElementType()))
+        {
+            auto unwrapped = cast(location, optionalType.getElementType(), array, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(unwrapped)
+            array = V(unwrapped);
+        }
+
+        if (isa<mlir_ts::NpuArrayType>(array.getType()))
+        {
+            auto view = npuArrayFunction(location, "__tslang_npu_array_view", {array.getType()},
+                                         mlir_ts::ArrayType::get(builder.getF16Type()));
+            return V(builder.create<mlir_ts::CallOp>(location, view, mlir::ValueRange{array}).getResult(0));
+        }
+
         if (convertingTypedArrayInner(array.getType()))
             return mlirGenTypedArrayView(location, array, genContext, builder.getF16Type());
         return array;
@@ -5406,7 +5442,7 @@ namespace mlirgen
             if (!isNpuHalfArray(type))
             {
                 auto diagnostic =
-                    emitError(location, "npuRun's arrays are f16[] or Float16Array (the NPU computes in f16): ");
+                    emitError(location, "npuRun's arrays are f16[], Float16Array or NpuArray (the NPU computes in f16): ");
                 if (index < results.size())
                 {
                     if (results.size() == 1)
@@ -5548,7 +5584,7 @@ namespace mlirgen
             }
 
             emitError(location) << "npuLaunch: '" << name << "' of '" << kernelName
-                                << "' is an f16[] or Float16Array (the NPU computes in f16), a number, or an int[] or "
+                                << "' is an f16[], Float16Array or NpuArray (the NPU computes in f16), a number, or an int[] or "
                                    "number[] an index array, not '"
                                 << (type ? to_print(type) : std::string("?")) << "'";
             return mlir::failure();
@@ -5556,7 +5592,7 @@ namespace mlirgen
 
         notIndexUse = [&](Node node, const std::string &name) {
             emitError(loc(node)) << "npuLaunch: '" << name << "' of '" << kernelName
-                                 << "' is an f16[] or Float16Array (the NPU computes in f16) or a number, not '"
+                                 << "' is an f16[], Float16Array or NpuArray (the NPU computes in f16) or a number, not '"
                                  << typeText[parameterOf[name]] << "': an int[] or number[] is read only, as "
                                  << name << "[" << indexName << "] or at an index made of " << indexName
                                  << " and numbers (a value, or an index: y[" << name << "[" << indexName << "]])";
@@ -10145,6 +10181,177 @@ function __gpu_sort_T(__a: T[]) {
         builder.create<mlir_ts::CallOp>(
             location, stub(functionName == "gpuRead" ? "read" : "write", elementType, {gpuArrayType, arrayType}, mlir::Type()),
             mlir::ValueRange{operands[0], array});
+        return mlir::success();
+    }
+
+    // A function of the NPU's runtime that takes or gives an NpuArray, declared once
+    mlir_ts::FuncOp MLIRGenImpl::npuArrayFunction(mlir::Location location, StringRef name, ArrayRef<mlir::Type> inputs,
+                                                  mlir::Type result)
+    {
+        auto funcOp = theModule.lookupSymbol<mlir_ts::FuncOp>(name);
+        if (!funcOp)
+        {
+            SmallVector<mlir::Type> results;
+            if (result)
+                results.push_back(result);
+            auto funcType = mlir_ts::FunctionType::get(builder.getContext(), inputs, results, false);
+            mlir::OpBuilder::InsertionGuard guard(builder);
+            builder.setInsertionPointToStart(theModule.getBody());
+            funcOp = mlir_ts::FuncOp::create(stripMetadata(location), name, funcType);
+            funcOp.setPrivate();
+            pushFunction(funcOp);
+        }
+
+        // (a new one is its caller's, as a GpuArray: gpuArrayStub)
+        if (result && isa<mlir_ts::NpuArrayType>(result) && compileOptions.tracksOwnership())
+            funcOp->setAttr(DECLARED_OWNED_RESULT_ATTR_NAME, builder.getUnitAttr());
+
+        return funcOp;
+    }
+
+    // Arrays in memory the NPU reads and writes itself (docs/npu.md), for as long as the program keeps them:
+    //   npuArray(a)       an NpuArray holding a copy of a (an f16[] or Float16Array)
+    //   npuArray(n)       one of n zeros
+    //   npuRead(d, a)     its elements copied into a (of the same length)
+    //   npuRead(d)        the same into a new f16[], which it gives back
+    //   npuWrite(d, a)    a's elements copied into it
+    //   npuFree(d)        its memory given back; d is not to be used after
+    //   d.length          its number of elements
+    // npuRun, npuMatMul and npuLaunch take one where they take an f16[] (npuHalfArray), with no copy. `_from` and
+    // `_zeros` are stubs, which tslang/gpu.cpp makes calls of the runtime's __tslang_npu_array_new with the collector's
+    // functions (lowerNpuArrayStubs); the others are the runtime's own (NpuRuntime.c).
+    ValueOrLogicalResult MLIRGenImpl::mlirGenNpuArray(mlir::Location location, StringRef functionName,
+                                                      NodeArray<TypeNode> typeArguments,
+                                                      SmallVector<mlir::Value, 4> &operands,
+                                                      const GenContext &genContext)
+    {
+        if (genContext.funcOp && genContext.funcOp->hasAttr("tslang.gpu_kernel"))
+        {
+            emitError(location) << functionName << " is for the CPU's code: a kernel is given the NpuArray as an array";
+            return mlir::failure();
+        }
+
+        auto npuArrayType = mlir_ts::NpuArrayType::get(builder.getContext());
+        auto halfArrayType = mlir_ts::ArrayType::get(builder.getF16Type());
+        auto isCpuArray = [&](mlir::Type type) {
+            return isNpuHalfArray(type) && !isa<mlir_ts::NpuArrayType, mlir_ts::OptionalType>(type);
+        };
+        auto cpuArray = [&](mlir::Value array) -> ValueOrLogicalResult {
+            auto half = npuHalfArray(location, array, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(half)
+            return cast(location, halfArrayType, V(half), genContext);
+        };
+
+        if (functionName == "npuArray")
+        {
+            auto wrong = [&]() {
+                emitError(location, "npuArray(array) copies an f16[] or Float16Array to the NPU (it computes in f16), "
+                                    "npuArray(n) makes n zeros there; not '")
+                    << (operands.size() == 1 ? to_print(operands[0].getType()) : std::to_string(operands.size()) + " arguments")
+                    << "'";
+                return mlir::failure();
+            };
+            if (operands.size() != 1 || !typeArguments.empty())
+                return wrong();
+
+            auto operand = operands[0];
+            if (isCpuArray(operand.getType()) || isa<mlir_ts::ConstArrayType>(operand.getType()))
+            {
+                // (an array literal: its numbers as f16)
+                auto array = isa<mlir_ts::ConstArrayType>(operand.getType())
+                                 ? cast(location, halfArrayType, operand, genContext)
+                                 : cpuArray(operand);
+                EXIT_IF_FAILED_OR_NO_VALUE(array)
+                return V(gpuArrayMake(
+                    location, npuArrayFunction(location, "__tslang_npu_array_from", {halfArrayType}, npuArrayType),
+                    V(array)));
+            }
+
+            auto operandType = mth.wideStorageType(mth.stripLiteralType(operand.getType()));
+            if (!(isa<mlir_ts::NumberType>(operandType) || isa<mlir::IntegerType>(operandType)))
+                return wrong();
+
+            auto i64Type = builder.getIntegerType(64, true);
+            auto count = cast(location, i64Type, operand, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(count)
+            return V(gpuArrayMake(location,
+                                  npuArrayFunction(location, "__tslang_npu_array_zeros", {i64Type}, npuArrayType),
+                                  V(count)));
+        }
+
+        auto isFree = functionName == "npuFree";
+        auto readsNew = functionName == "npuRead" && operands.size() == 1;
+        if (operands.size() != (isFree || readsNew ? 1u : 2u) || !typeArguments.empty())
+        {
+            emitError(location) << functionName
+                                << (isFree                      ? "(npuArray) takes the NpuArray to free"
+                                    : functionName == "npuRead" ? "(npuArray[, array]) takes an NpuArray, and the f16[] "
+                                                                  "to read into"
+                                                                : "(npuArray, array) takes an NpuArray and an f16[]");
+            return mlir::failure();
+        }
+
+        if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(operands[0].getType());
+            optionalType && isa<mlir_ts::NpuArrayType>(optionalType.getElementType()))
+        {
+            auto unwrapped = cast(location, optionalType.getElementType(), operands[0], genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(unwrapped)
+            operands[0] = V(unwrapped);
+        }
+
+        if (!isa<mlir_ts::NpuArrayType>(operands[0].getType()))
+        {
+            emitError(location) << functionName << " takes an NpuArray (made by npuArray) first, not '"
+                                << to_print(operands[0].getType()) << "'";
+            return mlir::failure();
+        }
+
+        if (isFree)
+        {
+            builder.create<mlir_ts::CallOp>(
+                location, npuArrayFunction(location, "__tslang_npu_array_free", {npuArrayType}, mlir::Type()),
+                mlir::ValueRange{operands[0]});
+            return mlir::success();
+        }
+
+        mlir::Value array;
+        if (readsNew)
+        {
+            auto length =
+                builder.create<mlir_ts::CallOp>(location,
+                                                npuArrayFunction(location, "__tslang_npu_array_length", {npuArrayType},
+                                                                 builder.getIndexType()),
+                                                mlir::ValueRange{operands[0]});
+            auto newArray = builder.create<mlir_ts::NewArrayOp>(location, halfArrayType, length.getResult(0));
+            // (-mm=rc: a reference of its own before the read's call, as gpuRead(d)'s)
+            if (compileOptions.isRefCounted())
+            {
+                builder.create<mlir_ts::RetainOp>(location, newArray);
+                newArray->setAttr(OWNED_RESULT_ATTR_NAME, builder.getUnitAttr());
+            }
+
+            array = newArray;
+        }
+        else
+        {
+            if (!isCpuArray(operands[1].getType()))
+            {
+                emitError(location) << functionName << " copies between an 'NpuArray' and an f16[] or Float16Array, not a '"
+                                    << to_print(operands[1].getType()) << "'";
+                return mlir::failure();
+            }
+
+            auto half = cpuArray(operands[1]);
+            EXIT_IF_FAILED_OR_NO_VALUE(half)
+            array = V(half);
+        }
+
+        auto name = functionName == "npuRead" ? "__tslang_npu_array_read" : "__tslang_npu_array_write";
+        builder.create<mlir_ts::CallOp>(
+            location, npuArrayFunction(location, name, {npuArrayType, halfArrayType}, mlir::Type()),
+            mlir::ValueRange{operands[0], array});
+        if (readsNew)
+            return array;
         return mlir::success();
     }
 
