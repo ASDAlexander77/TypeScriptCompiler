@@ -1,5 +1,8 @@
 # What's new
 
+- tslang's errors and warnings end with their number, `[tslang(20123)]`, and the VS Code extension shows them as
+  `tslang(20123)`, apart from the `ts(N)` of VS Code's own checker. A parser message keeps tsc's number (`tslang(1005)`).
+  The numbers are listed in [diagnostic-codes.md](diagnostic-codes.md).
 - `let x = b ? 1.25 : 2.1` is a `number`, as `let x = 1.25` is, and `let s = b ? "a" : "b"` a `string`: with no type written, a
   variable was held to the values it starts as, and `x += 0.5` was an error. A number that a written type does not name is an
   error: `let x: 0 | 4 = 0; x = 3` stored 3 (#1763).

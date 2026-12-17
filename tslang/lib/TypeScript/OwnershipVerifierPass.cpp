@@ -103,7 +103,7 @@ class OwnershipVerifierPass : public mlir::PassWrapper<OwnershipVerifierPass, Ty
         {
             if (!acquiredSlots.contains(releaseOp.getSlot()) && !isHandOver(releaseOp))
             {
-                releaseOp.emitError("ownership: this slot is released but never retained");
+                releaseOp.emitError() << TSLANG_CODE(20865) << "ownership: this slot is released but never retained";
                 signalPassFailure();
             }
         }
@@ -297,8 +297,8 @@ class OwnershipVerifierPass : public mlir::PassWrapper<OwnershipVerifierPass, Ty
 
     void reportLeak(mlir::Operation *acquireOp)
     {
-        acquireOp->emitError("ownership: this slot takes a reference that some path out of the "
-                             "function never gives back");
+        acquireOp->emitError() << TSLANG_CODE(20866) << "ownership: this slot takes a reference that some path out of the "
+                             "function never gives back";
         signalPassFailure();
     }
 };

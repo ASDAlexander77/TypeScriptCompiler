@@ -19,7 +19,7 @@ function test(name, body) {
 test('stdin error with source line and caret', () => {
     const out = "-:3:19: error: type '5' is not assignable to type 'string'\n  let a: string = 5;\n                  ^\n";
     assert.deepStrictEqual(parseCheckOutput(out), [
-        { file: '-', line: 3, column: 19, severity: 'error', message: "type '5' is not assignable to type 'string'", notes: [] },
+        { file: '-', line: 3, column: 19, severity: 'error', message: "type '5' is not assignable to type 'string'", code: null, notes: [] },
     ]);
 });
 
@@ -49,8 +49,27 @@ test('fatal error counts as an error', () => {
 test('message with no place belongs to the file', () => {
     const parsed = parseCheckOutput("tslang: error: -p: no project file 'a/tsconfig.json'\n");
     assert.deepStrictEqual(parsed, [
-        { file: null, line: 1, column: 1, severity: 'error', message: "-p: no project file 'a/tsconfig.json'", notes: [] },
+        { file: null, line: 1, column: 1, severity: 'error', message: "-p: no project file 'a/tsconfig.json'", code: null, notes: [] },
     ]);
+});
+
+test('tslang(N) at the end of the message is its code', () => {
+    const out = "-:1:17: error: type '\"x\"' is not assignable to type 'number' [tslang(20123)]\n  let a: number = \"x\";\n                ^\n";
+    assert.deepStrictEqual(parseCheckOutput(out), [
+        { file: '-', line: 1, column: 17, severity: 'error', message: "type '\"x\"' is not assignable to type 'number'", code: 20123, notes: [] },
+    ]);
+});
+
+test('a parser message keeps tsc\'s number', () => {
+    const [d] = parseCheckOutput("-:2:1: error: ';' expected. [tslang(1005)]\n");
+    assert.strictEqual(d.code, 1005);
+    assert.strictEqual(d.message, "';' expected.");
+});
+
+test('[tslang(N)] inside the text is not a code', () => {
+    const [d] = parseCheckOutput("-:2:1: warning: '[tslang(5)]' is a string\n");
+    assert.strictEqual(d.code, null);
+    assert.strictEqual(d.message, "'[tslang(5)]' is a string");
 });
 
 test('message text containing colons and numbers', () => {

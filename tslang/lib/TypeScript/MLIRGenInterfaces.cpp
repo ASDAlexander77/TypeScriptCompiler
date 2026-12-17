@@ -96,7 +96,7 @@ namespace mlirgen
             if (memberNamePtr.empty())
             {
                 // (a numeric name, `enum E { 1.0 }`, or a computed one, `[foo] = 1`, failed without an error)
-                emitError(loc(enumMember->name))
+                emitError(loc(enumMember->name)) << TSLANG_CODE(20655)
                     << (enumMember->name == SyntaxKind::NumericLiteral ? "an enum member can't have a numeric name"
                                                                          : "an enum member's name must be an identifier or a string literal");
                 return mlir::failure();
@@ -146,7 +146,7 @@ namespace mlirgen
                 }
                 else
                 {
-                    emitError(loc(enumMember->initializer))
+                    emitError(loc(enumMember->initializer)) << TSLANG_CODE(20656)
                         << "enum member '" << memberNamePtr << "' must be constant";
                     return mlir::failure();
                 }
@@ -161,13 +161,13 @@ namespace mlirgen
             {
                 if (previousIsString)
                 {
-                    emitError(loc(enumMember)) << "Enum member '" << memberNamePtr << "' must have initializer";
+                    emitError(loc(enumMember)) << TSLANG_CODE(20657) << "Enum member '" << memberNamePtr << "' must have initializer";
                     return mlir::failure();
                 }
 
                 if (appending && currentEnumValue == 0 && stage == Stages::Discovering && !enumValues.contains(memberNamePtr))
                 {
-                    emitError(loc(enumMember))
+                    emitError(loc(enumMember)) << TSLANG_CODE(20658)
                         << "In an enum with multiple declarations, only one declaration can omit an initializer for its first enum element";                    
                     return mlir::failure();
                 }
@@ -314,14 +314,14 @@ namespace mlirgen
                         // reads as present - while an optional property of a function type has one.
                         if (method.isConditional)
                         {
-                            emitError(location) << "the object has no method '" << method.name << "', an optional method of interface '"
+                            emitError(location) << TSLANG_CODE(20659) << "the object has no method '" << method.name << "', an optional method of interface '"
                                                 << newInterfacePtr->fullName << "': an absent optional method is not supported yet. "
                                                 << "Declare it as an optional property ('" << method.name
                                                 << "?: (...) => ...'), or give the object one";
                             return mlir::failure();
                         }
 
-                        emitError(location) << "method '" << method.name << "' of interface '" << newInterfacePtr->fullName
+                        emitError(location) << TSLANG_CODE(20660) << "method '" << method.name << "' of interface '" << newInterfacePtr->fullName
                                             << "' can't be found in the object";
                         return mlir::failure();
                     }
@@ -1086,7 +1086,7 @@ namespace mlirgen
                     {
                         // unreachable: see above. Fail gracefully rather than crash in case that
                         // invariant is ever violated by a future caller.
-                        emitError(location, "interface method could not be resolved for this object");
+                        emitError(location) << TSLANG_CODE(20661) << "interface method could not be resolved for this object";
                         return TypeValueInitType{mlir::Type(), mlir::Value(), TypeProvided::Yes};
                     }
 
@@ -1306,7 +1306,7 @@ namespace mlirgen
                 auto baseTypeByName = getType(extendsType.as<TypeNode>(), genContext);
                 if (!baseTypeByName)
                 {
-                    emitError(loc(extendsType)) << "interface '" << newInterfacePtr->name << "' can't extend '"
+                    emitError(loc(extendsType)) << TSLANG_CODE(20662) << "interface '" << newInterfacePtr->name << "' can't extend '"
                                                 << MLIRHelper::getName(extendsType->expression.as<ts::Node>()) << "'";
                     return mlir::failure();
                 }
@@ -1329,7 +1329,7 @@ namespace mlirgen
             // made for the extending one
             if (baseInterfaceInfo && baseInterfaceInfo->isFinal)
             {
-                emitError(loc(extendsType)) << "interface '" << newInterfacePtr->name << "' cannot extend '"
+                emitError(loc(extendsType)) << TSLANG_CODE(20663) << "interface '" << newInterfacePtr->name << "' cannot extend '"
                                             << baseInterfaceInfo->name << "': it is @" FINAL_DECORATOR;
                 return mlir::failure();
             }
@@ -1340,7 +1340,7 @@ namespace mlirgen
             {
                 auto baseName = baseInterfaceInfo ? baseInterfaceInfo->name.str()
                                                   : MLIRHelper::getName(extendsType->expression.as<ts::Node>());
-                emitError(loc(extendsType)) << "@" VALUE_DECORATOR " interface '" << newInterfacePtr->name << "' cannot extend '"
+                emitError(loc(extendsType)) << TSLANG_CODE(20664) << "@" VALUE_DECORATOR " interface '" << newInterfacePtr->name << "' cannot extend '"
                                             << baseName << "': it is not @" VALUE_DECORATOR;
                 return mlir::failure();
             }
@@ -1353,7 +1353,7 @@ namespace mlirgen
                     // `interface I extends I`, or `I extends J` where J already extends I (TS2310)
                     if (interfaceInfo && interfaceInfo->isOrExtends(newInterfacePtr.get()))
                     {
-                        emitError(loc(extendsType)) << "type '" << newInterfacePtr->name
+                        emitError(loc(extendsType)) << TSLANG_CODE(20665) << "type '" << newInterfacePtr->name
                                                     << "' recursively references itself as a base type";
                         return;
                     }
@@ -1408,7 +1408,7 @@ namespace mlirgen
                     }
                     else
                     {
-                        emitError(loc(extendsType)) << "interface cannot extend type: " << to_print(type);
+                        emitError(loc(extendsType)) << TSLANG_CODE(20666) << "interface cannot extend type: " << to_print(type);
                     }
                 });
 
@@ -1512,7 +1512,7 @@ namespace mlirgen
             });
             if (isValueInterface)
             {
-                emitError(loc(interfaceDeclarationAST)) << "@" VALUE_DECORATOR " interface '"
+                emitError(loc(interfaceDeclarationAST)) << TSLANG_CODE(20667) << "@" VALUE_DECORATOR " interface '"
                                                         << MLIRHelper::getName(interfaceDeclarationAST->name)
                                                         << "' cannot have type parameters";
                 return mlir::failure();
@@ -1623,7 +1623,7 @@ namespace mlirgen
                                : "";
             if (!reason.empty())
             {
-                emitError(location) << "@" FINAL_DECORATOR " interface '" << newInterfacePtr->name << "' cannot be " << reason;
+                emitError(location) << TSLANG_CODE(20668) << "@" FINAL_DECORATOR " interface '" << newInterfacePtr->name << "' cannot be " << reason;
                 return mlir::failure();
             }
         }
@@ -1758,7 +1758,7 @@ namespace mlirgen
         // signature would have nothing to be called through
         if (newInterfacePtr->isValue && kind != SyntaxKind::PropertySignature)
         {
-            emitError(location) << "@" VALUE_DECORATOR " interface '" << newInterfacePtr->name << "' can only have fields";
+            emitError(location) << TSLANG_CODE(20669) << "@" VALUE_DECORATOR " interface '" << newInterfacePtr->name << "' can only have fields";
             return mlir::failure();
         }
 
@@ -1779,7 +1779,7 @@ namespace mlirgen
             // a field a @value value could change would make its copies differ
             if (newInterfacePtr->isValue && !hasModifier(propertySignature, SyntaxKind::ReadonlyKeyword))
             {
-                emitError(location) << "field '" << MLIRHelper::getName(propertySignature->name) << "' of @" VALUE_DECORATOR
+                emitError(location) << TSLANG_CODE(20670) << "field '" << MLIRHelper::getName(propertySignature->name) << "' of @" VALUE_DECORATOR
                                     << " interface '" << newInterfacePtr->name << "' must be readonly";
                 return mlir::failure();
             }
@@ -1787,7 +1787,7 @@ namespace mlirgen
             // ...and a field it could leave out has no slot in it
             if (newInterfacePtr->isValue && isConditional)
             {
-                emitError(location) << "field '" << MLIRHelper::getName(propertySignature->name) << "' of @" VALUE_DECORATOR
+                emitError(location) << TSLANG_CODE(20671) << "field '" << MLIRHelper::getName(propertySignature->name) << "' of @" VALUE_DECORATOR
                                     << " interface '" << newInterfacePtr->name << "' cannot be optional";
                 return mlir::failure();
             }
@@ -1882,7 +1882,7 @@ namespace mlirgen
                 auto unionType = dyn_cast<mlir_ts::UnionType>(keyType);
                 if (isInvalidKey(keyType) || (unionType && llvm::any_of(unionType.getTypes(), isInvalidKey)))
                 {
-                    emitError(loc(keyTypeNode)) << "an index signature parameter can't be of type '" << to_print(keyType)
+                    emitError(loc(keyTypeNode)) << TSLANG_CODE(20672) << "an index signature parameter can't be of type '" << to_print(keyType)
                                                 << "': give it 'string', 'number' or 'symbol' (for a set of keys, use "
                                                    "a mapped type, `{ [K in Keys]: T }`)";
                     return mlir::failure();
@@ -1939,7 +1939,7 @@ namespace mlirgen
             // CallSignature, GetAccessor, SetAccessor, IndexSignature) is
             // handled above; fail gracefully rather than crash if some other
             // kind is ever produced here.
-            emitError(location, "unsupported interface member");
+            emitError(location) << TSLANG_CODE(20673) << "unsupported interface member";
             return mlir::failure();
         }
 
@@ -1962,7 +1962,7 @@ namespace mlirgen
             }
             else
             {
-                emitError(loc(methodSignature->name), "computed method/property name must be a string");
+                emitError(loc(methodSignature->name)) << TSLANG_CODE(20674) << "computed method/property name must be a string";
                 return {"", false};
             }
         }

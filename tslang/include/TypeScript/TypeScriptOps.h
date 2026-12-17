@@ -2,6 +2,7 @@
 #define TYPESCRIPT_TYPESCRIPTOPS_H
 
 #include "TypeScript/Config.h"
+#include "TypeScript/DiagnosticCode.h"
 
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"

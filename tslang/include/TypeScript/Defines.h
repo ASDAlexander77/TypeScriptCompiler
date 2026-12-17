@@ -2,6 +2,7 @@
 #define DEFINES_H_
 
 #include <string>
+#include "TypeScript/DiagnosticCode.h"
 
 #define IDENTIFIER_ATTR_NAME "identifier"
 #define BUILTIN_FUNC_ATTR_NAME "__builtin"

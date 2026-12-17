@@ -122,6 +122,10 @@ function toDiagnostics(document, cwd, parsed) {
         const where = place.top ? `${place.prefix}${item.line}:${item.column}: ` : '';
         const diagnostic = new vscode.Diagnostic(range, where + item.message, SEVERITY[item.severity]);
         diagnostic.source = 'tslang';
+        // shown as tslang(N) in the Problems panel, beside the ts(N) of VS Code's own checker
+        if (item.code !== null && item.code !== undefined) {
+            diagnostic.code = item.code;
+        }
         if (item.notes.length > 0) {
             diagnostic.relatedInformation = item.notes.map((note) => {
                 const notePlace = placeOf(document, cwd, note.file);

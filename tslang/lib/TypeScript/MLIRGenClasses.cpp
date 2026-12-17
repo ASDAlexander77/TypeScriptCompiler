@@ -244,7 +244,7 @@ namespace mlirgen
             }
             else if (defaultLibClassNames.contains(fullName))
             {
-                emitError(loc(classDeclarationAST->name))
+                emitError(loc(classDeclarationAST->name)) << TSLANG_CODE(20383)
                     << "class '" << fullName
                     << "' is a class of the default library, which a program's class cannot be named as: give it "
                        "another name";
@@ -263,7 +263,7 @@ namespace mlirgen
             });
             if (isValueClass)
             {
-                emitError(loc(classDeclarationAST)) << "@" VALUE_DECORATOR " class '"
+                emitError(loc(classDeclarationAST)) << TSLANG_CODE(20384) << "@" VALUE_DECORATOR " class '"
                                                     << MLIRHelper::getName(classDeclarationAST->name)
                                                     << "' cannot have type parameters";
                 return {mlir::failure(), ""};
@@ -287,7 +287,7 @@ namespace mlirgen
         // vtable: neither can be @final
         if (newClassPtr->isFinal && (newClassPtr->isAbstract || newClassPtr->isCppVTable))
         {
-            emitError(loc(classDeclarationAST))
+            emitError(loc(classDeclarationAST)) << TSLANG_CODE(20385)
                 << "class '" << newClassPtr->name << "' cannot be both @" FINAL_DECORATOR " and "
                 << (newClassPtr->isAbstract ? "abstract" : "@" CPP_VTABLE);
             return {mlir::failure(), ""};
@@ -297,7 +297,7 @@ namespace mlirgen
         // a value: saying so twice would suggest it could be)
         if (newClassPtr->isValue && (newClassPtr->isAbstract || newClassPtr->isCppVTable || newClassPtr->isFinal))
         {
-            emitError(loc(classDeclarationAST))
+            emitError(loc(classDeclarationAST)) << TSLANG_CODE(20386)
                 << "class '" << newClassPtr->name << "' cannot be both @" VALUE_DECORATOR " and "
                 << (newClassPtr->isAbstract ? "abstract" : newClassPtr->isCppVTable ? "@" CPP_VTABLE : "@" FINAL_DECORATOR);
             return {mlir::failure(), ""};
@@ -549,7 +549,7 @@ namespace mlirgen
             newClassPtr->getVirtualTable(cppVirtualTable);
             if (!newClassPtr->cppSlotConflict.empty())
             {
-                emitError(location) << "@" CPP_SLOT ": " << newClassPtr->cppSlotConflict;
+                emitError(location) << TSLANG_CODE(20387) << "@" CPP_SLOT ": " << newClassPtr->cppSlotConflict;
                 setProcessingState(newClassPtr, ProcessingStages::ErrorInMembers, genContext);
                 return {mlir::failure(), ""};
             }
@@ -1042,7 +1042,7 @@ namespace mlirgen
         {
             if (nonTrivial)
             {
-                emitError(location) << "@" CPP_NON_TRIVIAL " is for a method of a @" CPP_VTABLE " class returning a struct";
+                emitError(location) << TSLANG_CODE(20388) << "@" CPP_NON_TRIVIAL " is for a method of a @" CPP_VTABLE " class returning a struct";
                 return mlir::failure();
             }
 
@@ -1074,7 +1074,7 @@ namespace mlirgen
         if ((hasBody || !isVirtual)
             && llvm::any_of(funcType.getInputs().drop_front(), [](mlir::Type type) { return isa<mlir_ts::TupleType>(type); }))
         {
-            emitError(location) << (hasBody ? "a method implementing a C++ method (a @" CPP_VTABLE " class's, with a body)"
+            emitError(location) << TSLANG_CODE(20389) << (hasBody ? "a method implementing a C++ method (a @" CPP_VTABLE " class's, with a body)"
                                             : "a C++ non-virtual method (a @" CPP_VTABLE " class's, without @" CPP_SLOT ")")
                                 << " can't take a struct by value yet";
             return mlir::failure();
@@ -1084,7 +1084,7 @@ namespace mlirgen
         {
             if (nonTrivial)
             {
-                emitError(location) << "@" CPP_NON_TRIVIAL " is for a method of a @" CPP_VTABLE " class returning a struct";
+                emitError(location) << TSLANG_CODE(20388) << "@" CPP_NON_TRIVIAL " is for a method of a @" CPP_VTABLE " class returning a struct";
                 return mlir::failure();
             }
 
@@ -1093,13 +1093,13 @@ namespace mlirgen
 
         if (hasBody)
         {
-            emitError(location) << "a method implementing a C++ method (a @" CPP_VTABLE " class's, with a body) can't return a struct yet";
+            emitError(location) << TSLANG_CODE(20390) << "a method implementing a C++ method (a @" CPP_VTABLE " class's, with a body) can't return a struct yet";
             return mlir::failure();
         }
 
         if (!isVirtual)
         {
-            emitError(location) << "a C++ non-virtual method (a @" CPP_VTABLE " class's, without @" CPP_SLOT ") can't return a struct yet";
+            emitError(location) << TSLANG_CODE(20391) << "a C++ non-virtual method (a @" CPP_VTABLE " class's, without @" CPP_SLOT ") can't return a struct yet";
             return mlir::failure();
         }
 
@@ -1116,7 +1116,7 @@ namespace mlirgen
                     return mlir::success();
                 }
 
-                emitError(location) << "on this target a method of a @" CPP_VTABLE " class returns a struct in registers by its fields, "
+                emitError(location) << TSLANG_CODE(20392) << "on this target a method of a @" CPP_VTABLE " class returns a struct in registers by its fields, "
                                     << "which is supported for up to 16 bytes of integers and pointers, not floating-point ones; one "
                                     << "with a destructor or a copy constructor, or of more than 16 bytes, is returned through a "
                                     << "pointer: mark the method @" CPP_NON_TRIVIAL;
@@ -1127,7 +1127,7 @@ namespace mlirgen
         }
         else if (!targetInfo.hiddenReturnPointerAfterThis)
         {
-            emitError(location) << "a method of a @" CPP_VTABLE " class returning a struct needs the MSVC ABI, or the Itanium ABI on "
+            emitError(location) << TSLANG_CODE(20393) << "a method of a @" CPP_VTABLE " class returning a struct needs the MSVC ABI, or the Itanium ABI on "
                                 << "x86-64 or AArch64, which return it through a pointer next to 'this'";
             return mlir::failure();
         }
@@ -1198,7 +1198,7 @@ namespace mlirgen
     {
         if (MLIRHelper::hasDecorator(classDeclarationAST, CPP_VTABLE_OLD_NAME))
         {
-            emitError(location) << "@" CPP_VTABLE_OLD_NAME " is now @" CPP_VTABLE ", and a virtual method needs @" CPP_SLOT "(N)";
+            emitError(location) << TSLANG_CODE(20394) << "@" CPP_VTABLE_OLD_NAME " is now @" CPP_VTABLE ", and a virtual method needs @" CPP_SLOT "(N)";
             return mlir::failure();
         }
 
@@ -1210,7 +1210,7 @@ namespace mlirgen
                 // a base that did not resolve is null
                 if (base && base->isCppVTable)
                 {
-                    emitError(location) << "class '" << newClassPtr->fullName << "' can't extend the @" CPP_VTABLE " class '"
+                    emitError(location) << TSLANG_CODE(20395) << "class '" << newClassPtr->fullName << "' can't extend the @" CPP_VTABLE " class '"
                                         << base->fullName << "': it has to be @" CPP_VTABLE " too";
                     return mlir::failure();
                 }
@@ -1218,7 +1218,7 @@ namespace mlirgen
 
             if (MLIRHelper::hasDecorator(classDeclarationAST, CPP_VTABLE_SIZE))
             {
-                emitError(location) << "@" CPP_VTABLE_SIZE " is for a @" CPP_VTABLE " class";
+                emitError(location) << TSLANG_CODE(20396) << "@" CPP_VTABLE_SIZE " is for a @" CPP_VTABLE " class";
                 return mlir::failure();
             }
 
@@ -1228,7 +1228,7 @@ namespace mlirgen
                 {
                     if (MLIRHelper::hasDecorator(classMember, decorator))
                     {
-                        emitError(loc(classMember)) << "@" << decorator << " is for a method of a @" CPP_VTABLE " class";
+                        emitError(loc(classMember)) << TSLANG_CODE(20397) << "@" << decorator << " is for a method of a @" CPP_VTABLE " class";
                         return mlir::failure();
                     }
                 }
@@ -1240,7 +1240,7 @@ namespace mlirgen
         auto failed = false;
         auto error = [&](mlir::Location errorLocation) -> mlir::InFlightDiagnostic {
             failed = true;
-            return emitError(errorLocation);
+            return emitError(errorLocation) << TSLANG_CODE(20398);
         };
 
         if (compileOptions.targetInfo.memberCallsUseThiscall)
@@ -1490,7 +1490,7 @@ namespace mlirgen
 
         if (declaredSize == -2)
         {
-            emitError(location) << "@" CPP_VTABLE_SIZE " takes the number of slots, an integer from 0";
+            emitError(location) << TSLANG_CODE(20399) << "@" CPP_VTABLE_SIZE " takes the number of slots, an integer from 0";
             return mlir::failure();
         }
 
@@ -1534,7 +1534,7 @@ namespace mlirgen
             {
                 if (methodDeclaration->parameters.size() > 0)
                 {
-                    emitError(memberLocation) << "a C++ destructor (@" CPP_DESTRUCTOR ") takes no parameters";
+                    emitError(memberLocation) << TSLANG_CODE(20400) << "a C++ destructor (@" CPP_DESTRUCTOR ") takes no parameters";
                     failed = true;
                     continue;
                 }
@@ -1586,7 +1586,7 @@ namespace mlirgen
 
                 if (!typed)
                 {
-                    emitError(memberLocation) << "'" << name << "' is a virtual method of a base class too: give every parameter "
+                    emitError(memberLocation) << TSLANG_CODE(20401) << "'" << name << "' is a virtual method of a base class too: give every parameter "
                                               << "its type, to tell whether this one overrides it";
                     failed = true;
                     continue;
@@ -1613,7 +1613,7 @@ namespace mlirgen
         {
             if (baseSize < 0)
             {
-                emitError(location) << "the @" CPP_VTABLE " class '" << newClassPtr->fullName << "' numbers its virtual methods with @"
+                emitError(location) << TSLANG_CODE(20402) << "the @" CPP_VTABLE " class '" << newClassPtr->fullName << "' numbers its virtual methods with @"
                                     << CPP_VIRTUAL ", but where they start isn't known: its base class '"
                                     << (baseClass ? baseClass->fullName : StringRef()) << "' names its slots with @" CPP_SLOT
                                     "(N). Declare the base class's virtual methods with @" CPP_VIRTUAL " too, or give it @"
@@ -1623,7 +1623,7 @@ namespace mlirgen
 
             if (slotsOfItsOwn)
             {
-                emitError(location) << "the @" CPP_VTABLE " class '" << newClassPtr->fullName << "' gives its new virtual methods "
+                emitError(location) << TSLANG_CODE(20403) << "the @" CPP_VTABLE " class '" << newClassPtr->fullName << "' gives its new virtual methods "
                                     << "both @" CPP_VIRTUAL " and @" CPP_SLOT "(N): number them all with one or the other";
                 return mlir::failure();
             }
@@ -1677,7 +1677,7 @@ namespace mlirgen
         {
             if (size >= 0 && declaredSize < size)
             {
-                emitError(location) << "the @" CPP_VTABLE " class '" << newClassPtr->fullName << "' has " << size
+                emitError(location) << TSLANG_CODE(20404) << "the @" CPP_VTABLE " class '" << newClassPtr->fullName << "' has " << size
                                     << " slots, more than its @" CPP_VTABLE_SIZE "(" << declaredSize << ")";
                 return mlir::failure();
             }
@@ -2165,14 +2165,14 @@ namespace mlirgen
                         // of the bases read through it
                         if (!classInfo)
                         {
-                            emitError(loc(extendingType)) << "base class '" << baseName << "' is not declared yet";
+                            emitError(loc(extendingType)) << TSLANG_CODE(20405) << "base class '" << baseName << "' is not declared yet";
                             return;
                         }
 
                         // `class A extends A`, or `A extends B` where B already derives from A (TS2506)
                         if (classInfo->isOrDerivesFrom(newClassPtr.get()))
                         {
-                            emitError(loc(extendingType)) << "'" << newClassPtr->name
+                            emitError(loc(extendingType)) << TSLANG_CODE(20406) << "'" << newClassPtr->name
                                                           << "' is referenced directly or indirectly in its own base expression";
                             return;
                         }
@@ -2184,14 +2184,14 @@ namespace mlirgen
                         // through
                         if (newClassPtr->isValue)
                         {
-                            emitError(loc(extendingType)) << "@" VALUE_DECORATOR " class '" << newClassPtr->name
+                            emitError(loc(extendingType)) << TSLANG_CODE(20407) << "@" VALUE_DECORATOR " class '" << newClassPtr->name
                                                           << "' cannot extend '" << (classInfo ? classInfo->name : baseName) << "'";
                             return;
                         }
 
                         if (classInfo && classInfo->isValue)
                         {
-                            emitError(loc(extendingType)) << "class '" << newClassPtr->name << "' cannot extend '"
+                            emitError(loc(extendingType)) << TSLANG_CODE(20408) << "class '" << newClassPtr->name << "' cannot extend '"
                                                           << classInfo->name << "': it is @" VALUE_DECORATOR;
                             return;
                         }
@@ -2200,7 +2200,7 @@ namespace mlirgen
                         // would never run
                         if (classInfo && classInfo->isFinal)
                         {
-                            emitError(loc(extendingType)) << "class '" << newClassPtr->name << "' cannot extend '"
+                            emitError(loc(extendingType)) << TSLANG_CODE(20408) << "class '" << newClassPtr->name << "' cannot extend '"
                                                           << classInfo->name << "': it is @" FINAL_DECORATOR;
                             return;
                         }
@@ -2215,7 +2215,7 @@ namespace mlirgen
                     .template Case<mlir_ts::ClassValueType>([&](auto classValueType) {
                         // `typeof A` may hold a subclass of A, laid out otherwise: the base is known at run
                         // time only. A generic mixin given the class (`Mixin(A)`) knows it at compile time
-                        emitError(loc(extendingType))
+                        emitError(loc(extendingType)) << TSLANG_CODE(20409)
                             << "class cannot extend a class value (" << to_print(classValueType)
                             << "): its class is known at run time only. Take the base as a type parameter, "
                                "`<T extends new (...args: any[]) => {}>(Base: T)`, and give it the class";
@@ -2231,7 +2231,7 @@ namespace mlirgen
                         // swallowed the way it was on first attempt (emitError alone doesn't
                         // fail this function; verified the fix actually surfaces as a compile
                         // error, not just a silently-succeeding no-op).
-                        emitError(loc(extendingType)) << "class cannot extend type: " << to_print(type);
+                        emitError(loc(extendingType)) << TSLANG_CODE(20410) << "class cannot extend type: " << to_print(type);
                     });
 
                 if (!success)
@@ -2247,7 +2247,7 @@ namespace mlirgen
             // a value has no vtable to see it through an interface by
             if (newClassPtr->isValue)
             {
-                emitError(loc(heritageClause)) << "@" VALUE_DECORATOR " class '" << newClassPtr->name
+                emitError(loc(heritageClause)) << TSLANG_CODE(20411) << "@" VALUE_DECORATOR " class '" << newClassPtr->name
                                                << "' cannot implement an interface";
                 return mlir::failure();
             }
@@ -2303,12 +2303,12 @@ namespace mlirgen
                             return;
                         }
 
-                        emitError(loc(implementingType)) << "class cannot implement type: " << to_print(type);
+                        emitError(loc(implementingType)) << TSLANG_CODE(20412) << "class cannot implement type: " << to_print(type);
                     });
 
                 if (notDeclaredYet)
                 {
-                    emitError(loc(implementingType)) << "interface '" << to_print(ifaceType.getType()) << "' is not declared yet";
+                    emitError(loc(implementingType)) << TSLANG_CODE(20413) << "interface '" << to_print(ifaceType.getType()) << "' is not declared yet";
                     return mlir::failure();
                 }
             }
@@ -2385,7 +2385,7 @@ namespace mlirgen
 
                 if (!type)
                 {
-                    emitError(location) << "type for field accessor '" << MLIRHelper::getName(propertyDeclaration->name) << "' must be provided";
+                    emitError(location) << TSLANG_CODE(20414) << "type for field accessor '" << MLIRHelper::getName(propertyDeclaration->name) << "' must be provided";
                     return mlir::failure();
                 }
 
@@ -2504,7 +2504,7 @@ namespace mlirgen
                 return mlir::success();
             }
 
-            emitError(location) << "type for abstract field '" << MLIRHelper::getName(propertyDeclaration->name)
+            emitError(location) << TSLANG_CODE(20415) << "type for abstract field '" << MLIRHelper::getName(propertyDeclaration->name)
                                 << "' must be provided";
             return mlir::failure();
         }
@@ -3069,7 +3069,7 @@ namespace mlirgen
             // an abstract field is a getter and a setter: the class that implements it has the slot
             if (MLIRHelper::hasDecorator(propertyDeclaration, WEAK_DECORATOR))
             {
-                emitError(location) << "'@" WEAK_DECORATOR "' cannot be on an abstract field: it has no storage of its own";
+                emitError(location) << TSLANG_CODE(20416) << "'@" WEAK_DECORATOR "' cannot be on an abstract field: it has no storage of its own";
                 newClassPtr->fieldDeclarationError = true;
             }
 
@@ -3149,7 +3149,7 @@ namespace mlirgen
                 genContext);
             if (wholeEnum)
             {
-                emitError(location) << "field '" << MLIRHelper::getName(propertyDeclaration->name)
+                emitError(location) << TSLANG_CODE(20417) << "field '" << MLIRHelper::getName(propertyDeclaration->name)
                                     << "' can't hold the enum '" << enumType.getName().getValue()
                                     << "' itself: use its members, or a 'const' outside the class";
                 return mlir::failure();
@@ -3194,11 +3194,11 @@ namespace mlirgen
             }
 
 #ifndef ANY_AS_DEFAULT
-            emitError(location)
+            emitError(location) << TSLANG_CODE(20418)
                 << "type for field '" << fieldId << "' is not provided, field must have type or initializer";
             return mlir::failure();
 #else
-            emitWarning(location) << "type for field '" << fieldId << "' is any";
+            emitWarning(location) << TSLANG_CODE(20419) << "type for field '" << fieldId << "' is any";
             type = getAnyType();
 #endif
         }
@@ -3209,7 +3209,7 @@ namespace mlirgen
         auto fieldName = MLIRHelper::getName(propertyDeclaration->name);
         auto weakError = [&]() -> mlir::InFlightDiagnostic {
             newClassPtr->fieldDeclarationError = true;
-            return emitError(location);
+            return emitError(location) << TSLANG_CODE(20420);
         };
 
         // a field over a base class's field is that field (redeclaresBaseField): `@weak` on one and not the
@@ -3381,7 +3381,7 @@ namespace mlirgen
 
     mlir::LogicalResult MLIRGenImpl::refuseWeakDecorator(Node node)
     {
-        emitError(loc(node)) << "'@" WEAK_DECORATOR "' applies only to a field of a class";
+        emitError(loc(node)) << TSLANG_CODE(20421) << "'@" WEAK_DECORATOR "' applies only to a field of a class";
         return mlir::failure();
     }
 
@@ -3393,7 +3393,7 @@ namespace mlirgen
     {
         if (compileOptions.memoryModel == MemoryModelRC)
         {
-            emitError(location) << "'@" WEAK_DECORATOR "' is not supported under -mm=rc; use -mm=gc, -mm=own or -mm=none";
+            emitError(location) << TSLANG_CODE(20422) << "'@" WEAK_DECORATOR "' is not supported under -mm=rc; use -mm=gc, -mm=own or -mm=none";
             return mlir::failure();
         }
 
@@ -3402,7 +3402,7 @@ namespace mlirgen
         auto classInfo = classType ? getClassInfoByFullName(classType.getName().getValue()) : ClassInfo::TypePtr();
         if (!classInfo || classInfo->isValue)
         {
-            emitError(location) << "a @" WEAK_DECORATOR " field needs a class type";
+            emitError(location) << TSLANG_CODE(20423) << "a @" WEAK_DECORATOR " field needs a class type";
             return mlir::failure();
         }
 
@@ -3801,7 +3801,7 @@ namespace mlirgen
                 // with no type, and no error)
                 if (!propertyDeclaration->type && !propertyDeclaration->initializer)
                 {
-                    emitWarning(location) << "type for field '" << fieldId << "' is any";
+                    emitWarning(location) << TSLANG_CODE(20419) << "type for field '" << fieldId << "' is any";
                     return std::make_tuple(mlir::Type(getAnyType()), mlir::Value(), TypeProvided::No);
                 }
 
@@ -4036,7 +4036,7 @@ namespace mlirgen
             // with neither is `any` (it failed with no type, and no error)
             if (mth.isNoneType(type) && !parameter->type && !parameter->initializer && !parameter->dotDotDotToken)
             {
-                emitWarning(loc(parameter)) << "type for field '" << fieldId << "' is any";
+                emitWarning(loc(parameter)) << TSLANG_CODE(20419) << "type for field '" << fieldId << "' is any";
                 type = getAnyType();
             }
 
@@ -4130,7 +4130,7 @@ namespace mlirgen
     mlir::LogicalResult MLIRGenImpl::mlirGenValueClassMemberRules(ClassInfo::TypePtr newClassPtr, ClassElement classMember)
     {
         auto fieldMustBeReadonly = [&](Node fieldNode, Node nameNode) {
-            emitError(loc(fieldNode)) << "field '" << MLIRHelper::getName(nameNode) << "' of @" VALUE_DECORATOR " class '"
+            emitError(loc(fieldNode)) << TSLANG_CODE(20424) << "field '" << MLIRHelper::getName(nameNode) << "' of @" VALUE_DECORATOR " class '"
                                       << newClassPtr->name << "' must be readonly";
             return mlir::failure();
         };
@@ -4159,7 +4159,7 @@ namespace mlirgen
 
         if (classMember == SyntaxKind::SetAccessor)
         {
-            emitError(loc(classMember)) << "@" VALUE_DECORATOR " class '" << newClassPtr->name << "' cannot have a setter";
+            emitError(loc(classMember)) << TSLANG_CODE(20425) << "@" VALUE_DECORATOR " class '" << newClassPtr->name << "' cannot have a setter";
             return mlir::failure();
         }
 
@@ -4850,7 +4850,7 @@ genContext);
             // made the call of nothing)
             if (vtableAccess.failed_or_no_value())
             {
-                emitError(location) << "class '" << newClassPtr->fullName << "' missing 'virtual table'";
+                emitError(location) << TSLANG_CODE(20426) << "class '" << newClassPtr->fullName << "' missing 'virtual table'";
                 eraseGeneratedFunction(funcOp);
                 return mlir::Value();
             }
@@ -4998,7 +4998,7 @@ genContext);
                     auto rest = arguments.back();
                     if (!isa<mlir_ts::ArrayType>(restType) || !isa<mlir_ts::ArrayType>(calleeRest))
                     {
-                        emitError(location) << "'" << calleeName << "' overrides a method whose rest parameter begins at another "
+                        emitError(location) << TSLANG_CODE(20427) << "'" << calleeName << "' overrides a method whose rest parameter begins at another "
                                             << "parameter: this is supported for arrays only. Begin both at the same one";
                         eraseGeneratedFunction(funcOp);
                         return mlir::Value();
@@ -5173,7 +5173,7 @@ genContext);
             instantiateErasedGenericFunction(location, genericMethodInfo.funcProto->getName(), genContext);
         if (mlir::failed(result))
         {
-            emitError(location) << "can't instantiate generic method '" << name << "' of class '" << classInfo->fullName
+            emitError(location) << TSLANG_CODE(20428) << "can't instantiate generic method '" << name << "' of class '" << classInfo->fullName
                                 << "' with 'any' for an interface";
             return {mlir::failure(), nullptr};
         }
@@ -5211,7 +5211,7 @@ genContext);
         if (newInterfacePtr->isFinal &&
             (newClassPtr->isExport || newClassPtr->isImport || newClassPtr->isDeclaration || newClassPtr->isDynamicImport))
         {
-            emitError(location) << "class '" << newClassPtr->name << "' cannot implement @" FINAL_DECORATOR " interface '"
+            emitError(location) << TSLANG_CODE(20429) << "class '" << newClassPtr->name << "' cannot implement @" FINAL_DECORATOR " interface '"
                                 << newInterfacePtr->name << "': the class is exported or declared";
             return mlir::failure();
         }
@@ -5278,7 +5278,7 @@ genContext);
                 if (found && accessorName && compileOptions.memoryModel == MemoryModelOwn &&
                     newClassPtr->isWeakField(accessorName.getValue()))
                 {
-                    emitError(location) << "'" << newClassPtr->name << "' cannot be seen as '" << newInterfacePtr->name
+                    emitError(location) << TSLANG_CODE(20331) << "'" << newClassPtr->name << "' cannot be seen as '" << newInterfacePtr->name
                                         << "': its field '" << accessorName.getValue() << "' is @" WEAK_DECORATOR;
                     return {emptyFieldInfo, mlir::failure()};
                 }
@@ -5291,7 +5291,7 @@ genContext);
                     auto setType = foundAccessor->set ? foundAccessor->set.funcType.getInput(1) : mlir::Type();
                     if (isConditional || (getType && getType != fieldType) || (setType && setType != fieldType))
                     {
-                        emitError(location) << "accessor type not matching for " << id << ":" << to_print(fieldType)
+                        emitError(location) << TSLANG_CODE(20430) << "accessor type not matching for " << id << ":" << to_print(fieldType)
                                             << " for interface '" << newInterfacePtr->fullName << "' in class '"
                                             << newClassPtr->fullName << "'"
                                             << (isConditional ? " (an optional field can't be filled by an accessor)" : "");
@@ -5387,7 +5387,7 @@ genContext);
 
                         if (match.result != MatchResultType::Match)
                         {
-                            emitError(location) << "method signature not matching '" << fieldName.getValue() << ":"
+                            emitError(location) << TSLANG_CODE(20431) << "method signature not matching '" << fieldName.getValue() << ":"
                                                 << to_print(fieldType) << "' for interface '" << newInterfacePtr->fullName
                                                 << "' in class '" << newClassPtr->fullName << "'."
                                                 << " Found method: " << fieldName.getValue() << ":"
@@ -5419,7 +5419,7 @@ genContext);
                     auto match = mth.TestFunctionTypesMatchWithObjectMethods(location, foundField.type, fieldType);
                     if (!fieldName || match.result != MatchResultType::Match)
                     {
-                        emitError(location) << "field type not matching for " << id << ":" << to_print(fieldType)
+                        emitError(location) << TSLANG_CODE(20432) << "field type not matching for " << id << ":" << to_print(fieldType)
                                             << " for interface '" << newInterfacePtr->fullName << "' in class '"
                                             << newClassPtr->fullName << "'. Found field: " << id << ":"
                                             << to_print(foundField.type);
@@ -5516,7 +5516,7 @@ genContext);
                             return {emptyFieldInfo, mlir::failure()};
                         }
 
-                        emitError(location)
+                        emitError(location) << TSLANG_CODE(20433)
                             << "field type not matching for " << id << " for interface '" << newInterfacePtr->fullName
                             << "' in class '" << newClassPtr->fullName << "'";
 
@@ -5561,7 +5561,7 @@ genContext);
                     {
                         if (!isConditional)
                         {
-                            emitError(location)
+                            emitError(location) << TSLANG_CODE(20434)
                                 << "can't find method '" << name << "' for interface '" << newInterfacePtr->fullName
                                 << "' in class '" << newClassPtr->fullName << "'";
 
@@ -5623,7 +5623,7 @@ genContext);
 
                 if (result.result != MatchResultType::Match)
                 {
-                    emitError(location) << "method signature not matching '" << name << ":" << to_print(funcType)
+                    emitError(location) << TSLANG_CODE(20431) << "method signature not matching '" << name << ":" << to_print(funcType)
                                         << "' for interface '" << newInterfacePtr->fullName << "' in class '"
                                         << newClassPtr->fullName << "'."
                                         << " Found method: " << name << ":" << to_print(foundMethodFunctionType);
@@ -5763,7 +5763,7 @@ genContext);
                         auto fieldRef = fieldValue ? mcl.GetReferenceFromValue(location, slotOfFieldRead(V(fieldValue))) : mlir::Value();
                         if (!fieldRef)
                         {
-                            emitError(location) << "can't find reference for field: " << id
+                            emitError(location) << TSLANG_CODE(20435) << "can't find reference for field: " << id
                                                 << " in interface: " << newInterfacePtr->fullName
                                                 << " for class: " << newClassPtr->fullName;
                         }
@@ -6014,7 +6014,7 @@ genContext);
                                                                           methodOrField.fieldInfo.id, genContext);
                         if (!fieldValue)
                         {
-                            emitError(location) << "can't find field (or it is inaccessible): " << methodOrField.fieldInfo.id
+                            emitError(location) << TSLANG_CODE(20436) << "can't find field (or it is inaccessible): " << methodOrField.fieldInfo.id
                                                 << " in interface: " << newInterfacePtr->fullName
                                                 << " for class: " << newClassPtr->fullName;
                             return TypeValueInitType{mlir::Type(), mlir::Value(), TypeProvided::No};
@@ -6023,7 +6023,7 @@ genContext);
                         auto fieldRef = mcl.GetReferenceFromValue(location, slotOfFieldRead(V(fieldValue)));
                         if (!fieldRef)
                         {
-                            emitError(location) << "can't find reference for field: " << methodOrField.fieldInfo.id
+                            emitError(location) << TSLANG_CODE(20435) << "can't find reference for field: " << methodOrField.fieldInfo.id
                                                 << " in interface: " << newInterfacePtr->fullName
                                                 << " for class: " << newClassPtr->fullName;
                             return TypeValueInitType{mlir::Type(), mlir::Value(), TypeProvided::No};
@@ -6191,7 +6191,7 @@ genContext);
                         return;
                     }
 
-                    emitError(loc(implementingType)) << "class cannot implement type: " << to_print(type);
+                    emitError(loc(implementingType)) << TSLANG_CODE(20412) << "class cannot implement type: " << to_print(type);
                 });
 
             if (!success)
@@ -6345,7 +6345,7 @@ genContext);
                         {
                             if (vtRecord.methodInfo.isAbstract && !newClassPtr->isAbstract)
                             {
-                                emitError(location) << "Abstract method '" << vtRecord.methodInfo.name <<  "' is not implemented in '" << newClassPtr->name << "'";
+                                emitError(location) << TSLANG_CODE(20437) << "Abstract method '" << vtRecord.methodInfo.name <<  "' is not implemented in '" << newClassPtr->name << "'";
                                 return TypeValueInitType{mlir::Type(), mlir::Value(), TypeProvided::No};
                             }
 
@@ -6572,7 +6572,7 @@ genContext);
 
             if (declaredBefore)
             {
-                emitWarning(location) << "'" << name << "' of a declared class has another signature before this one: "
+                emitWarning(location) << TSLANG_CODE(20438) << "'" << name << "' of a declared class has another signature before this one: "
                                       << "the class that implements it exports one function, so only the first is used. "
                                       << "Declare it once, with optional or union parameters";
                 return mlir::success();
@@ -6607,7 +6607,7 @@ genContext);
 
         if (classMethodMemberInfo.isAbstract && !newClassPtr->isAbstract)
         {
-            emitError(location) << "Can't use abstract member '" 
+            emitError(location) << TSLANG_CODE(20439) << "Can't use abstract member '" 
                 << classMethodMemberInfo.getName()
                 << "' in non-abstract class '" << newClassPtr->fullName << "'";
             return mlir::failure();
@@ -6796,7 +6796,7 @@ genContext);
                 };
                 if (!classMethodMemberInfo.isStatic && baseHasGeneric(classMethodMemberInfo.newClassPtr))
                 {
-                    emitError(loc(classMethodMemberInfo.classMember))
+                    emitError(loc(classMethodMemberInfo.classMember)) << TSLANG_CODE(20440)
                         << "generic method '" << classMethodMemberInfo.methodName
                         << "' overrides a base class's generic method, which a call through the base class would not "
                            "reach: generic methods are not virtual (declare it in an interface to dispatch it)";
@@ -6836,7 +6836,7 @@ genContext);
             return mlir::success();
         }
 
-        emitError(loc(classMethodMemberInfo.classMember)) << "virtual generic methods in class are not allowed";
+        emitError(loc(classMethodMemberInfo.classMember)) << TSLANG_CODE(20441) << "virtual generic methods in class are not allowed";
         return mlir::failure();
     }
 
@@ -6932,7 +6932,7 @@ genContext);
                     }
                     else
                     {
-                        emitError(loc(propertyDeclaration), "this field name is not supported here");
+                        emitError(loc(propertyDeclaration)) << TSLANG_CODE(20442) << "this field name is not supported here";
                         return mlir::failure();
                     }
 
@@ -6947,7 +6947,7 @@ genContext);
                     auto memberNamePtr = MLIRHelper::getName(propertyDeclaration->name, stringAllocator);
                     if (memberNamePtr.empty())
                     {
-                        emitError(loc(propertyDeclaration), "this field name is not supported here");
+                        emitError(loc(propertyDeclaration)) << TSLANG_CODE(20442) << "this field name is not supported here";
                         return mlir::failure();
                     }
 
@@ -7007,7 +7007,7 @@ genContext);
                         // crashes earlier, in MLIRGenExpressions.cpp's expression dispatcher
                         // (fixed separately this pass), so this specific branch's reachability
                         // is unconfirmed. Fail cleanly rather than crash regardless.
-                        emitError(loc(parameter), "a parameter property cannot use a binding pattern");
+                        emitError(loc(parameter)) << TSLANG_CODE(20443) << "a parameter property cannot use a binding pattern";
                         return mlir::failure();
                     }
 
@@ -7035,13 +7035,13 @@ genContext);
         auto classInfo = getClassInfoByFullName(classType.getName().getValue());
         if (!classInfo)
         {
-            emitError(location) << "Can't find class " << to_print(classType);
+            emitError(location) << TSLANG_CODE(20309) << "Can't find class " << to_print(classType);
             return mlir::failure();
         }
 
         if (classInfo->isValue)
         {
-            emitError(location) << "class '" << classInfo->fullName << "' can't be used as a value yet";
+            emitError(location) << TSLANG_CODE(20444) << "class '" << classInfo->fullName << "' can't be used as a value yet";
             return mlir::failure();
         }
 
@@ -7049,7 +7049,7 @@ genContext);
         // by C++ only has none of them here
         if (classInfo->isCppVTable && !classInfo->isCppVTableImplementation)
         {
-            emitError(location) << "the @cpp class '" << classInfo->fullName
+            emitError(location) << TSLANG_CODE(20445) << "the @cpp class '" << classInfo->fullName
                                 << "' can't be used as a value: its objects are made by C++";
             return mlir::failure();
         }
@@ -7162,7 +7162,7 @@ genContext);
 
         if (!newFunc || !constructorFunc || !rtti)
         {
-            emitError(location) << "class '" << classInfo->fullName << "' of a shared library can't be used as a value: "
+            emitError(location) << TSLANG_CODE(20446) << "class '" << classInfo->fullName << "' of a shared library can't be used as a value: "
                                 << "its functions can't be resolved";
             return mlir::failure();
         }
@@ -7201,7 +7201,7 @@ genContext);
         }
         else
         {
-            emitError(location) << "'" << to_print(value.getType()) << "' is not a class, so it can't be a value of '"
+            emitError(location) << TSLANG_CODE(20447) << "'" << to_print(value.getType()) << "' is not a class, so it can't be a value of '"
                                 << to_print(classValueType) << "'";
             return mlir::failure();
         }
@@ -7216,7 +7216,7 @@ genContext);
             };
             if (!classInfo || !baseClassInfo || !extends(classInfo))
             {
-                emitError(location) << "class '" << to_print(classType) << "' does not extend '" << to_print(baseClassType)
+                emitError(location) << TSLANG_CODE(20448) << "class '" << to_print(classType) << "' does not extend '" << to_print(baseClassType)
                                     << "', so it can't be a value of '" << to_print(classValueType) << "'";
                 return mlir::failure();
             }
@@ -7231,7 +7231,7 @@ genContext);
             if (parameters.size() > baseParameters.size() ||
                 !std::equal(parameters.begin(), parameters.end(), baseParameters.begin()))
             {
-                emitError(location) << "the constructor of class '" << to_print(classType)
+                emitError(location) << TSLANG_CODE(20449) << "the constructor of class '" << to_print(classType)
                                     << "' does not take the arguments the constructor of '" << to_print(baseClassType)
                                     << "' does, so it can't be a value of '" << to_print(classValueType) << "'";
                 return mlir::failure();
@@ -7270,13 +7270,13 @@ genContext);
         auto classInfo = getClassInfoByFullName(classType.getName().getValue());
         if (!classInfo)
         {
-            emitError(location) << "Can't find class " << to_print(classType);
+            emitError(location) << TSLANG_CODE(20309) << "Can't find class " << to_print(classType);
             return mlir::failure();
         }
 
         if (classInfo->isAbstract)
         {
-            emitError(location) << "Cannot create an instance of an abstract class through a value of '"
+            emitError(location) << TSLANG_CODE(20450) << "Cannot create an instance of an abstract class through a value of '"
                                 << to_print(classValue.getType()) << "'";
             return mlir::failure();
         }
@@ -7286,7 +7286,7 @@ genContext);
         auto *constructorInfo = classInfo->getHasConstructor() ? classInfo->findMethod(CONSTRUCTOR_NAME) : nullptr;
         if (!constructorInfo && arguments.size() > 0)
         {
-            emitError(location) << "Expected 0 arguments, but got " << arguments.size();
+            emitError(location) << TSLANG_CODE(20451) << "Expected 0 arguments, but got " << arguments.size();
             return mlir::failure();
         }
 
@@ -7295,7 +7295,7 @@ genContext);
         {
             if (mlir::failed(mlirGenOperands(arguments, operands, constructorInfo->funcType, genContext, 1/*this params shift*/)))
             {
-                emitError(location) << "Call constructor: can't resolve values of all parameters";
+                emitError(location) << TSLANG_CODE(20302) << "Call constructor: can't resolve values of all parameters";
                 return mlir::failure();
             }
         }
@@ -7355,13 +7355,13 @@ genContext);
         auto classInfo = getClassInfoByFullName(classType.getName().getValue());
         if (!classInfo)
         {
-            emitError(location) << "Can't find class " << to_print(classType);
+            emitError(location) << TSLANG_CODE(20309) << "Can't find class " << to_print(classType);
             return mlir::failure();
         }
 
         if (classInfo->isAbstract)
         {
-            emitError(location) << "Cannot create an instance of an abstract class through a value of '"
+            emitError(location) << TSLANG_CODE(20450) << "Cannot create an instance of an abstract class through a value of '"
                                 << to_print(constructType) << "'";
             return mlir::failure();
         }
@@ -7482,13 +7482,13 @@ genContext);
             auto classInfo = getClassInfoByFullName(classType.getName().getValue());
             if (!classInfo)
             {
-                emitError(location) << "Can't find class " << to_print(classType);
+                emitError(location) << TSLANG_CODE(20309) << "Can't find class " << to_print(classType);
                 return mlir::failure();
             }
 
             if (classInfo->isAbstract)
             {
-                emitError(location) << "Cannot create an instance of an abstract class through a value of '"
+                emitError(location) << TSLANG_CODE(20452) << "Cannot create an instance of an abstract class through a value of '"
                                     << to_print(unionType) << "': '" << to_print(classType) << "' is abstract";
                 return mlir::failure();
             }
@@ -7512,7 +7512,7 @@ genContext);
         {
             if (parametersOf(classInfo) != parameters)
             {
-                emitError(location) << "Cannot create an instance through a value of '" << to_print(unionType)
+                emitError(location) << TSLANG_CODE(20453) << "Cannot create an instance through a value of '" << to_print(unionType)
                                     << "': the constructors of '" << to_print(memberClassInfos.front()->classType)
                                     << "' and '" << to_print(classInfo->classType) << "' take different arguments";
                 return mlir::failure();
@@ -7521,7 +7521,7 @@ genContext);
 
         if (!firstConstructorInfo && arguments.size() > 0)
         {
-            emitError(location) << "Expected 0 arguments, but got " << arguments.size();
+            emitError(location) << TSLANG_CODE(20451) << "Expected 0 arguments, but got " << arguments.size();
             return mlir::failure();
         }
 
@@ -7530,7 +7530,7 @@ genContext);
         {
             if (mlir::failed(mlirGenOperands(arguments, operands, firstConstructorInfo->funcType, genContext, 1/*this params shift*/)))
             {
-                emitError(location) << "Call constructor: can't resolve values of all parameters";
+                emitError(location) << TSLANG_CODE(20302) << "Call constructor: can't resolve values of all parameters";
                 return mlir::failure();
             }
         }
@@ -7547,7 +7547,7 @@ genContext);
         {
             if (!isa<mlir_ts::ClassValueType>(baseType))
             {
-                emitError(location) << "Cannot create an instance through a value of '" << to_print(unionType) << "'";
+                emitError(location) << TSLANG_CODE(20454) << "Cannot create an instance through a value of '" << to_print(unionType) << "'";
                 return mlir::failure();
             }
 
@@ -7556,7 +7556,7 @@ genContext);
             auto baseClassInfo = getClassInfoByFullName(baseClassType.getName().getValue());
             if (!baseClassInfo)
             {
-                emitError(location) << "Can't find class " << to_print(baseClassType);
+                emitError(location) << TSLANG_CODE(20309) << "Can't find class " << to_print(baseClassType);
                 return mlir::failure();
             }
 
@@ -7657,7 +7657,7 @@ genContext);
         SmallVector<ClassInfo::TypePtr> memberClassInfos;
         if (!unionMethodMembers(location, unionType, name, memberClassInfos))
         {
-            emitError(location) << "can't call '" << name << "' of '" << to_print(unionType) << "'";
+            emitError(location) << TSLANG_CODE(20455) << "can't call '" << name << "' of '" << to_print(unionType) << "'";
             return mlir::failure();
         }
 
@@ -8067,7 +8067,7 @@ genContext);
             return mlir::success();
         }
 
-        emitError(location) << "method '" << member.methodName << "' returns a borrow ('@lends', '@borrows', '@record' or "
+        emitError(location) << TSLANG_CODE(20456) << "method '" << member.methodName << "' returns a borrow ('@lends', '@borrows', '@record' or "
                             << "the result type 'this'), but the method of '" << baseClass->name
                             << "' it overrides does not: under -mm=own a call through '" << baseClass->name
                             << "' takes the result for its own";

@@ -860,7 +860,7 @@ struct BreakOpLowering : public TsPattern<mlir_ts::BreakOp>
         if (!jump)
         {
             // no loop or switch around it (TS1105)
-            return breakOp.emitError("A 'break' statement can only be used within an enclosing iteration or switch statement");
+            return breakOp.emitError() << TSLANG_CODE(20050) << "A 'break' statement can only be used within an enclosing iteration or switch statement";
         }
 
         endCatches(rewriter, loc, tsContext->catchesLeft.lookup(breakOp));
@@ -887,7 +887,7 @@ struct ContinueOpLowering : public TsPattern<mlir_ts::ContinueOp>
         if (!jump)
         {
             // no loop around it (TS1104)
-            return continueOp.emitError("A 'continue' statement can only be used within an enclosing iteration statement");
+            return continueOp.emitError() << TSLANG_CODE(20051) << "A 'continue' statement can only be used within an enclosing iteration statement";
         }
 
         endCatches(rewriter, loc, tsContext->catchesLeft.lookup(continueOp));
@@ -995,7 +995,7 @@ struct AccessorOpLowering : public TsPattern<mlir_ts::AccessorOp>
         {
             if (!accessorOp.getSetAccessor().has_value())
             {
-                emitError(loc) << "property does not have set accessor";
+                emitError(loc) << TSLANG_CODE(20052) << "property does not have set accessor";
                 return mlir::failure();
             }
 
@@ -1006,7 +1006,7 @@ struct AccessorOpLowering : public TsPattern<mlir_ts::AccessorOp>
         {
             if (!accessorOp.getGetAccessor().has_value())
             {
-                emitError(loc) << "property does not have get accessor";
+                emitError(loc) << TSLANG_CODE(20053) << "property does not have get accessor";
                 return failure();
             }
 
@@ -1035,7 +1035,7 @@ struct ThisAccessorOpLowering : public TsPattern<mlir_ts::ThisAccessorOp>
         {
             if (!thisAccessorOp.getSetAccessor().has_value())
             {
-                emitError(loc) << "property does not have set accessor";
+                emitError(loc) << TSLANG_CODE(20052) << "property does not have set accessor";
                 return mlir::failure();
             }
 
@@ -1047,7 +1047,7 @@ struct ThisAccessorOpLowering : public TsPattern<mlir_ts::ThisAccessorOp>
         {
             if (!thisAccessorOp.getGetAccessor().has_value())
             {
-                emitError(loc) << "property does not have get accessor";
+                emitError(loc) << TSLANG_CODE(20053) << "property does not have get accessor";
                 return failure();
             }
 
@@ -1079,7 +1079,7 @@ struct ThisIndirectAccessorOpLowering : public TsPattern<mlir_ts::ThisIndirectAc
             // set case
             if (thisIndirectAccessorOp.getSetAccessor().getDefiningOp<mlir_ts::UndefOp>())
             {
-                emitError(loc) << "property does not have set accessor";
+                emitError(loc) << TSLANG_CODE(20052) << "property does not have set accessor";
                 return mlir::failure();
             }
 
@@ -1093,7 +1093,7 @@ struct ThisIndirectAccessorOpLowering : public TsPattern<mlir_ts::ThisIndirectAc
             // get case
             if (thisIndirectAccessorOp.getGetAccessor().getDefiningOp<mlir_ts::UndefOp>())
             {
-                emitError(loc) << "property does not have get accessor";
+                emitError(loc) << TSLANG_CODE(20053) << "property does not have get accessor";
                 return failure();
             }
 
@@ -1169,7 +1169,7 @@ struct ThisIndexAccessorOpLowering : public TsPattern<mlir_ts::ThisIndexAccessor
         {
             if (!thisIndexAccessorOp.getSetAccessor().has_value())
             {
-                emitError(loc) << "property does not have an index set accessor";
+                emitError(loc) << TSLANG_CODE(20054) << "property does not have an index set accessor";
                 return mlir::failure();
             }
 
@@ -1186,7 +1186,7 @@ struct ThisIndexAccessorOpLowering : public TsPattern<mlir_ts::ThisIndexAccessor
         {
             if (!thisIndexAccessorOp.getGetAccessor().has_value())
             {
-                emitError(loc) << "property does not have an index get accessor";
+                emitError(loc) << TSLANG_CODE(20055) << "property does not have an index get accessor";
                 return failure();
             }
 
@@ -1218,7 +1218,7 @@ struct ThisIndirectIndexAccessorOpLowering : public TsPattern<mlir_ts::ThisIndir
         {
             if (thisIndirectIndexAccessorOp.getSetAccessor().getDefiningOp<mlir_ts::UndefOp>())
             {
-                emitError(loc) << "property does not have set accessor";
+                emitError(loc) << TSLANG_CODE(20052) << "property does not have set accessor";
                 return mlir::failure();
             }
 
@@ -1232,7 +1232,7 @@ struct ThisIndirectIndexAccessorOpLowering : public TsPattern<mlir_ts::ThisIndir
         {
             if (thisIndirectIndexAccessorOp.getGetAccessor().getDefiningOp<mlir_ts::UndefOp>())
             {
-                emitError(loc) << "property does not have get accessor";
+                emitError(loc) << TSLANG_CODE(20053) << "property does not have get accessor";
                 return failure();
             }
 
@@ -1265,7 +1265,7 @@ struct BoundIndirectAccessorOpLowering : public TsPattern<mlir_ts::BoundIndirect
             // set case
             if (boundIndirectAccessorOp.getSetAccessor().getDefiningOp<mlir_ts::UndefOp>())
             {
-                emitError(loc) << "property does not have set accessor";
+                emitError(loc) << TSLANG_CODE(20052) << "property does not have set accessor";
                 return mlir::failure();
             }
 
@@ -1287,7 +1287,7 @@ struct BoundIndirectAccessorOpLowering : public TsPattern<mlir_ts::BoundIndirect
             // get case
             if (boundIndirectAccessorOp.getGetAccessor().getDefiningOp<mlir_ts::UndefOp>())
             {
-                emitError(loc) << "property does not have get accessor";
+                emitError(loc) << TSLANG_CODE(20053) << "property does not have get accessor";
                 return failure();
             }
 
@@ -1327,7 +1327,7 @@ struct BoundIndirectIndexAccessorOpLowering : public TsPattern<mlir_ts::BoundInd
         {
             if (boundIndirectIndexAccessorOp.getSetAccessor().getDefiningOp<mlir_ts::UndefOp>())
             {
-                emitError(loc) << "property does not have set accessor";
+                emitError(loc) << TSLANG_CODE(20052) << "property does not have set accessor";
                 return mlir::failure();
             }
 
@@ -1348,7 +1348,7 @@ struct BoundIndirectIndexAccessorOpLowering : public TsPattern<mlir_ts::BoundInd
         {
             if (boundIndirectIndexAccessorOp.getGetAccessor().getDefiningOp<mlir_ts::UndefOp>())
             {
-                emitError(loc) << "property does not have get accessor";
+                emitError(loc) << TSLANG_CODE(20053) << "property does not have get accessor";
                 return failure();
             }
 
@@ -3068,7 +3068,7 @@ class SwitchStateOpLowering : public TsPattern<mlir_ts::SwitchStateOp>
             auto stateLabelOp = cast<mlir_ts::StateLabelOp>(op);
             if (!labelNames.insert(stateLabelOp.getLabel()).second)
             {
-                return stateLabelOp.emitError("a generator's resume point (")
+                return stateLabelOp.emitError() << TSLANG_CODE(20056) << "a generator's resume point ("
                        << stateLabelOp.getLabel() << ") is in code copied for more than one path; it can't be resumed";
             }
         }
@@ -3294,7 +3294,7 @@ static LogicalResult verifySuccessors(Operation *op)
             LLVM_DEBUG(llvm::dbgs() << "\n!! reference to block defined in another region: "; op->dump();
                        llvm::dbgs() << "\n";);
             assert(false);
-            return op->emitError("!! DEBUG TEST: reference to block defined in another region");
+            return op->emitError() << TSLANG_CODE(20057) << "!! DEBUG TEST: reference to block defined in another region";
         }
 
     return success();
@@ -3461,7 +3461,7 @@ void TypeScriptToAffineLoweringTSFuncPass::runOnFunction()
         auto mainInputs = function.getFunctionType().getInputs();
         if (llvm::any_of(mainInputs, [](mlir::Type type) { return isa<mlir_ts::ArrayType>(type); }))
         {
-            function.emitError("'main' takes argv as Ref<string> (C's char **), not string[]; read an argument with Deref(argv[i])");
+            function.emitError() << TSLANG_CODE(20058) << "'main' takes argv as Ref<string> (C's char **), not string[]; read an argument with Deref(argv[i])";
             return signalPassFailure();
         }
     }
@@ -3483,7 +3483,7 @@ void TypeScriptToAffineLoweringTSFuncPass::runOnFunction()
         auto validResults = results.size() <= 1 && llvm::all_of(results, isExitCode);
         if (!validInputs || !validResults)
         {
-            function.emitError("expected 'main' to be 'main(argc?: i32 | number, argv?: Ref<string>): void | i32 | number'");
+            function.emitError() << TSLANG_CODE(20059) << "expected 'main' to be 'main(argc?: i32 | number, argv?: Ref<string>): void | i32 | number'";
             return signalPassFailure();
         }
     }

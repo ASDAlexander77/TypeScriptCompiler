@@ -95,7 +95,7 @@ class MLIRCodeLogic
             }            
         }        
 
-        emitError(location) << "Must be constant integer(" << width << ")";
+        emitError(location) << TSLANG_CODE(20016) << "Must be constant integer(" << width << ")";
         return mlir::IntegerAttr();
     }
 
@@ -116,7 +116,7 @@ class MLIRCodeLogic
             return strAttr;
         }      
 
-        emitError(location) << "Must be constant string";
+        emitError(location) << TSLANG_CODE(20017) << "Must be constant string";
         return mlir::StringAttr();
     }
 
@@ -203,7 +203,7 @@ class MLIRCodeLogic
 
     void errorNotFound(mlir::Location location, mlir::Attribute fieldId)
     {
-        emitError(location, "Tuple member '") << fieldId << "' can't be found";
+        emitError(location) << TSLANG_CODE(20018) << "Tuple member '" << fieldId << "' can't be found";
     }
 
     template <typename T>
@@ -560,7 +560,7 @@ class MLIRCustomMethods
         }        
         else if (!genContext.allowPartialResolve)
         {
-            emitError(location) << "no defined function found for '" << functionName << "'";
+            emitError(location) << TSLANG_CODE(20019) << "no defined function found for '" << functionName << "'";
         }
 
         return mlir::failure();
@@ -941,7 +941,7 @@ class MLIRCustomMethods
         auto thisValueLoaded = arrayReferenceOf(location, thisValue);
         if (!thisValueLoaded)
         {
-            emitError(location) << "Can't get reference of the array, ensure const array is not used";
+            emitError(location) << TSLANG_CODE(20020) << "Can't get reference of the array, ensure const array is not used";
             return mlir::failure();
         }
 
@@ -991,7 +991,7 @@ class MLIRCustomMethods
         auto thisValue = arrayReferenceOf(location, operands.front());
         if (!thisValue)
         {
-            emitError(location) << "Can't get reference of the array, ensure const array is not used";
+            emitError(location) << TSLANG_CODE(20020) << "Can't get reference of the array, ensure const array is not used";
             return mlir::failure();
         }
 
@@ -1024,7 +1024,7 @@ class MLIRCustomMethods
         auto thisValueLoaded = arrayReferenceOf(location, thisValue);
         if (!thisValueLoaded)
         {
-            emitError(location) << "Can't get reference of the array, ensure const array is not used";
+            emitError(location) << TSLANG_CODE(20020) << "Can't get reference of the array, ensure const array is not used";
             return mlir::failure();
         }
 
@@ -1048,7 +1048,7 @@ class MLIRCustomMethods
         auto thisValue = arrayReferenceOf(location, operands.front());
         if (!thisValue)
         {
-            emitError(location) << "Can't get reference of the array, ensure const array is not used";
+            emitError(location) << TSLANG_CODE(20020) << "Can't get reference of the array, ensure const array is not used";
             return mlir::failure();
         }
 
@@ -1107,7 +1107,7 @@ class MLIRCustomMethods
         auto thisValueLoaded = arrayReferenceOf(location, thisValue);
         if (!thisValueLoaded)
         {
-            emitError(location) << "Can't get reference of the array, ensure const array is not used";
+            emitError(location) << TSLANG_CODE(20020) << "Can't get reference of the array, ensure const array is not used";
             return mlir::failure();
         }
 
@@ -1128,7 +1128,7 @@ class MLIRCustomMethods
     {
         if (operands.size() < 2)
         {
-            emitError(location) << "splice needs the index to start at";
+            emitError(location) << TSLANG_CODE(20021) << "splice needs the index to start at";
             return mlir::failure();
         }
 
@@ -1314,7 +1314,7 @@ class MLIRCustomMethods
         auto refValue = mcl.GetReferenceFromValue(location, operands.front()); 
         if (!refValue)       
         {
-            emitError(location, "Are you trying to get reference of constant object or variable?");
+            emitError(location) << TSLANG_CODE(20022) << "Are you trying to get reference of constant object or variable?";
             return mlir::failure();
         }
 
@@ -1332,7 +1332,7 @@ class MLIRCustomMethods
         auto isStore = functionName == "__storeInside";
         if (operands.size() != (isStore ? 3 : 2))
         {
-            emitError(location) << functionName << (isStore ? " takes (array, index, value)" : " takes (array, index)");
+            emitError(location) << TSLANG_CODE(20023) << functionName << (isStore ? " takes (array, index, value)" : " takes (array, index)");
             return mlir::failure();
         }
 
@@ -1341,7 +1341,7 @@ class MLIRCustomMethods
         if (!arrayType)
         {
             MLIRTypeHelper mth(builder.getContext(), compileOptions);
-            emitError(location) << functionName << ": the first argument is not an array but '" << mth.to_print(array.getType()) << "'";
+            emitError(location) << TSLANG_CODE(20024) << functionName << ": the first argument is not an array but '" << mth.to_print(array.getType()) << "'";
             return mlir::failure();
         }
 
@@ -1349,7 +1349,7 @@ class MLIRCustomMethods
         if (!isa<mlir::IntegerType, mlir::FloatType, mlir_ts::NumberType, mlir_ts::BooleanType>(elementType))
         {
             MLIRTypeHelper mth(builder.getContext(), compileOptions);
-            emitError(location) << functionName << ": the element type '" << mth.to_print(elementType)
+            emitError(location) << TSLANG_CODE(20025) << functionName << ": the element type '" << mth.to_print(elementType)
                                 << "' owns memory; use an element assignment";
             return mlir::failure();
         }
@@ -1417,7 +1417,7 @@ class MLIRCustomMethods
             return true;
         }
 
-        emitError(location) << "expected " << signature << ", but got " << size << " argument" << (size == 1 ? "" : "s");
+        emitError(location) << TSLANG_CODE(20026) << "expected " << signature << ", but got " << size << " argument" << (size == 1 ? "" : "s");
         return false;
     }
 
@@ -1438,7 +1438,7 @@ class MLIRCustomMethods
             }
         }
 
-        emitError(location) << builtin << ": the " << argName << " must be a constant integer";
+        emitError(location) << TSLANG_CODE(20027) << builtin << ": the " << argName << " must be a constant integer";
         return std::nullopt;
     }
 
@@ -1449,7 +1449,7 @@ class MLIRCustomMethods
             return boolAttr.getValue();
         }
 
-        emitError(location) << builtin << ": the " << argName << " flag must be a constant boolean";
+        emitError(location) << TSLANG_CODE(20028) << builtin << ": the " << argName << " flag must be a constant boolean";
         return std::nullopt;
     }
 
@@ -1483,7 +1483,7 @@ class MLIRCustomMethods
             return ordering;
         }
 
-        auto diag = emitError(location) << builtin << ": the " << argName << " " << *ordering;
+        auto diag = emitError(location) << TSLANG_CODE(20029) << builtin << ": the " << argName << " " << *ordering;
         auto name = atomicOrderingName(*ordering);
         if (!name.empty())
         {
@@ -1508,7 +1508,7 @@ class MLIRCustomMethods
             auto scope = dyn_cast_or_null<mlir::StringAttr>(getConstantAttr(operands[scopeIndex]));
             if (!scope)
             {
-                emitError(location) << builtin << ": the syncscope must be a constant string";
+                emitError(location) << TSLANG_CODE(20030) << builtin << ": the syncscope must be a constant string";
                 return mlir::failure();
             }
 
@@ -1528,7 +1528,7 @@ class MLIRCustomMethods
 
             if (*align < 0 || (*align & (*align - 1)) != 0)
             {
-                emitError(location) << builtin << ": the alignment " << *align << " is not a power of two (0 is the natural one)";
+                emitError(location) << TSLANG_CODE(20031) << builtin << ": the alignment " << *align << " is not a power of two (0 is the natural one)";
                 return mlir::failure();
             }
 
@@ -1603,7 +1603,7 @@ class MLIRCustomMethods
         }
         else
         {
-            emitError(location) << builtin << ": expected a reference (ReferenceOf(x)), but got " << ref.getType();
+            emitError(location) << TSLANG_CODE(20032) << builtin << ": expected a reference (ReferenceOf(x)), but got " << ref.getType();
             return mlir::Type();
         }
 
@@ -1635,7 +1635,7 @@ class MLIRCustomMethods
 
         if (!ok)
         {
-            emitError(location) << builtin << ": the reference points at " << elementType << ", expected " << expected;
+            emitError(location) << TSLANG_CODE(20033) << builtin << ": the reference points at " << elementType << ", expected " << expected;
             return mlir::Type();
         }
 
@@ -1677,7 +1677,7 @@ class MLIRCustomMethods
         // LLVM's AtomicRMWInst::BinOp
         if (*binOp < 0 || *binOp > 20)
         {
-            emitError(location) << builtin << ": the op code " << *binOp
+            emitError(location) << TSLANG_CODE(20034) << builtin << ": the op code " << *binOp
                                 << " is not one of 0 (xchg), 1 (add), 2 (sub), 3 (and), 4 (nand), 5 (or), 6 (xor), 7 (max), "
                                    "8 (min), 9 (umax), 10 (umin), 11 (fadd), 12 (fsub), 13 (fmax), 14 (fmin), 15 (uinc_wrap), "
                                    "16 (udec_wrap), 17 (usub_cond), 18 (usub_sat), 19 (fmaximum) or 20 (fminimum)";
@@ -1996,7 +1996,7 @@ class MLIRPropertyAccessCodeLogic
             os << " and its subclasses";
         }
 
-        emitError(location) << accessDeniedMessage;
+        emitError(location) << TSLANG_CODE(20035) << accessDeniedMessage;
         accessDenied = true;
     }
 
@@ -2078,7 +2078,7 @@ class MLIRPropertyAccessCodeLogic
         auto valueAttr = dictionaryAttr.get(propName);
         if (!valueAttr)
         {
-            emitError(location, "Enum member '") << propName << "' can't be found";
+            emitError(location) << TSLANG_CODE(20036) << "Enum member '" << propName << "' can't be found";
             return mlir::Value();
         }
 
@@ -2095,7 +2095,7 @@ class MLIRPropertyAccessCodeLogic
                 // TS enum members can only be string or numeric literals (string/int/float
                 // attrs cover both, bool is an extra defensive case); fail cleanly instead of
                 // crashing if some other constant attribute kind is ever produced here.
-                emitError(location, "unsupported enum member value type");
+                emitError(location) << TSLANG_CODE(20037) << "unsupported enum member value type";
             });
 
         if (!typeFromAttr)
@@ -2222,7 +2222,7 @@ class MLIRPropertyAccessCodeLogic
 
             if (!accessorResultType)
             {
-                emitError(location) << "can't resolve type of property";
+                emitError(location) << TSLANG_CODE(20038) << "can't resolve type of property";
                 return mlir::failure();
             }
 
@@ -2583,7 +2583,7 @@ class MLIRPropertyAccessCodeLogic
             // function's only caller (MLIRGenAccessCall.cpp's property-access TypeSwitch) only
             // reaches the RefType Case for values shaped like a mutable tuple local. Fail
             // cleanly instead of crashing if some other RefType element shape reaches here.
-            emitError(location) << "property access on reference to type '" << refType.getElementType() << "' is not supported";
+            emitError(location) << TSLANG_CODE(20039) << "property access on reference to type '" << refType.getElementType() << "' is not supported";
             return mlir::Value();
         }
     }
@@ -2607,7 +2607,7 @@ class MLIRPropertyAccessCodeLogic
             // a boxed ObjectType's storage type is always synthesized as one of the three cases
             // above (see docs/object-literal-boxing-design.md) - fail cleanly instead of
             // crashing if that ever stops being true.
-            emitError(location) << "property access on object storage type '" << objectType.getStorageType() << "' is not supported";
+            emitError(location) << TSLANG_CODE(20040) << "property access on object storage type '" << objectType.getStorageType() << "' is not supported";
             return mlir::Value();
         }
     }
@@ -2652,7 +2652,7 @@ class MLIRPropertyAccessCodeLogic
         {
             // a ClassType's storage type is always a ClassStorageType by construction; fail
             // cleanly instead of crashing if that ever stops being true.
-            emitError(location) << "unsupported class storage type: " << classType.getStorageType();
+            emitError(location) << TSLANG_CODE(20041) << "unsupported class storage type: " << classType.getStorageType();
             return mlir::Value();
         }
     }

@@ -328,7 +328,7 @@ class OptionalLogicHelper
                 // on the exact same 8 comparison SyntaxKinds this switch handles above and
                 // never passes anything else; fail cleanly instead of crashing if that ever
                 // stops being true.
-                mlir::emitError(loc, "unsupported comparison operator for optional type");
+                mlir::emitError(loc) << TSLANG_CODE(20010) << "unsupported comparison operator for optional type";
             }
 
             return undefFlagCmpResult;
@@ -399,7 +399,7 @@ class OptionalLogicHelper
             break;
         default:
             // same call-site-guaranteed shape as the sibling switch above.
-            mlir::emitError(loc, "unsupported comparison operator for optional type");
+            mlir::emitError(loc) << TSLANG_CODE(20010) << "unsupported comparison operator for optional type";
         }
 
         return undefFlagCmpResult;

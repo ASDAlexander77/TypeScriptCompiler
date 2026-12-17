@@ -178,7 +178,7 @@ namespace mlirgen
 
         if (count != values.size())
         {
-            emitError(location)
+            emitError(location) << TSLANG_CODE(20321)
                 << "count of fields (" << count << ") in destination is not matching to '" << to_print(value.getType()) << "'";            
             return mlir::failure();
         }
@@ -327,7 +327,7 @@ namespace mlirgen
                     }
 
                     // (it was read past the tuple's end, and failed with nothing said: "failed statement")
-                    emitError(location) << "element " << index << " of '"
+                    emitError(location) << TSLANG_CODE(20322) << "element " << index << " of '"
                                         << to_print(mlir_ts::TupleType::get(builder.getContext(), fields))
                                         << "' is not in tuple '" << to_print(srcTupleType) << "'";
                     return mlir::failure();
@@ -352,7 +352,7 @@ namespace mlirgen
 
                     if (errorAsWarning)
                     {
-                        emitWarning(location)
+                        emitWarning(location) << TSLANG_CODE(20323)
                             << "field " << fieldInfo.id << " can't be found in tuple '" << to_print(srcTupleType) << "'";
 
                         // add undefined value
@@ -368,7 +368,7 @@ namespace mlirgen
                         && (srcTupleType.getIndex(MLIRHelper::TupleFieldName((llvm::Twine("get_") + fieldName.getValue()).str(), builder.getContext())) >= 0
                             || srcTupleType.getIndex(MLIRHelper::TupleFieldName((llvm::Twine("set_") + fieldName.getValue()).str(), builder.getContext())) >= 0))
                     {
-                        emitError(location) << "an object whose '" << fieldName.getValue()
+                        emitError(location) << TSLANG_CODE(20324) << "an object whose '" << fieldName.getValue()
                                             << "' is an accessor can't be given to a type literal, where '"
                                             << fieldName.getValue()
                                             << "' is a field its accessors would not be called through: declare the "
@@ -376,7 +376,7 @@ namespace mlirgen
                         return mlir::failure();
                     }
 
-                    emitError(location)
+                    emitError(location) << TSLANG_CODE(20325)
                         << "field " << fieldInfo.id << " can't be found in tuple '" << to_print(srcTupleType) << "'";
                     return mlir::failure();
                 }
@@ -398,7 +398,7 @@ namespace mlirgen
 
         if (count != values.size())
         {
-            emitError(location)
+            emitError(location) << TSLANG_CODE(20321)
                 << "count of fields (" << count << ") in destination is not matching to '" << to_print(srcTupleType) << "'";            
             return mlir::failure();
         }
@@ -463,7 +463,7 @@ namespace mlirgen
         {
             if (isa<mlir_ts::NeverType>(field.type))
             {
-                emitError(location) << "a tuple element of type 'never' can't hold a value: '" << to_print(srcTupleType)
+                emitError(location) << TSLANG_CODE(20326) << "a tuple element of type 'never' can't hold a value: '" << to_print(srcTupleType)
                                     << "' to '" << to_print(mlir_ts::TupleType::get(builder.getContext(), fields)) << "'";
                 return mlir::failure();
             }
@@ -485,7 +485,7 @@ namespace mlirgen
             && llvm::none_of(fields, [&](auto field) { return isNamed(field, CAPTURED_NAME); })
             && llvm::any_of(fields, isMethod))
         {
-            emitError(location) << "an object literal whose methods use variables of the function around it can't be "
+            emitError(location) << TSLANG_CODE(20327) << "an object literal whose methods use variables of the function around it can't be "
                                    "copied to '"
                                 << to_print(mlir_ts::TupleType::get(builder.getContext(), fields))
                                 << "': its methods would lose them. Declare that type as an interface, which takes the "
@@ -719,7 +719,7 @@ namespace mlirgen
 
                 if (!mlirGenRttiForType(location, message.getType()))
                 {
-                    emitError(location, "Not supported type in throw");
+                    emitError(location) << TSLANG_CODE(20328) << "Not supported type in throw";
                     return ValueOrLogicalResult(mlir::failure());
                 }
 
@@ -767,7 +767,7 @@ namespace mlirgen
 
         if (!mlirGenRttiForType(location, message.getType()))
         {
-            emitError(location, "Not supported type in throw");
+            emitError(location) << TSLANG_CODE(20328) << "Not supported type in throw";
             return mlir::failure();
         }
 
@@ -1076,7 +1076,7 @@ namespace mlirgen
 
         auto type = value.getType();
         auto notSupported = [&](StringRef what) -> ValueOrLogicalResult {
-            emitError(location) << "structuredClone of " << what << " is not supported (" << to_print(type) << ")";
+            emitError(location) << TSLANG_CODE(20329) << "structuredClone of " << what << " is not supported (" << to_print(type) << ")";
             return mlir::failure();
         };
 
@@ -1612,7 +1612,7 @@ namespace mlirgen
         }
         else
         {
-            emitError(location) << "constructor can't be found";
+            emitError(location) << TSLANG_CODE(20330) << "constructor can't be found";
             return mlir::failure();
         }
     }
@@ -1634,7 +1634,7 @@ namespace mlirgen
                 foundField && fieldName && compileOptions.memoryModel == MemoryModelOwn &&
                 classInfo->isWeakField(fieldName.getValue()))
             {
-                emitError(location) << "'" << classInfo->name << "' cannot be seen as '" << to_print(mlir_ts::TupleType::get(builder.getContext(), fields))
+                emitError(location) << TSLANG_CODE(20331) << "'" << classInfo->name << "' cannot be seen as '" << to_print(mlir_ts::TupleType::get(builder.getContext(), fields))
                                     << "': its field '" << fieldName.getValue() << "' is @" WEAK_DECORATOR;
                 return mlir::failure();
             }
@@ -1655,14 +1655,14 @@ namespace mlirgen
                 if (auto fieldName = dyn_cast<mlir::StringAttr>(fieldInfo.id);
                     fieldName && classInfo->getAccessorIndex(fieldName.getValue()) >= 0)
                 {
-                    emitError(location) << "'" << classInfo->name << "' can't be given to a type literal, where its accessor '"
+                    emitError(location) << TSLANG_CODE(20332) << "'" << classInfo->name << "' can't be given to a type literal, where its accessor '"
                                         << fieldName.getValue()
                                         << "' is a field its accessors would not be called through: declare the type as "
                                            "an interface, or give the class itself";
                     return mlir::failure();
                 }
 
-                emitError(location)
+                emitError(location) << TSLANG_CODE(20333)
                     << "field " << fieldInfo.id << " can't be found in class '" << classInfo->fullName << "'";
                 return mlir::failure();
             }
@@ -1698,7 +1698,7 @@ namespace mlirgen
             auto classFieldInfo = interfaceInfo->findField(fieldInfo.id);
             if (!classFieldInfo)
             {
-                emitError(location)
+                emitError(location) << TSLANG_CODE(20334)
                     << "field '" << fieldInfo.id << "' can't be found "
                     << "' in interface '" << interfaceInfo->fullName << "'";
                 return mlir::failure();
@@ -1822,7 +1822,7 @@ namespace mlirgen
             }
             else
             {
-                emitError(location) << "type '" << to_print(valueType) << "' is not assignable to type '" << to_print(type)
+                emitError(location) << TSLANG_CODE(20335) << "type '" << to_print(valueType) << "' is not assignable to type '" << to_print(type)
                                     << "': a character of a string is s[0]";
                 return mlir::failure();
             }
@@ -1834,7 +1834,7 @@ namespace mlirgen
         if (auto classType = dyn_cast<mlir_ts::ClassType>(type);
             classType && isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType>(valueType) && dictionaryClassInfoOf(classType, genContext))
         {
-            emitError(location) << "an array can't be given for an object of any keys ('" << to_print(type)
+            emitError(location) << TSLANG_CODE(20336) << "an array can't be given for an object of any keys ('" << to_print(type)
                                 << "'): declare it as an array, or give an object";
             return mlir::failure();
         }
@@ -1845,7 +1845,7 @@ namespace mlirgen
         if (isa<mlir_ts::GpuArrayType>(valueType) &&
             !isa<mlir_ts::OptionalType, mlir_ts::UnionType, mlir_ts::BooleanType>(type))
         {
-            emitError(location) << "a '" << to_print(valueType) << "' lives on the GPU and can't be given for '"
+            emitError(location) << TSLANG_CODE(20337) << "a '" << to_print(valueType) << "' lives on the GPU and can't be given for '"
                                 << to_print(type) << "': gpuLaunch a kernel with it, or gpuRead it into an array";
             return mlir::failure();
         }
@@ -1853,7 +1853,7 @@ namespace mlirgen
         if (isa<mlir_ts::GpuArrayType>(type) &&
             !isa<mlir_ts::NullType, mlir_ts::UndefinedType, mlir_ts::OptionalType, mlir_ts::UnionType>(valueType))
         {
-            emitError(location) << "a '" << to_print(valueType) << "' can't be given for '" << to_print(type)
+            emitError(location) << TSLANG_CODE(20338) << "a '" << to_print(valueType) << "' can't be given for '" << to_print(type)
                                 << "': gpuArray(...) makes one";
             return mlir::failure();
         }
@@ -1862,7 +1862,7 @@ namespace mlirgen
         if (isa<mlir_ts::NpuArrayType>(valueType) &&
             !isa<mlir_ts::OptionalType, mlir_ts::UnionType, mlir_ts::BooleanType>(type))
         {
-            emitError(location) << "an 'NpuArray' lives on the NPU and can't be given for '" << to_print(type)
+            emitError(location) << TSLANG_CODE(20339) << "an 'NpuArray' lives on the NPU and can't be given for '" << to_print(type)
                                 << "': npuRun, npuMatMul and npuLaunch take it, and npuRead reads it into an array";
             return mlir::failure();
         }
@@ -1870,7 +1870,7 @@ namespace mlirgen
         if (isa<mlir_ts::NpuArrayType>(type) &&
             !isa<mlir_ts::NullType, mlir_ts::UndefinedType, mlir_ts::OptionalType, mlir_ts::UnionType>(valueType))
         {
-            emitError(location) << "a '" << to_print(valueType)
+            emitError(location) << TSLANG_CODE(20340) << "a '" << to_print(valueType)
                                 << "' can't be given for 'NpuArray': npuArray(...) makes one";
             return mlir::failure();
         }
@@ -1889,7 +1889,7 @@ namespace mlirgen
         // one was a bare class reference with nothing to lower to ("failed to legalize operation 'ts.ClassRef'")
         if (isa<mlir_ts::ConstructFunctionType>(type))
         {
-            emitError(location) << "a value of the constructor type '" << to_print(type)
+            emitError(location) << TSLANG_CODE(20341) << "a value of the constructor type '" << to_print(type)
                                 << "' is not supported: use the class's type, 'typeof C'";
             return mlir::failure();
         }
@@ -1898,7 +1898,7 @@ namespace mlirgen
         // cast of another value to it crashed the lowering (TSLANG 191)
         if (isa<mlir_ts::NamespaceType>(type) && !isa<mlir_ts::NamespaceType>(valueType))
         {
-            emitError(location) << "a value of type '" << to_print(valueType) << "' can't be given for '" << to_print(type)
+            emitError(location) << TSLANG_CODE(20342) << "a value of type '" << to_print(valueType) << "' can't be given for '" << to_print(type)
                                 << "': a namespace has no run-time value";
             return mlir::failure();
         }
@@ -1907,7 +1907,7 @@ namespace mlirgen
         // failed in the lowering ("failed to legalize operation 'ts.NamespaceRef'", TSLANG 191)
         if (isa<mlir_ts::NamespaceType>(valueType) && !isa<mlir_ts::NamespaceType>(type))
         {
-            emitError(location) << "the namespace '" << to_print(valueType) << "' is not a value and can't be given for '"
+            emitError(location) << TSLANG_CODE(20343) << "the namespace '" << to_print(valueType) << "' is not a value and can't be given for '"
                                 << to_print(type) << "'; give one of its members";
             return mlir::failure();
         }
@@ -1974,7 +1974,7 @@ namespace mlirgen
                 auto readOutOfAny = castOp && isa<mlir_ts::AnyType>(castOp->getOperand(0).getType());
                 if (!freshLiteral && !readOutOfAny)
                 {
-                    emitWarning(location, "") << "Cloned object is used: the fields of '" << to_print(valueType)
+                    emitWarning(location) << TSLANG_CODE(20344) << "" << "Cloned object is used: the fields of '" << to_print(valueType)
                                               << "' are copied into a new '" << to_print(type)
                                               << "', and a change through either is not seen through the other";
                 }
@@ -2215,7 +2215,7 @@ namespace mlirgen
         // another (lowered as an LLVM `void`) crashed the lowering, or failed it where it was stored
         if (isa<mlir_ts::NeverType>(type) && !isa<mlir_ts::NeverType>(valueType))
         {
-            emitError(location) << "a value of type '" << to_print(valueType) << "' can't be converted to 'never'";
+            emitError(location) << TSLANG_CODE(20345) << "a value of type '" << to_print(valueType) << "' can't be converted to 'never'";
             return mlir::failure();
         }
 
@@ -2317,7 +2317,7 @@ namespace mlirgen
             if (isa<mlir_ts::AnyType, mlir_ts::UnknownType, mlir_ts::ObjectType, mlir_ts::InterfaceType, mlir_ts::ValueType>(type)
                 || (unionType && !llvm::all_of(unionType.getTypes(), isValueMember)))
             {
-                emitError(location) << "the @" VALUE_DECORATOR " class '" << valueClassInfo->name << "' cannot be converted to '"
+                emitError(location) << TSLANG_CODE(20346) << "the @" VALUE_DECORATOR " class '" << valueClassInfo->name << "' cannot be converted to '"
                                     << to_print(type) << "'";
                 return mlir::failure();
             }
@@ -2337,7 +2337,7 @@ namespace mlirgen
                 return V(builder.create<mlir_ts::CastOp>(location, type, value));
             }
 
-            emitError(location) << "type '" << to_print(valueType) << "' cannot be converted to the @" VALUE_DECORATOR " class '"
+            emitError(location) << TSLANG_CODE(20347) << "type '" << to_print(valueType) << "' cannot be converted to the @" VALUE_DECORATOR " class '"
                                 << destClassInfo->name << "'";
             return mlir::failure();
         }
@@ -2353,7 +2353,7 @@ namespace mlirgen
             // value), even where null checks are not strict
             if (isa<mlir_ts::NullType, mlir_ts::UndefinedType>(valueType))
             {
-                emitError(location) << "a @" VALUE_DECORATOR " type has no null; write '" << to_print(type) << " | null'";
+                emitError(location) << TSLANG_CODE(20348) << "a @" VALUE_DECORATOR " type has no null; write '" << to_print(type) << " | null'";
                 return mlir::failure();
             }
 
@@ -2427,7 +2427,7 @@ namespace mlirgen
         if ((isa<mlir_ts::AnyType>(valueType) && isCppVTableClass(type))
             || ((isa<mlir_ts::AnyType>(type) || isa<mlir_ts::InterfaceType>(type)) && isCppVTableClass(valueType)))
         {
-            emitError(location) << "can't cast '" << to_print(valueType) << "' to '" << to_print(type)
+            emitError(location) << TSLANG_CODE(20349) << "can't cast '" << to_print(valueType) << "' to '" << to_print(type)
                                 << "': a @" CPP_VTABLE " class's objects are C++ objects, with no type information";
             return mlir::failure();
         }
@@ -2544,7 +2544,7 @@ namespace mlirgen
                 auto destLayout = layoutOf(destRefType.getElementType());
                 if (srcLayout && destLayout && *srcLayout != *destLayout)
                 {
-                    emitError(location) << "a reference to " << to_print(srcRefType.getElementType())
+                    emitError(location) << TSLANG_CODE(20350) << "a reference to " << to_print(srcRefType.getElementType())
                                         << " can't be used as a reference to " << to_print(destRefType.getElementType())
                                         << ": what it refers to is laid out otherwise";
                     return mlir::failure();
@@ -2658,7 +2658,7 @@ namespace mlirgen
             {
                 if (litType.getValue() != valLitType.getValue())
                 {
-                    emitError(location, "can't cast from literal type: '") << valLitType.getValue() << "' to '" << litType.getValue() << "'";
+                    emitError(location) << TSLANG_CODE(20351) << "can't cast from literal type: '" << valLitType.getValue() << "' to '" << litType.getValue() << "'";
                     return mlir::failure();
                 }
             }
@@ -2687,7 +2687,7 @@ namespace mlirgen
 
                     if (!hasNullOrAny)
                     {
-                        emitError(location, "can't cast from 'null' to '") << to_print(type) << "' in 'strict null mode'";
+                        emitError(location) << TSLANG_CODE(20352) << "can't cast from 'null' to '" << to_print(type) << "' in 'strict null mode'";
                         return mlir::failure();
                     }
                 }
@@ -2783,7 +2783,7 @@ namespace mlirgen
                 // named the hidden accessor, "Class member 'get_toStringTag' can't be found")
                 if (value.getDefiningOp<mlir_ts::ClassRefOp>())
                 {
-                    emitError(location) << "the class '" << to_print(valueType)
+                    emitError(location) << TSLANG_CODE(20353) << "the class '" << to_print(valueType)
                                         << "' itself can't be converted to a string";
                     return mlir::failure();
                 }
@@ -2973,7 +2973,7 @@ namespace mlirgen
                 {
                     if (!genContext.allowPartialResolve)
                     {
-                        emitError(location) << "type '" << to_print(valueType) << "' can't be cast to interface '"
+                        emitError(location) << TSLANG_CODE(20354) << "type '" << to_print(valueType) << "' can't be cast to interface '"
                                             << to_print(interfaceType) << "': the interface is not declared";
                     }
 
@@ -3032,7 +3032,7 @@ namespace mlirgen
                     }
 
                     // (said in a discovery pass too: the statement fails there, and is not made again)
-                    emitError(location) << "the class '" << to_print(valueType) << "' itself can't be given as interface '"
+                    emitError(location) << TSLANG_CODE(20355) << "the class '" << to_print(valueType) << "' itself can't be given as interface '"
                                         << to_print(interfaceType) << "': give it an instance, or declare it as `typeof "
                                         << to_print(valueType) << "` or as a constructor type (`new (...args: any[]) => "
                                         << to_print(valueType) << "`)";
@@ -3078,7 +3078,7 @@ namespace mlirgen
                 auto interfaceInfo = getInterfaceInfoByFullName(interfaceType.getName().getValue());
                 if (interfaceInfo && interfaceInfo->isFinal)
                 {
-                    emitError(location) << "type '" << to_print(valueType) << "' can't be cast to @" FINAL_DECORATOR
+                    emitError(location) << TSLANG_CODE(20356) << "type '" << to_print(valueType) << "' can't be cast to @" FINAL_DECORATOR
                                         << " interface '" << interfaceInfo->name << "': only a class object can";
                     return mlir::failure();
                 }
@@ -3154,7 +3154,7 @@ namespace mlirgen
                 auto interfaceInfo = getInterfaceInfoByFullName(interfaceType.getName().getValue());
                 if (interfaceInfo && interfaceInfo->getVTableSize() > 0)
                 {
-                    emitError(location) << "type '" << to_print(baseValueType) << "' can't be cast to interface '"
+                    emitError(location) << TSLANG_CODE(20357) << "type '" << to_print(baseValueType) << "' can't be cast to interface '"
                                         << to_print(interfaceType) << "': it has none of the interface's members";
                     return mlir::failure();
                 }
@@ -3409,7 +3409,7 @@ namespace mlirgen
             // a class whose vtable field is not made (yet)
             if (!vtableAccess)
             {
-                emitError(location) << "class '" << classInfo->fullName << "' has no virtual table yet";
+                emitError(location) << TSLANG_CODE(20358) << "class '" << classInfo->fullName << "' has no virtual table yet";
                 return mlir::failure();
             }
 
@@ -3428,7 +3428,7 @@ namespace mlirgen
         {
             if (!genContext.allowPartialResolve)
             {
-                emitError(location) << "type: " << classType.getName() << " can't be cast to interface "
+                emitError(location) << TSLANG_CODE(20359) << "type: " << classType.getName() << " can't be cast to interface "
                                     << interfaceType.getName() << ": the interface is not declared";
             }
 
@@ -3446,7 +3446,7 @@ namespace mlirgen
             return createdInterfaceVTableForClass;
         }
 
-        emitError(location) << "type: " << classType.getName() << " missing interface: " << interfaceType.getName();
+        emitError(location) << TSLANG_CODE(20360) << "type: " << classType.getName() << " missing interface: " << interfaceType.getName();
         return mlir::failure();
     }
 
@@ -3666,7 +3666,7 @@ namespace mlirgen
                 }
             }
 
-            auto diagnostic = emitError(location);
+            auto diagnostic = emitError(location) << TSLANG_CODE(20361);
             diagnostic << "interface '" << to_print(srcInterfaceType) << "' can't be cast to interface '"
                        << to_print(interfaceType) << "': member ";
             if (auto memberName = dyn_cast<mlir::StringAttr>(problemMember))
@@ -3720,7 +3720,7 @@ namespace mlirgen
             // 'ts.ClassRef'")
             if (value.getDefiningOp<mlir_ts::ClassRefOp>())
             {
-                emitError(location) << "the class '" << to_print(valueType) << "' is not an array: it can't be given for '"
+                emitError(location) << TSLANG_CODE(20362) << "the class '" << to_print(valueType) << "' is not an array: it can't be given for '"
                                     << to_print(type) << "'";
                 return ValueOrLogicalResult(mlir::failure());
             }
@@ -3938,7 +3938,7 @@ namespace mlirgen
         {
             if (!asserted && isa<mlir_ts::StringType>(srcElementType))
             {
-                emitError(location) << "type '" << to_print(srcArrayType) << "' is not assignable to type '" << to_print(arrayType) << "'";
+                emitError(location) << TSLANG_CODE(20363) << "type '" << to_print(srcArrayType) << "' is not assignable to type '" << to_print(arrayType) << "'";
                 return ValueOrLogicalResult(mlir::failure());
             }
 
@@ -4036,7 +4036,7 @@ namespace mlirgen
             }
             else if (auto funcType = dyn_cast<mlir_ts::FunctionType>(type))
             {
-                emitError(location, "invalid cast from ") << to_print(valueType) << " to " << to_print(type);
+                emitError(location) << TSLANG_CODE(20364) << "invalid cast from " << to_print(valueType) << " to " << to_print(type);
                 return mlir::failure();
             }
         }
@@ -4064,7 +4064,7 @@ namespace mlirgen
             }
             else if (auto funcType = dyn_cast<mlir_ts::FunctionType>(type))
             {
-                emitError(location, "invalid cast from ") << to_print(valueType) << " to " << to_print(type);
+                emitError(location) << TSLANG_CODE(20364) << "invalid cast from " << to_print(valueType) << " to " << to_print(type);
                 return mlir::failure();
             }
         }
@@ -4142,7 +4142,7 @@ namespace mlirgen
                 mth.convertConstTupleTypeToTupleType(srcObjectType.getStorageType()));
             if ((isa<mlir_ts::TupleType>(type) || isa<mlir_ts::ConstTupleType>(type)) && !boxedTupleType)
             {
-                emitError(location) << "can't cast '" << to_print(valueType) << "' to '" << to_print(type)
+                emitError(location) << TSLANG_CODE(20365) << "can't cast '" << to_print(valueType) << "' to '" << to_print(type)
                                     << "': the object's fields are not known";
                 return mlir::failure();
             }
@@ -4192,7 +4192,7 @@ namespace mlirgen
                                             genContext);
                 }
 
-                emitError(location, "an object literal with methods or accessors cannot be assigned to class '")
+                emitError(location) << TSLANG_CODE(20366) << "an object literal with methods or accessors cannot be assigned to class '"
                     << to_print(classType)
                     << "': a class instance takes its methods from its class; use 'new', or an interface type";
                 return mlir::failure();
@@ -4789,7 +4789,7 @@ namespace mlirgen
                     {
                         // said in the discovery pass too: a function body failing there is not compiled again,
                         // and "failed statement" was all that was left
-                        emitError(location) << "type '" << to_print(valueType) << "' can't be given for '"
+                        emitError(location) << TSLANG_CODE(20367) << "type '" << to_print(valueType) << "' can't be given for '"
                                             << to_print(type) << "': it is none of the union's types";
                         return mlir::failure();
                     }
@@ -5255,7 +5255,7 @@ namespace mlirgen
         auto inFuncType = mth.GetFunctionType(valueType);
         auto resFuncType = mth.GetFunctionType(type);
 
-        auto diag = emitError(location) << "can't assign '" << to_print(valueType) << "' to '" << to_print(type) << "'";
+        auto diag = emitError(location) << TSLANG_CODE(20368) << "can't assign '" << to_print(valueType) << "' to '" << to_print(type) << "'";
         switch (match.result)
         {
         case MatchResultType::NotMatchArgCount:
@@ -6452,7 +6452,7 @@ namespace mlirgen
             // kind the extra arguments would land in the wrong registers.
             if (isCVarArgFunctionType(valueType) != isCVarArgFunctionType(type))
             {
-                emitError(location, "can't assign '")
+                emitError(location) << TSLANG_CODE(20369) << "can't assign '"
                     << to_print(valueType) << "' to '" << to_print(type) << "': only one of them is a C variadic function";
                 return mlir::failure();
             }
@@ -6460,7 +6460,7 @@ namespace mlirgen
             // fall through to finish cast operation
             if (!mth.CanCastFunctionTypeToFunctionType(valueType, type))
             {
-                emitError(location, "invalid cast from ") << to_print(valueType) << " to " << to_print(type);
+                emitError(location) << TSLANG_CODE(20364) << "invalid cast from " << to_print(valueType) << " to " << to_print(type);
                 return mlir::failure();
             }
 
@@ -6624,14 +6624,14 @@ namespace mlirgen
                 }
             }
 
-            emitError(location, "invalid cast from ") << to_print(valueType) << " to " << to_print(type);
+            emitError(location) << TSLANG_CODE(20364) << "invalid cast from " << to_print(valueType) << " to " << to_print(type);
             return mlir::failure();
         }
 
         if (isa<mlir_ts::ArrayType>(type) && isa<mlir_ts::TupleType>(valueType)
             || isa<mlir_ts::TupleType>(type) && isa<mlir_ts::ArrayType>(valueType))
         {
-            emitError(location, "invalid cast from ") << to_print(valueType) << " to " << to_print(type);
+            emitError(location) << TSLANG_CODE(20364) << "invalid cast from " << to_print(valueType) << " to " << to_print(type);
             return mlir::failure();
         }
 
@@ -6646,7 +6646,7 @@ namespace mlirgen
                 if (extendsResult != ExtendsResult::True
                     && !(isBox(valueArrayType.getElementType()) && isBox(arrayType.getElementType())))
                 {
-                    emitError(location, "invalid cast from ") << to_print(valueType) << " to " << to_print(type)
+                    emitError(location) << TSLANG_CODE(20370) << "invalid cast from " << to_print(valueType) << " to " << to_print(type)
                         << " as element type " << to_print(arrayType.getElementType()) << " is not base of type "
                         << to_print(valueArrayType.getElementType());
                     return mlir::failure();
@@ -6671,7 +6671,7 @@ namespace mlirgen
                     if (!isTrue(mth.extendsType(location, valueType, type, typeParamsWithArgs))
                         && !isTrue(mth.extendsType(location, type, valueType, typeParamsWithArgs)))
                     {
-                        emitError(location, "type ") << to_print(valueType) << " is not assignable to type " << to_print(type);
+                        emitError(location) << TSLANG_CODE(20371) << "type " << to_print(valueType) << " is not assignable to type " << to_print(type);
                         return mlir::failure();
                     }
                 }
@@ -6687,7 +6687,7 @@ namespace mlirgen
                 || isa<mlir::IntegerType>(valueType)
                 || isa<mlir::FloatType>(valueType))
             {
-                emitError(location, "invalid cast from ") << to_print(valueType) << " to " << to_print(type);
+                emitError(location) << TSLANG_CODE(20364) << "invalid cast from " << to_print(valueType) << " to " << to_print(type);
                 return mlir::failure();
             }
         }
@@ -6699,7 +6699,7 @@ namespace mlirgen
                 || isa<mlir::IntegerType>(type)
                 || isa<mlir::FloatType>(type))
             {
-                emitError(location, "invalid cast from ") << to_print(valueType) << " to " << to_print(type);
+                emitError(location) << TSLANG_CODE(20364) << "invalid cast from " << to_print(valueType) << " to " << to_print(type);
                 return mlir::failure();
             }
         }
@@ -6721,7 +6721,7 @@ namespace mlirgen
         std::string mismatch;
         if (areIncompatibleUnrelatedClasses(location, type, valueType, mismatch))
         {
-            emitError(location, "type ") << to_print(valueType) << " is not assignable to type " << to_print(type) << ": " << mismatch;
+            emitError(location) << TSLANG_CODE(20372) << "type " << to_print(valueType) << " is not assignable to type " << to_print(type) << ": " << mismatch;
             return mlir::failure();
         }
 
@@ -6868,7 +6868,7 @@ namespace mlirgen
 
         if (hasUnsupportedType)
         {
-            emitError(location) << "Cast from 'any' to " << to_print(type) << " is not supported";
+            emitError(location) << TSLANG_CODE(20373) << "Cast from 'any' to " << to_print(type) << " is not supported";
             return mlir::failure();
         }
 
@@ -7600,7 +7600,7 @@ namespace mlirgen
             if (auto copied = ownCopyObject(location, sameValue))
             {
                 sameValue.getDefiningOp()->setAttr(OWN_COPIED_OUT_ATTR_NAME, builder.getUnitAttr());
-                emitWarning(location, "") << "Cloned object is used: -mm=own copies the object the 'any' holds";
+                emitWarning(location) << TSLANG_CODE(20374) << "" << "Cloned object is used: -mm=own copies the object the 'any' holds";
                 sameValue = copied;
             }
         }
@@ -8083,7 +8083,7 @@ namespace mlirgen
                 auto castKey = std::make_pair(value.getType(), type);
                 if (!castsFromUnionInProgress.insert(castKey).second)
                 {
-                    emitError(location) << "Cast from " << to_print(value.getType()) << " to " << to_print(type) << " is not supported";
+                    emitError(location) << TSLANG_CODE(20375) << "Cast from " << to_print(value.getType()) << " to " << to_print(type) << " is not supported";
                     return mlir::failure();
                 }
 
@@ -8131,7 +8131,7 @@ namespace mlirgen
                                     continue;
                                 }
 
-                                auto diag = emitError(location) << "can't cast '" << to_print(member) << "' to '" << to_print(type)
+                                auto diag = emitError(location) << TSLANG_CODE(20376) << "can't cast '" << to_print(member) << "' to '" << to_print(type)
                                                                 << "': it has no element " << elementIndex << " of '"
                                                                 << to_print(field.type) << "', and nothing fills it";
                                 if (compileOptions.strictNullChecks
@@ -8315,7 +8315,7 @@ namespace mlirgen
                     // "must be improved"/"can't handle types such as 2 tuples in union"
                     // TODO on castFromUnion's declaration; typeof-based dispatch can't
                     // distinguish these today, that's a separate, larger redesign.
-                    emitError(location) << "Cast from " << to_print(value.getType()) << " to " << to_print(type) << " is not supported";
+                    emitError(location) << TSLANG_CODE(20375) << "Cast from " << to_print(value.getType()) << " to " << to_print(type) << " is not supported";
                     return mlir::failure();
                 }
 
@@ -8501,7 +8501,7 @@ namespace mlirgen
             }
 
             // a union whose members merge into one type (shapes with the same fields): no member to test for
-            emitError(location) << "Cast from " << to_print(value.getType()) << " to " << to_print(type) << " is not supported";
+            emitError(location) << TSLANG_CODE(20375) << "Cast from " << to_print(value.getType()) << " to " << to_print(type) << " is not supported";
         }
 
         return mlir::failure();
@@ -8571,7 +8571,7 @@ namespace mlirgen
 
         if (hasIndex(interfaceInfo))
         {
-            emitError(location) << "an object can't be given as interface '" << interfaceInfo->fullName
+            emitError(location) << TSLANG_CODE(20377) << "an object can't be given as interface '" << interfaceInfo->fullName
                                 << "' yet: it has an index signature ([key: K]: T). Use a Map, or an interface "
                                 << "of named members";
             return mlir::failure();
@@ -8590,7 +8590,7 @@ namespace mlirgen
         {
             // an instance of a generic interface not made where the cast is (a generic arrow's `W<p>` return
             // type, instantiated as the arrow is given a type): it was read through a null pointer
-            emitError(location) << "can't find interface '" << interfaceType.getName().getValue() << "'";
+            emitError(location) << TSLANG_CODE(20378) << "can't find interface '" << interfaceType.getName().getValue() << "'";
             return mlir::failure();
         }
 
@@ -8618,7 +8618,7 @@ namespace mlirgen
             CAST(inEffective, location, newInterfaceTupleType, inEffective, genContext);
             tupleType = newInterfaceTupleType;
 
-            emitWarning(location, "") << "Cloned object is used. Ensure all types are matching to interface: " << interfaceInfo->fullName;
+            emitWarning(location) << TSLANG_CODE(20379) << "" << "Cloned object is used. Ensure all types are matching to interface: " << interfaceInfo->fullName;
         }
 
         // TODO: finish it, what to finish it? maybe optimization not to create extra object?
@@ -8705,7 +8705,7 @@ namespace mlirgen
                             continue;
                         }
 
-                        auto diag = emitError(location) << "field '";
+                        auto diag = emitError(location) << TSLANG_CODE(20380) << "field '";
                         if (auto name = dyn_cast<mlir::StringAttr>(field.id))
                         {
                             diag << name.getValue();
@@ -8738,7 +8738,7 @@ namespace mlirgen
                 inEffective = builder.create<mlir_ts::CastOp>(location, effectiveObjType, valueAddr);
                 freshBlock = true;
 
-                emitWarning(location, "") << "Cloned object is used. Ensure all types are matching to interface: " << interfaceInfo->fullName;
+                emitWarning(location) << TSLANG_CODE(20379) << "" << "Cloned object is used. Ensure all types are matching to interface: " << interfaceInfo->fullName;
             }
         }
 
@@ -9071,7 +9071,7 @@ namespace mlirgen
         {
             if (argument == SyntaxKind::SpreadElement)
             {
-                emitError(loc(argument)) << "a spread argument in a call of a value of type 'any' is not supported";
+                emitError(loc(argument)) << TSLANG_CODE(20381) << "a spread argument in a call of a value of type 'any' is not supported";
                 return mlir::failure();
             }
 
@@ -9401,7 +9401,7 @@ namespace mlirgen
         if (callExpression->typeArguments.size() != 1 || callExpression->arguments.size() != 2 ||
             callExpression->arguments[1] != SyntaxKind::Identifier)
         {
-            emitError(location) << "'__read_held_object' takes the type of its result, an interface value and a function's name";
+            emitError(location) << TSLANG_CODE(20869) << "'__read_held_object' takes the type of its result, an interface value and a function's name";
             return mlir::failure();
         }
 
@@ -9426,7 +9426,7 @@ namespace mlirgen
         if ((!interfaceInfo && isa<mlir_ts::InterfaceType, mlir_ts::AnyType, mlir_ts::UnknownType, mlir_ts::OpaqueType>(interfaceType)) ||
             !resultType)
         {
-            emitError(location) << "'__read_held_object' takes an interface value, not one of type '" << to_print(held.getType()) << "'";
+            emitError(location) << TSLANG_CODE(20870) << "'__read_held_object' takes an interface value, not one of type '" << to_print(held.getType()) << "'";
             return mlir::failure();
         }
 
@@ -10088,7 +10088,7 @@ namespace mlirgen
     {
         if (compileOptions.memoryModel == MemoryModelOwn)
         {
-            emitError(location) << (op == ANY_KEYS_OP_HAS      ? "'k in x' of a value of type 'any'"
+            emitError(location) << TSLANG_CODE(20382) << (op == ANY_KEYS_OP_HAS      ? "'k in x' of a value of type 'any'"
                                     : op == ANY_KEYS_OP_KEYS   ? "'for...in' or Object.keys of a value of type 'any'"
                                     : op == ANY_KEYS_OP_DELETE ? "'delete x[k]' of a value of type 'any'"
                                     : op == ANY_KEYS_OP_CLOSED || op == ANY_KEYS_OP_CLOSE

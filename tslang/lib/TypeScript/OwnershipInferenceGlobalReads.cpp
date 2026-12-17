@@ -259,7 +259,7 @@ namespace own_inference
             if (reporting())
             {
                 auto *at = keptAt ? keptAt : kept;
-                at->emitError("the value read from '")
+                at->emitError() << TSLANG_CODE(20821) << "the value read from '"
                     << global << "' is kept where its end at an assignment of '" << global
                     << "' cannot be checked; -mm=own cannot prove it outlives the global's value";
                 signalPassFailure();
@@ -320,7 +320,7 @@ namespace own_inference
                 fn.globalMethodReads.insert(read.getOperation());
                 if (reporting())
                 {
-                    end->emitError("a value read out of the global '")
+                    end->emitError() << TSLANG_CODE(20822) << "a value read out of the global '"
                         << global << "' is lent to a call that may release or overwrite it; -mm=own cannot prove it outlives the call";
                     signalPassFailure();
                 }

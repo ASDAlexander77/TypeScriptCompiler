@@ -2,7 +2,7 @@
     "name": "tslang",
     "displayName": "tslang",
     "description": "tslang's errors and warnings while you type: runs `tslang --emit=check` on the open TypeScript file",
-    "version": "0.1.0",
+    "version": "0.1.1",
     "publisher": "tslang",
     "license": "MIT",
     "repository": {

@@ -43,7 +43,7 @@ void UnaryOp(UnaryOpTy &unaryOp, mlir::Value oper, PatternRewriter &builder)
     }
     else
     {
-        emitError(unaryOp.getLoc(), "Not implemented operator for type 1: '") << type << "'";
+        emitError(unaryOp.getLoc()) << TSLANG_CODE(20011) << "Not implemented operator for type 1: '" << type << "'";
         llvm_unreachable("not implemented");
     }
 }
@@ -77,7 +77,7 @@ LogicalResult BinOp(BinOpTy &binOp, mlir::Value left, mlir::Value right, Pattern
     }
     else
     {
-        emitError(binOp.getLoc(), "Binary operation is not supported for type: ") << leftType;
+        emitError(binOp.getLoc()) << TSLANG_CODE(20012) << "Binary operation is not supported for type: " << leftType;
         return failure();
     }
 
@@ -486,7 +486,7 @@ mlir::Value LogicOp(Operation *binOp, SyntaxKind op, mlir::Value left, mlir::Typ
                 return nullCompare(left, unionType);
             }
 
-            emitError(loc, "Not applicable logical operator for type: '") << to_print<int>(leftType) << "'";
+            emitError(loc) << TSLANG_CODE(20013) << "Not applicable logical operator for type: '" << to_print<int>(leftType) << "'";
             return mlir::Value();
         }
 
@@ -505,7 +505,7 @@ mlir::Value LogicOp(Operation *binOp, SyntaxKind op, mlir::Value left, mlir::Typ
         // TODO: finish comparing 2 the same tuples
     }
 
-    emitWarning(loc, "Not applicable logical operator for type: '") << to_print<int>(leftType) << "'";
+    emitWarning(loc) << TSLANG_CODE(20014) << "Not applicable logical operator for type: '" << to_print<int>(leftType) << "'";
     // false by default
     CodeLogicHelper clh(binOp, builder);
     return clh.createI1ConstantOf(false);            

@@ -408,7 +408,7 @@ class CastLogicHelper
                 */
                 if (!resKeepsThisParam)
                 {
-                    op->emitWarning("losing this reference");
+                    op->emitWarning() << TSLANG_CODE(20001) << "losing this reference";
                 }
                 /*
                 // you can wrap into () => {} lambda call to capture vars
@@ -436,7 +436,7 @@ class CastLogicHelper
                 // value cast to a method-bearing interface.
                 if (!resKeepsThisParam)
                 {
-                    op->emitWarning("losing this reference");
+                    op->emitWarning() << TSLANG_CODE(20001) << "losing this reference";
                 }
                 return rewriter.create<mlir_ts::GetMethodOp>(loc, resFuncType, in);
             }
@@ -522,13 +522,13 @@ class CastLogicHelper
             // still reaches this with an unconverted array.
             if (auto constArrayType = dyn_cast<mlir_ts::ConstArrayType>(inType))
             {
-                emitError(loc) << "cast from " << inType << " to " << resType << " is not supported";
+                emitError(loc) << TSLANG_CODE(20002) << "cast from " << inType << " to " << resType << " is not supported";
                 return mlir::Value();
             }
 
             if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(inType))
             {
-                emitError(loc) << "cast from " << inType << " to " << resType << " is not supported";
+                emitError(loc) << TSLANG_CODE(20002) << "cast from " << inType << " to " << resType << " is not supported";
                 return mlir::Value();
             }
         }
@@ -542,13 +542,13 @@ class CastLogicHelper
             // crashing on the off chance some other path still reaches this unconverted.
             if (auto tupleTypeIn = dyn_cast<mlir_ts::ConstTupleType>(inType))
             {
-                emitError(loc) << "cast from " << inType << " to " << resType << " is not supported";
+                emitError(loc) << TSLANG_CODE(20002) << "cast from " << inType << " to " << resType << " is not supported";
                 return mlir::Value();
             }
 
             if (auto tupleTypeIn = dyn_cast<mlir_ts::TupleType>(inType))
             {
-                emitError(loc) << "cast from " << inType << " to " << resType << " is not supported";
+                emitError(loc) << TSLANG_CODE(20002) << "cast from " << inType << " to " << resType << " is not supported";
                 return mlir::Value();
             }
         }
@@ -679,7 +679,7 @@ class CastLogicHelper
                     // rejects it before this LLVM-lowering helper ever runs. Fail cleanly here
                     // too rather than crash, in case some other path still reaches this.
                     // TODO: finish it, union type has RTTI field, test it first
-                    emitError(loc) << "cast from " << unionType << " to " << boolType << " is not supported";
+                    emitError(loc) << TSLANG_CODE(20002) << "cast from " << unionType << " to " << boolType << " is not supported";
                     return mlir::Value();
                 }
             }
@@ -710,7 +710,7 @@ class CastLogicHelper
             // to a broader union and casting through `any` as plausible triggers, neither
             // reached here (both resolved earlier in the pipeline) - matches this branch's own
             // "must be processed at MLIR pass" comment. Fail cleanly rather than crash.
-            emitError(loc) << "cast from " << inType << " to " << resType << " is not supported";
+            emitError(loc) << TSLANG_CODE(20002) << "cast from " << inType << " to " << resType << " is not supported";
             return mlir::Value();
         }
 
@@ -870,7 +870,7 @@ class CastLogicHelper
 
         if (auto undefType = dyn_cast<mlir_ts::UndefinedType>(inType))
         {
-            in.getDefiningOp()->emitWarning("using casting to undefined value");
+            in.getDefiningOp()->emitWarning() << TSLANG_CODE(20003) << "using casting to undefined value";
             // the `mlir_ts::UndefOp` this makes is where an owning type is turned into null
             // instead of undef - see UndefOpLowering
             return rewriter.create<mlir_ts::UndefOp>(loc, resType);
@@ -1056,7 +1056,7 @@ class CastLogicHelper
 
             if (srcSize != dstSize && !sizesMayDiffer)
             {
-                op->emitWarning("types have different sizes:\n ")
+                op->emitWarning() << TSLANG_CODE(20004) << "types have different sizes:\n "
                     << inLLVMType << " size of #" << srcSize << ",\n " << resLLVMType << " size of #" << dstSize;
             }
 
@@ -1127,7 +1127,7 @@ class CastLogicHelper
         LLVM_DEBUG(llvm::dbgs() << "invalid cast operator type 1: '" << inLLVMType << "', type 2: '" << resLLVMType << "'\n";);
 
         // TODO: we return undef bacause if "conditional compiling" we can have non compilable code with "cast" to bypass it we need to retun precompiled value
-        emitWarning(loc, "invalid cast from ") << inLLVMType << " to " << resLLVMType;
+        emitWarning(loc) << TSLANG_CODE(20005) << "invalid cast from " << inLLVMType << " to " << resLLVMType;
         return rewriter.create<LLVM::UndefOp>(loc, resLLVMType);
         //emitError(loc, "invalid cast from ") << inLLVMType << " to " << resLLVMType;
         //return mlir::Value();
@@ -1362,7 +1362,7 @@ class CastLogicHelper
             auto llvmDstElementType = tch.convertType(dstElementType);
             if (size > 0 && llvmDstElementType != llvmSrcElementType)
             {
-                emitError(loc) << "source array and destination array have different types, src: " << srcElementType
+                emitError(loc) << TSLANG_CODE(20006) << "source array and destination array have different types, src: " << srcElementType
                                << " dst: " << dstElementType;
                 return mlir::Value();
             }
@@ -1414,7 +1414,7 @@ class CastLogicHelper
             // feature - fail cleanly instead of crashing for now.
             LLVM_DEBUG(llvm::dbgs() << "[castToArrayType(1)] from value: " << in << " as type: " << type << " to type: " << arrayType
                                     << "\n";);
-            emitError(loc) << "cast from " << (isa<mlir_ts::ArrayType>(type) ? "array type " : "type ") << type
+            emitError(loc) << TSLANG_CODE(20007) << "cast from " << (isa<mlir_ts::ArrayType>(type) ? "array type " : "type ") << type
                            << " to array type " << arrayType << " is not supported";
             return mlir::Value();
         }

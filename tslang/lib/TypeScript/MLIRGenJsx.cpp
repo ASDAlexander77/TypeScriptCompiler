@@ -417,7 +417,7 @@ namespace
 
         if (usesLibrary && compileOptions.memoryModel == MemoryModelOwn)
         {
-            emitError(location) << "JSX with the default library's factory is not supported under -mm=own (an element keeps "
+            emitError(location) << TSLANG_CODE(20675) << "JSX with the default library's factory is not supported under -mm=own (an element keeps "
                                    "its children): declare a typed factory of your own, `function h(...)`";
             return mlir::failure();
         }
@@ -435,7 +435,7 @@ namespace
             auto rootName = MLIRHelper::getName(callee.as<Identifier>());
             if (!resolveIdentifier(location, rootName, genContext))
             {
-                emitError(location) << "the JSX factory '" << rootName
+                emitError(location) << TSLANG_CODE(20676) << "the JSX factory '" << rootName
                                     << "' can't be found: declare it, or name another with `/** @jsx name */`, "
                                        "\"jsxFactory\" or --jsx-factory";
                 return mlir::failure();
@@ -466,7 +466,7 @@ namespace
 
         if (automatic)
         {
-            emitError(loc(jsxNode)) << "the automatic JSX runtime (\"jsx\": \"react-jsx\", `@jsxRuntime automatic`) is not "
+            emitError(loc(jsxNode)) << TSLANG_CODE(20677) << "the automatic JSX runtime (\"jsx\": \"react-jsx\", `@jsxRuntime automatic`) is not "
                                        "supported: an element is a call of the JSX factory (\"jsx\": \"react\", \"jsxFactory\")";
             failed = true;
             return undefined;
@@ -496,7 +496,7 @@ namespace
                 auto part = name.substr(start, dot == string::npos ? string::npos : dot - start);
                 if (!jsxIsIdentifierText(part))
                 {
-                    emitError(loc(source)) << "the JSX " << what << " '" << wstos(name) << "' is not a name or a dotted name";
+                    emitError(loc(source)) << TSLANG_CODE(20678) << "the JSX " << what << " '" << wstos(name) << "' is not a name or a dotted name";
                     failed = true;
                     return undefined;
                 }
@@ -731,7 +731,7 @@ namespace
                 return call(tag, at(nf.createToken(SyntaxKind::NullKeyword), node), fragment->children, node);
             }
             default:
-                emitError(loc(node)) << "a JSX node of this kind can't be compiled";
+                emitError(loc(node)) << TSLANG_CODE(20679) << "a JSX node of this kind can't be compiled";
                 failed = true;
                 return undefined;
             }

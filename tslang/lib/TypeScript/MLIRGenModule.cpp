@@ -48,6 +48,12 @@ namespace mlirgen
         });
     }
 
+    // the parser is tsc's, and its messages keep tsc's numbers: TS1005 is shown as tslang(1005) (TSLANG_CODE)
+    static std::string parserCode(number code)
+    {
+        return code > 0 ? "[tslang(" + std::to_string(static_cast<long long>(code)) + ")] " : std::string();
+    }
+
     mlir::LogicalResult MLIRGenImpl::report(SourceFile module, const std::vector<SourceFile> &includeFiles)
     {
         // output diag info
@@ -58,11 +64,11 @@ namespace mlirgen
             hasAnyError |= diag.category == DiagnosticCategory::Error;
             if (diag.category == DiagnosticCategory::Error)
             {
-                emitError(loc2(module, fileName, diag.start, diag.length), convertWideToUTF8(diag.messageText));
+                emitError(loc2(module, fileName, diag.start, diag.length)) << parserCode(diag.code) << convertWideToUTF8(diag.messageText);
             }
             else
             {
-                emitWarning(loc2(module, fileName, diag.start, diag.length), convertWideToUTF8(diag.messageText));
+                emitWarning(loc2(module, fileName, diag.start, diag.length)) << parserCode(diag.code) << convertWideToUTF8(diag.messageText);
             }
         }
 
@@ -74,11 +80,11 @@ namespace mlirgen
                 hasAnyError |= diag.category == DiagnosticCategory::Error;
                 if (diag.category == DiagnosticCategory::Error)
                 {
-                    emitError(loc2(incFile, fileName, diag.start, diag.length), convertWideToUTF8(diag.messageText));
+                    emitError(loc2(incFile, fileName, diag.start, diag.length)) << parserCode(diag.code) << convertWideToUTF8(diag.messageText);
                 }
                 else
                 {
-                    emitWarning(loc2(incFile, fileName, diag.start, diag.length), convertWideToUTF8(diag.messageText));
+                    emitWarning(loc2(incFile, fileName, diag.start, diag.length)) << parserCode(diag.code) << convertWideToUTF8(diag.messageText);
                 }
             }
         }
@@ -1381,7 +1387,7 @@ namespace mlirgen
 
             if (!includeBuf)
             {
-                emitError(referenceLocation, "can't open file: ") << includeFileNameUtf8;
+                emitError(referenceLocation) << TSLANG_CODE(20652) << "can't open file: " << includeFileNameUtf8;
                 anyMissing = true;
                 return;
             }
@@ -1389,7 +1395,7 @@ namespace mlirgen
             // the declarations tslang wrote beside a shared library: see loadIncludeFile
             if (isLibraryDeclarationsText((*includeBuf)->getBuffer()))
             {
-                emitError(referenceLocation) << "'" << includeFileNameUtf8
+                emitError(referenceLocation) << TSLANG_CODE(20688) << "'" << includeFileNameUtf8
                                              << "' holds the declarations of a shared library, which `import` reads "
                                                 "beside the library; the library itself is not there";
                 anyMissing = true;
@@ -2294,7 +2300,7 @@ namespace mlirgen
             auto *target = llvm::TargetRegistry::lookupTarget(targetTriple, errorMessage);
             if (!target)
             {
-                emitError(location, "unable to find target for triple '")
+                emitError(location) << TSLANG_CODE(20689) << "unable to find target for triple '"
                     << compileOptions.moduleTargetTriple << "': " << errorMessage;
                 return mlir::failure();
             }
@@ -2303,7 +2309,7 @@ namespace mlirgen
                 targetTriple, "generic", "", llvm::TargetOptions(), std::nullopt));
             if (!machine)
             {
-                emitError(location, "unable to create target machine for triple '")
+                emitError(location) << TSLANG_CODE(20690) << "unable to create target machine for triple '"
                     << compileOptions.moduleTargetTriple << "'";
                 return mlir::failure();
             }
@@ -2317,7 +2323,7 @@ namespace mlirgen
             // triple.
             if (dataLayout.getPointerSizeInBits(0) != static_cast<unsigned>(compileOptions.sizeBits()))
             {
-                emitError(location, "target triple '")
+                emitError(location) << TSLANG_CODE(20691) << "target triple '"
                     << compileOptions.moduleTargetTriple << "' has " << dataLayout.getPointerSizeInBits(0)
                     << "-bit pointers but a " << compileOptions.sizeBits()
                     << "-bit architecture; this ABI is not supported";
@@ -2708,7 +2714,7 @@ namespace mlirgen
                     builder.restoreInsertionPoint(insertionPointBefore);
                     if (errorCount(genContext.postponedMessages) == errorsBefore)
                     {
-                        emitError(loc(statement), "failed statement");
+                        emitError(loc(statement)) << TSLANG_CODE(20692) << "failed statement";
                     }
 
                     notResolved++;
@@ -3055,7 +3061,7 @@ namespace mlirgen
                         {
                             if (errorCount(statementGenContext.postponedMessages) == errorsBefore)
                             {
-                                emitError(loc(statement), "failed statement");
+                                emitError(loc(statement)) << TSLANG_CODE(20692) << "failed statement";
                             }
 
                             return mlir::failure();
@@ -3111,7 +3117,7 @@ namespace mlirgen
                         auto statement = statements[index];
                         if (isCode(statement) && failed(mlirGen(statement, genContext)))
                         {
-                            emitError(loc(statement), "failed statement");
+                            emitError(loc(statement)) << TSLANG_CODE(20692) << "failed statement";
                             return mlir::failure();
                         }
                     }
@@ -3992,7 +3998,7 @@ namespace mlirgen
 
             if (!symbolRefOp->use_empty())
             {
-                emitError(symbolRefOp.getLoc(), "the built-in '")
+                emitError(symbolRefOp.getLoc()) << TSLANG_CODE(20693) << "the built-in '"
                     << symbolRefOp.getIdentifier()
                     << "' is not a value: only 'Symbol(...)', 'Symbol.for(...)' and its well-known keys "
                        "('Symbol.iterator') are supported";
@@ -4042,7 +4048,7 @@ namespace mlirgen
         {
             LLVM_DEBUG(llvm::dbgs() << "\n!! broken module: \n" << theModule << "\n";);
 
-            theModule.emitError("module verification error");
+            theModule.emitError() << TSLANG_CODE(20694) << "module verification error";
 
             // to show all errors now
             outputDiagnosticsOnFailure();
@@ -4989,7 +4995,7 @@ namespace mlirgen
             auto dynLib = llvm::sys::DynamicLibrary::getPermanentLibrary(filePath.str().c_str(), &errMsg);
             if (!dynLib.isValid())
             {
-                emitError(location, errMsg);
+                emitError(location) << TSLANG_CODE(20695) << errMsg;
                 return mlir::failure();
             }
         }
@@ -5015,7 +5021,7 @@ namespace mlirgen
 
             if (machine != expected)
             {
-                emitError(location) << "shared library '" << filePath << "' is built for "
+                emitError(location) << TSLANG_CODE(20696) << "shared library '" << filePath << "' is built for "
                                     << Dump::coffMachineName(machine) << ", but this program targets "
                                     << (expected ? Dump::coffMachineName(expected)
                                                  : targetTriple.getArchName().str());
@@ -5029,7 +5035,7 @@ namespace mlirgen
         auto declarationsBuffer = llvm::MemoryBuffer::getFile(declarationsPath);
         if (!declarationsBuffer)
         {
-            emitError(location) << "shared library '" << filePath << "' has no declarations beside it ('"
+            emitError(location) << TSLANG_CODE(20697) << "shared library '" << filePath << "' has no declarations beside it ('"
                                 << declarationsPath << "'): build it again with this tslang, which writes them";
             return mlir::failure();
         }
@@ -5037,7 +5043,7 @@ namespace mlirgen
         auto libraryModules = parseLibraryDeclarations((*declarationsBuffer)->getBuffer());
         if (!libraryModules)
         {
-            emitError(location) << "'" << declarationsPath << "' is not the declarations of shared library '"
+            emitError(location) << TSLANG_CODE(20698) << "'" << declarationsPath << "' is not the declarations of shared library '"
                                 << filePath << "' (tslang writes them when it builds the library)";
             return mlir::failure();
         }
@@ -5066,7 +5072,7 @@ namespace mlirgen
             // Allowed on purpose: an object arriving from a module managed differently is
             // treated as immortal rather than rejected, so it leaks instead of being freed
             // twice. See docs/reference-counting-evaluation.md section 4.
-            emitWarning(location) << "shared library '" << filePath << "' was built with -mm="
+            emitWarning(location) << TSLANG_CODE(20699) << "shared library '" << filePath << "' was built with -mm="
                                   << libraryModel << ", this module with -mm="
                                   << memoryModelName(compileOptions.memoryModel)
                                   << ". Objects crossing between them are never reclaimed.";
@@ -5080,7 +5086,7 @@ namespace mlirgen
         if (compileOptions.isWindows && compileOptions.needsGCRuntime() && libraryModel == "gc" &&
             Dump::containsGarbageCollector(filePath))
         {
-            emitError(location) << "shared library '" << filePath
+            emitError(location) << TSLANG_CODE(20700) << "shared library '" << filePath
                                 << "' links its own garbage collector (the static gc.lib). Objects crossing "
                                    "between it and this module can be freed while still in use. Rebuild it "
                                    "with tslang --emit=dll, which links gc.dll.";
@@ -5089,7 +5095,7 @@ namespace mlirgen
 
         if (libraryModules->empty())
         {
-            emitWarning(location) << "shared library '" << filePath << "' declares nothing ('" << declarationsPath
+            emitWarning(location) << TSLANG_CODE(20701) << "shared library '" << filePath << "' declares nothing ('" << declarationsPath
                                   << "' lists no module)";
         }
 
@@ -5294,7 +5300,7 @@ namespace mlirgen
         // land one slot off
         if (!marked)
         {
-            emitError(location) << "shared library '" << filePath
+            emitError(location) << TSLANG_CODE(20702) << "shared library '" << filePath
                                 << "' was built by an older tslang (its classes have no member tables): build it again with this tslang";
             return mlir::failure();
         }
@@ -5898,7 +5904,7 @@ namespace mlirgen
         {
             if (moduleSpecifier != SyntaxKind::StringLiteral)
             {
-                emitError(loc(moduleSpecifier), "the module of 'export ... from' must be a string literal");
+                emitError(loc(moduleSpecifier)) << TSLANG_CODE(20703) << "the module of 'export ... from' must be a string literal";
                 return mlir::failure();
             }
 

@@ -51,11 +51,57 @@ SourceMgrDiagnosticHandlerEx::SourceMgrDiagnosticHandlerEx(llvm::SourceMgr &mgr,
     setHandler([this](mlir::Diagnostic &diag) { emit(diag); });
 }
 
+// A message of tslang's own starts with its number, "[tslang(N)] " (TSLANG_CODE, DiagnosticCode.h); a message made
+// again from another one's text has more than one, and the last is the first message's. The number is shown at the
+// end of the message's first line - "error: <text> [tslang(N)]" - so tools that look for "error: <text>" still find
+// it, and the VS Code extension reads it as the message's code: tslang(N), not VS Code's own checker's ts(N).
+static std::string withCodeAtEnd(llvm::StringRef text)
+{
+    static constexpr llvm::StringLiteral open = "[tslang(";
+    std::string rest;
+    llvm::StringRef code;
+    while (text.starts_with(open))
+    {
+        auto close = text.find(")] ");
+        if (close == llvm::StringRef::npos)
+        {
+            break;
+        }
+
+        auto digits = text.slice(open.size(), close);
+        if (digits.empty() || !llvm::all_of(digits, llvm::isDigit))
+        {
+            break;
+        }
+
+        code = digits;
+        text = text.drop_front(close + 3);
+    }
+
+    if (code.empty())
+    {
+        return text.str();
+    }
+
+    auto lineEnd = text.find('\n');
+    auto firstLine = text.take_front(lineEnd).rtrim();
+    rest = firstLine.str();
+    rest += " [tslang(";
+    rest += code.str();
+    rest += ")]";
+    if (lineEnd != llvm::StringRef::npos)
+    {
+        rest += text.drop_front(lineEnd).str();
+    }
+
+    return rest;
+}
+
 void SourceMgrDiagnosticHandlerEx::emit(mlir::Diagnostic &diag)
 {
     // names as the program has them, not with their module (withoutModuleNames)
     auto text = diag.str();
-    auto shown = ::typescript::withoutModuleNames(text);
+    auto shown = withCodeAtEnd(::typescript::withoutModuleNames(text));
     auto anyNote = llvm::any_of(diag.getNotes(), [](auto &note) {
         auto noteText = note.str();
         return ::typescript::withoutModuleNames(noteText) != noteText;

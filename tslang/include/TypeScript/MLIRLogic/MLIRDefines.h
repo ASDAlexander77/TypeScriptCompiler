@@ -23,7 +23,7 @@
     {                                                                                                                                      \
         if (!genContext.allowPartialResolve)                                                                                               \
         {                                                                                                                                  \
-            emitError(loc, "expression has no result");                                                                                    \
+            emitError(loc) << TSLANG_CODE(20042) << "expression has no result";                                                                                    \
         }                                                                                                                                  \
                                                                                                                                            \
         return mlir::failure();                                                                                                            \
@@ -37,7 +37,7 @@
     {                                                                                                                                       \
         if (genContext.allowPartialResolve)                                                                                                 \
         {                                                                                                                                   \
-            emitError(loc, "function type result is not valid");                                                                            \
+            emitError(loc) << TSLANG_CODE(20043) << "function type result is not valid";                                                                            \
         }                                                                                                                                   \
                                                                                                                                             \
         return mlir::failure();                                                                                                             \
