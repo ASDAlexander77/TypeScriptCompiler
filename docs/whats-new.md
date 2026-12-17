@@ -1,5 +1,7 @@
 # What's new
 
+- `o["name"]` reaches a private or protected member, as in TypeScript; `o.name` and `o["#name"]` stay errors. `JSON.stringify`
+  of an object of a class with such a field compiles, and writes the field as JavaScript does (#1739).
 - `process.argv()` under the JIT gives the script and its own arguments, as `main(argc, argv)` and an executable get them: it
   gave tslang's whole command line, so `tslang --opt chat.ts` took `--opt` for the first argument. It needs the default
   library of the same release (#1737).
