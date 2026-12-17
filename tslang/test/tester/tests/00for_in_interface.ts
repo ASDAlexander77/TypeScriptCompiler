@@ -44,7 +44,7 @@ function first(x: Named): string {
     return "";
 }
 
-function read(x: any): string {
+function readAll(x: any): string {
     let s = "";
     for (const k in x) s += k + "=" + x[k] + ",";
     return s;
@@ -61,7 +61,7 @@ function main() {
     const named: Named = wide;
     assert(keysOfOther(named) == "a,b,c," && keysOfOther(null) == "");
     assert(Object.keys(named).length == 3 && Object.keys(named)[2] == "c");
-    assert(read(named) == "a=1.5,b=t,c=more,");
+    assert(readAll(named) == "a=1.5,b=t,c=more,");
 
     let n = 0;
     for (let i = 0; i < 100; i++) {

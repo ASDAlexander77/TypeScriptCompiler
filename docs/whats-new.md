@@ -1,5 +1,7 @@
 # What's new
 
+- An interface value's keys are read and written through an `any` (`Reflect.set(x, "n", 5)`) also when an imported getter
+  returns a generic class the program makes no instance of: they were reported as not known (#1654).
 - An array of functions given to a function type that takes an array of itself (`type Fn = (xs: Fn[]) => number`, `f([f, g])`)
   compiles (#1665).
 - `for (const k in x)` and `Object.keys(x)` of an interface value give the keys of the object it holds, those the interface does

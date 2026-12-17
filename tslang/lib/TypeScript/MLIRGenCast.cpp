@@ -6699,6 +6699,14 @@ namespace mlirgen
                     continue;
                 }
 
+                // nor can a class be asked whose `..rtti` global is not there: an instance of a generic one that only the
+                // discovery pass made (the `Map<string, int>` in a dictionary type that another module's getter returns).
+                // The cast then failed, and a keys adapter that has one was left out without a word (RegExp's `groups`, #1654)
+                if (!classInfo->isDynamicImport && !fullNameGlobalsMap.count(concat(classInfo->fullName, RTTI_NAME)))
+                {
+                    continue;
+                }
+
                 // it implements the interface, or one extending it (`Loud extends Speaker`): a class object of it is
                 // the interface as a cast in the program would make it
                 auto implementsIt = llvm::any_of(classInfo->implements, [&](const ImplementInfo &implementInfo) {
