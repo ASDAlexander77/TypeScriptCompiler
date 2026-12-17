@@ -26240,6 +26240,10 @@ class MLIRGenImpl
                                                 const GenContext &genContext);
     ValueOrLogicalResult anyHoldsInstanceOf(mlir::Location location, mlir_ts::ClassType classType, mlir::Value value,
                                             const GenContext &genContext);
+    // a member of a union an `any` is read as, and the tags of the boxes it is read from
+    using AnyUnionMember = std::pair<mlir::Type, SmallVector<std::string>>;
+    bool membersOfUnionFromAny(mlir_ts::UnionType unionType, SmallVector<AnyUnionMember> &members, llvm::StringSet<> &tags);
+    bool canCastAnyToUnion(mlir::Location location, mlir_ts::UnionType unionType);
     std::optional<ValueOrLogicalResult> castAnyToUnionOfPrimitives(mlir::Location location, mlir_ts::UnionType unionType, mlir::Value value,
                                                     const GenContext &genContext);
     ValueOrLogicalResult castAnyToTuple(mlir::Location location, mlir::Type type, mlir::Value value,

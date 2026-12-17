@@ -7794,8 +7794,9 @@ namespace mlirgen
 
     // `any` to a union whose members the box's tag tells apart (`number | string | null`), or, for several classes,
     // `instanceof` (`L | R`, #1522): each member tested in turn, the last read as its member (castPrimitiveTypeFromAny
-    // throws there if the box holds another). No value (std::nullopt) for a union two other members of which share a
-    // tag, or with a member no tag names.
+    // throws there if the box holds another). Several object shapes (`{ a: number } | { b: string } | null`) are one
+    // member here, told apart by their layouts (castAnyToUnionOfTuples). No value (std::nullopt) for a union two other
+    // members of which share a tag, or with a member no tag names.
     std::optional<ValueOrLogicalResult> MLIRGenImpl::castAnyToUnionOfPrimitives(mlir::Location location, mlir_ts::UnionType unionType,
                                                                                 mlir::Value value, const GenContext &genContext)
     {
@@ -7806,83 +7807,15 @@ namespace mlirgen
             return std::nullopt;
         }
 
-        TypeOfOpHelper toh(builder);
-        auto isNumeric = [](mlir::Type type) { return isa<mlir_ts::NumberType, mlir::IntegerType, mlir::FloatType>(type); };
-        auto numericMembers = llvm::count_if(unionType.getTypes(), isNumeric);
-
-        // each member and the tags of the boxes it is read from: the box of a number may say "s32" or "f64" (a literal
-        // boxed as it is), which the unboxing converts, so the only numeric member of a union takes every numeric tag
-        SmallVector<std::pair<mlir::Type, SmallVector<std::string>>> members;
+        SmallVector<AnyUnionMember> members;
         llvm::StringSet<> tags;
-        auto isClass = [](mlir::Type type) { return isa<mlir_ts::ClassType>(type); };
-        auto severalClasses = llvm::count_if(unionType.getTypes(), isClass) > 1;
-        for (auto member : unionType.getTypes())
-        {
-            if (auto classType = dyn_cast<mlir_ts::ClassType>(member); classType && severalClasses)
-            {
-                // (a @value or @cpp class has no `.instanceOf` to ask)
-                auto classInfo = getClassInfoByFullName(classType.getName().getValue());
-                if (!classInfo || !classInfo->hasRTTI || classInfo->isValue || classInfo->isCppVTable)
-                {
-                    return std::nullopt;
-                }
-
-                tags.insert("class");
-                members.push_back({member, SmallVector<std::string>{"class"}});
-                continue;
-            }
-
-            // (a tuple too, its box saying "tuple": `string | [string, string]`, read as a tuple is from a box)
-            auto supported = isa<mlir_ts::NumberType, mlir_ts::BooleanType, mlir_ts::StringType, mlir_ts::BigIntType,
-                                 mlir::IntegerType, mlir::FloatType, mlir_ts::ClassType, mlir_ts::NullType, mlir_ts::UndefinedType,
-                                 mlir_ts::TupleType, mlir_ts::InterfaceType>(member);
-            // (and an object type, object-literal references: its box says "object", or "tuple" for a literal boxed as
-            // a value, both read by castAnyToObjectOfTuple)
-            auto objectMember = dyn_cast<mlir_ts::ObjectType>(member);
-            auto isObjectMember = objectMember && isa<mlir_ts::TupleType>(objectMember.getStorageType());
-            auto tag = isObjectMember ? std::string("object") : supported ? toh.typeOfAsString(member) : std::string();
-            if (tag.empty() || !tags.insert(tag).second)
-            {
-                return std::nullopt;
-            }
-
-            SmallVector<std::string> memberTags{tag};
-            if (isObjectMember)
-            {
-                if (!tags.insert("tuple").second)
-                {
-                    return std::nullopt;
-                }
-
-                memberTags.push_back("tuple");
-            }
-
-            if (isNumeric(member) && numericMembers == 1)
-            {
-                memberTags = {"number", "s8", "s16", "s32", "s64", "u8", "u16", "u32", "u64",
-                              "i8", "i16", "i32", "i64", "f16", "f32", "f64", "f128", "index"};
-            }
-
-            members.push_back({member, memberTags});
-        }
-
-        // null and undefined first: read as their member, they would be no test of the box at the end
-        std::stable_partition(members.begin(), members.end(),
-                              [](auto &member) { return isa<mlir_ts::NullType, mlir_ts::UndefinedType>(member.first); });
-        if (severalClasses)
-        {
-            // ...and the classes last: a class's box holding no object is of none of them, and is read as the last
-            std::stable_partition(members.begin(), members.end(), [&](auto &member) { return !isClass(member.first); });
-        }
-
-        // an interface after them all (#1700): what is none of the others is read as it, as a plain cast to it reads the box
-        // (an object of a class that implements it)
-        std::stable_partition(members.begin(), members.end(), [](auto &member) { return !isa<mlir_ts::InterfaceType>(member.first); });
-
-        if (members.empty() || isa<mlir_ts::NullType, mlir_ts::UndefinedType>(members.back().first))
+        if (!membersOfUnionFromAny(unionType, members, tags))
         {
             return std::nullopt;
         }
+
+        auto isClass = [](mlir::Type type) { return isa<mlir_ts::ClassType>(type); };
+        auto severalClasses = llvm::count_if(unionType.getTypes(), isClass) > 1;
 
         auto asMember = [&](size_t index) -> ValueOrLogicalResult {
             auto member = members[index].first;
@@ -7894,6 +7827,12 @@ namespace mlirgen
             else if (isa<mlir_ts::UndefinedType>(member))
             {
                 memberValue = builder.create<mlir_ts::UndefOp>(location, getUndefinedType());
+            }
+            else if (auto shapes = dyn_cast<mlir_ts::UnionType>(member))
+            {
+                auto result = castAnyToUnionOfTuples(location, shapes, value, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(result)
+                memberValue = V(result);
             }
             else if (auto objectMember = dyn_cast<mlir_ts::ObjectType>(member))
             {
@@ -7984,6 +7923,120 @@ namespace mlirgen
         };
 
         return castOf(0);
+    }
+
+    // whether `any` is cast to the union (castFromAny): the casts there, asked before anything is generated
+    bool MLIRGenImpl::canCastAnyToUnion(mlir::Location location, mlir_ts::UnionType unionType)
+    {
+        mlir::Type actualType;
+        if (!mth.isUnionTypeNeedsTag(location, unionType, actualType)
+            || llvm::any_of(unionType.getTypes(), [](mlir::Type member) { return isa<mlir_ts::AnyType, mlir_ts::UnknownType>(member); })
+            || llvm::all_of(unionType.getTypes(), [&](mlir::Type member) { return isa<mlir_ts::TupleType>(objectTypesAsTuples(member)); }))
+        {
+            return true;
+        }
+
+        SmallVector<AnyUnionMember> members;
+        llvm::StringSet<> tags;
+        return membersOfUnionFromAny(unionType, members, tags);
+    }
+
+    // the members of castAnyToUnionOfPrimitives, in the order they are tested; false for a union it does not read
+    bool MLIRGenImpl::membersOfUnionFromAny(mlir_ts::UnionType unionType, SmallVector<AnyUnionMember> &members, llvm::StringSet<> &tags)
+    {
+        TypeOfOpHelper toh(builder);
+        auto isNumeric = [](mlir::Type type) { return isa<mlir_ts::NumberType, mlir::IntegerType, mlir::FloatType>(type); };
+        auto numericMembers = llvm::count_if(unionType.getTypes(), isNumeric);
+
+        // each member and the tags of the boxes it is read from: the box of a number may say "s32" or "f64" (a literal
+        // boxed as it is), which the unboxing converts, so the only numeric member of a union takes every numeric tag
+        auto isClass = [](mlir::Type type) { return isa<mlir_ts::ClassType>(type); };
+        auto severalClasses = llvm::count_if(unionType.getTypes(), isClass) > 1;
+
+        // several object shapes: one member, the union of them
+        auto isShape = [&](mlir::Type type) { return isa<mlir_ts::TupleType>(objectTypesAsTuples(type)); };
+        SmallVector<mlir::Type> shapes(llvm::make_filter_range(unionType.getTypes(), isShape));
+        if (shapes.size() > 1)
+        {
+            tags.insert("object");
+            tags.insert("tuple");
+            members.push_back({mlir_ts::UnionType::get(builder.getContext(), shapes), SmallVector<std::string>{"object", "tuple"}});
+        }
+
+        for (auto member : unionType.getTypes())
+        {
+            if (shapes.size() > 1 && isShape(member))
+            {
+                continue;
+            }
+
+            if (auto classType = dyn_cast<mlir_ts::ClassType>(member); classType && severalClasses)
+            {
+                // (a @value or @cpp class has no `.instanceOf` to ask)
+                auto classInfo = getClassInfoByFullName(classType.getName().getValue());
+                if (!classInfo || !classInfo->hasRTTI || classInfo->isValue || classInfo->isCppVTable)
+                {
+                    return false;
+                }
+
+                tags.insert("class");
+                members.push_back({member, SmallVector<std::string>{"class"}});
+                continue;
+            }
+
+            // (a tuple too, its box saying "tuple": `string | [string, string]`, read as a tuple is from a box)
+            auto supported = isa<mlir_ts::NumberType, mlir_ts::BooleanType, mlir_ts::StringType, mlir_ts::BigIntType,
+                                 mlir::IntegerType, mlir::FloatType, mlir_ts::ClassType, mlir_ts::NullType, mlir_ts::UndefinedType,
+                                 mlir_ts::TupleType, mlir_ts::InterfaceType>(member);
+            // (and an object type, object-literal references: its box says "object", or "tuple" for a literal boxed as
+            // a value, both read by castAnyToObjectOfTuple)
+            auto objectMember = dyn_cast<mlir_ts::ObjectType>(member);
+            auto isObjectMember = objectMember && isa<mlir_ts::TupleType>(objectMember.getStorageType());
+            auto tag = isObjectMember ? std::string("object") : supported ? toh.typeOfAsString(member) : std::string();
+            if (tag.empty() || !tags.insert(tag).second)
+            {
+                return false;
+            }
+
+            SmallVector<std::string> memberTags{tag};
+            if (isObjectMember)
+            {
+                if (!tags.insert("tuple").second)
+                {
+                    return false;
+                }
+
+                memberTags.push_back("tuple");
+            }
+
+            if (isNumeric(member) && numericMembers == 1)
+            {
+                memberTags = {"number", "s8", "s16", "s32", "s64", "u8", "u16", "u32", "u64",
+                              "i8", "i16", "i32", "i64", "f16", "f32", "f64", "f128", "index"};
+            }
+
+            members.push_back({member, memberTags});
+        }
+
+        // null and undefined first: read as their member, they would be no test of the box at the end
+        std::stable_partition(members.begin(), members.end(),
+                              [](auto &member) { return isa<mlir_ts::NullType, mlir_ts::UndefinedType>(member.first); });
+        if (severalClasses)
+        {
+            // ...and the classes last: a class's box holding no object is of none of them, and is read as the last
+            std::stable_partition(members.begin(), members.end(), [&](auto &member) { return !isClass(member.first); });
+        }
+
+        // an interface after them all (#1700): what is none of the others is read as it, as a plain cast to it reads the box
+        // (an object of a class that implements it)
+        std::stable_partition(members.begin(), members.end(), [](auto &member) { return !isa<mlir_ts::InterfaceType>(member.first); });
+
+        if (members.empty() || isa<mlir_ts::NullType, mlir_ts::UndefinedType>(members.back().first))
+        {
+            return false;
+        }
+
+        return true;
     }
 
     ValueOrLogicalResult MLIRGenImpl::castFromUnion(mlir::Location location, mlir::Type type, mlir::Value value, const GenContext &genContext)
@@ -9462,15 +9515,16 @@ namespace mlirgen
             // a union an `any` is not cast to (`(number | string[])[]`: what array a box holds is not known): its elements are
             // read, not written (the adapter did not compile, and the module with it, #1646)
             auto elementUnion = dyn_cast<mlir_ts::UnionType>(mth.stripOptionalType(elementType));
-            auto readOnlyElements = elementUnion && llvm::any_of(elementUnion.getTypes(), [](mlir::Type member) {
-                return isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType>(member); });
+            auto readOnlyElements = elementUnion && (!canCastAnyToUnion(location, elementUnion) ||
+                llvm::any_of(elementUnion.getTypes(), [](mlir::Type member) {
+                    return isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType>(member); }));
             if (readOnlyElements)
             {
                 suffix = "_r";
             }
 
             auto write = readOnlyElements
-                ? throwTypeErrorSource("an element of a union type with an array in it can't be written through a value of type any: cast the array to its type") + "\n"
+                ? throwTypeErrorSource("an element of this union type can't be written through a value of type any: cast the array to its type") + "\n"
                 : kindCheck + "\n"
                   "if (inside) { a[i] = value; return undefined; }\n"
                   "if (i == a.length) { a.push(value); return undefined; }\n" +
