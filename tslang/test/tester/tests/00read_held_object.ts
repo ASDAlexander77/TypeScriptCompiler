@@ -67,6 +67,25 @@ namespace Text {
             return s + "}";
         }
     }
+
+    // `given` by its own type: the branch of a `typeof` may know its kind only
+    function ofMember<T>(value: T): string {
+        const given: T = value;
+        if (typeof value == "interface") {
+            return __read_held_object<string>(given, ofValue);
+        } else {
+            return `${value}`;
+        }
+    }
+
+    export function ofEach<T>(list: T[]): string {
+        let s = "";
+        for (const element of list) {
+            s += ofMember(element) + ";";
+        }
+
+        return s;
+    }
 }
 
 function make(n: number): Named {
@@ -105,6 +124,11 @@ function main() {
     print(Text.ofValue(plain), Text.ofValue(derived), Text.ofValue(texts), Text.ofValue(numbers));
     assert(Text.ofValue(plain) == "{name:'p',}" && Text.ofValue(derived) == "{name:'d',more:'m',}", "a base's and its subclass's");
     assert(Text.ofValue(texts) == "{name:'c',content:'s',}" && Text.ofValue(numbers) == "{name:'c',content:[1.5,],}", "a generic class's");
+
+    const either: (number | Named)[] = [1, u, 2];
+    assert(Text.ofEach(either) == "1;" + textOfUser + ";2;", "in a union");
+    const none: (number | string)[] = [1, "a"];
+    assert(Text.ofEach(none) == "1;a;", "a union without an interface");
 
     const o: Other = new Unrelated();
     assert(o.other == 1);

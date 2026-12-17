@@ -9408,11 +9408,25 @@ namespace mlirgen
         auto resultType = getType(callExpression->typeArguments.front(), genContext);
         auto object = mlirGen(callExpression->arguments.front(), genContext);
         EXIT_IF_FAILED_OR_NO_VALUE(object)
-        auto interfaceType = dyn_cast<mlir_ts::InterfaceType>(V(object).getType());
-        auto interfaceInfo = interfaceType ? getInterfaceInfoByFullName(interfaceType.getName().getValue()) : InterfaceInfo::TypePtr();
-        if (!interfaceInfo || !resultType)
+        // `I | null`, one value with no tag, is its I
+        auto held = V(object);
+        mlir::Type baseType;
+        if (auto unionType = dyn_cast<mlir_ts::UnionType>(held.getType());
+            unionType && !mth.isUnionTypeNeedsTag(location, unionType, baseType) && isa_and_nonnull<mlir_ts::InterfaceType>(baseType))
         {
-            emitError(location) << "'__read_held_object' takes an interface value";
+            held = builder.create<mlir_ts::CastOp>(location, baseType, held);
+        }
+
+        mlir::Type interfaceType = held.getType();
+        auto interfaceInfo = isa<mlir_ts::InterfaceType>(interfaceType)
+            ? getInterfaceInfoByFullName(mlir::cast<mlir_ts::InterfaceType>(interfaceType).getName().getValue())
+            : InterfaceInfo::TypePtr();
+        // ...and a union's is one of its interfaces: the function asks which one. A type that has none is accepted too, for
+        // generic code: `typeof value == "interface"` of a `number | { a: number }` is made, and never true
+        if ((!interfaceInfo && isa<mlir_ts::InterfaceType, mlir_ts::AnyType, mlir_ts::UnknownType, mlir_ts::OpaqueType>(interfaceType)) ||
+            !resultType)
+        {
+            emitError(location) << "'__read_held_object' takes an interface value, not one of type '" << to_print(held.getType()) << "'";
             return mlir::failure();
         }
 
@@ -9445,7 +9459,7 @@ namespace mlirgen
 
         auto funcRef = builder.create<mlir_ts::SymbolRefOp>(
             location, funcType, mlir::FlatSymbolRefAttr::get(builder.getContext(), known->declaredName));
-        SmallVector<mlir::Value, 4> operands{V(object)};
+        SmallVector<mlir::Value, 4> operands{held};
         return mlirGenCallExpression(location, funcRef, {}, operands, genContext);
     }
 
@@ -9455,6 +9469,17 @@ namespace mlirgen
         auto type = getType(callExpression->typeArguments.front(), genContext);
         auto object = mlirGen(callExpression->arguments.front(), genContext);
         EXIT_IF_FAILED_OR_NO_VALUE(object)
+        if (isa<mlir_ts::UnionType>(V(object).getType()))
+        {
+            if (!isTest)
+            {
+                return V(builder.create<mlir_ts::GetValueFromUnionOp>(location, type, V(object)));
+            }
+
+            auto tag = builder.create<mlir_ts::GetTypeInfoFromUnionOp>(location, getStringType(), V(object));
+            return V(builder.create<mlir_ts::IsTypeTagOfOp>(location, getBooleanType(), tag, mlir::TypeAttr::get(type)));
+        }
+
         if (!isTest)
         {
             auto thisPtr = builder.create<mlir_ts::ExtractInterfaceThisOp>(location, getOpaqueType(), V(object));
@@ -9545,7 +9570,17 @@ namespace mlirgen
                     continue;
                 }
 
-                auto types = typesHeldBy(call.interfaceInfo);
+                SmallVector<mlir::Type> types;
+                if (call.interfaceInfo)
+                {
+                    types = typesHeldBy(call.interfaceInfo);
+                }
+                else if (auto unionType = dyn_cast<mlir_ts::UnionType>(call.interfaceType))
+                {
+                    llvm::copy_if(unionType.getTypes(), std::back_inserter(types),
+                                  [](mlir::Type member) { return isa<mlir_ts::InterfaceType>(member); });
+                }
+
                 if (made.size() <= index)
                 {
                     made.resize(index + 1);
