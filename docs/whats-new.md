@@ -27,6 +27,12 @@
 - `const m = e.m` of an `any` in a block at the top level, and `catch ({ message })` there, compile (#1711).
 - A `const` function that calls itself (`const g = (n: number): number => n ? g(n - 1) : 0`) can be called from other
   functions in a file with top-level code again; a build of 15 December could, later ones could not (#1715).
+- `{ id, ...(t ? { tags: t } : {}) }` and `...(t && { tags: t })`: a field of some of the choices is optional (#1714).
+- A `Record`'s or index signature's values: tuples are made as tuples (#1713), `d.a.b`, `d.a?.b`, `delete d.a.b` and
+  `"b" in d.a` work where `d.a` is a `Record` too (#1716, #1720), and `counts[k]++` compiles (#1719).
+- `++`, unary `+` and `Number()` of a number that is undefined give NaN, not 1 and 0 (#1722).
+- Arrows in an object literal in a static method or a static field's initializer take no extra parameter (#1717, #1721).
+- `ap({ add: a => a * 2 })` of an `ap` declared further down that takes an interface gave garbage (#1723).
 - `xs.reduce((a, b) => a + b, 0)` over fractions gives their sum: the 0 made the result an integer, with no warning. A type
   parameter known from an integer literal alone is a `number` where the callback gives one (#1672).
 - `typeof cb === "function"` and `typeof s === "string"` are false for a null `cb` or `s`, and `typeof s === "object"` is true:

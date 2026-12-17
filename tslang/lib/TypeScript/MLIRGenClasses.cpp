@@ -3807,6 +3807,12 @@ namespace mlirgen
 
                 auto isConst = false;
                 mlir::Type typeInit;
+                if (!newClassPtr->isDeclaration && isRunTimeStaticInitializer(propertyDeclaration, genContext))
+                {
+                    newClassPtr->hasStaticInitializers = true;
+                    return getTypeOnly(propertyDeclaration, getType(propertyDeclaration->type, genContext), genContext);
+                }
+
                 evaluate(
                     propertyDeclaration->initializer,
                     [&](mlir::Value val) {
@@ -6887,7 +6893,8 @@ genContext);
 
                 if (staticConstructor)
                 {
-                    auto isConst = isConstValue(propertyDeclaration->initializer, genContext);
+                    auto isConst = !isRunTimeStaticInitializer(propertyDeclaration, genContext)
+                        && isConstValue(propertyDeclaration->initializer, genContext);
                     if (isConst)
                     {
                         continue;

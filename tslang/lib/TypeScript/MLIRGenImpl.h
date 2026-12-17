@@ -10925,6 +10925,12 @@ class MLIRGenImpl
             leftExpressionValue = builder.create<mlir_ts::ConstantOp>(location, literalType, literalType.getValue());
         }
 
+        // (`k in d.a` of a dictionary in a dictionary, which may not be there: asked of the value, #1720)
+        if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(rightExpressionValue.getType()))
+        {
+            rightExpressionValue = builder.create<mlir_ts::ValueOp>(location, optionalType.getElementType(), rightExpressionValue);
+        }
+
         // `k in d` of a dictionary: whether it holds an entry k
         if (dictionaryClassInfoOf(rightExpressionValue.getType(), genContext))
         {
@@ -21789,6 +21795,122 @@ class MLIRGenImpl
         return addObjectFieldInfo(location, oli, fieldId, V(result), receiverElementType, genContext);
     }
 
+    // `...(t ? { tags: t } : {})`, `...(t && { tags: t })`: the fields of the member the union holds, told by its tag; a
+    // field that some members don't have is optional, and leaves an earlier one of its name where it has no value
+    // (addSpreadFieldInfo). A member that is no object - what `t &&` gives when it is false - has none. No value for a
+    // union of other members (an interface's or a class's object, an object with methods). (#1714)
+    std::optional<mlir::LogicalResult> addSpreadFieldsOfUnion(mlir::Location location, ObjectLiteralInfo &oli,
+                                                              mlir::Value unionValue, mlir_ts::UnionType unionType,
+                                                              const GenContext &genContext)
+    {
+        auto members = unionType.getTypes();
+        struct UnionField
+        {
+            mlir::Attribute id;
+            SmallVector<mlir::Type> types;
+            // in each member: whether it has the field
+            SmallVector<bool> has;
+        };
+        SmallVector<UnionField, 0> unionFields;
+        for (auto [index, member] : enumerate(members))
+        {
+            auto isObject = isa<mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::ObjectType>(member);
+            if (!isObject)
+            {
+                if (isa<mlir_ts::InterfaceType, mlir_ts::ClassType, mlir_ts::AnyType, mlir_ts::UnknownType>(member))
+                {
+                    return std::nullopt;
+                }
+
+                continue;
+            }
+
+            mlir::SmallVector<mlir_ts::FieldInfo> memberFields;
+            if (mlir::failed(mth.getFields(member, memberFields, true)))
+            {
+                return std::nullopt;
+            }
+
+            for (auto &field : memberFields)
+            {
+                auto name = dyn_cast_or_null<mlir::StringAttr>(field.id);
+                if (!name || name.getValue().starts_with(".") || isLiteralMethodType(field.type))
+                {
+                    return std::nullopt;
+                }
+
+                auto *known = llvm::find_if(unionFields, [&](auto &unionField) { return unionField.id == field.id; });
+                if (known == unionFields.end())
+                {
+                    unionFields.push_back({field.id, {}, SmallVector<bool>(members.size(), false)});
+                    known = &unionFields.back();
+                }
+
+                known->types.push_back(mth.wideStorageType(mth.stripOptionalType(field.type)));
+                known->has[index] = !isa<mlir_ts::OptionalType>(field.type);
+                if (isa<mlir_ts::OptionalType>(field.type))
+                {
+                    // read as a field that may have no value
+                    known->types.push_back(getUndefinedType());
+                }
+            }
+        }
+
+        auto tag = builder.create<mlir_ts::GetTypeInfoFromUnionOp>(location, getStringType(), unionValue);
+        for (auto &unionField : unionFields)
+        {
+            SmallVector<mlir::Type> types;
+            for (auto type : unionField.types)
+            {
+                if (!isa<mlir_ts::UndefinedType>(type))
+                {
+                    types.push_back(type);
+                }
+            }
+
+            auto isOptional = !llvm::all_of(unionField.has, [](bool has) { return has; });
+            auto type = mth.getUnionTypeWithMerge(location, types);
+            auto resultType = isOptional ? mlir::Type(getOptionalType(type)) : type;
+
+            std::function<ValueOrLogicalResult(size_t)> fieldOf = [&](size_t index) -> ValueOrLogicalResult {
+                auto ofMember = [&]() -> ValueOrLogicalResult {
+                    mlir::SmallVector<mlir_ts::FieldInfo> memberFields;
+                    auto isObject = isa<mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::ObjectType>(members[index]);
+                    if (!isObject || mlir::failed(mth.getFields(members[index], memberFields, true))
+                        || llvm::none_of(memberFields, [&](auto &field) { return field.id == unionField.id; }))
+                    {
+                        return V(builder.create<mlir_ts::OptionalUndefOp>(location, resultType));
+                    }
+
+                    auto memberValue = builder.create<mlir_ts::GetValueFromUnionOp>(location, members[index], unionValue);
+                    auto fieldValue = mlirGenPropertyAccessExpression(location, memberValue, unionField.id, false, genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(fieldValue)
+                    return cast(location, resultType, V(fieldValue), genContext);
+                };
+
+                if (index + 1 == members.size())
+                {
+                    return ofMember();
+                }
+
+                auto holds = builder.create<mlir_ts::IsTypeTagOfOp>(location, getBooleanType(), tag,
+                                                                    mlir::TypeAttr::get(members[index]));
+                return conditionalValue(location, holds, ofMember, [&](mlir::Type) { return fieldOf(index + 1); });
+            };
+
+            auto fieldValue = fieldOf(0);
+            if (fieldValue.failed_or_no_value() || mlir::failed(addSpreadFieldInfo(
+                    location, oli, unionField.id, V(fieldValue),
+                    oli.receiverType ? getTypeByFieldNameFromReceiverType(unionField.id, oli.receiverType) : mlir::Type(),
+                    genContext)))
+            {
+                return mlir::failure();
+            }
+        }
+
+        return mlir::success();
+    }
+
     // the value the literal being made has for a field so far; none for a method, or for no such field
     mlir::Value earlierFieldValue(mlir::Location location, ObjectLiteralInfo &oli, mlir::Attribute fieldId)
     {
@@ -22153,7 +22275,20 @@ class MLIRGenImpl
             else if (item == SyntaxKind::SpreadAssignment)
             {
                 auto spreadAssignment = item.as<SpreadAssignment>();
-                auto result = mlirGen(spreadAssignment->expression, genContext);
+                // (`c ? { a } : {}` and `c && { a }` are a part of the object, not the type it is given to, #1714)
+                GenContext spreadGenContext(genContext);
+                Node spreadNode = spreadAssignment->expression;
+                while (spreadNode == SyntaxKind::ParenthesizedExpression)
+                {
+                    spreadNode = spreadNode.as<ParenthesizedExpression>()->expression;
+                }
+
+                if (spreadNode == SyntaxKind::ConditionalExpression || spreadNode == SyntaxKind::BinaryExpression)
+                {
+                    spreadGenContext.clearReceiverTypes();
+                }
+
+                auto result = mlirGen(spreadAssignment->expression, spreadGenContext);
                 EXIT_IF_FAILED_OR_NO_VALUE(result)
                 auto tupleValue = V(result);
 
@@ -22208,6 +22343,19 @@ class MLIRGenImpl
 
                     return mlir::success();
                 };
+
+                if (auto unionType = dyn_cast<mlir_ts::UnionType>(tupleValue.getType()))
+                {
+                    if (auto added = addSpreadFieldsOfUnion(location, oli, tupleValue, unionType, genContext))
+                    {
+                        if (mlir::failed(*added))
+                        {
+                            return mlir::failure();
+                        }
+
+                        continue;
+                    }
+                }
 
                 auto spreadIsFirst = oli.fieldInfos.empty();
                 auto resultForTuple = mlir::TypeSwitch<mlir::Type, mlir::LogicalResult>(tupleValue.getType())
@@ -24526,6 +24674,48 @@ class MLIRGenImpl
 
     mlir::LogicalResult generateConstructorStatements(ClassLikeDeclaration classDeclarationAST, bool staticConstructor,
                                                       ClassElement constructorMember, const GenContext &genContext);
+
+    // the number of a `number | undefined`: NaN where there is none, as JavaScript converts undefined (a cast of it is 0)
+    ValueOrLogicalResult numberOfOptional(mlir::Location location, mlir::Value value, const GenContext &genContext)
+    {
+        auto elementType = mlir::cast<mlir_ts::OptionalType>(value.getType()).getElementType();
+        auto hasValue = builder.create<mlir_ts::HasValueOp>(location, getBooleanType(), value);
+        return conditionalValue(location, hasValue,
+            [&]() -> ValueOrLogicalResult {
+                return cast(location, getNumberType(), builder.create<mlir_ts::ValueOp>(location, elementType, value), genContext);
+            },
+            [&](mlir::Type) -> ValueOrLogicalResult {
+                return V(builder.create<mlir_ts::ConstantOp>(
+                    location, getNumberType(),
+                    builder.getFloatAttr(builder.getF64Type(), llvm::APFloat::getNaN(llvm::APFloat::IEEEdouble()))));
+            });
+    }
+
+    bool isOptionalNumber(mlir::Type type)
+    {
+        auto optionalType = dyn_cast<mlir_ts::OptionalType>(type);
+        return optionalType && isa<mlir_ts::NumberType>(optionalType.getElementType());
+    }
+
+    // a static field's object literal that no constant is: a dictionary (`static ops: Record<string, F> = { "+": (a, b) =>
+    // a + b }`), or one of a written type with a function in it, which is of that type, no method of the literal. Asked of
+    // the literal without its type, it was a constant record of methods, cast to the field's type (#1717)
+    bool isRunTimeStaticInitializer(PropertyDeclaration propertyDeclaration, const GenContext &genContext)
+    {
+        if (!propertyDeclaration->type || !propertyDeclaration->initializer
+            || propertyDeclaration->initializer != SyntaxKind::ObjectLiteralExpression)
+        {
+            return false;
+        }
+
+        auto hasFunction = llvm::any_of(
+            propertyDeclaration->initializer.as<ObjectLiteralExpression>()->properties, [](Node property) {
+                return property == SyntaxKind::PropertyAssignment
+                       && (property.as<PropertyAssignment>()->initializer == SyntaxKind::ArrowFunction
+                           || property.as<PropertyAssignment>()->initializer == SyntaxKind::FunctionExpression);
+            });
+        return hasFunction || dictionaryClassInfoOf(getType(propertyDeclaration->type, genContext), genContext);
+    }
 
     bool isConstValue(Expression expr, const GenContext &genContext)
     {

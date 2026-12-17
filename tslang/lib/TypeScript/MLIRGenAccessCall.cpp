@@ -13012,6 +13012,12 @@ function __gpu_sort_T(__a: T[]) {
                         return;
                     }
 
+                    if (name == "Number" && isOptionalNumber(operands.front().getType()))
+                    {
+                        value = numberOfOptional(location, operands.front(), genContext);
+                        return;
+                    }
+
                     if (primitiveType)
                     {
                         value = operands.front().getType() == primitiveType
@@ -13673,8 +13679,10 @@ function __gpu_sort_T(__a: T[]) {
         mlir::Value key, bool isConditional, const GenContext &genContext)
     {
         // inside its own methods, `this.name` is the member
-        if (!dictionaryClassInfoOf(objectValue.getType(), genContext) ||
-            (genContext.thisType && genContext.thisType == objectValue.getType()))
+        // (`d.a` of `d: Record<string, Record<string, T>>` may be undefined: `d.a.b`, #1716)
+        auto objectType = mth.stripOptionalType(objectValue.getType());
+        if (!dictionaryClassInfoOf(objectType, genContext) ||
+            (genContext.thisType && genContext.thisType == objectType))
         {
             return std::nullopt;
         }
@@ -13690,9 +13698,26 @@ function __gpu_sort_T(__a: T[]) {
             key = V(stringKey);
         }
 
+        if (objectValue.getType() != objectType)
+        {
+            // `d.b?.z`: undefined where there is no `b`
+            if (isConditional)
+            {
+                auto hasValue = builder.create<mlir_ts::HasValueOp>(location, getBooleanType(), objectValue);
+                return optionalValueOrUndefined(location, hasValue,
+                    [&](const GenContext &genContext) -> ValueOrLogicalResult {
+                        auto dictionary = builder.create<mlir_ts::ValueOp>(location, objectType, objectValue);
+                        return *mlirGenDictionaryEntry(location, dictionary, key, false, genContext);
+                    },
+                    genContext);
+            }
+
+            objectValue = builder.create<mlir_ts::ValueOp>(location, objectType, objectValue);
+        }
+
         // one a declaration file's function or getter gives back, made nowhere in this program: its members are generated
         // here, as for a call of one ("failed to legalize operation 'ts.SymbolCallInternal'" of `mk()["a"]`, #1654)
-        instantiatedDictionaryType(location, objectValue.getType(), genContext);
+        instantiatedDictionaryType(location, objectType, genContext);
 
         auto indexAccessor = builder.getStringAttr(INDEX_ACCESS_FIELD_NAME);
         return mlirGenPropertyAccessExpression(location, objectValue, indexAccessor, isConditional, key, genContext);
@@ -13701,8 +13726,10 @@ function __gpu_sort_T(__a: T[]) {
     std::optional<ValueOrLogicalResult> MLIRGenImpl::mlirGenDictionaryEntry(mlir::Location location, mlir::Value objectValue,
         StringRef name, bool isConditional, const GenContext &genContext)
     {
-        if (!dictionaryClassInfoOf(objectValue.getType(), genContext) ||
-            (genContext.thisType && genContext.thisType == objectValue.getType()))
+        // (`d.a` of `d: Record<string, Record<string, T>>` may be undefined: `d.a.b`, #1716)
+        auto objectType = mth.stripOptionalType(objectValue.getType());
+        if (!dictionaryClassInfoOf(objectType, genContext) ||
+            (genContext.thisType && genContext.thisType == objectType))
         {
             return std::nullopt;
         }
@@ -13763,7 +13790,8 @@ function __gpu_sort_T(__a: T[]) {
             return std::nullopt;
         }
 
-        if (!dictionaryClassInfoOf(evaluate(objectExpression, genContext), genContext))
+        auto objectType = evaluate(objectExpression, genContext);
+        if (!objectType || !dictionaryClassInfoOf(mth.stripOptionalType(objectType), genContext))
         {
             return std::nullopt;
         }
@@ -13772,6 +13800,12 @@ function __gpu_sort_T(__a: T[]) {
         if (objectResult.failed_or_no_value())
         {
             return mlir::failure();
+        }
+
+        // (`delete d.a.b` of a dictionary in a dictionary, #1716)
+        if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(V(objectResult).getType()))
+        {
+            objectResult = V(builder.create<mlir_ts::ValueOp>(location, optionalType.getElementType(), V(objectResult)));
         }
 
         mlir::Value key;
@@ -14256,9 +14290,10 @@ function __gpu_sort_T(__a: T[]) {
         auto dictionary = V(newResult);
 
         GenContext valueGenContext(genContext);
-        // (a value of a recursive alias, `{ [k: string]: Json }` in Json: the literals in it are Json's too)
+        // a literal in it is of the dictionary's value type: `{ A: ["B", 1] }` of `Record<string, [string, number]>` is a
+        // tuple, not an array (#1713), and a value of a recursive alias, `{ [k: string]: Json }` in Json, is Json's
         auto dictionaryValueType = indexSignatureValueType(dictionary.getType(), getStringType(), genContext);
-        valueGenContext.receiverType = dictionaryValueType && recursiveAliasOfBody.contains(dictionaryValueType)
+        valueGenContext.receiverType = dictionaryValueType && !isa<mlir_ts::AnyType, mlir_ts::UnknownType>(dictionaryValueType)
             ? dictionaryValueType : mlir::Type();
         for (auto [index, property] : llvm::enumerate(objectLiteral->properties))
         {

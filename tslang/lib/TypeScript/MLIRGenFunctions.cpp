@@ -269,7 +269,9 @@ namespace mlirgen
                 declare(location, varDecl, typeRefVal, genContext);
             }
         }
+        // (not an arrow's in a static method, whose `this` is the class itself, known by its type: no value of it is given)
         else if (!isStatic && genContext.thisType && !!parametersContextAST->parent &&
+            !(genContext.staticThis && isa<mlir_ts::ClassType>(genContext.thisType) && kind == SyntaxKind::ArrowFunction) &&
             (kind == SyntaxKind::FunctionExpression ||
              kind == SyntaxKind::ArrowFunction))
         {            
@@ -967,7 +969,23 @@ namespace mlirgen
         if (funcTypeIt != getFunctionTypeMap().end())
         {
             functionDiscovered = (*funcTypeIt).second;
-        }        
+
+            // found when its untyped parameters had no type to take (`ap({ add: a => a * 2 })` of an `ap` declared further
+            // down), they were `any`: found again now that they have. Kept, the function took a box it was not given (#1723)
+            auto untyped = llvm::any_of(functionLikeDeclarationBaseAST->parameters,
+                                        [](auto parameter) { return !parameter->type && !parameter->initializer; });
+            if (untyped && functionDiscovered && functionDiscovered.getNumInputs() >= argTypes.size())
+            {
+                auto discoveredInputs = functionDiscovered.getInputs().take_back(argTypes.size());
+                if (llvm::any_of(llvm::zip(discoveredInputs, argTypes), [](auto pair) {
+                        auto [discovered, actual] = pair;
+                        return isa_and_nonnull<mlir_ts::AnyType>(discovered) && actual && !isa<mlir_ts::AnyType>(actual);
+                    }))
+                {
+                    functionDiscovered = mlir_ts::FunctionType();
+                }
+            }
+        }
 
         // discover type & args
         // seems we need to discover it all the time due to captured vars

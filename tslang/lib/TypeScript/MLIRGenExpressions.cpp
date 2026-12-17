@@ -950,6 +950,19 @@ namespace mlirgen
     ValueOrLogicalResult MLIRGenImpl::mlirGenAccessorIncrement(mlir::Location location, SyntaxKind opCode, mlir::Value accessorValue,
                                                                bool prefix, const GenContext &genContext)
     {
+        // `counts[k]++` of a Record<string, number>: the entry may be missing, which is NaN then (#1719)
+        auto place = accessorValue;
+        if (isOptionalNumber(accessorValue.getType()))
+        {
+            auto number = numberOfOptional(location, place, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(number)
+            accessorValue = V(number);
+        }
+        else if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(accessorValue.getType()))
+        {
+            CAST(accessorValue, location, optionalType.getElementType(), place, genContext);
+        }
+
         auto one = builder.create<mlir_ts::ConstantOp>(location, builder.getI32Type(), builder.getI32IntegerAttr(1));
         mlir::Value step = one;
         if (accessorValue.getType() != step.getType())
@@ -961,7 +974,7 @@ namespace mlirgen
         auto newValue = builder.create<mlir_ts::ArithmeticBinaryOp>(
             location, accessorValue.getType(), builder.getI32IntegerAttr(static_cast<int32_t>(binaryOpCode)), accessorValue, step);
 
-        auto saved = mlirGenSaveLogicOneItem(location, accessorValue, newValue, genContext);
+        auto saved = mlirGenSaveLogicOneItem(location, place, newValue, genContext);
         EXIT_IF_FAILED(saved)
 
         return prefix ? mlir::Value(newValue) : accessorValue;
@@ -1080,7 +1093,13 @@ namespace mlirgen
         case SyntaxKind::MinusToken:
             {
                 auto numberValue = expressionValue;
-                if (expressionValue.getType() != getNumberType() && !expressionValue.getType().isIntOrIndexOrFloat())
+                if (isOptionalNumber(expressionValue.getType()))
+                {
+                    auto number = numberOfOptional(location, expressionValue, genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(number)
+                    numberValue = V(number);
+                }
+                else if (expressionValue.getType() != getNumberType() && !expressionValue.getType().isIntOrIndexOrFloat())
                 {
                     CAST(numberValue, location, getNumberType(), expressionValue, genContext);
                 }
@@ -1097,7 +1116,8 @@ namespace mlirgen
                 return mlir::failure();
             }
 
-            if (isAccessorValue(expressionValue) && mth.isNumericType(expressionValue.getType()))
+            if (isOptionalNumber(expressionValue.getType())
+                || isAccessorValue(expressionValue) && mth.isNumericType(mth.stripOptionalType(expressionValue.getType())))
             {
                 return mlirGenAccessorIncrement(location, opCode, expressionValue, true, genContext);
             }
@@ -1148,7 +1168,8 @@ namespace mlirgen
                 return mlir::failure();
             }
 
-            if (isAccessorValue(expressionValue) && mth.isNumericType(expressionValue.getType()))
+            if (isOptionalNumber(expressionValue.getType())
+                || isAccessorValue(expressionValue) && mth.isNumericType(mth.stripOptionalType(expressionValue.getType())))
             {
                 return mlirGenAccessorIncrement(location, opCode, expressionValue, false, genContext);
             }
