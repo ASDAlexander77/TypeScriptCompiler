@@ -38,6 +38,9 @@ class VariableDeclarationDOM
     // a `const` declared before its initializer is given (a function in it reads the const): a variable that
     // is assigned once, by the declaration, and refuses any other assignment
     bool constAssignedOnce = false;
+    // a `const` with no type written: the kinds of literal its initializer chooses from (MLIRGenImpl::LiteralKinds),
+    // which a `let` given the const widens (#1763)
+    unsigned wideningLiterals = 0;
     bool generatorField = false;
 
   public:
@@ -110,6 +113,15 @@ class VariableDeclarationDOM
     void setGeneratorField(bool value = true)
     {
         generatorField = value;
+    }
+
+    unsigned getWideningLiterals() const
+    {
+        return wideningLiterals;
+    }
+    void setWideningLiterals(unsigned value)
+    {
+        wideningLiterals = value;
     }
 
     bool getConstAssignedOnce() const

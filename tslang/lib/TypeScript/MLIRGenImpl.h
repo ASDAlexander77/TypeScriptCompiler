@@ -5234,8 +5234,8 @@ class MLIRGenImpl
                || isObjectToStringMismatch(valueType, destType) || isPrimitiveToLiteralUnionMismatch(valueType, destType);
     }
 
-    // a string, a number or a boolean - not a literal - given to a union of literals of mixed kinds (`"a" | 0`, which
-    // a `let` initialized from such a value is): TypeScript rejects it (TS2322). It failed with the cast's internal
+    // a string, a number or a boolean given to a union of literals (`"a" | 0`, `1.25 | 2.1`) that is written as a type:
+    // TypeScript rejects it (TS2322), and a literal that is none of them too (`let x: 0 | 4 = 0; x = 3`, #1763). It failed with the cast's internal
     // error, "'ts.Cast' op type ['!ts.string'] can't be stored in [...]" (#1491). A union of string literals only is
     // isStringLiteralMismatch's.
     bool isPrimitiveToLiteralUnionMismatch(mlir::Type valueType, mlir::Type destType)
@@ -5250,19 +5250,43 @@ class MLIRGenImpl
             valueType = optionalType.getElementType();
         }
 
-        auto unionType = dyn_cast<mlir_ts::UnionType>(destType);
-        if (!unionType
-            || !isa<mlir_ts::StringType, mlir_ts::NumberType, mlir_ts::BooleanType, mlir::IntegerType, mlir::FloatType>(valueType))
+        llvm::SmallVector<mlir_ts::LiteralType> allowed;
+        if (!isa<mlir_ts::UnionType>(destType) || !literalsOf(destType, allowed))
         {
             return false;
         }
 
-        auto literals = 0;
+        if (isa<mlir_ts::StringType, mlir_ts::NumberType, mlir_ts::BooleanType, mlir::IntegerType, mlir::FloatType>(valueType))
+        {
+            return true;
+        }
+
+        llvm::SmallVector<mlir_ts::LiteralType> given;
+        return literalsOf(valueType, given) && llvm::any_of(given, [&](mlir_ts::LiteralType literal) {
+                   return llvm::none_of(allowed, [&](mlir_ts::LiteralType one) { return isSameLiteral(literal, one); });
+               });
+    }
+
+    // The literals of a type that is one, or a union of them only (with null or undefined beside them)
+    static bool literalsOf(mlir::Type type, llvm::SmallVectorImpl<mlir_ts::LiteralType> &literals)
+    {
+        if (auto literalType = dyn_cast<mlir_ts::LiteralType>(type))
+        {
+            literals.push_back(literalType);
+            return true;
+        }
+
+        auto unionType = dyn_cast<mlir_ts::UnionType>(type);
+        if (!unionType)
+        {
+            return false;
+        }
+
         for (auto member : unionType.getTypes())
         {
-            if (isa<mlir_ts::LiteralType>(member))
+            if (auto literalType = dyn_cast<mlir_ts::LiteralType>(member))
             {
-                literals++;
+                literals.push_back(literalType);
             }
             else if (!isa<mlir_ts::NullType, mlir_ts::UndefinedType>(member))
             {
@@ -5270,7 +5294,152 @@ class MLIRGenImpl
             }
         }
 
-        return literals > 0;
+        return !literals.empty();
+    }
+
+    // One value: 1 is 1.0, whichever type each is stored as
+    static bool isSameLiteral(mlir_ts::LiteralType left, mlir_ts::LiteralType right)
+    {
+        auto numberOf = [](mlir_ts::LiteralType literalType) -> std::optional<double> {
+            if (isa<mlir_ts::BooleanType>(literalType.getElementType()))
+            {
+                return std::nullopt;
+            }
+
+            if (auto integer = dyn_cast<mlir::IntegerAttr>(literalType.getValue()))
+            {
+                return integer.getValue().roundToDouble(!integer.getType().isUnsignedInteger());
+            }
+
+            if (auto number = dyn_cast<mlir::FloatAttr>(literalType.getValue()))
+            {
+                return number.getValueAsDouble();
+            }
+
+            return std::nullopt;
+        };
+
+        auto leftNumber = numberOf(left);
+        auto rightNumber = numberOf(right);
+        return left == right || (leftNumber && rightNumber && *leftNumber == *rightNumber);
+    }
+
+    // The kinds of literal an expression chooses from, as it is written: `b ? 1.25 : 2.1` is Number, `s || "none"`
+    // String. A variable with no type written is of the type of that kind, as `let x = 1.25` is (#1763). One of a
+    // literal type that is written - an asserted value, a variable or a call of such a type - has none: its type is kept.
+    enum LiteralKinds : unsigned
+    {
+        NoLiterals = 0,
+        NumberLiterals = 1,
+        StringLiterals = 2,
+        BooleanLiterals = 4
+    };
+
+    unsigned wideningLiteralsOf(Expression expressionIn)
+    {
+        auto expression = stripParentheses(expressionIn);
+        switch ((SyntaxKind)expression)
+        {
+        case SyntaxKind::NumericLiteral:
+            return NumberLiterals;
+        case SyntaxKind::StringLiteral:
+        case SyntaxKind::NoSubstitutionTemplateLiteral:
+            return StringLiterals;
+        case SyntaxKind::TrueKeyword:
+        case SyntaxKind::FalseKeyword:
+            return BooleanLiterals;
+        case SyntaxKind::PrefixUnaryExpression: {
+            auto operand = stripParentheses(expression.as<PrefixUnaryExpression>()->operand);
+            return operand == SyntaxKind::NumericLiteral ? NumberLiterals : NoLiterals;
+        }
+        case SyntaxKind::ConditionalExpression: {
+            auto conditional = expression.as<ConditionalExpression>();
+            return wideningLiteralsOf(conditional->whenTrue) | wideningLiteralsOf(conditional->whenFalse);
+        }
+        case SyntaxKind::BinaryExpression: {
+            auto binary = expression.as<BinaryExpression>();
+            switch ((SyntaxKind)binary->operatorToken)
+            {
+            case SyntaxKind::BarBarToken:
+            case SyntaxKind::AmpersandAmpersandToken:
+            case SyntaxKind::QuestionQuestionToken:
+                return wideningLiteralsOf(binary->left) | wideningLiteralsOf(binary->right);
+            case SyntaxKind::CommaToken:
+                return wideningLiteralsOf(binary->right);
+            default:
+                return NoLiterals;
+            }
+        }
+        case SyntaxKind::Identifier: {
+            auto declaration = declarationOfVariable(MLIRHelper::getName(expression.as<Identifier>()));
+            return declaration ? declaration->getWideningLiterals() : NoLiterals;
+        }
+        default:
+            return NoLiterals;
+        }
+    }
+
+    // the local or the module's own variable of that name
+    VariableDeclarationDOM::TypePtr declarationOfVariable(StringRef name)
+    {
+        if (auto local = symbolTable.lookup(name); local.first || local.second)
+        {
+            return local.second;
+        }
+
+        return getGlobalsMap().lookup(name);
+    }
+
+    // `type`, a union of literals or one that may be missing, with its literals of these kinds as the types they are of
+    mlir::Type widenLiterals(mlir::Location location, mlir::Type type, unsigned kinds)
+    {
+        if (!type || kinds == NoLiterals)
+        {
+            return type;
+        }
+
+        if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(type))
+        {
+            auto elementType = optionalType.getElementType();
+            auto widened = widenLiteral(elementType, kinds);
+            widened = widened == elementType ? widenLiterals(location, elementType, kinds) : widened;
+            return widened == elementType ? type : mlir::Type(mlir_ts::OptionalType::get(widened));
+        }
+
+        auto unionType = dyn_cast<mlir_ts::UnionType>(type);
+        if (!unionType)
+        {
+            return type;
+        }
+
+        llvm::SmallVector<mlir::Type> members;
+        auto changed = false;
+        for (auto member : unionType.getTypes())
+        {
+            auto widened = widenLiteral(member, kinds);
+            changed |= widened != member;
+            if (!llvm::is_contained(members, widened))
+            {
+                members.push_back(widened);
+            }
+        }
+
+        return !changed ? type : members.size() == 1 ? members.front() : mth.getUnionTypeWithMerge(location, members);
+    }
+
+    static mlir::Type widenLiteral(mlir::Type type, unsigned kinds)
+    {
+        auto literalType = dyn_cast<mlir_ts::LiteralType>(type);
+        if (!literalType)
+        {
+            return type;
+        }
+
+        auto elementType = literalType.getElementType();
+        auto kind = isa<mlir_ts::StringType>(elementType)    ? StringLiterals
+                    : isa<mlir_ts::BooleanType>(elementType) ? BooleanLiterals
+                                                             : NumberLiterals;
+        return (kinds & kind) ? elementType : type;
     }
 
     // an object - an array, a tuple, a class, an interface, a function - given to a string (TSLANG_ISSUES 263):
