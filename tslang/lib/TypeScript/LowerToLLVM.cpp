@@ -10174,6 +10174,50 @@ struct ActualClassKeysOpLowering : public TsLlvmPattern<mlir_ts::ActualClassKeys
     }
 };
 
+// a box on the stack, {size of a pointer, the tag, the object}, as AnyLogic's castToAny lays one out
+struct InterfaceObjectBoxOpLowering : public TsLlvmPattern<mlir_ts::InterfaceObjectBoxOp>
+{
+    using TsLlvmPattern<mlir_ts::InterfaceObjectBoxOp>::TsLlvmPattern;
+
+    LogicalResult matchAndRewrite(mlir_ts::InterfaceObjectBoxOp op, Adaptor transformed,
+                                  ConversionPatternRewriter &rewriter) const final
+    {
+        auto loc = op.getLoc();
+
+        TypeHelper th(rewriter);
+        TypeConverterHelper tch(getTypeConverter());
+        TypeOfOpHelper toh(rewriter);
+        auto ptrType = th.getPtrType();
+        auto llvmIndexType = tch.convertType(th.getIndexType());
+
+        auto vtable = rewriter.create<LLVM::ExtractValueOp>(loc, ptrType, transformed.getInterfaceVal(),
+                                                            MLIRHelper::getStructIndex(rewriter, DATA_VALUE_INDEX));
+        auto object = rewriter.create<LLVM::ExtractValueOp>(loc, ptrType, transformed.getInterfaceVal(),
+                                                            MLIRHelper::getStructIndex(rewriter, THIS_VALUE_INDEX));
+        auto tagPtr = rewriter.create<LLVM::GEPOp>(loc, ptrType, ptrType, vtable,
+                                                   ArrayRef<LLVM::GEPArg>{INTERFACE_VTABLE_TYPE_SLOT});
+        mlir::Value tag = rewriter.create<LLVM::LoadOp>(loc, ptrType, tagPtr);
+        auto noTag = rewriter.create<mlir_ts::DialectCastOp>(
+            loc, ptrType, toh.typeOfLogic(loc, mlir_ts::UndefinedType::get(rewriter.getContext())));
+        auto isNull = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, tag, rewriter.create<LLVM::ZeroOp>(loc, ptrType));
+        tag = rewriter.create<LLVM::SelectOp>(loc, isNull, noTag, tag);
+
+        LLVMCodeHelperBase ch(op, rewriter, getTypeConverter(), tsLlvmContext->compileOptions);
+        auto boxType = LLVM::LLVMStructType::getLiteral(rewriter.getContext(), {llvmIndexType, ptrType, ptrType}, false);
+        auto box = ch.Alloca(boxType, 1);
+        auto size = rewriter.create<mlir_ts::DialectCastOp>(
+            loc, llvmIndexType, rewriter.create<mlir_ts::SizeOfOp>(loc, th.getIndexType(), ptrType));
+        auto fieldAddress = [&](int index) {
+            return rewriter.create<LLVM::GEPOp>(loc, ptrType, boxType, box, ArrayRef<LLVM::GEPArg>{0, index});
+        };
+        rewriter.create<LLVM::StoreOp>(loc, size, fieldAddress(ANY_SIZE));
+        rewriter.create<LLVM::StoreOp>(loc, tag, fieldAddress(ANY_TYPE));
+        rewriter.create<LLVM::StoreOp>(loc, object, fieldAddress(ANY_DATA));
+        rewriter.replaceOp(op, box);
+        return success();
+    }
+};
+
 struct IsTypeTagOfOpLowering : public TsLlvmPattern<mlir_ts::IsTypeTagOfOp>
 {
     using TsLlvmPattern<mlir_ts::IsTypeTagOfOp>::TsLlvmPattern;
@@ -12077,7 +12121,7 @@ void TypeScriptToLLVMLoweringPass::runOnOperation()
         LoadSaveValueLowering, ThrowUnwindOpLowering, ThrowCallOpLowering, TryEntryOpLowering,VariableOpLowering, DebugVariableOpLowering, AllocaOpLowering, InvokeOpLowering, AccessorUnwindEdgeOpLowering, 
         InvokeHybridOpLowering, VirtualSymbolRefOpLowering, ThisVirtualSymbolRefOpLowering, ThisSymbolRefOpLowering, InterfaceSymbolRefOpLowering, 
         NewInterfaceOpLowering, VTableOffsetRefOpLowering, LoadBoundRefOpLowering, StoreBoundRefOpLowering, CreateBoundRefOpLowering, 
-        CreateBoundFunctionOpLowering, GetThisOpLowering, GetMethodOpLowering, TypeOfOpLowering, TypeOfAnyOpLowering, IsTupleOfLayoutOpLowering, AnyCallAdapterOpLowering, AnyKeysAdapterOpLowering, ActualClassKeysOpLowering, CheckMembersOpLowering, IsTypeTagOfOpLowering, DebuggerOpLowering,
+        CreateBoundFunctionOpLowering, GetThisOpLowering, GetMethodOpLowering, TypeOfOpLowering, TypeOfAnyOpLowering, IsTupleOfLayoutOpLowering, AnyCallAdapterOpLowering, AnyKeysAdapterOpLowering, ActualClassKeysOpLowering, InterfaceObjectBoxOpLowering, CheckMembersOpLowering, IsTypeTagOfOpLowering, DebuggerOpLowering,
         UnreachableOpLowering, SymbolCallInternalOpLowering, CallInternalOpLowering, CallHybridInternalOpLowering, 
         ReturnInternalOpLowering, GlobalConstructorOpLowering, AppendToUsedOpLowering, ExtractInterfaceThisOpLowering, 
         ExtractInterfaceVTableOpLowering, BoxOpLowering, UnboxOpLowering, DialectCastOpLowering, CreateUnionInstanceOpLowering,

@@ -1,5 +1,9 @@
 # What's new
 
+- An array of functions given to a function type that takes an array of itself (`type Fn = (xs: Fn[]) => number`, `f([f, g])`)
+  compiles (#1665).
+- `for (const k in x)` and `Object.keys(x)` of an interface value give the keys of the object it holds, those the interface does
+  not name too (#1663); so does an interface value in an `any`. `-mm=own` refuses them, as it does for `any`.
 - A type alias may hold an array or a dictionary of itself: `type J = string | number | J[]`, and
   `type Json = string | number | boolean | null | Json[] | { [k: string]: Json }` with the default library (#1616). `Array<J>`,
   `ReadonlyArray<J>`, `readonly J[]` and `Record<string, J>` too. An inner array is the array it was given, so a write to it is

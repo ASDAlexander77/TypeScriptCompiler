@@ -109,6 +109,31 @@ LogicalResult RecursiveAliasType::setBody(::mlir::Type body)
         return alias && alias.getBody() == elementType ? alias : RecursiveAliasType();
     };
 
+    // `type Fn = (xs: Fn[]) => number`: its parameters and what it returns
+    auto aliasOfFunction = [&](::llvm::ArrayRef<::mlir::Type> inputs, ::llvm::ArrayRef<::mlir::Type> results) -> ::mlir::Type {
+        for (auto types : {inputs, results})
+        {
+            for (auto type : types)
+            {
+                if (auto alias = aliasOf(type))
+                {
+                    return alias;
+                }
+            }
+        }
+
+        return elementType;
+    };
+    if (auto funcType = dyn_cast<FunctionType>(elementType))
+    {
+        return aliasOfFunction(funcType.getInputs(), funcType.getResults());
+    }
+
+    if (auto funcType = dyn_cast<HybridFunctionType>(elementType))
+    {
+        return aliasOfFunction(funcType.getInputs(), funcType.getResults());
+    }
+
     if (auto unionType = dyn_cast<UnionType>(elementType))
     {
         for (auto member : unionType.getTypes())

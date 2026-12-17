@@ -8942,6 +8942,16 @@ namespace mlirgen
         {
             auto [location, type] = anyKeysAdaptersPending.pop_back_val();
             makeAnyKeysAdapter(location, type, genContext);
+
+            // an interface's asks the one of the object it holds
+            interfaceKeysRead = interfaceKeysRead || isa<mlir_ts::InterfaceType>(type);
+            if (interfaceKeysRead)
+            {
+                for (auto implementer : interfaceImplementers.takeVector())
+                {
+                    ensureAnyKeysAdapter(location, implementer, genContext);
+                }
+            }
         }
     }
 
@@ -9122,6 +9132,17 @@ namespace mlirgen
                            "const actual = __actual_class_keys(o);\n"
                            "if (actual != null) return (<(box: any, op: number, key: any, value: any) => any>actual)(box, op, key, value);\n";
                 }
+            }
+
+            // an interface value: the object it holds has keys of its own, and its adapter reads them - the interface names
+            // some of them only (`for (const k in x)`, #1663). One made where no adapter was (another module) is read by
+            // the interface's
+            if (isa<mlir_ts::InterfaceType>(type))
+            {
+                src += "if (o == null) { if (op == " + keysOp + ") { const e: string[] = []; return <any>e; } " +
+                       throwTypeErrorSource("a key of null or undefined can't be read or written") + " }\n"
+                       "const actual = __any_keys_adapter(__interface_object_box(o));\n"
+                       "if (actual != null) return (<(box: any, op: number, key: any, value: any) => any>actual)(__interface_object_box(o), op, key, value);\n";
             }
 
             // its keys (ANY_KEYS_OP_KEYS): a class object's are its fields, base class first, as JavaScript makes

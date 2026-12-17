@@ -490,6 +490,7 @@ namespace mlirgen
             TypeOfOpHelper toh(builder);
             if (auto tag = toh.typeDescriptorValue(location, implementerType))
             {
+                interfaceImplementers.insert(implementerType);
                 return builder.create<mlir_ts::CastOp>(location, getOpaqueType(), tag);
             }
         }

@@ -554,6 +554,19 @@ def TypeScript_ActualClassKeysOp : TypeScript_Op<"ActualClassKeys", [Pure]> {
   let results = (outs TypeScript_Opaque:$res);
 }
 
+def TypeScript_InterfaceObjectBoxOp : TypeScript_Op<"InterfaceObjectBox"> {
+  let summary = "the object an interface value holds, boxed as the type it was made of";
+  let description = [{
+    A box over the object of $interfaceVal with the type tag of what implements the interface (its vtable's
+    INTERFACE_VTABLE_TYPE_SLOT), or undefined's when the vtable has none. It is on the stack and counts nothing: for
+    the call it is given to, while $interfaceVal holds the object. An interface's keys adapter
+    (MLIRGenImpl::makeAnyKeysAdapter) asks the object's own through it.
+  }];
+
+  let arguments = (ins TypeScript_Interface:$interfaceVal);
+  let results = (outs TypeScript_Any:$res);
+}
+
 def TypeScript_AnyCallAdapterOp : TypeScript_Op<"AnyCallAdapter", [Pure]> {
   let summary = "the adapter that calls the function an any holds";
   let description = [{
