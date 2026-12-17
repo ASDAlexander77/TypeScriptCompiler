@@ -3427,7 +3427,20 @@ namespace mlirgen
 
         auto name = MLIRHelper::getName(reference->typeName.as<ts::Identifier>());
         auto fullName = getFullNamespaceName(name).str();
-        if (fullName != typeAliasStack.back() || genContext.typeParamsWithArgs.count(name))
+        if (fullName != typeAliasStack.back().first || genContext.typeParamsWithArgs.count(name))
+        {
+            return mlir::Type();
+        }
+
+        // written in the alias itself. Not in a class or an interface the alias names, resolved while it is expanded
+        // (`type Cleaner = <W>(runner: Runner<W>) => void`, whose Runner has a field `cleaners: Cleaner[]`): that is the
+        // alias as any other type there
+        auto written = false;
+        FilterVisitorAST<Node> writtenVisitor(SyntaxKind::TypeReference, [&](auto node) {
+            written = written || node.template as<TypeReferenceNode>().operator->() == reference.operator->();
+        });
+        writtenVisitor.visit(typeAliasStack.back().second);
+        if (!written)
         {
             return mlir::Type();
         }
@@ -3447,7 +3460,7 @@ namespace mlirgen
             return mlir::Type();
         }
 
-        recursiveDictionaryAliases.insert(typeAliasStack.back());
+        recursiveDictionaryAliases.insert(typeAliasStack.back().first);
         auto name = genericClassInfo->fullName.str() + "<";
         appendTypeToSymbolName(name, alias);
         name += ">";

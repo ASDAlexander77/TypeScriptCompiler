@@ -4507,7 +4507,11 @@ namespace mlirgen
             // ...and an array literal pushed into an array of tuples (`r.push([k, d[k]])` of a `[string, number][]`) is
             // that tuple, as tsc types it: made on its own, elements of different types are an array of their union
             // (an object type as its tuple: object-literal references)
-            auto elementIsTuple = arrayType && isa<mlir_ts::TupleType>(objectTypesAsTuples(mth.stripOptionalType(arrayType.getElementType())));
+            // (so is one pushed into the J[] of `type J = string | number | J[]`, #1616: on its own it is an array of what is
+            // written in it, which is no J)
+            auto elementIsTuple = arrayType
+                && (isa<mlir_ts::TupleType>(objectTypesAsTuples(mth.stripOptionalType(arrayType.getElementType())))
+                    || isa<mlir_ts::RecursiveAliasType>(arrayType.getStoredElement()));
             if (calleeName && arrayType && (mth.isAnyFunctionType(arrayType.getElementType()) || elementIsTuple)
                 && (calleeName.getValue() == "__array_push" || calleeName.getValue() == "__array_unshift" ||
                     (elementIsTuple && calleeName.getValue() == "__array_splice")))

@@ -22396,7 +22396,7 @@ class MLIRGenImpl
 
     mlir::Value resolveFunctionNameInNamespace(mlir::Location location, StringRef name, const GenContext &genContext);
 
-    mlir::Type expandTypeAlias(mlir::Location location, StringRef name, llvm::function_ref<mlir::Type()> expand,
+    mlir::Type expandTypeAlias(mlir::Location location, StringRef name, TypeNode typeNode, llvm::function_ref<mlir::Type()> expand,
                                StringRef typeArguments = StringRef());
 
     bool constLiteralFieldsWritten(Node scope, StringRef name);
@@ -29181,7 +29181,7 @@ class MLIRGenImpl
     // itself on the way is circular (resolveTypeByNameInNamespace).
     llvm::StringSet<> typeAliasesInProgress;
     // those in the order they are expanded in, and the ones met as `J[]` inside themselves (recursiveAliasArrayElement)
-    SmallVector<std::string> typeAliasStack;
+    SmallVector<std::pair<std::string, TypeNode>> typeAliasStack;
     llvm::StringSet<> recursiveTypeAliases;
     // ...and as the values of a dictionary inside themselves (recursiveAliasDictionary)
     llvm::StringSet<> recursiveDictionaryAliases;

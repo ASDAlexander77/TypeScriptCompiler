@@ -5,6 +5,22 @@ type Maybe = null | Maybe[];
 type Deep = Deep[];
 type Words = string | Array<Words>;
 type Names = string | readonly Names[];
+type Part = string | Box | Part[];
+
+class Box {
+    parts: Part[] = [];
+}
+
+// an alias a class it names has an array of: the alias is not recursive itself (TypeScript's noAsConstNameLookup)
+type Cleaner = <W>(runner: Runner<W>) => void;
+class Runner<W> {
+    private readonly cleaners: Cleaner[] = [];
+    run() {
+        let n = 0;
+        for (const c of this.cleaners) n++;
+        return n;
+    }
+}
 
 function depth(j: J): number {
     if (typeof j == "string" || typeof j == "number") return 0;
@@ -59,6 +75,15 @@ function main() {
     assert(sum(z) == 5);
     z = ["q", [1]];
     assert(sum(z) == 2 && depth(z) == 2);
+
+    const pushed: J[] = [];
+    pushed.push("a", [1, "b"]);
+    pushed.unshift([2, [3]]);
+    pushed.splice(1, 1, [[4]]);
+    assert(pushed.length == 3 && "" + pushed == "2,3,4,1,b");
+    const box = new Box();
+    box.parts.push("a", ["b", ["c"]]);
+    assert(box.parts.length == 2 && new Runner<string>().run() == 0);
 
     const f: Flags = [true, [false]];
     const m: Maybe = [null, [null]];

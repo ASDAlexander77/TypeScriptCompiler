@@ -4122,7 +4122,8 @@ namespace mlirgen
     //
     // One error says it. Every error on the way back out of the expansion follows from it, and so
     // does "can't find type" at each later mention of the alias; those are left out.
-    mlir::Type MLIRGenImpl::expandTypeAlias(mlir::Location location, StringRef name, llvm::function_ref<mlir::Type()> expand,
+    mlir::Type MLIRGenImpl::expandTypeAlias(mlir::Location location, StringRef name, TypeNode typeNode,
+                                            llvm::function_ref<mlir::Type()> expand,
                                             StringRef typeArguments)
     {
         auto fullName = getFullNamespaceName(name).str() + typeArguments.str();
@@ -4143,7 +4144,7 @@ namespace mlirgen
                 return mlir::success(!circularTypeAliasUnwinding.empty() && !reportingCircularTypeAlias);
             });
 
-            typeAliasStack.push_back(fullName);
+            typeAliasStack.push_back({fullName, typeNode});
             type = expand();
             typeAliasStack.pop_back();
         }
@@ -4267,7 +4268,7 @@ namespace mlirgen
         }
 
         MLIRValueGuard<int> depthGuard(depth, depth + 1);
-        return expandTypeAlias(location, name, [&]() { return getType(typeNode, genericTypeGenContext); }, typeArguments);
+        return expandTypeAlias(location, name, typeNode, [&]() { return getType(typeNode, genericTypeGenContext); }, typeArguments);
     }
 
     // a type the namespace declares, or else one of the modules it imports (#1577)
@@ -4309,7 +4310,7 @@ namespace mlirgen
             }
 
             assert(typeAliasInfo.second);
-            return expandTypeAlias(location, name, [&]() {
+            return expandTypeAlias(location, name, typeAliasInfo.second, [&]() {
                 GenContext typeAliasGenContext(genContext);
                 return getType(typeAliasInfo.second, typeAliasGenContext);
             });
