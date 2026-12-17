@@ -556,6 +556,8 @@ in such memory once:
 const weights = npuArray(w);          // a copy of an f16[] or Float16Array; npuArray(n) is n zeros
 npuRun(y, (x, w) => npuMatMul(x, w), [x, 1, 576], [weights, 576, 576]);  // w is not copied
 npuWrite(weights, w);                 // other numbers, as many
+npuWrite(weights, row, 576 * 3);      // only a part: all of row, from weights' element 576 * 3 on
+npuWrite(weights, w, 1152, 576, 100); // 100 elements of w, from w[576] on, to weights' element 1152 and after
 const back = npuRead(weights);        // a new f16[]; npuRead(weights, a) reads into a
 npuFree(weights);                     // the memory given back now
 ```
@@ -564,6 +566,9 @@ npuFree(weights);                     // the memory given back now
   results and checks. `weights.length` is its number of elements, and it may be longer than the call's sizes. It is an
   array of `f16`, so its type is `NpuArray` alone.
 - The CPU's code does not read or write its elements: `weights[0]` is an error, and so is giving it for an `f16[]`.
+- `npuWrite(d, a, at, from, count)` writes a part and leaves the rest: `from` is 0 and `count` all that follows if not
+  given. A part that does not fit in either array stops the program with a message. It suits an array that grows by a
+  few numbers between calls, as a language model's keys and values.
 - Only a call's **inputs** are used where they are. A result is copied out as for any array, so a call may write an
   array it reads. These inputs are copied too: those of a call run in parts or in stages (below and above), one the
   graph takes reordered or in part (a transposed view), and what a kernel reads at another element than `i`.
@@ -637,8 +642,8 @@ times the integrated GPU's `float` products here (in `f16`). A discrete GPU is f
 
 - `npuLaunch` of kernels with a loop of unknown length (more than 64 passes, or no most passes), or that read an
   element at an index made of an `f16` (`x[i + x[i]]`, `x[2 * half[i]]`).
-- Results written straight into an `NpuArray`, part of one written (`npuWrite` writes all of it), and one of another
-  type than `f16`.
+- Results written straight into an `NpuArray`, part of one read (`npuRead` reads all of it), and one of another type
+  than `f16`.
 - Other NPUs: AMD's and Qualcomm's have no Level Zero driver (DirectML reaches them on Windows).
 - Tests on CI, which has no NPU: `test/npu/CMakeLists.txt` compiles the calls and checks the errors; `npu_matmul.ts`,
   `npu_run.ts`, `npu_conv_reduce.ts`, `npu_kernels.ts`, `npu_stencils.ts`, `npu_gather.ts`, `npu_index.ts`,

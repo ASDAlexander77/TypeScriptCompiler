@@ -1,7 +1,8 @@
 // SmolLM2-135M on the NPU (model.ts is the same on the CPU): 32 tokens of a prompt at once, and then one at a time. A
 // layer is one graph, which the NPU's compiler makes once: the 30 differ in their weights alone, and those are inputs,
 // each an NpuArray: in memory the NPU reads itself, not copied at every call.
-// The keys and values of the tokens before are kept here, and a mask hides the places none has yet.
+// The keys and values of the tokens before are NpuArrays too, a token's written into its place after each layer, and a
+// mask hides the places none has yet.
 
 import { width, inner, layers, heads, groups, size, vocab } from "./model";
 import { Weights } from "./weights";
@@ -46,8 +47,8 @@ class NpuLayer {
     gate: NpuArray;
     up: NpuArray;
     down: NpuArray;
-    keys = zeros(groups * places * size);
-    values = zeros(groups * places * size);
+    keys = npuArray(groups * places * size);
+    values = npuArray(groups * places * size);
 
     constructor(w: Weights, i: int) {
         const at = "model.layers." + i + ".";
@@ -148,11 +149,10 @@ export class NpuModel {
                 npuSigmoid(npuMatMul(n, gate, { transposeB: true })) * npuMatMul(n, up, { transposeB: true }), down, { transposeB: true }),
                 [x, 1, width], [n, 1, width], [gate, inner, width], [up, inner, width], [down, width, inner]);
 
-            for (let g = 0; g < groups; g++)
-                for (let i = 0; i < size; i++) {
-                    keys[(g * places + place) * size + i] = k[g * size + i];
-                    values[(g * places + place) * size + i] = v[g * size + i];
-                }
+            for (let g = 0; g < groups; g++) {
+                npuWrite(keys, k, (g * places + place) * size, g * size, size);
+                npuWrite(values, v, (g * places + place) * size, g * size, size);
+            }
         }
         mask[place] = 0;
         this.ended();
@@ -208,11 +208,10 @@ export class NpuModel {
                 npuSigmoid(npuMatMul(n, gate, { transposeB: true })) * npuMatMul(n, up, { transposeB: true }), down, { transposeB: true }),
                 [x, many, width], [n, many, width], [gate, inner, width], [up, inner, width], [down, width, inner]);
 
-            for (let g = 0; g < groups; g++)
-                for (let i = 0; i < count * size; i++) {
-                    keys[(g * places + place) * size + i] = k[g * many * size + i];
-                    values[(g * places + place) * size + i] = v[g * many * size + i];
-                }
+            for (let g = 0; g < groups; g++) {
+                npuWrite(keys, k, (g * places + place) * size, g * many * size, count * size);
+                npuWrite(values, v, (g * places + place) * size, g * many * size, count * size);
+            }
         }
         for (let t = 0; t < count; t++) this.mask[place + t] = 0;
         for (let i = 0; i < width; i++) this.x[i] = x[(count - 1) * width + i];

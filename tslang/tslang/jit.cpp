@@ -138,6 +138,7 @@ extern "C" int64_t __tslang_npu_array_length(void *array);
 extern "C" void *__tslang_npu_array_view(void *array);
 extern "C" void __tslang_npu_array_read(void *array, void *host);
 extern "C" void __tslang_npu_array_write(void *array, void *host);
+extern "C" void __tslang_npu_array_write_part(void *array, void *host, int64_t at, int64_t from, int64_t count);
 extern "C" void __tslang_npu_array_free(void *array);
 extern "C" void *__tslang_npu_array_counted_alloc(size_t bytes);
 extern "C" void __tslang_npu_array_release(void *given);
@@ -1417,6 +1418,8 @@ static std::unique_ptr<llvm::orc::LLJIT> createJit(llvm::orc::JITTargetMachineBu
             llvm::orc::ExecutorAddr::fromPtr(&__tslang_npu_array_read), llvm::JITSymbolFlags::Exported};
         dynamicLibrarySymbols[interner("__tslang_npu_array_write")] = {
             llvm::orc::ExecutorAddr::fromPtr(&__tslang_npu_array_write), llvm::JITSymbolFlags::Exported};
+        dynamicLibrarySymbols[interner("__tslang_npu_array_write_part")] = {
+            llvm::orc::ExecutorAddr::fromPtr(&__tslang_npu_array_write_part), llvm::JITSymbolFlags::Exported};
         dynamicLibrarySymbols[interner("__tslang_npu_array_free")] = {
             llvm::orc::ExecutorAddr::fromPtr(&__tslang_npu_array_free), llvm::JITSymbolFlags::Exported};
         dynamicLibrarySymbols[interner("__tslang_npu_array_counted_alloc")] = {

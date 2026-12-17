@@ -5361,6 +5361,36 @@ TSLANG_NPU_EXPORT void __tslang_npu_array_read(void *handle, TsArray *host) { np
 
 TSLANG_NPU_EXPORT void __tslang_npu_array_write(void *handle, TsArray *host) { npuArrayCopy(handle, host, 0); }
 
+#define NPU_ARRAY_REST INT64_MAX // npuWrite's count, not given: to the end of the array it copies from
+
+// count elements of host, from its element from on, into the NpuArray from its element at on
+TSLANG_NPU_EXPORT void __tslang_npu_array_write_part(void *handle, TsArray *host, int64_t at, int64_t from,
+                                                     int64_t count)
+{
+    npuEnter();
+    npuArrayReady();
+    NpuArray *array = npuArrayCheck(handle, "npuWrite");
+    int64_t length = host ? (int64_t)host->length : 0, room = (int64_t)array->view.length;
+    if (count == NPU_ARRAY_REST && from >= 0 && from <= length)
+        count = length - from;
+    // (no sums: they could overflow)
+    if (from < 0 || from > length || count < 0 || count > length - from)
+    {
+        fprintf(stderr, "tslang npu: npuWrite of %lld elements from element %lld on of an array of %lld\n",
+                count == NPU_ARRAY_REST ? 0LL : (long long)count, (long long)from, (long long)length);
+        exit(1);
+    }
+    if (at < 0 || at > room || count > room - at)
+    {
+        fprintf(stderr, "tslang npu: npuWrite of %lld elements to element %lld on of an NpuArray of %lld\n",
+                (long long)count, (long long)at, (long long)room);
+        exit(1);
+    }
+    if (count)
+        memcpy((char *)array->view.data + at * 2, (const char *)host->data + from * 2, (size_t)count * 2);
+    npuLeave();
+}
+
 // the array's memory given back, or left for the next sweep when a call of another thread's still has it
 static void npuArrayRelease(NpuArray *array)
 {

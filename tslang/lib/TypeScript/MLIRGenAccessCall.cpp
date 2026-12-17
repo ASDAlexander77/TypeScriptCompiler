@@ -10215,6 +10215,8 @@ function __gpu_sort_T(__a: T[]) {
     //   npuRead(d, a)     its elements copied into a (of the same length)
     //   npuRead(d)        the same into a new f16[], which it gives back
     //   npuWrite(d, a)    a's elements copied into it
+    //   npuWrite(d, a, at[, from[, count]])    a's elements, or count of them from a[from] on, into it from its element
+    //                     at on; its others stay
     //   npuFree(d)        its memory given back; d is not to be used after
     //   d.length          its number of elements
     // npuRun, npuMatMul and npuLaunch take one where they take an f16[] (npuHalfArray), with no copy. `_from` and
@@ -10281,13 +10283,16 @@ function __gpu_sort_T(__a: T[]) {
 
         auto isFree = functionName == "npuFree";
         auto readsNew = functionName == "npuRead" && operands.size() == 1;
-        if (operands.size() != (isFree || readsNew ? 1u : 2u) || !typeArguments.empty())
+        auto writesPart = functionName == "npuWrite" && operands.size() >= 3 && operands.size() <= 5;
+        if ((!writesPart && operands.size() != (isFree || readsNew ? 1u : 2u)) || !typeArguments.empty())
         {
             emitError(location) << functionName
                                 << (isFree                      ? "(npuArray) takes the NpuArray to free"
                                     : functionName == "npuRead" ? "(npuArray[, array]) takes an NpuArray, and the f16[] "
                                                                   "to read into"
-                                                                : "(npuArray, array) takes an NpuArray and an f16[]");
+                                                                : "(npuArray, array[, at[, from[, count]]]) takes an "
+                                                                  "NpuArray and an f16[], and where to write in the "
+                                                                  "first, from where in the second and how many");
             return mlir::failure();
         }
 
@@ -10344,6 +10349,39 @@ function __gpu_sort_T(__a: T[]) {
             auto half = cpuArray(operands[1]);
             EXIT_IF_FAILED_OR_NO_VALUE(half)
             array = V(half);
+        }
+
+        if (writesPart)
+        {
+            auto i64Type = builder.getIntegerType(64, true);
+            SmallVector<mlir::Value, 5> arguments{operands[0], array};
+            for (size_t i = 2; i < operands.size(); i++)
+            {
+                auto type = mth.wideStorageType(mth.stripLiteralType(operands[i].getType()));
+                if (!(isa<mlir_ts::NumberType>(type) || isa<mlir::IntegerType>(type)))
+                {
+                    emitError(location) << "npuWrite(npuArray, array, at, from, count): '"
+                                        << (i == 2 ? "at" : i == 3 ? "from" : "count") << "' is a number, not a '"
+                                        << to_print(operands[i].getType()) << "'";
+                    return mlir::failure();
+                }
+
+                auto number = cast(location, i64Type, operands[i], genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(number)
+                arguments.push_back(V(number));
+            }
+
+            // (from the array's first element, and to its end: NPU_ARRAY_REST in NpuRuntime.c)
+            while (arguments.size() < 5)
+                arguments.push_back(builder.create<mlir_ts::ConstantOp>(
+                    location, i64Type, builder.getIntegerAttr(i64Type, arguments.size() == 3 ? 0 : INT64_MAX)));
+
+            builder.create<mlir_ts::CallOp>(
+                location,
+                npuArrayFunction(location, "__tslang_npu_array_write_part",
+                                 {npuArrayType, halfArrayType, i64Type, i64Type, i64Type}, mlir::Type()),
+                arguments);
+            return mlir::success();
         }
 
         auto name = functionName == "npuRead" ? "__tslang_npu_array_read" : "__tslang_npu_array_write";
