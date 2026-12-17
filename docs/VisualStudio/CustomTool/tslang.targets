@@ -10,6 +10,7 @@
     <ComputeLinkInputsTargets>
       $(ComputeLinkInputsTargets);
       ComputeTSLANGOutput;
+      TslangLinkRuntime;
     </ComputeLinkInputsTargets>
     <ComputeLibInputsTargets>
       $(ComputeLibInputsTargets);
@@ -19,6 +20,108 @@
   <UsingTask TaskName="TSLANG" TaskFactory="XamlTaskFactory" AssemblyName="Microsoft.Build.Tasks.v4.0">
     <Task>$(MSBuildThisFileDirectory)$(MSBuildThisFileName).xml</Task>
   </UsingTask>
+
+  <!-- Reads what tslang wrote, and reports its errors and warnings to the build with their place and number, so they
+       are in the Error List: "file:line:col: error: text [tslang(N)]" becomes an error of code tslang(N). A note
+       becomes a message at its place; the source line and the caret under it are left out. -->
+  <UsingTask TaskName="TslangReportMessages" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <LogFile ParameterType="System.String" Required="true"/>
+      <SourceFile ParameterType="System.String" Required="true"/>
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System.IO"/>
+      <Using Namespace="System.Text.RegularExpressions"/>
+      <Code Type="Method" Language="cs"><![CDATA[
+public override bool Execute()
+{
+    var located = new Regex(@"^(?<file>.*?):(?<line>\d+):(?<col>\d+):\s+(?:fatal\s+)?(?<kind>error|warning|note|remark):\s+(?<text>.*?)(?:\s+\[tslang\((?<code>\d+)\)\])?$");
+    var unlocated = new Regex(@"^(?:tslang(?:\.exe)?:\s+)?(?:fatal\s+)?(?<kind>error|warning):\s+(?<text>.*?)(?:\s+\[tslang\((?<code>\d+)\)\])?$");
+    var errors = 0;
+    var failed = false;
+    var lines = File.Exists(LogFile) ? File.ReadAllLines(LogFile) : new string[0];
+    var sourceDir = Path.GetDirectoryName(SourceFile);
+    foreach (var line in lines)
+    {
+        if (line.Trim() == "##tslang-failed##")
+        {
+            failed = true;
+            continue;
+        }
+
+        var m = located.Match(line);
+        if (m.Success)
+        {
+            var file = m.Groups["file"].Value;
+            if (file == "-" || file.Length == 0)
+            {
+                file = SourceFile;
+            }
+            else if (!Path.IsPathRooted(file))
+            {
+                file = Path.GetFullPath(Path.Combine(sourceDir, file));
+            }
+
+            var lineNumber = int.Parse(m.Groups["line"].Value);
+            var column = int.Parse(m.Groups["col"].Value);
+            var code = m.Groups["code"].Success ? "tslang(" + m.Groups["code"].Value + ")" : "tslang";
+            var text = m.Groups["text"].Value;
+            switch (m.Groups["kind"].Value)
+            {
+                case "error":
+                    Log.LogError("tslang", code, null, file, lineNumber, column, 0, 0, text);
+                    errors++;
+                    break;
+                case "warning":
+                    Log.LogWarning("tslang", code, null, file, lineNumber, column, 0, 0, text);
+                    break;
+                default:
+                    Log.LogMessage("tslang", null, null, file, lineNumber, column, 0, 0, MessageImportance.High, "note: " + text);
+                    break;
+            }
+
+            continue;
+        }
+
+        var u = unlocated.Match(line);
+        if (u.Success)
+        {
+            var code = u.Groups["code"].Success ? "tslang(" + u.Groups["code"].Value + ")" : "tslang";
+            if (u.Groups["kind"].Value == "error")
+            {
+                Log.LogError("tslang", code, null, SourceFile, 0, 0, 0, 0, u.Groups["text"].Value);
+                errors++;
+            }
+            else
+            {
+                Log.LogWarning("tslang", code, null, SourceFile, 0, 0, 0, 0, u.Groups["text"].Value);
+            }
+
+            continue;
+        }
+
+        // the source line and the caret under a message, and anything else tslang printed (a crash's stack)
+        Log.LogMessage(MessageImportance.Low, line);
+    }
+
+    if (failed && errors == 0)
+    {
+        foreach (var line in lines)
+        {
+            if (line.Trim() != "##tslang-failed##")
+            {
+                Log.LogMessage(MessageImportance.High, line);
+            }
+        }
+
+        Log.LogError("tslang", "tslang", null, SourceFile, 0, 0, 0, 0, "tslang failed (its output is above)");
+    }
+    return !Log.HasLoggedErrors;
+}
+]]></Code>
+    </Task>
+  </UsingTask>
+
   <Target Name="_TSLANG" BeforeTargets="$(TSLANGBeforeTargets)" AfterTargets="$(TSLANGAfterTargets)" Condition="'@(TSLANG)' != ''" Outputs="%(TSLANG.OutputFormat)" Inputs="%(TSLANG.Identity);%(TSLANG.AdditionalDependencies);$(MSBuildProjectFile)" DependsOnTargets="_SelectedFiles">
     <ItemGroup Condition="'@(SelectedFiles)' != ''">
       <TSLANG Remove="@(TSLANG)" Condition="'%(Identity)' != '@(SelectedFiles)'"/>
@@ -30,12 +133,73 @@
     </ItemGroup>
     <Message Importance="High" Text="%(TSLANG.ExecutionDescription)"/>
     <WriteLinesToFile Condition="'@(TSLANG_tlog)' != '' and '%(TSLANG_tlog.ExcludedFromBuild)' != 'true'" File="$(IntDir)$(ProjectName).write.1.tlog" Lines="^%(TSLANG_tlog.Source);@(TSLANG_tlog-&gt;'%(Fullpath)')"/>
-    <TSLANG Condition="'@(TSLANG)' != '' and '%(TSLANG.ExcludedFromBuild)' != 'true'" Inputs="%(TSLANG.Inputs)" DisableGarbageCollection="%(TSLANG.DisableGarbageCollection)" DisableWarnings="%(TSLANG.DisableWarnings)" GenerateDebugInformation="%(TSLANG.GenerateDebugInformation)" DebugInformationForLLDB="%(TSLANG.DebugInformationForLLDB)" Optimization="%(TSLANG.Optimization)" OptimizationLevel="%(TSLANG.OptimizationLevel)" OptimizationSizeLevel="%(TSLANG.OptimizationSizeLevel)" CommandLineTemplate="%(TSLANG.CommandLineTemplate)" AdditionalOptions="%(TSLANG.AdditionalOptions)"/>
+    <Delete Files="%(TSLANG.LogFile)" Condition="'%(TSLANG.ExcludedFromBuild)' != 'true'"/>
+    <TSLANG Condition="'@(TSLANG)' != '' and '%(TSLANG.ExcludedFromBuild)' != 'true'"
+      Inputs="%(TSLANG.Inputs)"
+      EntryPoint="%(TSLANG.EntryPoint)"
+      ProjectFile="%(TSLANG.ProjectFile)"
+      DefaultLibPath="%(TSLANG.DefaultLibPath)"
+      NoDefaultLib="%(TSLANG.NoDefaultLib)"
+      DisableWarnings="%(TSLANG.DisableWarnings)"
+      IncludePaths="%(TSLANG.IncludePaths)"
+      GenerateDebugInformation="%(TSLANG.GenerateDebugInformation)"
+      DebugInformationForLLDB="%(TSLANG.DebugInformationForLLDB)"
+      Export="%(TSLANG.Export)"
+      EmbedDeclarations="%(TSLANG.EmbedDeclarations)"
+      TargetTriple="%(TSLANG.TargetTriple)"
+      GpuArch="%(TSLANG.GpuArch)"
+      Optimization="%(TSLANG.Optimization)"
+      OptimizationLevel="%(TSLANG.OptimizationLevel)"
+      OptimizationSizeLevel="%(TSLANG.OptimizationSizeLevel)"
+      FastMath="%(TSLANG.FastMath)"
+      FastReductions="%(TSLANG.FastReductions)"
+      MemoryModel="%(TSLANG.MemoryModel)"
+      OwnFallback="%(TSLANG.OwnFallback)"
+      AtomicRc="%(TSLANG.AtomicRc)"
+      NoStackPromotion="%(TSLANG.NoStackPromotion)"
+      StrictNullChecks="%(TSLANG.StrictNullChecks)"
+      Jsx="%(TSLANG.Jsx)"
+      JsxFactory="%(TSLANG.JsxFactory)"
+      WholeProgram="%(TSLANG.WholeProgram)"
+      NoAliasTags="%(TSLANG.NoAliasTags)"
+      NoLoopSplitting="%(TSLANG.NoLoopSplitting)"
+      NoStringAppendBuilder="%(TSLANG.NoStringAppendBuilder)"
+      GctorsAsMethod="%(TSLANG.GctorsAsMethod)"
+      CommandLineTemplate="%(TSLANG.CommandLineTemplate)"
+      AdditionalOptions="%(TSLANG.AdditionalOptions)"/>
+    <TslangReportMessages Condition="'@(TSLANG)' != '' and '%(TSLANG.ExcludedFromBuild)' != 'true'"
+      LogFile="%(TSLANG.LogFile)" SourceFile="%(TSLANG.FullPath)"/>
   </Target>
+
   <Target Name="ComputeTSLANGOutput" Condition="'@(TSLANG)' != ''">
     <ItemGroup>
       <Link Include="@(TSLANG-&gt;Metadata('OutputFormat')-&gt;Distinct()-&gt;ClearMetadata())" Condition="'%(TSLANG.ExcludedFromBuild)' != 'true'"/>
       <Lib Include="@(TSLANG-&gt;Metadata('OutputFormat')-&gt;Distinct()-&gt;ClearMetadata())" Condition="'%(TSLANG.ExcludedFromBuild)' != 'true'"/>
+    </ItemGroup>
+  </Target>
+
+  <!-- An executable or a DLL with .ts files links tslang's runtime: the default library built for the memory model
+       and the configuration (tslang names its folder), the async runtime, and gc's collector under -mm=gc. tslang's
+       objects use the static CRT: set C/C++ > Code Generation > Runtime Library to /MT (/MTd in Debug). -->
+  <Target Name="TslangLinkRuntime" Condition="'@(TSLANG)' != '' and '$(TslangLinkRuntime)' == 'true' and '$(_TslangDir)' != '' and ('$(ConfigurationType)' == 'Application' or '$(ConfigurationType)' == 'DynamicLibrary')">
+    <PropertyGroup>
+      <_TslangLibDirFlags Condition="'$(UseDebugLibraries)' == 'true'">--di</_TslangLibDirFlags>
+    </PropertyGroup>
+    <Exec Command="&quot;$(TslangExe)&quot; --print-default-lib-dir=lib $(_TslangLibDirFlags) -mm=$(TslangMemoryModel)" ConsoleToMSBuild="true" StandardOutputImportance="Low">
+      <Output TaskParameter="ConsoleOutput" PropertyName="_TslangDefaultLibSubdir"/>
+    </Exec>
+    <PropertyGroup>
+      <_TslangLibs>TypeScriptDefaultLib.lib;TypeScriptAsyncRuntime.lib;user32.lib</_TslangLibs>
+      <_TslangLibs Condition="'$(TslangMemoryModel)' == 'gc'">$(_TslangLibs);gc.lib</_TslangLibs>
+      <_TslangLibDirs>$(_TslangDir.TrimEnd('\'));$(_TslangDir)$(_TslangDefaultLibSubdir.Trim().Replace('/', '\'))</_TslangLibDirs>
+    </PropertyGroup>
+    <ItemGroup>
+      <Link>
+        <AdditionalLibraryDirectories>$(_TslangLibDirs);%(Link.AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+        <AdditionalDependencies>$(_TslangLibs);%(Link.AdditionalDependencies)</AdditionalDependencies>
+        <!-- a debug program links the debug CRT (/MTd), the runtime libraries ask for the release one -->
+        <IgnoreSpecificDefaultLibraries Condition="'$(UseDebugLibraries)' == 'true'">libcmt.lib;%(Link.IgnoreSpecificDefaultLibraries)</IgnoreSpecificDefaultLibraries>
+      </Link>
     </ItemGroup>
   </Target>
 </Project>

@@ -1,5 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <!-- Where tslang is: the folder with tslang.exe, its runtime libraries and 'defaultlib' (an installed release, or
+       a build's bin folder with the library copied beside it). Set TslangDir in the project or a property sheet, or the
+       TSLANG_DIR environment variable. Empty: tslang.exe is taken from PATH, and nothing is linked for it. -->
+  <PropertyGroup>
+    <TslangDir Condition="'$(TslangDir)' == ''">$(TSLANG_DIR)</TslangDir>
+    <_TslangDir Condition="'$(TslangDir)' != ''">$([MSBuild]::EnsureTrailingSlash('$(TslangDir)'))</_TslangDir>
+    <TslangExe Condition="'$(TslangExe)' == '' and '$(TslangDir)' != ''">$(_TslangDir)tslang.exe</TslangExe>
+    <TslangExe Condition="'$(TslangExe)' == ''">tslang.exe</TslangExe>
+    <!-- The memory model of the program: every .ts file is compiled with it, and the default library built for it is
+         linked (gc, rc, own or none) -->
+    <TslangMemoryModel Condition="'$(TslangMemoryModel)' == ''">gc</TslangMemoryModel>
+    <!-- Link tslang's runtime libraries (the default library, the async runtime, and gc's collector under -mm=gc) into
+         an executable or a DLL that has .ts files -->
+    <TslangLinkRuntime Condition="'$(TslangLinkRuntime)' == ''">true</TslangLinkRuntime>
+  </PropertyGroup>
   <PropertyGroup Condition="'$(TSLANGBeforeTargets)' == '' and '$(TSLANGAfterTargets)' == '' and '$(ConfigurationType)' != 'Makefile'">
     <TSLANGBeforeTargets>Midl</TSLANGBeforeTargets>
     <TSLANGAfterTargets>CustomBuild</TSLANGAfterTargets>
@@ -7,8 +22,20 @@
   <ItemDefinitionGroup>
     <TSLANG>
       <OutputFormat>$(IntDir)%(FileName).obj</OutputFormat>
-      <CommandLineTemplate>"tslang.exe" --emit=obj -o=$(IntDir)%(FileName).obj [AllOptions] [AdditionalOptions] "%(FullPath)"</CommandLineTemplate>
-      <ExecutionDescription>Compiling %(Filename)%(Extension)</ExecutionDescription>
+      <LogFile>$(IntDir)%(FileName).tslang.log</LogFile>
+      <MemoryModel>$(TslangMemoryModel)</MemoryModel>
+      <DefaultLibPath Condition="'$(TslangDir)' != ''">$(_TslangDir.TrimEnd('\'))</DefaultLibPath>
+      <!-- the debug libraries' configuration (Debug) gets debug information, the other one optimization; the default
+           library linked is the debug or the release one to match -->
+      <GenerateDebugInformation Condition="'$(UseDebugLibraries)' == 'true'">true</GenerateDebugInformation>
+      <Optimization Condition="'$(UseDebugLibraries)' != 'true'">true</Optimization>
+      <OptimizationLevel Condition="'$(UseDebugLibraries)' == 'true'">0</OptimizationLevel>
+      <OptimizationLevel Condition="'$(UseDebugLibraries)' != 'true'">3</OptimizationLevel>
+      <!-- tslang's messages go to LogFile, and the build turns them into the Error List's errors and warnings, with
+           their file, line and number (tslang(N)). A failure is written there too, so the step itself succeeds and
+           the errors are the build's own, not "the command exited with code 1". -->
+      <CommandLineTemplate>"$(TslangExe)" --emit=obj -o "%(OutputFormat)" [AllOptions] [AdditionalOptions] "%(FullPath)" &gt; "%(LogFile)" 2&gt;&amp;1 || echo ##tslang-failed##&gt;&gt;"%(LogFile)"</CommandLineTemplate>
+      <ExecutionDescription>tslang %(Filename)%(Extension)</ExecutionDescription>
     </TSLANG>
   </ItemDefinitionGroup>
 </Project>
