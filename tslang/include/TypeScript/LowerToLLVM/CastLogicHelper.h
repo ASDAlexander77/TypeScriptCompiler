@@ -1463,6 +1463,12 @@ class CastLogicHelper
         mlir::Value typeOfValue;
         auto valueForBoxing = in;
 
+        // a value of an interface can be null without its type saying so (`v!` of an `I | null`)
+        if (isa<mlir_ts::InterfaceType>(inType))
+        {
+            inType = mlir_ts::UnionType::get(inType.getContext(), {inType, mlir_ts::NullType::get(inType.getContext())});
+        }
+
         if (auto unionType = dyn_cast<mlir_ts::UnionType>(inType))
         {
             MLIRTypeHelper mth(unionType.getContext(), compileOptions);
@@ -1480,7 +1486,7 @@ class CastLogicHelper
                 LLVM_DEBUG(llvm::dbgs() << "\n!! union storage type: " << storageType << "\n";);
                 valueForBoxing = rewriter.create<mlir_ts::GetValueFromUnionOp>(loc, storageType, in);
             }
-            else if (!isa<LLVM::LLVMPointerType>(inLLVMType) && !isa<mlir_ts::ValueType>(baseType))
+            else if (!isa<LLVM::LLVMPointerType>(inLLVMType) && !isa<mlir_ts::ValueType, mlir_ts::InterfaceType>(baseType))
             {
                 // ...a union of literals of one type (`c ? 2 : 3`, `2 | 3`) is that type's value, no pointer to test
                 // for null: it boxes under that type's descriptor (it compared an i32 with a null pointer)
@@ -1503,6 +1509,13 @@ class CastLogicHelper
                 {
                     auto niche = MLIRTypeHelper::getValueNullNiche(valueType);
                     pointer = rewriter.create<LLVM::ExtractValueOp>(loc, pointer, llvm::SmallVector<int64_t>(niche.begin(), niche.end()));
+                }
+                // ...or an interface, two pointers: the object's (a null one may have a vtable). Boxed under the
+                // interface's descriptor, `x === null` was false and its keys could not be read (#1742)
+                else if (isa<mlir_ts::InterfaceType>(baseType))
+                {
+                    pointer = rewriter.create<LLVM::ExtractValueOp>(loc, th.getPtrType(), pointer,
+                                                                    MLIRHelper::getStructIndex(rewriter, THIS_VALUE_INDEX));
                 }
 
                 auto isSet = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::ne, pointer,

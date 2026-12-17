@@ -4735,6 +4735,8 @@ set(TSLANG_CORPUS
     00bigint_mixed_arith.ts
     00private_name_in.ts
     00private_member_in_brackets.ts
+    00read_held_object.ts
+    00any_null_interface.ts
     00type_literal_accessors.ts
     00array_conversions.ts
     00with_statement.ts
@@ -9186,6 +9188,12 @@ tslang_add_test(NAME test-compile-00-private-member-in-brackets COMMAND test-run
 tslang_add_test(NAME test-compile-own-00-private-member-in-brackets COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00private_member_in_brackets.ts")
 tslang_add_test(NAME test-jit-00-private-member-in-brackets COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00private_member_in_brackets.ts")
 tslang_add_test(NAME test-jit-own-00-private-member-in-brackets COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00private_member_in_brackets.ts")
+tslang_add_test(NAME test-compile-00-read-held-object COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00read_held_object.ts")
+tslang_add_test(NAME test-compile-own-00-read-held-object COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00read_held_object.ts")
+tslang_add_test(NAME test-jit-00-read-held-object COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00read_held_object.ts")
+tslang_add_test(NAME test-jit-own-00-read-held-object COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00read_held_object.ts")
+tslang_add_test(NAME test-compile-00-any-null-interface COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_null_interface.ts")
+tslang_add_test(NAME test-jit-00-any-null-interface COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_null_interface.ts")
 tslang_add_test(NAME test-compile-00-type-literal-accessors COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00type_literal_accessors.ts")
 tslang_add_test(NAME test-compile-own-00-type-literal-accessors COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00type_literal_accessors.ts")
 tslang_add_test(NAME test-jit-00-type-literal-accessors COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00type_literal_accessors.ts")

@@ -3477,6 +3477,8 @@ namespace mlirgen
             return std::nullopt;
         }
 
+        interfaceCasts.push_back({srcInterfaceInfo, interfaceInfo});
+
         SmallVector<int32_t> vtableMap(interfaceInfo->getVTableSize() + INTERFACE_VTABLE_HEADER_SLOTS, -1);
         // the header is the value's, whatever interface it is seen through
         vtableMap[INTERFACE_VTABLE_TYPE_SLOT] = INTERFACE_VTABLE_TYPE_SLOT;
@@ -9391,6 +9393,252 @@ namespace mlirgen
         // whatever boxed it - an arrow function, a generic instantiated while its arguments are inferred, another
         // adapter - and an adapter made inside one was made twice, or used a value of the function around it
         anyKeysAdaptersPending.push_back({location, type});
+    }
+
+    ValueOrLogicalResult MLIRGenImpl::mlirGenReadHeldObject(mlir::Location location, CallExpression callExpression,
+                                                            const GenContext &genContext)
+    {
+        if (callExpression->typeArguments.size() != 1 || callExpression->arguments.size() != 2 ||
+            callExpression->arguments[1] != SyntaxKind::Identifier)
+        {
+            emitError(location) << "'__read_held_object' takes the type of its result, an interface value and a function's name";
+            return mlir::failure();
+        }
+
+        auto resultType = getType(callExpression->typeArguments.front(), genContext);
+        auto object = mlirGen(callExpression->arguments.front(), genContext);
+        EXIT_IF_FAILED_OR_NO_VALUE(object)
+        auto interfaceType = dyn_cast<mlir_ts::InterfaceType>(V(object).getType());
+        auto interfaceInfo = interfaceType ? getInterfaceInfoByFullName(interfaceType.getName().getValue()) : InterfaceInfo::TypePtr();
+        if (!interfaceInfo || !resultType)
+        {
+            emitError(location) << "'__read_held_object' takes an interface value";
+            return mlir::failure();
+        }
+
+        auto readerName = MLIRHelper::getName(callExpression->arguments[1].as<Identifier>());
+        auto readerNamespace = currentNamespace;
+        while (readerNamespace->isFunctionNamespace)
+        {
+            readerNamespace = readerNamespace->parentNamespace;
+        }
+
+        auto known = llvm::find_if(heldObjectCalls, [&](auto &call) {
+            return call.interfaceType == interfaceType && call.resultType == resultType && call.readerName == readerName &&
+                   call.readerNamespace == readerNamespace;
+        });
+        if (known == heldObjectCalls.end())
+        {
+            heldObjectCalls.push_back({".held_object_declared_" + std::to_string(heldObjectCalls.size()), readerName, readerNamespace,
+                                       interfaceInfo, interfaceType, resultType, location});
+            known = std::prev(heldObjectCalls.end());
+        }
+
+        auto funcType = getFunctionType({interfaceType}, {resultType}, false);
+        if (!lookupModuleSymbol(known->declaredName))
+        {
+            mlir::OpBuilder::InsertionGuard guard(builder);
+            auto funcOp = mlir_ts::FuncOp::create(mlir::UnknownLoc::get(builder.getContext()), known->declaredName, funcType);
+            funcOp.setPrivate();
+            pushFunction(funcOp);
+        }
+
+        auto funcRef = builder.create<mlir_ts::SymbolRefOp>(
+            location, funcType, mlir::FlatSymbolRefAttr::get(builder.getContext(), known->declaredName));
+        SmallVector<mlir::Value, 4> operands{V(object)};
+        return mlirGenCallExpression(location, funcRef, {}, operands, genContext);
+    }
+
+    ValueOrLogicalResult MLIRGenImpl::mlirGenHeldObjectAs(mlir::Location location, CallExpression callExpression, bool isTest,
+                                                          const GenContext &genContext)
+    {
+        auto type = getType(callExpression->typeArguments.front(), genContext);
+        auto object = mlirGen(callExpression->arguments.front(), genContext);
+        EXIT_IF_FAILED_OR_NO_VALUE(object)
+        if (!isTest)
+        {
+            auto thisPtr = builder.create<mlir_ts::ExtractInterfaceThisOp>(location, getOpaqueType(), V(object));
+            return V(builder.create<mlir_ts::CastOp>(location, type, thisPtr));
+        }
+
+        // a class's object says which class it is of, also one held as its base; any other its type's tag
+        if (auto classType = dyn_cast<mlir_ts::ClassType>(type))
+        {
+            auto classRefVal = builder.create<mlir_ts::ClassRefOp>(
+                location, classType, mlir::FlatSymbolRefAttr::get(builder.getContext(), classType.getName().getValue()));
+            return mlirGenInstanceOfInterface(location, V(object), classRefVal, genContext);
+        }
+
+        auto box = builder.create<mlir_ts::InterfaceObjectBoxOp>(location, getAnyType(), V(object));
+        auto tag = builder.create<mlir_ts::TypeOfAnyOp>(location, getStringType(), box);
+        return V(builder.create<mlir_ts::IsTypeTagOfOp>(location, getBooleanType(), tag, mlir::TypeAttr::get(type)));
+    }
+
+    // The types of the objects a value of the interface can hold here: what is made a value of it, or of an interface that
+    // extends it or is cast to it. A class comes before its bases, whose objects its own are too.
+    SmallVector<mlir::Type> MLIRGenImpl::typesHeldBy(InterfaceInfo::TypePtr interfaceInfo)
+    {
+        auto isSeenAs = [&](InterfaceInfo::TypePtr made) {
+            llvm::SmallPtrSet<InterfaceInfo *, 8> seen;
+            SmallVector<InterfaceInfo::TypePtr> reached{made};
+            while (!reached.empty())
+            {
+                auto current = reached.pop_back_val();
+                if (!seen.insert(current.get()).second)
+                {
+                    continue;
+                }
+
+                if (current->isOrExtends(interfaceInfo.get()))
+                {
+                    return true;
+                }
+
+                for (auto &[from, to] : interfaceCasts)
+                {
+                    if (current->isOrExtends(from.get()))
+                    {
+                        reached.push_back(to);
+                    }
+                }
+            }
+
+            return false;
+        };
+
+        SmallVector<mlir::Type> types;
+        for (auto &[made, madeOf] : heldObjectTypes)
+        {
+            auto type = TypeOfOpHelper::typeOfBaseType(madeOf);
+            if (llvm::is_contained(types, type) || !isSeenAs(made))
+            {
+                continue;
+            }
+
+            auto classType = dyn_cast<mlir_ts::ClassType>(type);
+            auto classInfo = classType ? getClassInfoByFullName(classType.getName().getValue()) : ClassInfo::TypePtr();
+            auto base = llvm::find_if(types, [&](mlir::Type other) {
+                auto otherClassType = dyn_cast<mlir_ts::ClassType>(other);
+                return classInfo && otherClassType && classInfo->hasBase(otherClassType);
+            });
+            types.insert(base, type);
+        }
+
+        return types;
+    }
+
+    mlir::LogicalResult MLIRGenImpl::makeHeldObjectCalls(const GenContext &genContext)
+    {
+        // a function made may read another interface (a field's), and its code make values of one of those before it: again
+        // until what each can hold is what it was made for
+        SmallVector<std::pair<size_t, std::string>> made;
+        auto version = 0;
+        for (auto changed = true; changed;)
+        {
+            changed = false;
+            for (size_t index = 0; index < heldObjectCalls.size(); index++)
+            {
+                auto call = heldObjectCalls[index];
+                if (!theModule.lookupSymbol(call.declaredName))
+                {
+                    // met only while types were looked for
+                    continue;
+                }
+
+                auto types = typesHeldBy(call.interfaceInfo);
+                if (made.size() <= index)
+                {
+                    made.resize(index + 1);
+                }
+
+                if (!made[index].second.empty() && made[index].first == types.size())
+                {
+                    continue;
+                }
+
+                changed = true;
+
+                auto name = "held_object_" + std::to_string(index) + "_" + std::to_string(version++);
+                std::string typeParameters = "I, R";
+                std::string body;
+                NodeFactory nf(NodeFactoryFlags::None);
+                NodeArray<TypeNode> typeArguments;
+                GenContext callGenContext(genContext);
+                auto addTypeArgument = [&](StringRef alias, mlir::Type type) {
+                    callGenContext.typeAliasMap.insert({alias, type});
+                    typeArguments.push_back(nf.createTypeReferenceNode(nf.createIdentifier(stows(alias.str())).as<Node>()));
+                };
+                addTypeArgument(".HELD_I", call.interfaceType);
+                addTypeArgument(".HELD_R", call.resultType);
+                SmallVector<std::string> aliases;
+                for (auto [position, type] : llvm::enumerate(types))
+                {
+                    aliases.push_back(".HELD_T" + std::to_string(position));
+                }
+
+                for (auto [position, type] : llvm::enumerate(types))
+                {
+                    auto typeParameter = "T" + std::to_string(position);
+                    typeParameters += ", " + typeParameter;
+                    body += "if (__is_held<" + typeParameter + ">(i)) return " + call.readerName + "(__held_as<" + typeParameter + ">(i));\n";
+                    addTypeArgument(aliases[position], type);
+                }
+
+                auto src = "function __" + name + "<" + typeParameters + ">(i: I): R {\n" + body +
+                           throwTypeErrorSource("the type of the object in the interface value is not known: it was made in another module") +
+                           "\n}\n";
+
+                mlir::OpBuilder::InsertionGuard insertionGuard(builder);
+                MLIRValueGuard<bool> declarationModeGuard(declarationMode);
+                declarationMode = false;
+                MLIRNamespaceGuard namespaceGuard(currentNamespace);
+                currentNamespace = call.readerNamespace;
+                MLIRLocationGuard vgLoc(overwriteLoc);
+                overwriteLoc = call.location;
+                GenContext emptyContext{};
+                if (mlir::failed(parsePartialStatements(stows(src), emptyContext, /*useRootNamesapce=*/false, false, false,
+                                                        /*helper=*/true)))
+                {
+                    return mlir::failure();
+                }
+
+                auto funcRef = resolveIdentifier(call.location, "." + name, callGenContext);
+                if (!funcRef)
+                {
+                    return mlir::failure();
+                }
+
+                SmallVector<mlir::Value, 4> noOperands;
+                auto instance = mlirGenSpecialized(call.location, funcRef, typeArguments, noOperands, callGenContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(instance)
+                auto symbolRefOp = V(instance).getDefiningOp<mlir_ts::SymbolRefOp>();
+                if (!symbolRefOp)
+                {
+                    return mlir::failure();
+                }
+
+                made[index] = {types.size(), symbolRefOp.getIdentifier().str()};
+            }
+        }
+
+        for (auto [index, madeFor] : llvm::enumerate(made))
+        {
+            auto declared = madeFor.second.empty() ? nullptr : theModule.lookupSymbol(heldObjectCalls[index].declaredName);
+            if (!declared)
+            {
+                continue;
+            }
+
+            if (mlir::failed(mlir::SymbolTable::replaceAllSymbolUses(
+                    builder.getStringAttr(heldObjectCalls[index].declaredName), builder.getStringAttr(madeFor.second), theModule)))
+            {
+                return mlir::failure();
+            }
+
+            declared->erase();
+        }
+
+        return mlir::success();
     }
 
     void MLIRGenImpl::makePendingAnyKeysAdapters(const GenContext &genContext)
