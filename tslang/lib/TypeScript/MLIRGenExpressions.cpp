@@ -2318,6 +2318,14 @@ namespace mlirgen
 
         auto namePtr = MLIRHelper::getName(propertyAccessExpression->name, stringAllocator);
 
+        // `Array.isArray(x) ? x.map(f) : 0` of an `any` or an `unknown`: the map of an array of its elements. It was
+        // looked up in the box at run time: "called is not a function" (#1707)
+        if (isa<mlir_ts::AnyType>(expressionValue.getType()) && isArrayReadMember(namePtr) && isAnyKnownToBeArray(expression)
+            && compileOptions.memoryModel != MemoryModelOwn && !isInHelperSource(location, genContext))
+        {
+            CAST(expressionValue, location, getArrayType(getAnyType()), expressionValue, genContext);
+        }
+
         if (namePtr == "raw" && expression == SyntaxKind::Identifier && isa<mlir_ts::ArrayType>(expressionValue.getType())
             && isa<mlir_ts::StringType>(mlir::cast<mlir_ts::ArrayType>(expressionValue.getType()).getElementType())
             && templateStringsParameters.contains(MLIRHelper::getName(expression.as<ts::Identifier>())))
@@ -3759,6 +3767,20 @@ namespace mlirgen
                                MLIRHelper::getName(callExpr.as<Identifier>())))
         {
             return mlirGenGpuArrowLaunch(location, callExpression, genContext);
+        }
+
+        // `structuredClone(x)`, where the program declares none (#1718), and `.structured_clone(x)`, in the helpers it makes
+        if (callExpr == SyntaxKind::Identifier && callExpression->arguments.size() == 1
+            && callExpression->arguments.front() != SyntaxKind::SpreadElement)
+        {
+            auto name = MLIRHelper::getName(callExpr.as<Identifier>());
+            if (name == ".structured_clone"
+                || (name == "structuredClone" && !resolveIdentifier(location, "structuredClone", genContext)))
+            {
+                auto result = mlirGen(callExpression->arguments.front(), genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(result)
+                return mlirGenStructuredClone(location, V(result), genContext);
+            }
         }
 
         // `.inspect(x)`, in the helpers mlirGenInspectString makes (`__inspect` there): x as console.log prints

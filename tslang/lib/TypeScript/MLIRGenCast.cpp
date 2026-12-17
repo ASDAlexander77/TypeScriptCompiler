@@ -1041,6 +1041,224 @@ namespace mlirgen
                                  {value, boolValue(inspect), boolValue(nested)}, genContext);
     }
 
+    // `structuredClone(x)` (#1718): a copy of x and of all it holds, made by its type. Unlike JavaScript's it does not know
+    // an object met twice (it is copied twice), so one that holds itself is copied without an end. A class's object, which
+    // JavaScript makes a plain object of its fields, a function and an `any` are refused. Of an interface's value, the
+    // fields the interface has are copied.
+    ValueOrLogicalResult MLIRGenImpl::mlirGenStructuredClone(mlir::Location location, mlir::Value value, const GenContext &genContext)
+    {
+        auto wideType = mth.wideStorageType(value.getType());
+        if (wideType != value.getType())
+        {
+            CAST(value, location, wideType, value, genContext);
+        }
+
+        auto type = value.getType();
+        auto notSupported = [&](StringRef what) -> ValueOrLogicalResult {
+            emitError(location) << "structuredClone of " << what << " is not supported (" << to_print(type) << ")";
+            return mlir::failure();
+        };
+
+        if (isa<mlir_ts::StringType>(type) && compileOptions.memoryModel == MemoryModelOwn)
+        {
+            // a text of its own: the copy's owner is not the value's
+            return callInspectHelper(location, "structured_clone_string",
+                "function __structured_clone_string<TCloned>(__s: TCloned): string { return \"\" + __s; }\n", {value}, genContext);
+        }
+
+        if (isa<mlir_ts::NumberType, mlir_ts::StringType, mlir_ts::BooleanType, mlir_ts::CharType, mlir_ts::BigIntType, mlir_ts::NullType,
+                mlir_ts::UndefinedType, mlir_ts::EnumType, mlir::IntegerType, mlir::FloatType, mlir::IndexType>(type))
+        {
+            return V(value);
+        }
+
+        if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(type))
+        {
+            auto hasValue = builder.create<mlir_ts::HasValueOp>(location, getBooleanType(), value);
+            return conditionalValue(location, hasValue,
+                [&]() -> ValueOrLogicalResult {
+                    auto present = builder.create<mlir_ts::ValueOp>(location, optionalType.getElementType(), value);
+                    auto cloned = mlirGenStructuredClone(location, present, genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(cloned)
+                    return cast(location, type, V(cloned), genContext);
+                },
+                [&](mlir::Type) -> ValueOrLogicalResult {
+                    return V(builder.create<mlir_ts::OptionalUndefOp>(location, type));
+                });
+        }
+
+        if (auto unionType = dyn_cast<mlir_ts::UnionType>(type))
+        {
+            if (isUnionToldApartByTag(location, unionType, true))
+            {
+                return mlirGenOfUnionMember(location, type, value, [&](mlir::Value memberValue) {
+                    return mlirGenStructuredClone(location, memberValue, genContext);
+                }, genContext);
+            }
+
+            // `T | null`, one pointer with no tag
+            mlir::Type baseType;
+            if (!mth.isUnionTypeNeedsTag(location, unionType, baseType) && baseType && baseType != type)
+            {
+                auto isNullish = mlirGenIsNullish(location, value, genContext);
+                if (!isNullish)
+                {
+                    return mlir::failure();
+                }
+
+                return conditionalValue(location, isNullish,
+                    [&]() -> ValueOrLogicalResult {
+                        return cast(location, type, builder.create<mlir_ts::NullOp>(location, getNullType()), genContext);
+                    },
+                    [&](mlir::Type) -> ValueOrLogicalResult {
+                        auto present = builder.create<mlir_ts::CastOp>(location, baseType, value);
+                        auto cloned = mlirGenStructuredClone(location, present, genContext);
+                        EXIT_IF_FAILED_OR_NO_VALUE(cloned)
+                        return cast(location, type, V(cloned), genContext);
+                    });
+            }
+
+            return notSupported("a value of this union type");
+        }
+
+        if (isa<mlir_ts::ArrayType>(type))
+        {
+            return callInspectHelper(location, "structured_clone_array",
+                "function __structured_clone_array<TCloned>(__a: TCloned[]): TCloned[] {\n"
+                "    const __r: TCloned[] = [];\n"
+                "    for (let __i = 0; __i < __a.length; __i++) __r.push(__structured_clone(__a[__i]));\n"
+                "    return __r;\n"
+                "}\n", {value}, genContext);
+        }
+
+        if (dictionaryClassInfoOf(type, genContext))
+        {
+            return callInspectHelper(location, "structured_clone_dictionary",
+                "function __structured_clone_dictionary<TCloned>(__d: TCloned): TCloned {\n"
+                "    const __r: TCloned = {};\n"
+                "    for (const __k in __d) __r[__k] = __structured_clone(__d[__k]);\n"
+                "    return __r;\n"
+                "}\n", {value}, genContext);
+        }
+
+        if (auto classType = dyn_cast<mlir_ts::ClassType>(type))
+        {
+            auto name = classType.getName().getValue();
+            if (name == "Date")
+            {
+                return callInspectHelper(location, "structured_clone_date",
+                    "function __structured_clone_date<TCloned>(__d: TCloned): TCloned { return new Date(__d.getTime()); }\n", {value}, genContext);
+            }
+
+            if (name.starts_with("Map<") && getGenericClassInfoByFullName("Map"))
+            {
+                return callInspectHelper(location, "structured_clone_map",
+                    "function __structured_clone_map<TKey, TCloned>(__m: Map<TKey, TCloned>): Map<TKey, TCloned> {\n"
+                    "    const __r = new Map<TKey, TCloned>();\n"
+                    "    for (const [__k, __v] of __m) __r.set(__structured_clone(__k), __structured_clone(__v));\n"
+                    "    return __r;\n"
+                    "}\n", {value}, genContext);
+            }
+
+            if (name.starts_with("Set<") && getGenericClassInfoByFullName("Set"))
+            {
+                return callInspectHelper(location, "structured_clone_set",
+                    "function __structured_clone_set<TCloned>(__s: Set<TCloned>): Set<TCloned> {\n"
+                    "    const __r = new Set<TCloned>();\n"
+                    "    for (const __v of __s) __r.add(__structured_clone(__v));\n"
+                    "    return __r;\n"
+                    "}\n", {value}, genContext);
+            }
+
+            return notSupported("an object of a class");
+        }
+
+        auto quotedName = [](StringRef name) {
+            std::string quoted = "\"";
+            for (auto c : name)
+            {
+                if (c == '"' || c == '\\')
+                {
+                    quoted += '\\';
+                }
+
+                quoted += c;
+            }
+
+            return quoted + "\"";
+        };
+        auto callOwnHelper = [&](const std::string &copied) {
+            auto helperName = "structured_clone_" + std::to_string(MLIRHelper::hashOfType(type));
+            return callInspectHelper(location, helperName,
+                "function __" + helperName + "<TCloned>(__o: TCloned): TCloned { return " + copied + "; }\n", {value}, genContext);
+        };
+
+        if (isa<mlir_ts::InterfaceType>(type))
+        {
+            SmallVector<std::string> names;
+            SmallVector<std::string> methods;
+            if (!anyKeysOfType(type, names, methods) || names.empty() || !methods.empty())
+            {
+                return notSupported("a value of an interface with methods, or with no fields,");
+            }
+
+            std::string fields;
+            for (auto &name : names)
+            {
+                fields += (fields.empty() ? "" : ", ") + quotedName(name) + ": __structured_clone(__o[" + quotedName(name) + "])";
+            }
+
+            return callOwnHelper("{ " + fields + " }");
+        }
+
+        // an object's fields, or a tuple's elements: a helper of the type's own
+        auto storageType = type;
+        if (auto objectType = dyn_cast<mlir_ts::ObjectType>(type))
+        {
+            storageType = objectType.getStorageType();
+        }
+
+        // (a type that holds itself, `type Tree = { kids: Tree[] }`, has its fields by name)
+        if (auto objectStorageType = dyn_cast<mlir_ts::ObjectStorageType>(storageType))
+        {
+            storageType = mlir_ts::TupleType::get(builder.getContext(), objectStorageType.getFields());
+        }
+
+        auto tupleType = dyn_cast<mlir_ts::TupleType>(storageType);
+        if (!tupleType || tupleType.size() == 0)
+        {
+            return notSupported("a value of this type");
+        }
+
+        auto isList = isTupleOfElements(tupleType);
+        std::string fields;
+        for (auto [index, field] : llvm::enumerate(tupleType.getFields()))
+        {
+            if (mth.isAnyFunctionType(mth.stripOptionalType(field.type)))
+            {
+                return notSupported("an object with a function in it");
+            }
+
+            fields += index ? ", " : "";
+            if (isList)
+            {
+                fields += "__structured_clone(__o[" + std::to_string(index) + "])";
+                continue;
+            }
+
+            auto name = dyn_cast_or_null<mlir::StringAttr>(field.id);
+            if (!name)
+            {
+                return notSupported("an object with a key that is no name");
+            }
+
+            auto quoted = quotedName(name.getValue());
+            fields += quoted + ": __structured_clone(__o[" + quoted + "])";
+        }
+
+        return callOwnHelper(isList ? "[" + fields + "]" : "{ " + fields + " }");
+    }
+
     // A value made a string as console.log prints it (Node's util.inspect, on one line): an array is
     // `[ 1, 'a' ]`, an object literal `{ a: 1 }`, -0 is "-0". `nested`: the value is inside an array or
     // an object, where a string is printed in quotes. What has no form of its own is made a string as
@@ -4861,6 +5079,31 @@ namespace mlirgen
                 }
 
                 return V(builder.create<mlir_ts::CastOp>(location, type, value));
+            }
+
+            // `<any[]>a` of a box that holds an array of anything else (`[1, 2]`, `["a"]`): a new array of its elements,
+            // each boxed. They were read as boxes, which crashed (#1707)
+            if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(type); arrayType && !genContext.allowPartialResolve
+                && isa<mlir_ts::AnyType>(arrayType.getElementType()) && compileOptions.memoryModel != MemoryModelOwn
+                && !isInHelperSource(location, genContext))
+            {
+                auto holdsBoxes = builder.create<mlir_ts::IsTupleOfLayoutOp>(location, getBooleanType(), value,
+                                                                             mlir::TypeAttr::get(type));
+                return conditionalValue(location, holdsBoxes,
+                    [&]() -> ValueOrLogicalResult { return V(builder.create<mlir_ts::CastOp>(location, type, value)); },
+                    [&](mlir::Type) -> ValueOrLogicalResult {
+                        // (as the keys of the adapters: a name of its own for every local)
+                        auto source = "function __any_to_array<TAnyToArray>(__value: TAnyToArray): any[] {\n"
+                                      "    const __box = __value;\n"
+                                      "    if (typeof __value == 'null' || typeof __value == 'undefined') return <any[]><any>null;\n"
+                                      "    if (typeof __value != 'array') " + throwTypeErrorSource("the value of type any is not an array") + "\n"
+                                      "    const __result: any[] = [];\n"
+                                      "    let __index = 0;\n"
+                                      "    for (const __key in __box) { __result.push(__box[__index]); __index++; }\n"
+                                      "    return __result;\n"
+                                      "}\n";
+                        return callInspectHelper(location, "any_to_array", source, {value}, genContext);
+                    });
             }
 
             // `<number[]>a` of a box that holds an int[], as `[1, 2]` boxed does: its elements are converted, as an

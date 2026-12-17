@@ -7483,7 +7483,35 @@ class MLIRGenImpl
         bool testIsTrueOfType = false;
         // `!(x instanceof C)`: x is a C where the test is false, as checked at run time
         bool checkedByInstanceOf = false;
+        // `!Array.isArray(x)` of an `any`: x holds an array where the test is false (anyKnownToBeArray)
+        bool anyIsArray = false;
     };
+
+    // A member of Array that reads it, and leaves it as it is
+    static bool isArrayReadMember(StringRef name)
+    {
+        return llvm::is_contained({"map", "filter", "forEach", "every", "some", "reduce", "reduceRight", "find",
+                                   "findIndex", "findLast", "findLastIndex", "indexOf", "lastIndexOf", "includes",
+                                   "join", "slice", "concat", "flat", "flatMap", "at", "toReversed", "toSorted",
+                                   "with"}, name);
+    }
+
+    // The `any` read by the expression holds an array, by a test of it in this scope (`Array.isArray(x)`): it stays an
+    // `any`, read by key, but `x.map(f)` is the map of an array of its elements (#1707)
+    std::string anyKnownToBeArrayKey(Expression expr)
+    {
+        return ".any_is_array." + print(stripParentheses(expr));
+    }
+
+    void addAnyKnownToBeArray(Expression expr)
+    {
+        symbolTable.insert(StringRef(anyKnownToBeArrayKey(expr)).copy(stringAllocator), {mlir::Value(), {}});
+    }
+
+    bool isAnyKnownToBeArray(Expression expr)
+    {
+        return isNarrowableReference(stripParentheses(expr)) && symbolTable.count(anyKnownToBeArrayKey(expr));
+    }
 
     // what a false condition narrows: one test gives one case, `a || b` (false when both are) gives
     // the cases of both
@@ -7500,6 +7528,10 @@ class MLIRGenImpl
             if (mlir::failed(addSafeCastStatement(elseSafeCase.expr, elseSafeCase.safeType, false, nullptr, genContext)))
             {
                 builder.restoreInsertionPoint(insertionPointBefore);
+            }
+            else if (elseSafeCase.anyIsArray)
+            {
+                addAnyKnownToBeArray(elseSafeCase.expr);
             }
         }
     }
@@ -8056,12 +8088,32 @@ class MLIRGenImpl
                 {
                     // an `any` that is an object of some kind, or an array: still read by key (an array's elements, of no type known
                     // here, were read as bare pointers); and an `unknown` is an `any` there
-                    if (isa<mlir_ts::AnyType>(evaluate(expr, genContext)) || inverse)
+                    auto isArrayTest = text == S("array") && isNarrowableReference(expr);
+                    if (inverse)
                     {
+                        // (`if (!Array.isArray(x)) return;`: what comes after has the array)
+                        if (elseSafeCase && isArrayTest)
+                        {
+                            elseSafeCase->expr = expr;
+                            elseSafeCase->safeType = getAnyType();
+                            elseSafeCase->anyIsArray = true;
+                        }
+
                         return mlir::success();
                     }
 
-                    return addSafeCastStatement(expr, getAnyType(), false, nullptr, genContext);
+                    if (!isa<mlir_ts::AnyType>(evaluate(expr, genContext))
+                        && mlir::failed(addSafeCastStatement(expr, getAnyType(), false, nullptr, genContext)))
+                    {
+                        return mlir::failure();
+                    }
+
+                    if (isArrayTest)
+                    {
+                        addAnyKnownToBeArray(expr);
+                    }
+
+                    return mlir::success();
                 }
                 else if (text == S("function") || text == S("class") || text == S("interface") || text == S("object"))
                 {
@@ -25750,6 +25802,7 @@ class MLIRGenImpl
     mlir::Value ensureSourceHelper(mlir::Location location, StringRef helperName, StringRef source,
         const GenContext &genContext);
 
+    ValueOrLogicalResult mlirGenStructuredClone(mlir::Location location, mlir::Value value, const GenContext &genContext);
     ValueOrLogicalResult callInspectHelper(mlir::Location location, StringRef helperName, StringRef source,
         ArrayRef<mlir::Value> values, const GenContext &genContext);
 

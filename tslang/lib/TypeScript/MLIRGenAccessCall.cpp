@@ -294,12 +294,6 @@ namespace mlirgen
         // that reads it, a tuple of unnamed elements has not got, is the member of an array of its
         // elements (mlirGenTupleAsArray). Not one that changes it (`t.reverse()`, `t.push(x)`): it would
         // change that array, not the tuple. Nor the protocols (iterator, toString): a tuple has its own.
-        auto isArrayReadMember = [](StringRef name) {
-            return llvm::is_contained({"map", "filter", "forEach", "every", "some", "reduce", "reduceRight", "find",
-                                       "findIndex", "findLast", "findLastIndex", "indexOf", "lastIndexOf", "includes",
-                                       "join", "slice", "concat", "flat", "flatMap", "at", "toReversed", "toSorted",
-                                       "with"}, name);
-        };
         auto tupleAccess = [&](auto tupleType) -> mlir::Value {
             MLIRCodeLogic mcl(builder, compileOptions);
             auto [fieldIndex, fieldType, accessLevel] = mcl.TupleFieldTypeNoError(tupleType, cl.getAttribute());
