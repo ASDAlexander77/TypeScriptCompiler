@@ -950,6 +950,19 @@ namespace mlirgen
     ValueOrLogicalResult MLIRGenImpl::mlirGenAccessorIncrement(mlir::Location location, SyntaxKind opCode, mlir::Value accessorValue,
                                                                bool prefix, const GenContext &genContext)
     {
+        // `counts[k]++` of a Record<string, number>: the entry may be missing, which is NaN then (#1719)
+        auto place = accessorValue;
+        if (isOptionalNumber(accessorValue.getType()))
+        {
+            auto number = numberOfOptional(location, place, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(number)
+            accessorValue = V(number);
+        }
+        else if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(accessorValue.getType()))
+        {
+            CAST(accessorValue, location, optionalType.getElementType(), place, genContext);
+        }
+
         auto one = builder.create<mlir_ts::ConstantOp>(location, builder.getI32Type(), builder.getI32IntegerAttr(1));
         mlir::Value step = one;
         if (accessorValue.getType() != step.getType())
@@ -961,7 +974,7 @@ namespace mlirgen
         auto newValue = builder.create<mlir_ts::ArithmeticBinaryOp>(
             location, accessorValue.getType(), builder.getI32IntegerAttr(static_cast<int32_t>(binaryOpCode)), accessorValue, step);
 
-        auto saved = mlirGenSaveLogicOneItem(location, accessorValue, newValue, genContext);
+        auto saved = mlirGenSaveLogicOneItem(location, place, newValue, genContext);
         EXIT_IF_FAILED(saved)
 
         return prefix ? mlir::Value(newValue) : accessorValue;
@@ -1080,7 +1093,13 @@ namespace mlirgen
         case SyntaxKind::MinusToken:
             {
                 auto numberValue = expressionValue;
-                if (expressionValue.getType() != getNumberType() && !expressionValue.getType().isIntOrIndexOrFloat())
+                if (isOptionalNumber(expressionValue.getType()))
+                {
+                    auto number = numberOfOptional(location, expressionValue, genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(number)
+                    numberValue = V(number);
+                }
+                else if (expressionValue.getType() != getNumberType() && !expressionValue.getType().isIntOrIndexOrFloat())
                 {
                     CAST(numberValue, location, getNumberType(), expressionValue, genContext);
                 }
@@ -1097,7 +1116,8 @@ namespace mlirgen
                 return mlir::failure();
             }
 
-            if (isAccessorValue(expressionValue) && mth.isNumericType(expressionValue.getType()))
+            if (isOptionalNumber(expressionValue.getType())
+                || isAccessorValue(expressionValue) && mth.isNumericType(mth.stripOptionalType(expressionValue.getType())))
             {
                 return mlirGenAccessorIncrement(location, opCode, expressionValue, true, genContext);
             }
@@ -1148,7 +1168,8 @@ namespace mlirgen
                 return mlir::failure();
             }
 
-            if (isAccessorValue(expressionValue) && mth.isNumericType(expressionValue.getType()))
+            if (isOptionalNumber(expressionValue.getType())
+                || isAccessorValue(expressionValue) && mth.isNumericType(mth.stripOptionalType(expressionValue.getType())))
             {
                 return mlirGenAccessorIncrement(location, opCode, expressionValue, false, genContext);
             }
@@ -1713,6 +1734,11 @@ namespace mlirgen
             return mlirGenInstanceOfLogic(binaryExpressionAST, genContext);
         }
 
+        if (auto compared = constructorCompare(binaryExpressionAST, genContext))
+        {
+            return *compared;
+        }
+
         if (opCode == SyntaxKind::EqualsToken)
         {
             return mlirGenSaveLogic(binaryExpressionAST, genContext);
@@ -2247,6 +2273,115 @@ namespace mlirgen
                (expression == SyntaxKind::NewExpression && expression.as<NewExpression>()->typeArguments.size() == 0);
     }
 
+    // A method that changes the array an `any` is known to hold (isAnyKnownToBeArray): the array in the box, whatever its
+    // elements are, is changed through its keys (#1707). `push` and `pop` add and drop its last; any other method is run on
+    // an array of the elements, each boxed, which is written back. What `sort`, `reverse` and `fill` give is that array.
+    std::optional<ValueOrLogicalResult> MLIRGenImpl::mlirGenAnyArrayChange(mlir::Location location, CallExpression callExpression,
+                                                                           const GenContext &genContext)
+    {
+        auto callee = stripParentheses(callExpression->expression);
+        if (callee != SyntaxKind::PropertyAccessExpression || compileOptions.memoryModel == MemoryModelOwn)
+        {
+            return std::nullopt;
+        }
+
+        auto access = callee.as<PropertyAccessExpression>();
+        auto object = access->expression.as<Expression>();
+        auto name = MLIRHelper::getName(access->name);
+        if (!llvm::is_contained({"push", "pop", "shift", "unshift", "splice", "sort", "reverse", "fill", "copyWithin"}, name)
+            || !isAnyKnownToBeArray(object) || !isa_and_nonnull<mlir_ts::AnyType>(evaluate(object, genContext)))
+        {
+            return std::nullopt;
+        }
+
+        auto change = [&]() -> ValueOrLogicalResult {
+            auto objectResult = mlirGen(object, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(objectResult)
+            auto box = V(objectResult);
+
+            auto notArray = "    if (typeof __b != 'array') " + throwTypeErrorSource("the value of type any is not an array") + "\n";
+            auto hasSpread = llvm::any_of(callExpression->arguments, [](auto argument) { return argument == SyntaxKind::SpreadElement; });
+            if (name == "push" && callExpression->arguments.size() > 0 && !hasSpread)
+            {
+                GenContext argumentGenContext(genContext);
+                argumentGenContext.clearReceiverTypes();
+                SmallVector<mlir::Value> values;
+                for (auto argument : callExpression->arguments)
+                {
+                    auto argumentResult = mlirGen(argument, argumentGenContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(argumentResult)
+                    CAST_A(value, location, getAnyType(), V(argumentResult), genContext);
+                    values.push_back(value);
+                }
+
+                ValueOrLogicalResult length = mlir::failure();
+                for (auto value : values)
+                {
+                    length = callInspectHelper(location, "any_array_push",
+                        "function __any_array_push<TBox>(__b: TBox, __v: any): number {\n" + notArray +
+                        "    const __n = <number>__b[\"length\"];\n"
+                        "    __b[__n] = __v;\n"
+                        "    return __n + 1;\n"
+                        "}\n", {box, value}, genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(length)
+                }
+
+                return length;
+            }
+
+            if (name == "pop")
+            {
+                return callInspectHelper(location, "any_array_pop",
+                    "function __any_array_pop<TBox>(__b: TBox): any {\n" + notArray +
+                    "    const __n = <number>__b[\"length\"];\n"
+                    "    if (__n == 0) return undefined;\n"
+                    "    const __v = __b[__n - 1];\n"
+                    "    __b[\"length\"] = __n - 1;\n"
+                    "    return __v;\n"
+                    "}\n", {box}, genContext);
+            }
+
+            auto arrayType = getArrayType(getAnyType());
+            CAST_A(elements, location, arrayType, box, genContext);
+
+            // `<elements>.sort(f)`, the elements a constant of this call
+            SymbolTableScopeT varScope(symbolTable);
+            GenContext elementsGenContext(genContext);
+            elementsGenContext.insertIntoParentScope = false;
+            elementsGenContext.allocateVarsInContextThis = false;
+            elementsGenContext.ownedVars = nullptr;
+            if (!registerVariable(location, ".any_array_elements", false, VariableType::Const,
+                    [&](mlir::Location, const GenContext &) -> TypeValueInitType { return {arrayType, elements, TypeProvided::Yes}; },
+                    elementsGenContext, false, true))
+            {
+                return mlir::failure();
+            }
+
+            NodeFactory nf(NodeFactoryFlags::None);
+            auto elementsName = nf.createIdentifier(S(".any_array_elements"));
+            auto method = nf.createPropertyAccessExpression(elementsName, access->name);
+            auto call = nf.createCallExpression(method, undefined, callExpression->arguments);
+            for (Node made : {elementsName.as<Node>(), method.as<Node>(), call.as<Node>()})
+            {
+                made->pos = callExpression->pos;
+                made->_end = callExpression->_end;
+            }
+
+            auto callResult = mlirGen(call.as<Expression>(), genContext);
+            EXIT_IF_FAILED(callResult)
+
+            auto stored = callInspectHelper(location, "any_array_store",
+                "function __any_array_store<TBox>(__b: TBox, __values: any[]): void {\n" + notArray +
+                "    for (let __i = 0; __i < __values.length; __i++) __b[__i] = __values[__i];\n"
+                "    __b[\"length\"] = __values.length;\n"
+                "}\n", {box, elements}, genContext);
+            EXIT_IF_FAILED(stored)
+            return callResult;
+        };
+
+        return change();
+    }
+
     ValueOrLogicalResult MLIRGenImpl::mlirGen(PropertyAccessExpression propertyAccessExpression, const GenContext &genContext)
     {
         auto location = loc(propertyAccessExpression);
@@ -2255,6 +2390,15 @@ namespace mlirgen
         if (auto global = globalThisMember(location, expression, MLIRHelper::getName(propertyAccessExpression->name), genContext))
         {
             return global;
+        }
+
+        // `x.constructor.name`: the name of the actual class (#1691)
+        if (MLIRHelper::getName(propertyAccessExpression->name) == "name")
+        {
+            if (auto object = objectOfConstructor(expression, genContext))
+            {
+                return mlirGenActualClassText(location, object, MEMBERS_HEADER_NAME, genContext);
+            }
         }
 
         // the type the access, or the call of it, is expected to be is not the object's: `const p: [A, B][] = ["a"].map(f)`
@@ -2282,6 +2426,14 @@ namespace mlirgen
         auto expressionValue = V(result);
 
         auto namePtr = MLIRHelper::getName(propertyAccessExpression->name, stringAllocator);
+
+        // `Array.isArray(x) ? x.map(f) : 0` of an `any` or an `unknown`: the map of an array of its elements. It was
+        // looked up in the box at run time: "called is not a function" (#1707)
+        if (isa<mlir_ts::AnyType>(expressionValue.getType()) && isArrayReadMember(namePtr) && isAnyKnownToBeArray(expression)
+            && compileOptions.memoryModel != MemoryModelOwn && !isInHelperSource(location, genContext))
+        {
+            CAST(expressionValue, location, getArrayType(getAnyType()), expressionValue, genContext);
+        }
 
         if (namePtr == "raw" && expression == SyntaxKind::Identifier && isa<mlir_ts::ArrayType>(expressionValue.getType())
             && isa<mlir_ts::StringType>(mlir::cast<mlir_ts::ArrayType>(expressionValue.getType()).getElementType())
@@ -3726,6 +3878,20 @@ namespace mlirgen
             return mlirGenGpuArrowLaunch(location, callExpression, genContext);
         }
 
+        // `structuredClone(x)`, where the program declares none (#1718), and `.structured_clone(x)`, in the helpers it makes
+        if (callExpr == SyntaxKind::Identifier && callExpression->arguments.size() == 1
+            && callExpression->arguments.front() != SyntaxKind::SpreadElement)
+        {
+            auto name = MLIRHelper::getName(callExpr.as<Identifier>());
+            if (name == ".structured_clone"
+                || (name == "structuredClone" && !resolveIdentifier(location, "structuredClone", genContext)))
+            {
+                auto result = mlirGen(callExpression->arguments.front(), genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(result)
+                return mlirGenStructuredClone(location, V(result), genContext);
+            }
+        }
+
         // `.inspect(x)`, in the helpers mlirGenInspectString makes (`__inspect` there): x as console.log prints
         // it inside an array or an object
         if (callExpr == SyntaxKind::Identifier && callExpression->arguments.size() == 1
@@ -3773,6 +3939,12 @@ namespace mlirgen
                 call->_end = callExpression->_end;
                 return mlirGen(call.as<Expression>(), genContext);
             }
+        }
+
+        // `if (Array.isArray(x)) x.push(v)` of an `any` or an `unknown`
+        if (auto changed = mlirGenAnyArrayChange(location, callExpression, genContext))
+        {
+            return *changed;
         }
 
         // `new Array(2).fill("z")`, `Array(2).fill("z")`: an array of what it is filled with

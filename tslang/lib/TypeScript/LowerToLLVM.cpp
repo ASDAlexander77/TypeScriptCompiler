@@ -586,6 +586,26 @@ class IsNaNOpLowering : public TsLlvmPattern<mlir_ts::IsNaNOp>
     }
 };
 
+// a type's adapter for calls through `any` (TYPE_DESCR_CALL, ANY_CALL_ADAPTERS_ATTR_NAME) or for reading its keys
+// (TYPE_DESCR_KEYS, ANY_KEYS_ADAPTERS_ATTR_NAME), when MLIRGen made one and it is still in the module; else empty. Every
+// maker of a type's descriptor gives them: the first one makes it, and all share it (#1703)
+static std::string anyAdapterNameOf(mlir::Operation *op, StringRef adaptersAttrName, mlir::Type descriptorType)
+{
+    if (auto parentModule = op->getParentOfType<mlir::ModuleOp>())
+    {
+        if (auto adapters = parentModule->getAttrOfType<mlir::DictionaryAttr>(adaptersAttrName))
+        {
+            if (auto adapterName = adapters.getAs<mlir::StringAttr>(std::to_string(MLIRHelper::hashOfType(descriptorType)));
+                adapterName && parentModule.lookupSymbol(adapterName.getValue()))
+            {
+                return adapterName.getValue().str();
+            }
+        }
+    }
+
+    return std::string();
+}
+
 class TypeDescriptorOpLowering : public TsLlvmPattern<mlir_ts::TypeDescriptorOp>
 {
   public:
@@ -641,34 +661,8 @@ class TypeDescriptorOpLowering : public TsLlvmPattern<mlir_ts::TypeDescriptorOp>
         // empty but under rc and own (OwnershipRoutineLogic::sharesBlocks)
         auto shareRoutineName = orl.getOrCreateShareRoutine(descriptorType);
 
-        // a function type's adapter for calls through `any` (TYPE_DESCR_CALL), when MLIRGen made one and it is
-        // still in the module
-        std::string callRoutineName;
-        if (auto parentModule = op->getParentOfType<mlir::ModuleOp>())
-        {
-            if (auto adapters = parentModule->getAttrOfType<mlir::DictionaryAttr>(ANY_CALL_ADAPTERS_ATTR_NAME))
-            {
-                if (auto adapterName = adapters.getAs<mlir::StringAttr>(std::to_string(MLIRHelper::hashOfType(descriptorType)));
-                    adapterName && parentModule.lookupSymbol(adapterName.getValue()))
-                {
-                    callRoutineName = adapterName.getValue().str();
-                }
-            }
-        }
-
-        // ...and the adapter reading its keys through `any` (TYPE_DESCR_KEYS), on the same terms
-        std::string keysRoutineName;
-        if (auto parentModule = op->getParentOfType<mlir::ModuleOp>())
-        {
-            if (auto adapters = parentModule->getAttrOfType<mlir::DictionaryAttr>(ANY_KEYS_ADAPTERS_ATTR_NAME))
-            {
-                if (auto adapterName = adapters.getAs<mlir::StringAttr>(std::to_string(MLIRHelper::hashOfType(descriptorType)));
-                    adapterName && parentModule.lookupSymbol(adapterName.getValue()))
-                {
-                    keysRoutineName = adapterName.getValue().str();
-                }
-            }
-        }
+        auto callRoutineName = anyAdapterNameOf(op, ANY_CALL_ADAPTERS_ATTR_NAME, descriptorType);
+        auto keysRoutineName = anyAdapterNameOf(op, ANY_KEYS_ADAPTERS_ATTR_NAME, descriptorType);
 
         rewriter.replaceOp(op, ch.getOrCreateTypeDescriptorName(descriptorType, name,
                                                                TypeOfOpHelper::typeKindFromName(name),
@@ -9925,8 +9919,10 @@ struct CreateBoundFunctionOpLowering : public TsLlvmPattern<mlir_ts::CreateBound
         auto shareRoutineName = orl.getOrCreateShareRoutine(thisType);
 
         LLVMCodeHelper ch(createBoundFunctionOp, rewriter, getTypeConverter(), tsLlvmContext->compileOptions);
-        return ch.getOrCreateTypeDescriptorName(thisType, name, TypeOfOpHelper::typeKindFromName(name),
-                                                releaseRoutineName, retainRoutineName, shareRoutineName);
+        return ch.getOrCreateTypeDescriptorName(
+            thisType, name, TypeOfOpHelper::typeKindFromName(name), releaseRoutineName, retainRoutineName, shareRoutineName, "",
+            TypeOfOpHelper::layoutIdOf(thisType), anyAdapterNameOf(createBoundFunctionOp, ANY_CALL_ADAPTERS_ATTR_NAME, thisType),
+            anyAdapterNameOf(createBoundFunctionOp, ANY_KEYS_ADAPTERS_ATTR_NAME, thisType));
     }
 
     LogicalResult matchAndRewrite(mlir_ts::CreateBoundFunctionOp createBoundFunctionOp, Adaptor transformed,
@@ -10170,6 +10166,33 @@ struct ActualClassKeysOpLowering : public TsLlvmPattern<mlir_ts::ActualClassKeys
         auto isSelf = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, keys, self);
         auto nullPtr = rewriter.create<LLVM::ZeroOp>(loc, ptrType);
         rewriter.replaceOpWithNewOp<LLVM::SelectOp>(op, isSelf, nullPtr, keys);
+        return success();
+    }
+};
+
+// a text of an object's actual class: its vtable, the vtable's CLASS_VTABLE_MEMBERS_SLOT, the table's `field`
+struct ActualClassTextOpLowering : public TsLlvmPattern<mlir_ts::ActualClassTextOp>
+{
+    using TsLlvmPattern<mlir_ts::ActualClassTextOp>::TsLlvmPattern;
+
+    LogicalResult matchAndRewrite(mlir_ts::ActualClassTextOp op, Adaptor transformed,
+                                  ConversionPatternRewriter &rewriter) const final
+    {
+        auto loc = op.getLoc();
+
+        TypeHelper th(rewriter);
+        auto ptrType = th.getPtrType();
+        auto i32Type = th.getI32Type();
+
+        auto vtable = rewriter.create<LLVM::LoadOp>(loc, ptrType, transformed.getObject());
+        auto slot = rewriter.create<LLVM::GEPOp>(loc, ptrType, ptrType, vtable,
+                                                 ArrayRef<LLVM::GEPArg>{CLASS_VTABLE_MEMBERS_SLOT});
+        auto table = rewriter.create<LLVM::LoadOp>(loc, ptrType, slot);
+        auto headerType = LLVM::LLVMStructType::getLiteral(rewriter.getContext(),
+                                                           {i32Type, i32Type, ptrType, ptrType, ptrType, ptrType});
+        auto textPtr = rewriter.create<LLVM::GEPOp>(loc, ptrType, headerType, table,
+                                                    ArrayRef<LLVM::GEPArg>{0, static_cast<int32_t>(op.getField())});
+        rewriter.replaceOpWithNewOp<LLVM::LoadOp>(op, ptrType, textPtr);
         return success();
     }
 };
@@ -12121,7 +12144,7 @@ void TypeScriptToLLVMLoweringPass::runOnOperation()
         LoadSaveValueLowering, ThrowUnwindOpLowering, ThrowCallOpLowering, TryEntryOpLowering,VariableOpLowering, DebugVariableOpLowering, AllocaOpLowering, InvokeOpLowering, AccessorUnwindEdgeOpLowering, 
         InvokeHybridOpLowering, VirtualSymbolRefOpLowering, ThisVirtualSymbolRefOpLowering, ThisSymbolRefOpLowering, InterfaceSymbolRefOpLowering, 
         NewInterfaceOpLowering, VTableOffsetRefOpLowering, LoadBoundRefOpLowering, StoreBoundRefOpLowering, CreateBoundRefOpLowering, 
-        CreateBoundFunctionOpLowering, GetThisOpLowering, GetMethodOpLowering, TypeOfOpLowering, TypeOfAnyOpLowering, IsTupleOfLayoutOpLowering, AnyCallAdapterOpLowering, AnyKeysAdapterOpLowering, ActualClassKeysOpLowering, InterfaceObjectBoxOpLowering, CheckMembersOpLowering, IsTypeTagOfOpLowering, DebuggerOpLowering,
+        CreateBoundFunctionOpLowering, GetThisOpLowering, GetMethodOpLowering, TypeOfOpLowering, TypeOfAnyOpLowering, IsTupleOfLayoutOpLowering, AnyCallAdapterOpLowering, AnyKeysAdapterOpLowering, ActualClassKeysOpLowering, ActualClassTextOpLowering, InterfaceObjectBoxOpLowering, CheckMembersOpLowering, IsTypeTagOfOpLowering, DebuggerOpLowering,
         UnreachableOpLowering, SymbolCallInternalOpLowering, CallInternalOpLowering, CallHybridInternalOpLowering, 
         ReturnInternalOpLowering, GlobalConstructorOpLowering, AppendToUsedOpLowering, ExtractInterfaceThisOpLowering, 
         ExtractInterfaceVTableOpLowering, BoxOpLowering, UnboxOpLowering, DialectCastOpLowering, CreateUnionInstanceOpLowering,

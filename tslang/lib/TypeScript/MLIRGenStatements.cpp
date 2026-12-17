@@ -5057,6 +5057,13 @@ namespace mlirgen
         }
 
         mlir::Value caughtSlot;
+        // `catch (e: unknown)` is `catch (e)`: every exception is caught, kept as an `any` is (#1709)
+        if (catchClause && catchClause->variableDeclaration && catchClause->variableDeclaration->type
+            && catchClause->variableDeclaration->type == SyntaxKind::UnknownKeyword)
+        {
+            catchClause->variableDeclaration->type = undefined;
+        }
+
         auto caughtOwned = std::make_unique<SmallVector<mlir::Value>>();
         auto caughtUsing = std::make_unique<SmallVector<ts::VariableDeclarationDOM::TypePtr>>();
         std::string caughtName;
@@ -5089,6 +5096,7 @@ namespace mlirgen
         else if (catchClause)
         {
             auto varDecl = catchClause->variableDeclaration;
+
             if (varDecl && catchPattern)
             {
                 varName = catchPatternName;

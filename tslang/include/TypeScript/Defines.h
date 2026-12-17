@@ -338,8 +338,11 @@
 // ...and then the address of its member table (MLIRGenMemberTable.cpp, MEMBERS_NAME): a subclass's
 // vtable holds its own, so an object's table is its actual class's. Not in a @cpp class's vtable.
 #define CLASS_VTABLE_MEMBERS_SLOT 1
+#define MEMBERS_HEADER_RTTI 4
+#define MEMBERS_HEADER_NAME 5
 // A class's member table, `<class>.members`: {count: i32, flags: i32, keys: the class's keys adapter
-// (TYPE_DESCR_KEYS, null when none was made), entries: ptr}, each entry {name: string, kind: i32,
+// (TYPE_DESCR_KEYS, null when none was made), entries: ptr, rtti: the class's `.rtti` text, name: its name, `x.constructor.name`
+// (ts.ActualClassText)}, each entry {name: string, kind: i32,
 // access: i32, readonly: i32, offset: index (a field's, with INTERFACE_OPTIONAL_STORAGE_TAG for an
 // optional one; -1 for any other member), size: index (a field's stored size), type hash: i64
 // (MLIRHelper::hashOfType of the declared type)}, sorted by name. Public and protected members only. A

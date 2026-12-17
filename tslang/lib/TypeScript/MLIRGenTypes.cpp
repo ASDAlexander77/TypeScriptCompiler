@@ -4208,6 +4208,7 @@ namespace mlirgen
             auto isVarArg = false;
             for (auto paramItem : signature->parameters)
             {
+                restTypeAsArray(paramItem);
                 auto type = getType(paramItem->type, typesGenContext);
                 if (!type)
                 {
