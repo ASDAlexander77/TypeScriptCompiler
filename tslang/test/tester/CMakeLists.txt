@@ -2458,6 +2458,28 @@ foreach(mm gc rc none own)
     tslang_add_test(NAME test-jit-${mm}-00-named-tuples COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00named_tuples.ts")
 endforeach()
 
+# a type alias of a union that holds an array of itself (#1616)
+foreach(mm gc rc none own)
+    tslang_add_test(NAME test-compile-${mm}-00-recursive-union-alias COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00recursive_union_alias.ts")
+    tslang_add_test(NAME test-jit-${mm}-00-recursive-union-alias COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00recursive_union_alias.ts")
+    tslang_add_test(NAME test-compile-${mm}-00-recursive-json-type COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00recursive_json_type.ts")
+    tslang_add_test(NAME test-jit-${mm}-00-recursive-json-type COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00recursive_json_type.ts")
+endforeach()
+foreach(mm gc rc none)
+    tslang_add_test(NAME test-compile-${mm}-00-recursive-union-alias-shared COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00recursive_union_alias_shared.ts")
+    tslang_add_test(NAME test-jit-${mm}-00-recursive-union-alias-shared COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00recursive_union_alias_shared.ts")
+endforeach()
+
+# tuples of a `?:` (#1661), literals typed by the one object type of a union (#1662)
+foreach(mm gc rc none own)
+    tslang_add_test(NAME test-compile-${mm}-00-conditional-tuple-parameter COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00conditional_tuple_parameter.ts")
+    tslang_add_test(NAME test-jit-${mm}-00-conditional-tuple-parameter COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00conditional_tuple_parameter.ts")
+    tslang_add_test(NAME test-compile-${mm}-00-object-literal-in-union COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_literal_in_union.ts")
+    tslang_add_test(NAME test-jit-${mm}-00-object-literal-in-union COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_literal_in_union.ts")
+    tslang_add_test(NAME test-compile-${mm}-00-device-array-null COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00device_array_null.ts")
+    tslang_add_test(NAME test-jit-${mm}-00-device-array-null COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00device_array_null.ts")
+endforeach()
+
 # unions of tuples, fields narrowed again, raw templates, optional members, promises caught (#1595, #1617, #1620, #1640, #1642)
 foreach(mm gc rc none own)
     tslang_add_test(NAME test-compile-${mm}-00-union-tuples COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00union_tuples.ts")
@@ -7434,7 +7456,7 @@ add_test(NAME test-compile-gc-api-gc
 # A type alias that contains itself is one error, not a stack overflow (issue #370). The follow-on
 # messages ("can't find type", "generic type ... can't be found") would only repeat it. A stack
 # overflow prints nothing, so it fails the PASS expression.
-foreach(type_alias_circular_name tuple_reference declared_param union_array)
+foreach(type_alias_circular_name tuple_reference declared_param mutual_arrays)
     add_test(NAME test-compile-type-alias-circular-${type_alias_circular_name}
              COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=none
                      "${PROJECT_SOURCE_DIR}/test/tester/type-alias-circular/${type_alias_circular_name}.ts"
@@ -7443,8 +7465,9 @@ foreach(type_alias_circular_name tuple_reference declared_param union_array)
                          PROPERTIES PASS_REGULAR_EXPRESSION "type alias '[A-Za-z]+' circularly references itself"
                                     FAIL_REGULAR_EXPRESSION "can't find type|can't be found|can't resolve name|Stack dump|Assertion failed")
 endforeach()
-# ...and one that does through an object type is an interface of that name (#1556)
-foreach(type_alias_circular_name object object_optional mutual exported generic namespaced)
+# ...and one that does through an object type is an interface of that name (#1556), and one through an array of itself is
+# held by its name there (#1616)
+foreach(type_alias_circular_name union_array dictionary_declared object object_optional mutual exported generic namespaced)
     add_test(NAME test-compile-type-alias-recursive-${type_alias_circular_name}
              COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=none
                      "${PROJECT_SOURCE_DIR}/test/tester/type-alias-circular/${type_alias_circular_name}.ts"

@@ -108,6 +108,42 @@ struct ObjectStorageTypeStorage : public ::mlir::TypeStorage
     ::llvm::ArrayRef<::mlir::typescript::FieldInfo> fields;
 };
 
+struct RecursiveAliasTypeStorage : public ::mlir::TypeStorage
+{
+    RecursiveAliasTypeStorage(StringAttr name) : name(name)
+    {
+    }
+
+    using KeyTy = StringAttr;
+    bool operator==(const KeyTy &key) const
+    {
+        return name == key;
+    }
+    static ::llvm::hash_code hashKey(const KeyTy &key)
+    {
+        return ::llvm::hash_combine(key);
+    }
+
+    static RecursiveAliasTypeStorage *construct(::mlir::TypeStorageAllocator &allocator, const KeyTy &key)
+    {
+        return new (allocator.allocate<RecursiveAliasTypeStorage>()) RecursiveAliasTypeStorage(key);
+    }
+
+    LogicalResult mutate(TypeStorageAllocator &, ::mlir::Type newBody)
+    {
+        if (body && body != newBody)
+        {
+            return failure();
+        }
+
+        body = newBody;
+        return success();
+    }
+
+    StringAttr name;
+    ::mlir::Type body;
+};
+
 struct ClassStorageTypeStorage : public ::mlir::TypeStorage
 {
     ClassStorageTypeStorage(FlatSymbolRefAttr name) : name(name), fields({})

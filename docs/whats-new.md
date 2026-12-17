@@ -1,5 +1,19 @@
 # What's new
 
+- A type alias may hold an array or a dictionary of itself: `type J = string | number | J[]`, and
+  `type Json = string | number | boolean | null | Json[] | { [k: string]: Json }` with the default library (#1616). `Array<J>`,
+  `ReadonlyArray<J>`, `readonly J[]` and `Record<string, J>` too. An inner array is the array it was given, so a write to it is
+  seen through both. An alias that holds itself in a tuple (`type P = [number, P]`), and two that hold each other's arrays, stay
+  an error.
+- After `if (typeof x == "string" || typeof x == "number") return`, `x` is neither: it was narrowed by the last test only.
+- An object literal given to `number | P` (P an interface or an object type) is typed by P all the way in (#1662).
+- `-mm=own`: a tuple made in a branch of `?:` of a parameter (`c ? [s + "!", "k" + s] : [s + "?", s]`) freed the parameter
+  twice (#1661).
+- A `GpuArray<T> | null` (an `NpuArray | null` too) compared with null (`h.a === null`) was never null; and `-mm=own` takes a call's result stored in a
+  field of that type (#1659).
+- A program that only reads a dictionary a declared function or getter gives back (`declare function f(): { [k: string]: string }`)
+  compiles (#1654).
+- `print` of a `number[] | null`, and of a union with a dictionary in it (`string | { [k: string]: string }`).
 - An optional member of an interface set to `undefined` reads as `undefined` whatever its type is, for an object literal as for
   a class; a number read as `0`, with no error. One the object was made without can be set to `undefined` too, and `"n" in o`
   says whether the object was given one; it was always true (#1649).

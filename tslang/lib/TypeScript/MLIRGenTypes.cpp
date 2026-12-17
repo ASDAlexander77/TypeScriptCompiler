@@ -1147,6 +1147,27 @@ namespace mlirgen
         // check utility types
         auto name = MLIRHelper::getName(typeReferenceAST->typeName);
 
+        // `Array<J>` and `Record<string, J>` inside J, as `J[]` and `{ [k: string]: J }`
+        if (!typeAliasStack.empty() && typeReferenceAST->typeName == SyntaxKind::Identifier)
+        {
+            auto &typeArguments = typeReferenceAST->typeArguments;
+            mlir::Type recursive;
+            if ((name == "Array" || name == "ReadonlyArray") && typeArguments.size() == 1)
+            {
+                recursive = recursiveAliasArrayElement(typeArguments.front(), genContext);
+                recursive = recursive ? getArrayType(recursive) : recursive;
+            }
+            else if (name == "Record" && typeArguments.size() == 2 && typeArguments.front() == SyntaxKind::StringKeyword)
+            {
+                recursive = recursiveAliasDictionary(typeArguments.back(), genContext);
+            }
+
+            if (recursive)
+            {
+                return recursive;
+            }
+        }
+
         // (before the namespace a qualified name names, `N.Box<L>`, and those searched for the generic)
         auto referredIn = currentReferenceScope();
 
@@ -3374,8 +3395,64 @@ namespace mlirgen
 
     mlir::Type MLIRGenImpl::getArrayType(ArrayTypeNode arrayTypeAST, const GenContext &genContext)
     {
+        if (auto alias = recursiveAliasArrayElement(arrayTypeAST->elementType, genContext))
+        {
+            return getArrayType(alias);
+        }
+
         auto type = getType(arrayTypeAST->elementType, genContext);
         return getArrayType(type);
+    }
+
+    // `J[]` inside `type J = string | number | J[]` (USER RULING 2026-12-16, #1616): an array is a pointer to its
+    // elements, so it can hold the alias by its name. None for anything else: the alias in a tuple, a union or another
+    // alias's array has no end, or no one type, and stays the error expandTypeAlias gives.
+    mlir::Type MLIRGenImpl::recursiveAliasArrayElement(TypeNode elementType, const GenContext &genContext)
+    {
+        while (elementType == SyntaxKind::ParenthesizedType)
+        {
+            elementType = elementType.as<ParenthesizedTypeNode>()->type;
+        }
+
+        if (typeAliasStack.empty() || elementType != SyntaxKind::TypeReference)
+        {
+            return mlir::Type();
+        }
+
+        auto reference = elementType.as<TypeReferenceNode>();
+        if (reference->typeName != SyntaxKind::Identifier || !reference->typeArguments.empty())
+        {
+            return mlir::Type();
+        }
+
+        auto name = MLIRHelper::getName(reference->typeName.as<ts::Identifier>());
+        auto fullName = getFullNamespaceName(name).str();
+        if (fullName != typeAliasStack.back() || genContext.typeParamsWithArgs.count(name))
+        {
+            return mlir::Type();
+        }
+
+        recursiveTypeAliases.insert(fullName);
+        return mlir_ts::RecursiveAliasType::get(builder.getContext(), builder.getStringAttr(fullName));
+    }
+
+    // `{ [k: string]: J }` inside `type J = string | { [k: string]: J }`: the dictionary of J, by its name. It is made when J
+    // is known (expandTypeAlias). None without the library's dictionary.
+    mlir::Type MLIRGenImpl::recursiveAliasDictionary(TypeNode valueType, const GenContext &genContext)
+    {
+        auto genericClassInfo = getGenericClassInfoByFullName(OBJECT_DICTIONARY_CLASS_NAME);
+        auto alias = genericClassInfo ? recursiveAliasArrayElement(valueType, genContext) : mlir::Type();
+        if (!alias)
+        {
+            return mlir::Type();
+        }
+
+        recursiveDictionaryAliases.insert(typeAliasStack.back());
+        auto name = genericClassInfo->fullName.str() + "<";
+        appendTypeToSymbolName(name, alias);
+        name += ">";
+        auto symbol = mlir::FlatSymbolRefAttr::get(builder.getContext(), name);
+        return getClassType(symbol, getClassStorageType(symbol));
     }
 
     mlir::Type MLIRGenImpl::getArrayType(mlir::Type elementType)
@@ -3896,6 +3973,18 @@ namespace mlirgen
 
     mlir::Type MLIRGenImpl::getTupleType(TypeLiteralNode typeLiteral, const GenContext &genContext)
     {
+        if (typeLiteral->members.size() == 1 && typeLiteral->members.front() == SyntaxKind::IndexSignature)
+        {
+            auto indexSignature = ts::Node(typeLiteral->members.front()).as<IndexSignatureDeclaration>();
+            auto keyed = indexSignature->parameters.size() == 1 && indexSignature->type && indexSignature->parameters.front()->type
+                && (indexSignature->parameters.front()->type == SyntaxKind::StringKeyword
+                    || indexSignature->parameters.front()->type == SyntaxKind::NumberKeyword);
+            if (auto dictionaryType = keyed ? recursiveAliasDictionary(indexSignature->type, genContext) : mlir::Type())
+            {
+                return dictionaryType;
+            }
+        }
+
         mlir::SmallVector<mlir_ts::FieldInfo> types;
         auto result = getTupleFieldInfo(typeLiteral, types, genContext);
         if (mlir::failed(result))

@@ -4143,10 +4143,33 @@ namespace mlirgen
                 return mlir::success(!circularTypeAliasUnwinding.empty() && !reportingCircularTypeAlias);
             });
 
+            typeAliasStack.push_back(fullName);
             type = expand();
+            typeAliasStack.pop_back();
         }
 
         typeAliasesInProgress.erase(fullName);
+        // `type J = string | J[]`: what J is, for the arrays that hold it by name
+        if (type && recursiveTypeAliases.contains(fullName))
+        {
+            auto alias = mlir_ts::RecursiveAliasType::get(builder.getContext(), builder.getStringAttr(fullName));
+            if (mlir::failed(alias.setBody(type)))
+            {
+                emitError(location) << "type alias '" << name << "' that names itself is declared twice with different types";
+                return mlir::Type();
+            }
+
+            recursiveAliasOfBody[type] = alias;
+            if (recursiveDictionaryAliases.contains(fullName))
+            {
+                GenContext dictionaryGenContext{};
+                if (!getObjectDictionaryType(location, type, dictionaryGenContext))
+                {
+                    return mlir::Type();
+                }
+            }
+        }
+
         if (circularTypeAliasUnwinding == fullName)
         {
             circularTypeAliasUnwinding.clear();

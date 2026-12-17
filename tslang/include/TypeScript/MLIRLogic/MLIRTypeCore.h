@@ -40,6 +40,8 @@ public:
             || isa<mlir_ts::ClassType>(typeIn) 
             || isa<mlir_ts::SharedType>(typeIn)
             || isa<mlir_ts::WeakRefType>(typeIn)
+            // (a device array's handle: `g === null` of a `GpuArray<T> | null` was always false, #1659)
+            || isa<mlir_ts::GpuArrayType, mlir_ts::NpuArrayType>(typeIn)
             || isa<mlir_ts::UnknownType>(typeIn)
             || isa<mlir_ts::RefType>(typeIn)
             || isa<mlir_ts::ValueRefType>(typeIn)

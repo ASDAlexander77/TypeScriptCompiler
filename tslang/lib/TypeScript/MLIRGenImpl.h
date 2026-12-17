@@ -8816,8 +8816,42 @@ class MLIRGenImpl
                 // are, so the else branch has what each side's being false gives
                 if (elseSafeCases)
                 {
-                    collectElseSafeCases(binExpr->left, conditionValue, *elseSafeCases, genContext);
-                    collectElseSafeCases(binExpr->right, conditionValue, *elseSafeCases, genContext);
+                    ElseSafeCases leftCases;
+                    ElseSafeCases rightCases;
+                    collectElseSafeCases(binExpr->left, conditionValue, leftCases, genContext);
+                    collectElseSafeCases(binExpr->right, conditionValue, rightCases, genContext);
+                    for (auto &leftCase : leftCases)
+                    {
+                        // two tests of one value (`typeof x == "string" || typeof x == "number"`): what both leave of it.
+                        // The right one's types were taken of the whole union, and x was a string still
+                        auto same = llvm::find_if(rightCases, [&](ElseSafeCase &rightCase) {
+                            return isNarrowableReference(leftCase.expr) && isNarrowableReference(rightCase.expr)
+                                && print(leftCase.expr) == print(rightCase.expr);
+                        });
+                        auto leftUnion = dyn_cast<mlir_ts::UnionType>(leftCase.safeType);
+                        auto rightUnion = same != rightCases.end() ? dyn_cast<mlir_ts::UnionType>(same->safeType) : mlir_ts::UnionType();
+                        if (leftUnion && rightUnion && !leftCase.checkedByInstanceOf && !same->checkedByInstanceOf)
+                        {
+                            SmallVector<mlir::Type> left;
+                            for (auto member : leftUnion.getTypes())
+                            {
+                                if (llvm::is_contained(rightUnion.getTypes(), member))
+                                {
+                                    left.push_back(member);
+                                }
+                            }
+
+                            if (!left.empty())
+                            {
+                                same->safeType = getUnionType(left);
+                                continue;
+                            }
+                        }
+
+                        elseSafeCases->push_back(leftCase);
+                    }
+
+                    elseSafeCases->append(rightCases.begin(), rightCases.end());
                 }
 
                 return mlir::success();
@@ -10587,8 +10621,9 @@ class MLIRGenImpl
 
     // Whether every member of a tagged union is told apart by its tag alone (ts.IsTypeTagOf): an object shape or an
     // array by its layout, an interface by its name, a primitive by its type - and no two members alike. (Classes are
-    // told by `instanceof`, functions not at all.)
-    bool isUnionToldApartByTag(mlir::Location location, mlir_ts::UnionType unionType)
+    // told by `instanceof`, functions not at all.) `oneClass`: one class among them is what is left when no other is it
+    // (mlirGenOfUnionMember asks for it last).
+    bool isUnionToldApartByTag(mlir::Location location, mlir_ts::UnionType unionType, bool oneClass = false)
     {
         mlir::Type baseType;
         if (!mth.isUnionTypeNeedsTag(location, unionType, baseType))
@@ -10600,6 +10635,12 @@ class MLIRGenImpl
         for (auto member : unionType.getTypes())
         {
             auto id = TypeOfOpHelper::layoutIdOf(TypeOfOpHelper::typeOfBaseType(member));
+            if (!id && oneClass && isa<mlir_ts::ClassType>(member))
+            {
+                oneClass = false;
+                continue;
+            }
+
             if (!id || !ids.insert(id).second)
             {
                 return false;
@@ -10613,7 +10654,8 @@ class MLIRGenImpl
     ValueOrLogicalResult mlirGenOfUnionMember(mlir::Location location, mlir::Type resultType, mlir::Value unionValue,
         std::function<ValueOrLogicalResult(mlir::Value)> ofMember, const GenContext &genContext)
     {
-        auto members = mlir::cast<mlir_ts::UnionType>(unionValue.getType()).getTypes();
+        auto members = llvm::to_vector(mlir::cast<mlir_ts::UnionType>(unionValue.getType()).getTypes());
+        std::stable_partition(members.begin(), members.end(), [](mlir::Type member) { return !isa<mlir_ts::ClassType>(member); });
         auto tag = builder.create<mlir_ts::GetTypeInfoFromUnionOp>(location, getStringType(), unionValue);
 
         std::function<ValueOrLogicalResult(size_t)> ofIndex = [&](size_t index) -> ValueOrLogicalResult {
@@ -22856,8 +22898,15 @@ class MLIRGenImpl
     // in an ELF symbol name is read as its version (`name@VERSION`), and ld fails to link a
     // shared library that exports it. The `@` before a symbol reference is left out; one inside a
     // quoted string (a literal type) is written as MLIR's escape `\40`, so no two names meet.
-    static void appendTypeToSymbolName(std::string &name, mlir::Type type)
+    void appendTypeToSymbolName(std::string &name, mlir::Type type)
     {
+        // what a recursive alias is, by the alias's name: the dictionary in `type J = string | { [k: string]: J }` is named
+        // by J before it is known what J is (recursiveAliasDictionary), and its own name would be in its name
+        if (auto alias = recursiveAliasOfBody.find(type); alias != recursiveAliasOfBody.end())
+        {
+            type = alias->second;
+        }
+
         std::string printed;
         llvm::raw_string_ostream s(printed);
         s << type;
@@ -25594,6 +25643,9 @@ class MLIRGenImpl
 
     ValueOrLogicalResult castNullableToString(mlir::Location location, mlir::Type type, mlir::Value value, mlir::Type baseType, const GenContext &genContext);
 
+    ValueOrLogicalResult nullableToString(mlir::Location location, mlir::Value value, mlir::Type baseType,
+                                          llvm::function_ref<ValueOrLogicalResult(mlir::Value)> textOf, const GenContext &genContext);
+
     mlir::LogicalResult checkObjectForIndexSignature(mlir::Location location, InterfaceInfo::TypePtr interfaceInfo);
     mlir::Value globalThisMember(mlir::Location location, Node expression, StringRef name, const GenContext &genContext);
     ValueOrLogicalResult castTupleToInterface(mlir::Location location, mlir::Value in, mlir::Type tupleTypeIn,
@@ -25933,6 +25985,10 @@ class MLIRGenImpl
     mlir::Type getArrayType(ArrayTypeNode arrayTypeAST, const GenContext &genContext);
 
     mlir::Type getArrayType(mlir::Type elementType);
+
+    mlir::Type recursiveAliasArrayElement(TypeNode elementType, const GenContext &genContext);
+
+    mlir::Type recursiveAliasDictionary(TypeNode valueType, const GenContext &genContext);
 
     mlir::Type getValueRefType(mlir::Type elementType);
 
@@ -29124,6 +29180,12 @@ class MLIRGenImpl
     // Type aliases whose declaration is being turned into a type, by full name: one that meets
     // itself on the way is circular (resolveTypeByNameInNamespace).
     llvm::StringSet<> typeAliasesInProgress;
+    // those in the order they are expanded in, and the ones met as `J[]` inside themselves (recursiveAliasArrayElement)
+    SmallVector<std::string> typeAliasStack;
+    llvm::StringSet<> recursiveTypeAliases;
+    // ...and as the values of a dictionary inside themselves (recursiveAliasDictionary)
+    llvm::StringSet<> recursiveDictionaryAliases;
+    llvm::DenseMap<mlir::Type, mlir::Type> recursiveAliasOfBody;
 
     // how many levels of a generic alias are being expanded, each naming the next (expandGenericTypeAlias)
     llvm::StringMap<int> genericTypeAliasDepth;

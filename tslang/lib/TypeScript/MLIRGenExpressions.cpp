@@ -1442,6 +1442,44 @@ namespace mlirgen
                 }
 
                 auto tupleOp = value.getDefiningOp<mlir_ts::CreateTupleOp>();
+                // -mm=own: a string read from a place is copied where it is kept, and the tuple keeps it (a parameter's in
+                // one branch, `c ? [s + "!", "k" + s] : [s + "?", s]`, was moved into it by the function's signature and not
+                // by its body, which freed it too, #1661)
+                // The tuple is made of its elements, or filled by a store of each (a literal of a declared type)
+                if (compileOptions.memoryModel == MemoryModelOwn)
+                {
+                    auto copyRead = [&](mlir::OpOperand &operand) {
+                        auto element = operand.get();
+                        if (isa<mlir_ts::StringType>(element.getType()) && element.getDefiningOp<mlir_ts::LoadOp>())
+                        {
+                            mlir::OpBuilder::InsertionGuard guard(builder);
+                            builder.setInsertionPoint(operand.getOwner());
+                            operand.set(builder.create<mlir_ts::StringCopyOp>(location, element.getType(), element));
+                        }
+                    };
+
+                    auto loadOp = value.getDefiningOp<mlir_ts::LoadOp>();
+                    auto filled = loadOp && isa<mlir_ts::TupleType>(loadOp.getType())
+                        ? loadOp.getReference().getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
+                    if (tupleOp)
+                    {
+                        for (auto &operand : tupleOp->getOpOperands()) copyRead(operand);
+                    }
+                    else if (filled && filled->getBlock() == loadOp->getBlock() && filled.getInitializer()
+                             && isa<mlir_ts::ConstTupleType>(filled.getInitializer().getType()))
+                    {
+                        for (auto *user : llvm::to_vector(filled->getUsers()))
+                        {
+                            auto propertyRefOp = dyn_cast<mlir_ts::PropertyRefOp>(user);
+                            if (!propertyRefOp) continue;
+                            for (auto *propertyUser : llvm::to_vector(propertyRefOp->getUsers()))
+                            {
+                                if (auto storeOp = dyn_cast<mlir_ts::StoreOp>(propertyUser)) copyRead(storeOp.getValueMutable());
+                            }
+                        }
+                    }
+                }
+
                 if (compileOptions.isRefCounted() && compileOptions.memoryModel != MemoryModelOwn && tupleOp
                     && !tupleOp->hasAttr(OWNED_RESULT_ATTR_NAME) && mth.ownsHeapMemory(location, value.getType()))
                 {
@@ -6618,6 +6656,31 @@ namespace mlirgen
             }
         }
 
+        // a literal given to a type alias that holds itself, `const j: J = [1, ["a"]]` of `type J = string | number | J[]`:
+        // it is the J[] of it, and so is each one in it (it was an array of what is written there, which is no J)
+        if (genContext.receiverType)
+        {
+            mlir_ts::ArrayType recursiveArray;
+            if (auto unionType = dyn_cast<mlir_ts::UnionType>(mth.stripOptionalType(genContext.receiverType)))
+            {
+                for (auto member : unionType.getTypes())
+                {
+                    if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(member);
+                        arrayType && isa<mlir_ts::RecursiveAliasType>(arrayType.getStoredElement()))
+                    {
+                        recursiveArray = arrayType;
+                    }
+                }
+            }
+
+            if (recursiveArray)
+            {
+                GenContext recursiveGenContext(genContext);
+                recursiveGenContext.receiverType = recursiveArray;
+                return mlirGen(arrayLiteral, recursiveGenContext);
+            }
+        }
+
         SmallVector<ArrayElement> values;
         struct ArrayInfo arrayInfo{};
         if (mlir::failed(processArrayValues(arrayLiteral->elements, values, arrayInfo, genContext)))
@@ -7507,21 +7570,24 @@ namespace mlirgen
                 }
                 // ...and a shape that may be missing (`T | null`, `T | undefined`): typed by the shape, as TypeScript's
                 // contextual type is (it was built untyped and then copied into the shape's layout: under -mm=own a
-                // nested literal's copy took a second reference)
+                // nested literal's copy took a second reference). So is one beside types no object literal is (`number | P`,
+                // P an interface too): its nested literals were typed by what is written in them (#1662)
                 else
                 {
                     mlir::Type only;
                     auto count = 0;
                     for (auto member : unionType.getTypes())
                     {
-                        if (!isa<mlir_ts::NullType, mlir_ts::UndefinedType>(member))
+                        if (!isa<mlir_ts::NullType, mlir_ts::UndefinedType, mlir_ts::NumberType, mlir_ts::StringType, mlir_ts::BooleanType,
+                                 mlir_ts::LiteralType, mlir_ts::BigIntType, mlir_ts::CharType, mlir_ts::ArrayType, mlir::IntegerType,
+                                 mlir::FloatType, mlir::IndexType>(member))
                         {
                             only = member;
                             count++;
                         }
                     }
 
-                    if (count == 1 && isa<mlir_ts::TupleType>(only))
+                    if (count == 1 && isa<mlir_ts::TupleType, mlir_ts::InterfaceType>(only))
                     {
                         oli.receiverType = only;
                     }

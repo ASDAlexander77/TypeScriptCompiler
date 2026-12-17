@@ -4408,7 +4408,8 @@ class MLIRTypeHelper
     // A type whose value is one pointer that is null when it holds null: it absorbs `| null`.
     static bool isNullAbsorbingType(mlir::Type type)
     {
-        return isa<mlir_ts::ClassType, mlir_ts::StringType, mlir_ts::ArrayType, mlir_ts::ObjectType, mlir_ts::OpaqueType>(type);
+        return isa<mlir_ts::ClassType, mlir_ts::StringType, mlir_ts::ArrayType, mlir_ts::ObjectType, mlir_ts::OpaqueType,
+                   mlir_ts::GpuArrayType, mlir_ts::NpuArrayType>(type);
     }
 
     // A union whose members, null aside, all absorb null (`A | B | null`, `string | A | null`): stored

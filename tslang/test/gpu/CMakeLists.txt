@@ -1339,7 +1339,7 @@ if ("NVPTX" IN_LIST LLVM_TARGETS_TO_BUILD)
     # -mm=own (docs/superpowers/specs/2026-12-14-gpu-own-design.md, stage 1): the kernels compiled as under rc; the
     # library's scans and sorts without their batches (gpuBatch is stage 2)
     set(gpu_own_compiles batch batch_filter kernel classes class_links class_virtual callbacks fused local shared objects objects_recursive
-        recursive_stack math_random scan_sort structs reduce small_gaps matmul_kinds helper_array warp print own_fields)
+        recursive_stack math_random scan_sort structs reduce small_gaps matmul_kinds helper_array warp print own_fields array_null)
     foreach(gpu_own_compile IN LISTS gpu_own_compiles)
         add_test(NAME test-gpu-compile-own-${gpu_own_compile}
                  COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=own --gpu-arch=sm_75

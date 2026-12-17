@@ -464,7 +464,10 @@ class MLIRPrinter
 
         llvm::TypeSwitch<mlir::Type>(type)
             .template Case<mlir_ts::ArrayType>([&](auto t) {
-                printElementType(t.getElementType());
+                printElementType(t.getStoredElement());
+            })
+            .template Case<mlir_ts::RecursiveAliasType>([&](auto t) {
+                out << t.getName().getValue().str().c_str();
             })
             .template Case<mlir_ts::BoundFunctionType>([&](auto t) {
                 printFuncType(out, t);
