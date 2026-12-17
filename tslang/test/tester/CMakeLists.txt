@@ -4734,6 +4734,7 @@ set(TSLANG_CORPUS
     00getter_statement.ts
     00bigint_mixed_arith.ts
     00private_name_in.ts
+    00private_member_in_brackets.ts
     00type_literal_accessors.ts
     00array_conversions.ts
     00with_statement.ts
@@ -7423,7 +7424,8 @@ set(access_error_cases
     "private_method|private_method\\.ts:2:44: error: Property 'm' is private and only accessible within class 'T'"
     "private_static_field|private_static_field\\.ts:2:25: error: Property 's' is private and only accessible within class 'T'"
     "private_field_store|private_field_store\\.ts:2:38: error: Property 'v' is private and only accessible within class 'T'"
-    "private_field_optional_chain|private_field_optional_chain\\.ts:2:54: error: Property 'v' is private and only accessible within class 'T'")
+    "private_field_optional_chain|private_field_optional_chain\\.ts:2:54: error: Property 'v' is private and only accessible within class 'T'"
+    "private_name_in_brackets|private_name_in_brackets\\.ts:2:44: error: Property '#v' is private and only accessible within class 'T'")
 foreach(access_error_case ${access_error_cases})
     string(FIND "${access_error_case}" "|" access_error_bar)
     string(SUBSTRING "${access_error_case}" 0 ${access_error_bar} access_error_name)
@@ -9148,6 +9150,10 @@ tslang_add_test(NAME test-compile-00-private-name-in COMMAND test-runner "${PROJ
 tslang_add_test(NAME test-compile-own-00-private-name-in COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00private_name_in.ts")
 tslang_add_test(NAME test-jit-00-private-name-in COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00private_name_in.ts")
 tslang_add_test(NAME test-jit-own-00-private-name-in COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00private_name_in.ts")
+tslang_add_test(NAME test-compile-00-private-member-in-brackets COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00private_member_in_brackets.ts")
+tslang_add_test(NAME test-compile-own-00-private-member-in-brackets COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00private_member_in_brackets.ts")
+tslang_add_test(NAME test-jit-00-private-member-in-brackets COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00private_member_in_brackets.ts")
+tslang_add_test(NAME test-jit-own-00-private-member-in-brackets COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00private_member_in_brackets.ts")
 tslang_add_test(NAME test-compile-00-type-literal-accessors COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00type_literal_accessors.ts")
 tslang_add_test(NAME test-compile-own-00-type-literal-accessors COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00type_literal_accessors.ts")
 tslang_add_test(NAME test-jit-00-type-literal-accessors COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00type_literal_accessors.ts")

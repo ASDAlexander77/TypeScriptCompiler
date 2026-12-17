@@ -1,5 +1,7 @@
 # What's new
 
+- `o["name"]` reaches a private or protected member, as in TypeScript; `o.name` and `o["#name"]` stay errors. `JSON.stringify`
+  of an object of a class with such a field compiles, and writes the field as JavaScript does (#1739).
 - `{ neg: a => -a }` in a `Record<string, (...args: number[]) => number>` gives `a` a number: it was the whole array, and the
   result garbage. `(a, b) => a + b` and `(a, ...others) => ...` are taken for such a type everywhere (#1683).
 - `return { next: () => ({ value: c++, done: false }) }` from a function that returns an `Iterator<number>` compiles: the

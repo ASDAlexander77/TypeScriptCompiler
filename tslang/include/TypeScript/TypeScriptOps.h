@@ -30,7 +30,8 @@ enum AccessLevel
 {
     Public, // default
     Protected,
-    Private
+    Private,
+    Any // an access only, of no member: `o["name"]`, which reaches a private member, of a base class too
 };
 
 struct FieldInfo

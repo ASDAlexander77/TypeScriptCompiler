@@ -16021,6 +16021,11 @@ class MLIRGenImpl
                                                          mlir::Value argument/*for index access*/,
                                                          const GenContext &genContext);
 
+    // `o["name"]` of a class: the member `name`, a private or protected one too, as in TypeScript (#1739)
+    ValueOrLogicalResult mlirGenMemberNamedInBrackets(mlir::Location location, mlir::Value objectValue,
+                                                      mlir::Attribute id, bool isConditional,
+                                                      const GenContext &genContext);
+
     ValueOrLogicalResult mlirGenPropertyAccessExpressionLogic(mlir::Location location, mlir::Value objectValue,
                                                               bool isConditional, MLIRPropertyAccessCodeLogic &cl,
                                                               const GenContext &genContext);
