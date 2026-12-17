@@ -506,9 +506,11 @@ inline bool isView(mlir::Operation *op)
     // convert on the way out (a number printed into a string), and an array of another element type
     // is a new array. A closure likewise: `(() => void) | null` is the function value itself, null
     // when it has no code to run.
-    // (an object of fields too, object-literal references: `{ k: 6 }` given for `{ k: number } | null`)
+    // (an object of fields too, object-literal references: `{ k: 6 }` given for `{ k: number } | null`; and a device
+    // array's handle, `h.a = mk()` of a `GpuArray<T> | null`, #1659)
     auto isStringOrArray = [&](mlir::Type type) {
-        return mlir::isa<mlir_ts::StringType, mlir_ts::ArrayType, mlir_ts::ObjectType>(type) || isClosure(type);
+        return mlir::isa<mlir_ts::StringType, mlir_ts::ArrayType, mlir_ts::ObjectType, mlir_ts::GpuArrayType,
+                         mlir_ts::NpuArrayType>(type) || isClosure(type);
     };
     auto in = castOp.getIn().getType();
     auto out = castOp.getType();

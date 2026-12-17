@@ -13680,6 +13680,10 @@ function __gpu_sort_T(__a: T[]) {
             key = V(stringKey);
         }
 
+        // one a declaration file's function or getter gives back, made nowhere in this program: its members are generated
+        // here, as for a call of one ("failed to legalize operation 'ts.SymbolCallInternal'" of `mk()["a"]`, #1654)
+        instantiatedDictionaryType(location, objectValue.getType(), genContext);
+
         auto indexAccessor = builder.getStringAttr(INDEX_ACCESS_FIELD_NAME);
         return mlirGenPropertyAccessExpression(location, objectValue, indexAccessor, isConditional, key, genContext);
     }
@@ -14242,7 +14246,10 @@ function __gpu_sort_T(__a: T[]) {
         auto dictionary = V(newResult);
 
         GenContext valueGenContext(genContext);
-        valueGenContext.receiverType = mlir::Type();
+        // (a value of a recursive alias, `{ [k: string]: Json }` in Json: the literals in it are Json's too)
+        auto dictionaryValueType = indexSignatureValueType(dictionary.getType(), getStringType(), genContext);
+        valueGenContext.receiverType = dictionaryValueType && recursiveAliasOfBody.contains(dictionaryValueType)
+            ? dictionaryValueType : mlir::Type();
         for (auto [index, property] : llvm::enumerate(objectLiteral->properties))
         {
             // `...s`: a record's fields, known here, each set; a dictionary's entries, copied by the default

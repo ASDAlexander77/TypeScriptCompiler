@@ -63,6 +63,9 @@ class MLIRTypeIterator
 
         auto result = llvm::TypeSwitch<mlir::Type, bool>(def)
                           .Case<mlir_ts::ArrayType>([&](auto t) {
+                              // (a recursive alias holds itself: walked once)
+                              if (isa<mlir_ts::RecursiveAliasType>(t.getStoredElement()) && usedTypes.contains(t.getElementType()))
+                                  return true;
                               if (!iterate(t.getElementType()))
                                   return false;
                               return true;

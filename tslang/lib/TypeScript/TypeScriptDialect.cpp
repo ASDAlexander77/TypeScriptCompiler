@@ -70,6 +70,63 @@ LogicalResult ClassStorageType::setCpp(bool cpp)
     return Base::mutate(cpp);
 }
 
+// RecursiveAlias
+StringAttr RecursiveAliasType::getName() const
+{
+    return getImpl()->name;
+}
+
+::mlir::Type RecursiveAliasType::getBody() const
+{
+    return getImpl()->body;
+}
+
+LogicalResult RecursiveAliasType::setBody(::mlir::Type body)
+{
+    return Base::mutate(body);
+}
+
+// Array
+::mlir::Type ArrayType::getElementType() const
+{
+    auto stored = getStoredElement();
+    if (auto alias = dyn_cast<RecursiveAliasType>(stored))
+    {
+        if (auto body = alias.getBody())
+        {
+            return body;
+        }
+    }
+
+    return stored;
+}
+
+::mlir::Type ArrayType::storedElementOf(::mlir::Type elementType)
+{
+    auto aliasOf = [&](::mlir::Type member) {
+        auto arrayType = dyn_cast<ArrayType>(member);
+        auto alias = arrayType ? dyn_cast<RecursiveAliasType>(arrayType.getStoredElement()) : RecursiveAliasType();
+        return alias && alias.getBody() == elementType ? alias : RecursiveAliasType();
+    };
+
+    if (auto unionType = dyn_cast<UnionType>(elementType))
+    {
+        for (auto member : unionType.getTypes())
+        {
+            if (auto alias = aliasOf(member))
+            {
+                return alias;
+            }
+        }
+    }
+    else if (auto alias = aliasOf(elementType))
+    {
+        return alias;
+    }
+
+    return elementType;
+}
+
 } // namespace typescript
 } // namespace mlir
 #endif

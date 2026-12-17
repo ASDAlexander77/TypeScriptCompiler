@@ -1096,7 +1096,7 @@ namespace mlirgen
 
         // a union is printed as the member it holds (`[ 3, { a: 4 } ]`, `[ 1, 'a' ]`): told apart by its tag; null and
         // undefined members print as their names
-        if (auto unionType = dyn_cast<mlir_ts::UnionType>(type); unionType && isUnionToldApartByTag(location, unionType))
+        if (auto unionType = dyn_cast<mlir_ts::UnionType>(type); unionType && isUnionToldApartByTag(location, unionType, true))
         {
             return mlirGenOfUnionMember(location, stringType, value, [&](mlir::Value memberValue) -> ValueOrLogicalResult {
                 if (isa<mlir_ts::NullType, mlir_ts::UndefinedType>(memberValue.getType()))
@@ -1106,6 +1106,18 @@ namespace mlirgen
 
                 return mlirGenInspectString(location, memberValue, nested, genContext);
             }, genContext);
+        }
+
+        // `number[] | null`, one pointer with no tag: "null", or the array (it was a cast that is not there)
+        if (auto unionType = dyn_cast<mlir_ts::UnionType>(type))
+        {
+            mlir::Type baseType;
+            if (!mth.isUnionTypeNeedsTag(location, unionType, baseType) && isa_and_nonnull<mlir_ts::ArrayType>(baseType))
+            {
+                return nullableToString(location, value, baseType, [&](mlir::Value present) {
+                    return mlirGenInspectString(location, present, nested, genContext);
+                }, genContext);
+            }
         }
 
         // one that may be missing: "undefined", or as what it is (a string in an object was printed without its quotes)
@@ -2499,6 +2511,12 @@ namespace mlirgen
                 return callAnyStringHelper(location, value, false, false, genContext);
             }
 
+            // a dictionary: its `toString` is an entry of it, which it may not have and which is no function
+            if (dictionaryClassInfoOf(valueType, genContext) && !value.getDefiningOp<mlir_ts::ClassRefOp>())
+            {
+                return V(builder.create<mlir_ts::ConstantOp>(location, stringType, getStringAttr("[object Object]")));
+            }
+
             if (auto classType = dyn_cast<mlir_ts::ClassType>(valueType))
             {
                 // the class itself (`f += ""` of a `class f {}`): it has no instance to call a method of (the error
@@ -2529,6 +2547,26 @@ namespace mlirgen
             {
                 CAST_A(arrayValue, location, getArrayType(constArrayType.getElementType()), value, genContext);
                 return cast(location, stringType, arrayValue, genContext);
+            }
+            // the J[] of a type alias that holds itself: its text has the text of a J in it, which is that of a J[] again.
+            // The library's `join` was made while it was being made
+            else if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(valueType);
+                     arrayType && isa<mlir_ts::RecursiveAliasType>(arrayType.getStoredElement()))
+            {
+                auto elementUnion = dyn_cast<mlir_ts::UnionType>(arrayType.getElementType());
+                auto hasNull = elementUnion && llvm::any_of(elementUnion.getTypes(), [](mlir::Type member) {
+                    return isa<mlir_ts::NullType>(member); });
+                auto name = hasNull ? "recursive_join_null" : "recursive_join";
+                return callInspectHelper(location, name,
+                    "function __" + std::string(name) + "<TRecursiveJoin>(__a: TRecursiveJoin[]): string {\n"
+                    "    let __s = \"\";\n"
+                    "    for (let __i = 0; __i < __a.length; __i++) {\n"
+                    "        if (__i > 0) __s += \",\";\n" +
+                    std::string(hasNull ? "        if (__a[__i] !== null) __s += __a[__i];\n" : "        __s += __a[__i];\n") +
+                    "    }\n"
+                    "    return __s;\n"
+                    "}\n",
+                    value, genContext);
             }
             else if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(valueType))
             {
@@ -4701,7 +4739,7 @@ namespace mlirgen
             // ...and a @value type's `T | null` stored as T (MLIRTypeHelper::getValueNullNiche): null
             // is "null", not T's fields read from a zeroed T
             if (isa<mlir_ts::StringType>(type)
-                && isa<mlir_ts::ClassType, mlir_ts::ValueType>(baseType)
+                && isa<mlir_ts::ClassType, mlir_ts::ValueType, mlir_ts::ArrayType>(baseType)
                 && llvm::any_of(unionType.getTypes(), [](auto subType) { return isa<mlir_ts::NullType>(subType); }))
             {
                 return castNullableToString(location, type, value, baseType, genContext);
@@ -7560,6 +7598,26 @@ namespace mlirgen
                 return V(builder.create<mlir_ts::ConstantOp>(location, getBooleanType(), builder.getBoolAttr(true)));
             }
 
+            // a dictionary among them made a string: the function made below would call the entry `toString` of it. And the J[]
+            // of an alias that holds itself: the text of a J has the text of a J in it (which is refused below)
+            auto memberText = isa<mlir_ts::StringType>(type) && llvm::any_of(unionType.getTypes(), [&](mlir::Type member) {
+                auto arrayType = dyn_cast<mlir_ts::ArrayType>(member);
+                return dictionaryClassInfoOf(member, genContext) != nullptr
+                    || (arrayType && isa<mlir_ts::RecursiveAliasType>(arrayType.getStoredElement()));
+            });
+            if (memberText && isUnionToldApartByTag(location, unionType, true))
+            {
+                return mlirGenOfUnionMember(location, type, value, [&](mlir::Value memberValue) -> ValueOrLogicalResult {
+                    if (isa<mlir_ts::NullType, mlir_ts::UndefinedType>(memberValue.getType()))
+                    {
+                        return V(builder.create<mlir_ts::ConstantOp>(location, type,
+                            getStringAttr(isa<mlir_ts::NullType>(memberValue.getType()) ? NULL_NAME : UNDEFINED_NAME)));
+                    }
+
+                    return cast(location, type, memberValue, genContext);
+                }, genContext);
+            }
+
             if (auto normalizedUnion = dyn_cast<mlir_ts::UnionType>(mth.getUnionTypeWithMerge(location, unionType.getTypes())))
             {
                 auto castKey = std::make_pair(value.getType(), type);
@@ -7996,6 +8054,15 @@ namespace mlirgen
     // see nullStringAsText in LowerToLLVM.)
     ValueOrLogicalResult MLIRGenImpl::castNullableToString(mlir::Location location, mlir::Type type, mlir::Value value, mlir::Type baseType, const GenContext &genContext)
     {
+        return nullableToString(location, value, baseType, [&](mlir::Value present) { return cast(location, type, present, genContext); },
+                                genContext);
+    }
+
+    ValueOrLogicalResult MLIRGenImpl::nullableToString(mlir::Location location, mlir::Value value, mlir::Type baseType,
+                                                       llvm::function_ref<ValueOrLogicalResult(mlir::Value)> textOf,
+                                                       const GenContext &genContext)
+    {
+        mlir::Type type = getStringType();
         // a class is compared as its pointer; a @value type's union as itself, whose null is a pointer
         // in it (the lowering's valueNullCompare)
         mlir::Value compared = value;
@@ -8019,8 +8086,9 @@ namespace mlirgen
         builder.setInsertionPointToStart(&ifOp.getElseRegion().front());
         // the union as its base type, now known not to be null: the same pointer, or the same value
         auto baseValue = V(builder.create<mlir_ts::CastOp>(location, baseType, value));
-        CAST_A(text, location, type, baseValue, genContext);
-        builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{text});
+        auto text = textOf(baseValue);
+        EXIT_IF_FAILED_OR_NO_VALUE(text)
+        builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{V(text)});
 
         builder.setInsertionPointAfter(ifOp);
 

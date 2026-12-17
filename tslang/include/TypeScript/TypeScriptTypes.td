@@ -339,6 +339,30 @@ def TypeScript_ConstArray : TypeScript_Type<"ConstArray"> {
   ];
 }
 
+def TypeScript_RecursiveAlias : TypeScript_Type<"RecursiveAlias", [IsMutable]> {
+  let mnemonic = "recursive_alias";
+
+  let summary = "The name of a type alias inside itself";
+  let description = [{
+    `type J = string | number | J[]` is the union of string, number and array<recursive_alias<"J">>. Only an array holds
+    it, as its element (ArrayType::getElementType gives the body): no value is of this type.
+  }];
+  let parameters = (ins "StringAttr":$name);
+
+  let assemblyFormat = "`<` params `>`";
+
+  let extraClassDeclaration = [{
+    // what the alias is; null while it is being expanded
+    ::mlir::Type getBody() const;
+    // fails when the alias is another type already
+    LogicalResult setBody(::mlir::Type body);
+  }];
+
+  let storageClass = "RecursiveAliasTypeStorage";
+  let storageNamespace = "mlir::typescript::detail";
+  let genStorageClass = 0;
+}
+
 def TypeScript_Array : TypeScript_Type<"Array"> {
   let mnemonic = "array";
 
@@ -356,15 +380,25 @@ def TypeScript_Array : TypeScript_Type<"Array"> {
     array<i32>
     ```
   }];
-  let parameters = (ins "Type":$elementType);
+  // (the element as it is written: the name of a recursive alias, or the type itself; getElementType gives the type)
+  let parameters = (ins "Type":$storedElement);
 
   let assemblyFormat = "`<` params `>`";
 
   let builders = [
     TypeBuilderWithInferredContext<(ins "Type":$elementType), [{
-      return Base::get(elementType.getContext(), elementType);
+      return Base::get(elementType.getContext(), ArrayType::storedElementOf(elementType));
     }]>
   ];
+
+  let extraClassDeclaration = [{
+    // the type of the elements: of `J[]` in `type J = string | J[]`, what J is
+    ::mlir::Type getElementType() const;
+
+    // how an array holds its element type: what a recursive alias is, by the alias's name, so that the `J[]` of a
+    // program is the `J[]` inside J
+    static ::mlir::Type storedElementOf(::mlir::Type elementType);
+  }];
 }
 
 def TypeScript_ConstTuple : TypeScript_Type<"ConstTuple"> {

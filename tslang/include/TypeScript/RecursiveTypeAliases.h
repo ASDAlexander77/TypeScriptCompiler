@@ -28,8 +28,8 @@ namespace typescript
 //   interface Tree { name: string, kids: Tree[] }
 //   interface Expr$2 { t: "add", l: Expr, r: Expr }   type Expr = { t: "num", v: number } | Expr$2;
 //
-// Aliases that name each other are found too. One with no object type on the way (`type J = string | J[]`) is left as it
-// is, for expandTypeAlias to say so.
+// Aliases that name each other are found too. One with no object type on the way is left as
+// it is, for expandTypeAlias: `type J = string | J[]` holds itself by its name in the array, any other is an error.
 class RecursiveTypeAliases
 {
     using Statements = NodeArray<PTR(ts::Statement)>;
@@ -78,6 +78,25 @@ class RecursiveTypeAliases
         return leads;
     }
 
+    // `{ [k: string]: J }`: a dictionary, a class of the library that can be named before J is known
+    // (MLIRGenImpl::recursiveAliasDictionary)
+    static bool isDictionaryOfName(ts::TypeNode type)
+    {
+        if (type != SyntaxKind::TypeLiteral)
+        {
+            return false;
+        }
+
+        auto literal = type.as<ts::TypeLiteralNode>();
+        if (literal->members.size() != 1 || literal->members.front() != SyntaxKind::IndexSignature)
+        {
+            return false;
+        }
+
+        auto signature = ts::Node(literal->members.front()).as<ts::IndexSignatureDeclaration>();
+        return signature->type && signature->type == SyntaxKind::TypeReference;
+    }
+
     template <typename T, typename U> static void placeAs(T &made, U &source)
     {
         made->pos = source->pos;
@@ -116,7 +135,7 @@ class RecursiveTypeAliases
             auto inner = type.as<ts::ParenthesizedTypeNode>();
             inner->type = lift(inner->type, alias, name, count, made);
         }
-        else if (kind == SyntaxKind::TypeLiteral)
+        else if (kind == SyntaxKind::TypeLiteral && !isDictionaryOfName(type))
         {
             count++;
             if (nodeLeadsTo(type, name))
@@ -190,7 +209,7 @@ class RecursiveTypeAliases
                 continue;
             }
 
-            if (alias->type == SyntaxKind::TypeLiteral)
+            if (alias->type == SyntaxKind::TypeLiteral && !isDictionaryOfName(alias->type))
             {
                 made.push_back(interfaceOf(alias, name, alias->type.template as<ts::TypeLiteralNode>()));
                 changed = hasInterface = true;

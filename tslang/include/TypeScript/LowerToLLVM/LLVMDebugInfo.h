@@ -118,7 +118,8 @@ class LLVMDebugInfoHelper
         if (auto arr = dyn_cast<mlir_ts::ArrayType>(type))
         {
             rso << "array<";
-            rso << to_print(arr.getElementType());
+            // (a type alias that holds an array of itself is named there, `type J = J[]`: written out, it has no end)
+            rso << to_print(arr.getStoredElement());
             rso << ">";
         }
         else

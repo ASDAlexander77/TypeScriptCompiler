@@ -1,4 +1,4 @@
-// A type alias that contains itself is an error, not a stack overflow (issue #370).
+// A type alias that contains an array of itself: the array holds it by its name (#1616).
 type Json = number | Json[];
 
 function main() {
