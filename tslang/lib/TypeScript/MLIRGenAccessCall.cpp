@@ -13002,6 +13002,16 @@ function __gpu_sort_T(__a: T[]) {
                         return;
                     }
 
+                    // `Number(null)` is 0 and `Number(undefined)` NaN: neither is a number to cast (#1684)
+                    if (name == "Number" && isa<mlir_ts::NullType, mlir_ts::UndefinedType>(operands.front().getType()))
+                    {
+                        auto isNull = isa<mlir_ts::NullType>(operands.front().getType());
+                        auto number = isNull ? llvm::APFloat(0.0) : llvm::APFloat::getNaN(llvm::APFloat::IEEEdouble());
+                        value = V(builder.create<mlir_ts::ConstantOp>(location, getNumberType(),
+                                                                      builder.getFloatAttr(builder.getF64Type(), number)));
+                        return;
+                    }
+
                     if (primitiveType)
                     {
                         value = operands.front().getType() == primitiveType

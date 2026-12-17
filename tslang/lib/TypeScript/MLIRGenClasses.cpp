@@ -2057,6 +2057,43 @@ namespace mlirgen
         return refsTheClass && !refsAnother ? classType : mlir::Type();
     }
 
+    // The default library's Iterable<T> is an object with `next`, as a generator is one; TypeScript's has
+    // [Symbol.iterator](), and so has the class. It is made an Iterable where one is wanted, by its iterator
+    // (castIterableToIterator), so there is nothing to see it by here (#1682).
+    bool MLIRGenImpl::implementsByIterator(ClassLikeDeclaration classDeclarationAST, mlir_ts::InterfaceType interfaceType)
+    {
+        auto name = interfaceType.getName().getValue();
+        if (!name.starts_with("Iterable") && !name.starts_with("AsyncIterable"))
+        {
+            return false;
+        }
+
+        auto hasIterator = false;
+        for (auto &classMember : classDeclarationAST->members)
+        {
+            if (!classMember->name)
+            {
+                continue;
+            }
+
+            if (classMember->name == SyntaxKind::ComputedPropertyName)
+            {
+                auto expression = classMember->name.as<ComputedPropertyName>()->expression;
+                if (expression == SyntaxKind::PropertyAccessExpression)
+                {
+                    auto key = MLIRHelper::getName(expression.as<PropertyAccessExpression>()->name);
+                    hasIterator |= key == SYMBOL_ITERATOR || key == SYMBOL_ASYNC_ITERATOR;
+                }
+            }
+            else if (MLIRHelper::getName(classMember->name) == "next")
+            {
+                return false;
+            }
+        }
+
+        return hasIterator && iteratorElementType(interfaceType);
+    }
+
     mlir::LogicalResult MLIRGenImpl::mlirGenClassHeritageClause(ClassLikeDeclaration classDeclarationAST,
                                                    ClassInfo::TypePtr newClassPtr, HeritageClause heritageClause,
                                                    SmallVector<mlir_ts::FieldInfo> &fieldInfos,
@@ -2227,6 +2264,10 @@ namespace mlirgen
                 auto notDeclaredYet = false;
                 mlir::TypeSwitch<mlir::Type>(ifaceType.getType())
                     .template Case<mlir_ts::InterfaceType>([&](mlir_ts::InterfaceType interfaceType) {
+                        if (implementsByIterator(classDeclarationAST, interfaceType))
+                        {
+                            return;
+                        }
 
                         auto ifaceName = interfaceType.getName().getValue();
                         auto found = llvm::find_if(interfaceInfos, [&](ImplementInfo &ifaceInfo) {
@@ -6106,6 +6147,12 @@ genContext);
                 .template Case<mlir_ts::InterfaceType>([&](auto interfaceType) {
                     auto interfaceInfo = getInterfaceInfoByFullName(interfaceType.getName().getValue());
                     assert(interfaceInfo);
+                    if (implementsByIterator(classDeclarationAST, interfaceType))
+                    {
+                        success = true;
+                        return;
+                    }
+
                     // an abstract class's are never read (mlirGenClassBaseInterfaces)
                     if (!newClassPtr->isDeclaration && !newClassPtr->isAbstract)
                     {

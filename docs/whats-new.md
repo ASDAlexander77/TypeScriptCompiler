@@ -1,5 +1,22 @@
 # What's new
 
+- `{ neg: a => -a }` in a `Record<string, (...args: number[]) => number>` gives `a` a number: it was the whole array, and the
+  result garbage. `(a, b) => a + b` and `(a, ...others) => ...` are taken for such a type everywhere (#1683).
+- `return { next: () => ({ value: c++, done: false }) }` from a function that returns an `Iterator<number>` compiles: the
+  arrows in a returned object take their results from the declared type (#1681).
+- `class C implements Iterable<T>` with a `[Symbol.iterator]()` compiles (#1682), and so does a generator or an iterable
+  spread inside `&&`, `||` or `?:` (#1686).
+- `Object.keys`, `values` and `entries` take an element of a dictionary, `Object.keys(graph[name])` (#1680). `Number(null)` is
+  0 and `Number(undefined)` is NaN (#1684).
+- `const n = queue.shift()!; order.push(n);` and then `n` again: it read another value, or the compiler crashed (#1698).
+- An optional field an object was not given is no key of it: `Object.keys`, `values`, `entries`, `for...in` and `in` leave it
+  out (#1696), and `Object.assign(target, change)` of a `Partial<T>` keeps what the target has: it was set to 0 (#1688). A
+  field `x: T | undefined` that holds undefined is left out too: the type does not tell the two apart.
+- `a === b` of a `number | string` and a `number | string | undefined` crashed the compiler (#1695).
+- A string given for a parameter of several numbers (`x: long | int`) is an error: it was read as a number (#1687).
+- `xs.map(String)`, `.map(Number)`, `.filter(Boolean)` compile (#1690); `for (const k in graph[name])` of a dictionary's element
+  (#1699); `[...(some ? [["a", 1]] : []), ["b", 2]]` given as `[string, number][]` (#1697); an `any` cast to a union with an
+  interface in it (#1700).
 - `xs.reduce((a, b) => a + b, 0)` over fractions gives their sum: the 0 made the result an integer, with no warning. A type
   parameter known from an integer literal alone is a `number` where the callback gives one (#1672).
 - `typeof cb === "function"` and `typeof s === "string"` are false for a null `cb` or `s`, and `typeof s === "object"` is true:
