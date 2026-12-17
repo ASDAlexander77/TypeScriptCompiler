@@ -43,6 +43,11 @@ set(not_compilable_alone
     00no_stale_narrowing_cast_error.ts
     # an error by design: a string given to a union of literals (test-compile-00-literal-union-assign-error)
     00literal_union_assign_error.ts
+    # ...and a number a written literal type does not name (#1763)
+    00literal_type_init_error.ts
+    00literal_type_int_error.ts
+    00literal_type_kept_error.ts
+    00literal_type_number_error.ts
     # a write through a union of field names that is an error by design (00class_keyof_keys.ts)
     00class_keyof_write_intersection_error.ts
     # an error by design: __storeInside of an element that owns memory (test-compile-rc-element-inside-owning-error)
