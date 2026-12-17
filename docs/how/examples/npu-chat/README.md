@@ -6,7 +6,7 @@ weights with the design of Llama, read from its Hugging Face files and run on an
 ```
 > chat smollm2 "What is the capital of France?"
 The capital of France is Paris.
-NPU: read 37 tokens in 85 ms, wrote 7 in 130 ms, 18.6 ms a token
+NPU: read 37 tokens in 84 ms, wrote 7 in 122 ms, 17.4 ms a token
 ```
 
 It is a small model: it writes fluent text, and is often wrong or repeats itself.
@@ -39,8 +39,8 @@ sentences why the sky is blue, and why it is red at sunset.":
 
 | | NPU | CPU, one thread |
 |---|---|---|
-| reads 49 tokens | 66 ms | 2517 ms |
-| writes 88 tokens | 1601 ms (18 ms each) | 4714 ms (54 ms each) |
+| reads 49 tokens | 80 ms | 2517 ms |
+| writes 88 tokens | 1440 ms (16 ms each) | 4714 ms (54 ms each) |
 
 The CPU would have written 87 of the 88 tokens. The CPU's code is plain loops on one thread, so a tuned library on all
 cores is faster than that.
@@ -62,3 +62,5 @@ Three things a model in `f16` needs:
   by its token's place in pairs, the first half with the last: the weights are split in those halves once, when they are
   loaded, so that no slice is needed.
 - **A fixed size.** The keys and values of 255 earlier tokens are always given, and a mask hides those not there yet.
+  They are `NpuArray`s too: after each layer `npuWrite` puts the new token's into its place, where copying all of them
+  at every call took 1 to 2 ms more a token.
