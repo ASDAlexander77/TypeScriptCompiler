@@ -6,6 +6,7 @@
 #   MODE=jit     run it under the JIT
 #   MODE=compile build an exe and run it
 #   EXTRA        more options for tslang (`--own-fallback=count`: the fallback against the library)
+#   ARGS         the program's own arguments (after a `--` for the JIT)
 #   MM           the memory model (own when not given): another model runs a program against its library too
 #
 # Every test-runner test passes --no-default-lib, so this drives tslang itself. With no default
@@ -82,6 +83,9 @@ if(MODE STREQUAL "jit")
         set(jit_cache --jit-cache=false)
     endif()
     set(command "${TSLANG}" --emit=jit ${jit_cache} ${common} "--shared-libs=${runtime}" "${TEST}")
+    if(DEFINED ARGS)
+        list(APPEND command -- ${ARGS})
+    endif()
 else()
     execute_process(COMMAND "${TSLANG}" --emit=exe ${common} "${TEST}" -o "${WORK_DIR}/test${exe_suffix}"
         OUTPUT_VARIABLE out ERROR_VARIABLE err RESULT_VARIABLE status)
@@ -90,7 +94,7 @@ else()
     endif()
     set(build_log "${out}${err}")
 
-    set(command "${WORK_DIR}/test${exe_suffix}")
+    set(command "${WORK_DIR}/test${exe_suffix}" ${ARGS})
 endif()
 
 execute_process(COMMAND ${CMAKE_COMMAND} -E env "${run_env}" ${command}

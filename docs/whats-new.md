@@ -1,5 +1,8 @@
 # What's new
 
+- `process.argv()` under the JIT gives the script and its own arguments, as `main(argc, argv)` and an executable get them: it
+  gave tslang's whole command line, so `tslang --opt chat.ts` took `--opt` for the first argument. It needs the default
+  library of the same release (#1737).
 - `{ neg: a => -a }` in a `Record<string, (...args: number[]) => number>` gives `a` a number: it was the whole array, and the
   result garbage. `(a, b) => a + b` and `(a, ...others) => ...` are taken for such a type everywhere (#1683).
 - `return { next: () => ({ value: c++, done: false }) }` from a function that returns an `Iterator<number>` compiles: the
