@@ -18861,6 +18861,11 @@ class MLIRGenImpl
     mlir::ArrayAttr getVirtualSlotReadsAttr();
     // {count, flags, keys, entries} (MEMBERS_NAME)
     mlir_ts::TupleType getMemberTableHeaderType();
+    std::string constructorNameOf(StringRef fullName);
+    static std::string ownClassName(StringRef wholeName);
+    Expression objectOfConstructor(Expression expression, const GenContext &genContext);
+    ValueOrLogicalResult mlirGenActualClassText(mlir::Location location, Expression object, int field, const GenContext &genContext);
+    std::optional<ValueOrLogicalResult> constructorCompare(BinaryExpression binaryExpressionAST, const GenContext &genContext);
 
     // `c[k]` with `k` a union of the class's member names (MLIRGenMemberTable.cpp)
     bool classKeyNames(mlir::Value object, mlir::Type keyType, SmallVector<std::string> &names, const GenContext &genContext);

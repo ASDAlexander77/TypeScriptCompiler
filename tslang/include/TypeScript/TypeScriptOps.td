@@ -554,6 +554,18 @@ def TypeScript_ActualClassKeysOp : TypeScript_Op<"ActualClassKeys", [Pure]> {
   let results = (outs TypeScript_Opaque:$res);
 }
 
+def TypeScript_ActualClassTextOp : TypeScript_Op<"ActualClassText", [Pure]> {
+  let summary = "a text of the actual class of an object";
+  let description = [{
+    What the class $object is an instance of is called: the text at $field of its member table's header
+    (MEMBERS_HEADER_RTTI, its whole name, as `.rtti` has it; MEMBERS_HEADER_NAME, its own name), a constant of the
+    module that defines the class. `x.constructor === B` and `x.constructor.name`.
+  }];
+
+  let arguments = (ins AnyType:$object, I32Attr:$field);
+  let results = (outs TypeScript_String:$res);
+}
+
 def TypeScript_InterfaceObjectBoxOp : TypeScript_Op<"InterfaceObjectBox"> {
   let summary = "the object an interface value holds, boxed as the type it was made of";
   let description = [{

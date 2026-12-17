@@ -1713,6 +1713,11 @@ namespace mlirgen
             return mlirGenInstanceOfLogic(binaryExpressionAST, genContext);
         }
 
+        if (auto compared = constructorCompare(binaryExpressionAST, genContext))
+        {
+            return *compared;
+        }
+
         if (opCode == SyntaxKind::EqualsToken)
         {
             return mlirGenSaveLogic(binaryExpressionAST, genContext);
@@ -2255,6 +2260,15 @@ namespace mlirgen
         if (auto global = globalThisMember(location, expression, MLIRHelper::getName(propertyAccessExpression->name), genContext))
         {
             return global;
+        }
+
+        // `x.constructor.name`: the name of the actual class (#1691)
+        if (MLIRHelper::getName(propertyAccessExpression->name) == "name")
+        {
+            if (auto object = objectOfConstructor(expression, genContext))
+            {
+                return mlirGenActualClassText(location, object, MEMBERS_HEADER_NAME, genContext);
+            }
         }
 
         // the type the access, or the call of it, is expected to be is not the object's: `const p: [A, B][] = ["a"].map(f)`

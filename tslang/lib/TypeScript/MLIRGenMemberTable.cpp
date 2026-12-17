@@ -147,8 +147,123 @@ namespace mlirgen
             {MLIRHelper::TupleFieldName("count", builder.getContext()), i32Type, false, mlir_ts::AccessLevel::Public},
             {MLIRHelper::TupleFieldName("flags", builder.getContext()), i32Type, false, mlir_ts::AccessLevel::Public},
             {MLIRHelper::TupleFieldName("keys", builder.getContext()), getOpaqueType(), false, mlir_ts::AccessLevel::Public},
-            {MLIRHelper::TupleFieldName("entries", builder.getContext()), getOpaqueType(), false, mlir_ts::AccessLevel::Public}};
+            {MLIRHelper::TupleFieldName("entries", builder.getContext()), getOpaqueType(), false, mlir_ts::AccessLevel::Public},
+            {MLIRHelper::TupleFieldName("rtti", builder.getContext()), getStringType(), false, mlir_ts::AccessLevel::Public},
+            {MLIRHelper::TupleFieldName("name", builder.getContext()), getStringType(), false, mlir_ts::AccessLevel::Public}};
         return mlir::cast<mlir_ts::TupleType>(getTupleType(headerFields));
+    }
+
+    // a class as `x.constructor` tells it from others: by its whole name, an instance of a generic (`Set<number>`) by
+    // the generic's, as JavaScript has the one class
+    std::string MLIRGenImpl::constructorNameOf(StringRef fullName)
+    {
+        auto genericName = genericClassNameOfInstance(fullName);
+        return genericName.empty() ? fullName.str() : genericName;
+    }
+
+    // `Box` of `shapes.Box`
+    std::string MLIRGenImpl::ownClassName(StringRef wholeName)
+    {
+        auto name = wholeName.take_until([](char c) { return c == '<'; });
+        return name.substr(name.rfind('.') + 1).str();
+    }
+
+    // `x` of `x.constructor`, x an object of a class with no member of that name; undefined for anything else
+    Expression MLIRGenImpl::objectOfConstructor(Expression expression, const GenContext &genContext)
+    {
+        auto access = stripParentheses(expression);
+        if (access != SyntaxKind::PropertyAccessExpression)
+        {
+            return undefined;
+        }
+
+        auto property = access.as<PropertyAccessExpression>();
+        if (property->questionDotToken || MLIRHelper::getName(property->name) != CONSTRUCTOR_NAME)
+        {
+            return undefined;
+        }
+
+        auto object = property->expression.as<Expression>();
+        return object != SyntaxKind::SuperKeyword && isa_and_nonnull<mlir_ts::ClassType>(evaluate(object, genContext))
+            ? object : Expression(undefined);
+    }
+
+    // the text of an object's actual class (ts.ActualClassText)
+    ValueOrLogicalResult MLIRGenImpl::mlirGenActualClassText(mlir::Location location, Expression object, int field,
+                                                             const GenContext &genContext)
+    {
+        auto result = mlirGen(object, genContext);
+        EXIT_IF_FAILED_OR_NO_VALUE(result)
+        auto value = V(result);
+        auto classType = dyn_cast<mlir_ts::ClassType>(value.getType());
+        auto classInfo = classType ? getClassInfoByFullName(classType.getName().getValue()) : ClassInfo::TypePtr();
+        if (!classInfo)
+        {
+            if (!genContext.allowPartialResolve)
+            {
+                emitError(location) << "the class of '" << to_print(value.getType()) << "' is not declared";
+            }
+
+            return mlir::failure();
+        }
+
+        // no table to ask: a class no other extends (@value), a C++ one, or the class itself (`B.constructor`)
+        if (!classInfo->getHasVirtualTable() || classInfo->isCppVTable || classInfo->isValue
+            || value.getDefiningOp<mlir_ts::ClassRefOp>())
+        {
+            auto wholeName = constructorNameOf(classInfo->fullName);
+            return V(builder.create<mlir_ts::ConstantOp>(
+                location, getStringType(), getStringAttr(field == MEMBERS_HEADER_NAME ? ownClassName(wholeName) : wholeName)));
+        }
+
+        return V(builder.create<mlir_ts::ActualClassTextOp>(location, getStringType(), value, builder.getI32IntegerAttr(field)));
+    }
+
+    // `x.constructor === B`, `a.constructor !== b.constructor`: whether the actual classes are the same (#1691). None for any
+    // other comparison
+    std::optional<ValueOrLogicalResult> MLIRGenImpl::constructorCompare(BinaryExpression binaryExpressionAST, const GenContext &genContext)
+    {
+        auto opCode = (SyntaxKind)binaryExpressionAST->operatorToken;
+        auto isEquals = opCode == SyntaxKind::EqualsEqualsToken || opCode == SyntaxKind::EqualsEqualsEqualsToken;
+        auto isNotEquals = opCode == SyntaxKind::ExclamationEqualsToken || opCode == SyntaxKind::ExclamationEqualsEqualsToken;
+        if (!isEquals && !isNotEquals)
+        {
+            return std::nullopt;
+        }
+
+        auto leftObject = objectOfConstructor(binaryExpressionAST->left, genContext);
+        auto rightObject = objectOfConstructor(binaryExpressionAST->right, genContext);
+        if (!leftObject && !rightObject)
+        {
+            return std::nullopt;
+        }
+
+        auto location = loc(binaryExpressionAST);
+        auto nameOf = [&](Expression expression, Expression object) -> ValueOrLogicalResult {
+            if (object)
+            {
+                return mlirGenActualClassText(location, object, MEMBERS_HEADER_RTTI, genContext);
+            }
+
+            auto result = mlirGen(expression, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(result)
+            auto classType = dyn_cast<mlir_ts::ClassType>(V(result).getType());
+            if (!classType || !V(result).getDefiningOp<mlir_ts::ClassRefOp>())
+            {
+                emitError(location) << "'constructor' is compared with the name of a class only";
+                return mlir::failure();
+            }
+
+            return V(builder.create<mlir_ts::ConstantOp>(location, getStringType(),
+                                                         getStringAttr(constructorNameOf(classType.getName().getValue()))));
+        };
+        auto left = nameOf(binaryExpressionAST->left, leftObject);
+        EXIT_IF_FAILED_OR_NO_VALUE(left)
+        auto right = nameOf(binaryExpressionAST->right, rightObject);
+        EXIT_IF_FAILED_OR_NO_VALUE(right)
+        return V(builder.create<mlir_ts::StringCompareOp>(
+            location, getBooleanType(), V(left), V(right),
+            builder.getI32IntegerAttr((int)(isEquals ? SyntaxKind::EqualsEqualsToken : SyntaxKind::ExclamationEqualsToken))));
     }
 
     void MLIRGenImpl::makeMemberTables(const GenContext &genContext)
@@ -474,7 +589,11 @@ namespace mlirgen
                 }
 
                 mlir::Value headerValue = builder.create<mlir_ts::UndefOp>(location, headerType);
-                SmallVector<mlir::Value> values{i32((int)entries.size()), i32(0), keys, entriesValue};
+                auto wholeName = constructorNameOf(classInfo->fullName);
+                auto ownName = ownClassName(wholeName);
+                SmallVector<mlir::Value> values{i32((int)entries.size()), i32(0), keys, entriesValue,
+                                                V(mlirGenStringValue(location, wholeName, true)),
+                                                V(mlirGenStringValue(location, ownName, true))};
                 for (auto [fieldIndex, value] : llvm::enumerate(values))
                 {
                     headerValue = builder.create<mlir_ts::InsertPropertyOp>(
