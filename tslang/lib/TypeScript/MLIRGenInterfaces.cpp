@@ -483,7 +483,8 @@ namespace mlirgen
     // descriptor, through which an interface value over it is released and retained. Null when the
     // type owns no heap memory - nothing to release - or has no `typeof` name to key a descriptor on,
     // and in an interface's null vtable (no `implementerType`).
-    mlir::Value MLIRGenImpl::mlirGenInterfaceVTableTypeTag(mlir::Location location, mlir::Type implementerType)
+    mlir::Value MLIRGenImpl::mlirGenInterfaceVTableTypeTag(mlir::Location location, mlir::Type implementerType,
+                                                           InterfaceInfo::TypePtr interfaceInfo)
     {
         if (implementerType && mth.ownsHeapMemory(location, implementerType))
         {
@@ -491,6 +492,11 @@ namespace mlirgen
             if (auto tag = toh.typeDescriptorValue(location, implementerType))
             {
                 interfaceImplementers.insert(implementerType);
+                if (interfaceInfo)
+                {
+                    heldObjectTypes.push_back({interfaceInfo, implementerType});
+                }
+
                 return builder.create<mlir_ts::CastOp>(location, getOpaqueType(), tag);
             }
         }
@@ -891,7 +897,7 @@ namespace mlirgen
                 {
                     if (isInterfaceVTableTypeSlot(methodOrField))
                     {
-                        auto typeTag = mlirGenInterfaceVTableTypeTag(location, objectType);
+                        auto typeTag = mlirGenInterfaceVTableTypeTag(location, objectType, newInterfacePtr);
                         vtableValue = builder.create<mlir_ts::InsertPropertyOp>(
                             location, virtTuple, typeTag, vtableValue, MLIRHelper::getStructIndex(builder, fieldIndex));
                     }

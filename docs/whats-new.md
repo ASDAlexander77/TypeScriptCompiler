@@ -3,6 +3,14 @@
 - tslang's errors and warnings end with their number, `[tslang(20123)]`, and the VS Code extension shows them as
   `tslang(20123)`, apart from the `ts(N)` of VS Code's own checker. A parser message keeps tsc's number (`tslang(1005)`).
   The numbers are listed in [diagnostic-codes.md](diagnostic-codes.md).
+- `-mm=own`: `JSON.stringify` of an interface value writes the object it holds, with the default library of the same release; it
+  threw a TypeError. An object literal made in another module still throws: its type is not known (#1740).
+- A null interface value in an `any` is null: `x === null` was false, and its `typeof` "interface" (#1742).
+- `o["name"]` reaches a private or protected member, as in TypeScript; `o.name` and `o["#name"]` stay errors. `JSON.stringify`
+  of an object of a class with such a field compiles, and writes the field as JavaScript does (#1739).
+- `process.argv()` under the JIT gives the script and its own arguments, as `main(argc, argv)` and an executable get them: it
+  gave tslang's whole command line, so `tslang --opt chat.ts` took `--opt` for the first argument. It needs the default
+  library of the same release (#1737).
 - `{ neg: a => -a }` in a `Record<string, (...args: number[]) => number>` gives `a` a number: it was the whole array, and the
   result garbage. `(a, b) => a + b` and `(a, ...others) => ...` are taken for such a type everywhere (#1683).
 - `return { next: () => ({ value: c++, done: false }) }` from a function that returns an `Iterator<number>` compiles: the

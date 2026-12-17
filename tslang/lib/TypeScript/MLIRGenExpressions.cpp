@@ -3808,6 +3808,21 @@ namespace mlirgen
             return mlirGen(newArray, genContext);
         }
 
+        // of the default library, and of the function it calls (makeHeldObjectCalls)
+        if (callExpr == SyntaxKind::Identifier)
+        {
+            auto calleeName = MLIRHelper::getName(callExpr.as<Identifier>());
+            if (calleeName == "__read_held_object")
+            {
+                return mlirGenReadHeldObject(location, callExpression, genContext);
+            }
+
+            if (calleeName == ".is_held" || calleeName == ".held_as")
+            {
+                return mlirGenHeldObjectAs(location, callExpression, calleeName == ".is_held", genContext);
+            }
+        }
+
         // gpuMap, gpuFilter, gpuFold, and gpuSort with a compare or values: snippets of arrow kernels that have the
         // callbacks as their own (mlirGenGpuCallbackBuiltin)
         if (callExpr == SyntaxKind::Identifier)

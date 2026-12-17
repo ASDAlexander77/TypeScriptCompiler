@@ -3942,6 +3942,13 @@ namespace mlirgen
         // missed what it does next and left references unlowered)
         makePendingAnyKeysAdapters(genContext);
 
+        // what reads the object an interface value holds (`__read_held_object`), now that the types it can be of are known
+        if (isMain && mlir::failed(makeHeldObjectCalls(genContext)))
+        {
+            outputDiagnosticsOnFailure();
+            return mlir::failure();
+        }
+
         // the `any` to interface casts made before a later body gave a class a vtable for the interface
         refreshAnyToInterfaceCasts(genContext);
 

@@ -5924,7 +5924,7 @@ genContext);
                 {
                     if (isInterfaceVTableTypeSlot(methodOrField))
                     {
-                        auto typeTag = mlirGenInterfaceVTableTypeTag(location, newClassPtr->classType);
+                        auto typeTag = mlirGenInterfaceVTableTypeTag(location, newClassPtr->classType, newInterfacePtr);
                         vtableValue = builder.create<mlir_ts::InsertPropertyOp>(
                             location, virtTuple, typeTag, vtableValue, MLIRHelper::getStructIndex(builder, fieldIndex));
                     }
@@ -6113,7 +6113,7 @@ genContext);
         // interface value of one of its instances is made from the instance's class. Built anyway, one
         // named the abstract methods, which have no body - a link error wherever optimization did not
         // drop the unread global first (-O0). Same in mlirGenClassHeritageClauseImplements.
-        if (newClassPtr->isDeclaration || newClassPtr->isAbstract)
+        if (newClassPtr->isAbstract)
         {
             return mlir::success();
         }
@@ -6122,7 +6122,11 @@ genContext);
         {
             for (auto &implement : baseClass->implements)
             {
-                if (mlir::failed(mlirGenClassVirtualTableDefinitionForInterface(location, newClassPtr,
+                if (newClassPtr->isDeclaration)
+                {
+                    noteHeldByInterface(newClassPtr, implement.interface);
+                }
+                else if (mlir::failed(mlirGenClassVirtualTableDefinitionForInterface(location, newClassPtr,
                                                                                 implement.interface, genContext)))
                 {
                     return mlir::failure();
@@ -6160,7 +6164,12 @@ genContext);
                     }
 
                     // an abstract class's are never read (mlirGenClassBaseInterfaces)
-                    if (!newClassPtr->isDeclaration && !newClassPtr->isAbstract)
+                    if (newClassPtr->isDeclaration && !newClassPtr->isAbstract)
+                    {
+                        noteHeldByInterface(newClassPtr, interfaceInfo);
+                        success = true;
+                    }
+                    else if (!newClassPtr->isAbstract)
                     {
                         success = !failed(mlirGenClassVirtualTableDefinitionForInterface(
                             loc(implementingType), newClassPtr, interfaceInfo, genContext));

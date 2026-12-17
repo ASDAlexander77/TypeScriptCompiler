@@ -1973,6 +1973,7 @@ class MLIRPropertyAccessCodeLogic
     llvm::ScopedHashTable<mlir::Value, mlir::Value> *boundRefMaterializedCache = nullptr;
     bool accessDenied = false;
     std::string accessDeniedMessage;
+    bool namedInBrackets = false;
 
     // `o.v` of a `private v` read from outside its class: one error, as tsc gives it, and the access is
     // marked denied so that the callers do not go on to say they can't resolve the member
@@ -2004,6 +2005,17 @@ class MLIRPropertyAccessCodeLogic
     bool isAccessDenied() const
     {
         return accessDenied;
+    }
+
+    // `o["v"]`: as in TypeScript, a private or protected member too. Not a `#v`, whose name is no string
+    void setNamedInBrackets()
+    {
+        namedInBrackets = !name.starts_with("#");
+    }
+
+    bool isNamedInBrackets() const
+    {
+        return namedInBrackets;
     }
 
     const std::string &getAccessDeniedMessage() const

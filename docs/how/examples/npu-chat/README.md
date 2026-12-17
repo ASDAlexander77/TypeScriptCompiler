@@ -36,6 +36,13 @@ tslang --emit=exe --opt chat.ts
 chat smollm2 "What is the capital of France?"
 ```
 
+Or without making an executable (with a tslang newer than `v0.0-pre-alpha159`; `--` comes before arguments that start
+with `-`):
+
+```
+tslang --opt chat.ts -- smollm2 "What is the capital of France?" --gpu
+```
+
 `--npu`, `--gpu` and `--cpu` after the question say what runs it: the NPU when none is named. With more than one, the
 first writes the answer, and each other is given the same tokens, is timed, and says how many of them it would have
 written itself.

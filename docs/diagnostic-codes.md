@@ -877,3 +877,5 @@ In the text, `…` stands for the parts of the message made at compile time (nam
 | 20866 | error | ownership: this slot takes a reference that some path out of the function never gives back | OwnershipVerifierPass.cpp |
 | 20867 | error | can't cast function type …[…] to type …[…] | TypeScriptOps.cpp |
 | 20868 | error | must have at least one operation in unwind destination | TypeScriptOps.cpp |
+| 20869 | error | '__read_held_object' takes the type of its result, an interface value and a function's name | MLIRGenCast.cpp |
+| 20870 | error | '__read_held_object' takes an interface value, not one of type '…' | MLIRGenCast.cpp |

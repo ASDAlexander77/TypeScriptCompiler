@@ -91,6 +91,19 @@ namespace mlirgen
         return mlirGenPropertyAccessExpressionLogic(location, objectValue, isConditional, cl, genContext);
     }
 
+    ValueOrLogicalResult MLIRGenImpl::mlirGenMemberNamedInBrackets(mlir::Location location, mlir::Value objectValue,
+                                                                   mlir::Attribute id, bool isConditional,
+                                                                   const GenContext &genContext)
+    {
+        MLIRPropertyAccessCodeLogic cl(compileOptions, builder, location, objectValue, id);
+        cl.setNamedInBrackets();
+        if (!genContext.dummyRun && !genContext.allowPartialResolve)
+        {
+            cl.setBoundRefMaterializedCache(&boundRefMaterializedCache);
+        }
+        return mlirGenPropertyAccessExpressionLogic(location, objectValue, isConditional, cl, genContext);
+    }
+
     ValueOrLogicalResult MLIRGenImpl::mlirGenPropertyAccessExpressionLogic(mlir::Location location, mlir::Value objectValue,
                                                               bool isConditional, MLIRPropertyAccessCodeLogic &cl,
                                                               const GenContext &genContext)
@@ -181,6 +194,10 @@ namespace mlirgen
 
         LLVM_DEBUG(llvm::dbgs() << "\n\tResolving property '" << name << "' of type " << objectValue.getType(););
 
+        auto accessLevelOf = [&](auto classType) {
+            return cl.isNamedInBrackets() ? mlir_ts::AccessLevel::Any : detectAccessLevel(classType, genContext);
+        };
+
         // load reference if needed, except TupleTuple, ConstTupleType
         if (auto refType = dyn_cast<mlir_ts::RefType>(actualType))
         {
@@ -218,7 +235,7 @@ namespace mlirgen
         auto classAccessWithObject = [&](mlir_ts::ClassType classType, mlir::Value objectValue) {
 
             LLVM_DEBUG(llvm::dbgs() << "\n\t...field: \t" << cl.getName(););
-            auto accessingFromLevel = detectAccessLevel(classType, genContext);
+            auto accessingFromLevel = accessLevelOf(classType);
             LLVM_DEBUG(llvm::dbgs() << "\n\t = Accessing from level '" << accessingFromLevel << "'\n\n";);
 
             // a @weak field (own spec 93): the slot holds a WeakRef, read as the declared type
@@ -347,7 +364,7 @@ namespace mlirgen
                     // ...and anything else of a @value class's value is a member of the class
                     if (auto classInfo = getValueClassInfo(valueType))
                     {
-                        auto accessingFromLevel = detectAccessLevel(classInfo->classType, genContext);
+                        auto accessingFromLevel = accessLevelOf(classInfo->classType);
                         if (auto value = cl.TupleNoError(storageType, accessingFromLevel))
                         {
                             return value;
@@ -540,7 +557,7 @@ namespace mlirgen
                 })
                 .Case<mlir_ts::ClassStorageType>([&](auto classStorageType) {
                     LLVM_DEBUG(llvm::dbgs() << "\n\t...field: \t" << cl.getName(););
-                    auto accessingFromLevel = detectAccessLevel(classStorageType, genContext);
+                    auto accessingFromLevel = accessLevelOf(classStorageType);
                     LLVM_DEBUG(llvm::dbgs() << "\n\t = Accessing from level '" << accessingFromLevel << "'\n\n";);
 
                     if (auto value = cl.TupleNoError(classStorageType, accessingFromLevel))
@@ -1524,7 +1541,9 @@ namespace mlirgen
             }
 
             // last value
-            auto result = mlirGenPropertyAccessExpression(location, currentObject, name, genContext);
+            auto result = accessingFromLevel == mlir_ts::AccessLevel::Any
+                ? mlirGenMemberNamedInBrackets(location, currentObject, builder.getStringAttr(name), false, genContext)
+                : mlirGenPropertyAccessExpression(location, currentObject, name, genContext);
             auto value = V(result);
             if (value)
             {
@@ -2261,7 +2280,7 @@ namespace mlirgen
                     auto classInfo = getClassInfoByFullName(classType.getName().getValue());
                     if (!classInfo || classHasMember(classInfo, nameAttr.getValue()) || !classHasStringIndexer(classInfo))
                     {
-                        return mlirGenPropertyAccessExpression(location, expression, attr, isConditionalAccess, genContext);
+                        return mlirGenMemberNamedInBrackets(location, expression, attr, isConditionalAccess, genContext);
                     }
                 }
 
@@ -2283,8 +2302,8 @@ namespace mlirgen
                     auto classInfo = getClassInfoByFullName(classType.getName().getValue());
                     if (classInfo && classHasMember(classInfo, numberName) && !classHasAnyIndexer(classInfo))
                     {
-                        return mlirGenPropertyAccessExpression(location, expression, builder.getStringAttr(numberName),
-                                                               isConditionalAccess, genContext);
+                        return mlirGenMemberNamedInBrackets(location, expression, builder.getStringAttr(numberName),
+                                                            isConditionalAccess, genContext);
                     }
                 }
             }
@@ -2330,7 +2349,7 @@ namespace mlirgen
             if (auto fieldName = argumentExpression.getDefiningOp<mlir_ts::ConstantOp>())
             {
                 auto attr = fieldName.getValue();
-                return mlirGenPropertyAccessExpression(location, expression, attr, isConditionalAccess, genContext);
+                return mlirGenMemberNamedInBrackets(location, expression, attr, isConditionalAccess, genContext);
             }
 
             // else access of index, e.g. `super[i]` - mirror the ClassType branch

@@ -4734,6 +4734,9 @@ set(TSLANG_CORPUS
     00getter_statement.ts
     00bigint_mixed_arith.ts
     00private_name_in.ts
+    00private_member_in_brackets.ts
+    00read_held_object.ts
+    00any_null_interface.ts
     00type_literal_accessors.ts
     00array_conversions.ts
     00with_statement.ts
@@ -5928,6 +5931,38 @@ foreach(own_defaultlib_mode jit compile)
                      "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
     set_tests_properties(test-${own_defaultlib_mode}-own-defaultlib-facts PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+endforeach()
+
+# process.argv() is the program's arguments, not tslang's command line (#1737), as the JIT, --jit-native and an
+# executable run it (the same driver). Skipped when no default library has been built.
+set(process_argv_modes jit compile)
+if (WIN32)
+    list(APPEND process_argv_modes jit-native)
+endif()
+foreach(process_argv_mode ${process_argv_modes})
+    set(process_argv_extra)
+    set(process_argv_run ${process_argv_mode})
+    if (process_argv_mode STREQUAL "jit-native")
+        # its DLL is linked from the cached objects: EXTRA turns the cache off, so it goes with OPT
+        set(process_argv_extra ";--jit-native;--gc-shared-lib-path=${TEST_GC_SHARED_PREFIX}/lib")
+        set(process_argv_run jit)
+    endif()
+    add_test(NAME test-${process_argv_mode}-gc-defaultlib-process-argv
+             COMMAND ${CMAKE_COMMAND}
+                     "-DMODE=${process_argv_run}"
+                     "-DMM=gc"
+                     "-DARGS=first;two words;--third"
+                     "-DTSLANG=$<TARGET_FILE:tslang>"
+                     "-DTSLANG_BIN=${CMAKE_BINARY_DIR}/bin"
+                     "-DTEST=${CMAKE_CURRENT_SOURCE_DIR}/defaultlib/process_argv.ts"
+                     "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/process-argv-${process_argv_mode}"
+                     "-DGC_LIB=${TEST_GC_LIBDIR}"
+                     "-DLLVM_LIB=${defaultlib_collector_llvm_lib}"
+                     "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                     "-DOPT=${defaultlib_collector_opt}${process_argv_extra}"
+                     "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
+    set_tests_properties(test-${process_argv_mode}-gc-defaultlib-process-argv PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
 endforeach()
 
 # Array.from with a map function, and of `{ length: n }`, against the real default library (the same driver, in
@@ -7423,7 +7458,8 @@ set(access_error_cases
     "private_method|private_method\\.ts:2:44: error: Property 'm' is private and only accessible within class 'T'"
     "private_static_field|private_static_field\\.ts:2:25: error: Property 's' is private and only accessible within class 'T'"
     "private_field_store|private_field_store\\.ts:2:38: error: Property 'v' is private and only accessible within class 'T'"
-    "private_field_optional_chain|private_field_optional_chain\\.ts:2:54: error: Property 'v' is private and only accessible within class 'T'")
+    "private_field_optional_chain|private_field_optional_chain\\.ts:2:54: error: Property 'v' is private and only accessible within class 'T'"
+    "private_name_in_brackets|private_name_in_brackets\\.ts:2:44: error: Property '#v' is private and only accessible within class 'T'")
 foreach(access_error_case ${access_error_cases})
     string(FIND "${access_error_case}" "|" access_error_bar)
     string(SUBSTRING "${access_error_case}" 0 ${access_error_bar} access_error_name)
@@ -9148,6 +9184,16 @@ tslang_add_test(NAME test-compile-00-private-name-in COMMAND test-runner "${PROJ
 tslang_add_test(NAME test-compile-own-00-private-name-in COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00private_name_in.ts")
 tslang_add_test(NAME test-jit-00-private-name-in COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00private_name_in.ts")
 tslang_add_test(NAME test-jit-own-00-private-name-in COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00private_name_in.ts")
+tslang_add_test(NAME test-compile-00-private-member-in-brackets COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00private_member_in_brackets.ts")
+tslang_add_test(NAME test-compile-own-00-private-member-in-brackets COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00private_member_in_brackets.ts")
+tslang_add_test(NAME test-jit-00-private-member-in-brackets COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00private_member_in_brackets.ts")
+tslang_add_test(NAME test-jit-own-00-private-member-in-brackets COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00private_member_in_brackets.ts")
+tslang_add_test(NAME test-compile-00-read-held-object COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00read_held_object.ts")
+tslang_add_test(NAME test-compile-own-00-read-held-object COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00read_held_object.ts")
+tslang_add_test(NAME test-jit-00-read-held-object COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00read_held_object.ts")
+tslang_add_test(NAME test-jit-own-00-read-held-object COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00read_held_object.ts")
+tslang_add_test(NAME test-compile-00-any-null-interface COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_null_interface.ts")
+tslang_add_test(NAME test-jit-00-any-null-interface COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_null_interface.ts")
 tslang_add_test(NAME test-compile-00-type-literal-accessors COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00type_literal_accessors.ts")
 tslang_add_test(NAME test-compile-own-00-type-literal-accessors COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00type_literal_accessors.ts")
 tslang_add_test(NAME test-jit-00-type-literal-accessors COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00type_literal_accessors.ts")
