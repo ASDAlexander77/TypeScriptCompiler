@@ -1,12 +1,14 @@
-# A downloaded language model on the NPU
+# A downloaded language model on the NPU and the GPU
 
 [SmolLM2-135M-Instruct](https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct), a chat model of 135 million
-weights with the design of Llama, read from its Hugging Face files and run on an Intel NPU by TypeScript alone.
+weights with the design of Llama, read from its Hugging Face files and run on an Intel NPU, or an NVIDIA, AMD or Intel
+GPU, by TypeScript alone.
 
 ```
-> chat smollm2 "What is the capital of France?"
+> chat smollm2 "What is the capital of France?" --npu --gpu
 The capital of France is Paris.
 NPU: read 37 tokens in 84 ms, wrote 7 in 122 ms, 17.4 ms a token
+GPU: read 37 tokens in 4 ms, wrote 7 in 20 ms, 2.9 ms a token; it would have written 7 of them
 ```
 
 It is a small model: it writes fluent text, and is often wrong or repeats itself.
@@ -17,13 +19,14 @@ It is a small model: it writes fluent text, and is often wrong or repeats itself
 | `tokenizer.ts` | text to tokens and back (byte-level BPE), from `tokenizer.json` |
 | `model.ts` | the model on the CPU, in `f32` |
 | `npu.ts` | the model on the NPU, in `f16` ([npu.md](../../../npu.md)) |
+| `gpu.ts` | the model on the GPU, in `f32` ([gpu.md](../../../gpu.md)) |
 | `chat.ts` | asks the question |
 
 ## Run it
 
 It needs a tslang newer than `v0.0-pre-alpha158`, which has no `NpuArray` (with alpha158, use
 [its copy of this folder](https://github.com/ASDAlexander77/TypeScriptCompiler/tree/v0.0-pre-alpha158/docs/how/examples/npu-chat)),
-an Intel NPU (AI Boost) and its driver, and two files of the model (Apache 2.0 licence, 271 MB), in a folder
+an Intel NPU (AI Boost) or a GPU, with its driver, and two files of the model (Apache 2.0 licence, 271 MB), in a folder
 `smollm2`:
 
 ```
@@ -33,21 +36,28 @@ tslang --emit=exe --opt chat.ts
 chat smollm2 "What is the capital of France?"
 ```
 
+`--npu`, `--gpu` and `--cpu` after the question say what runs it: the NPU when none is named. With more than one, the
+first writes the answer, and each other is given the same tokens, is timed, and says how many of them it would have
+written itself.
+
 The first run of all waits a few seconds while the NPU's driver compiles the graphs; they are kept on disk. The program
-takes about 1.2 GB of memory. A question and its answer are 255 tokens at most (`places` in `npu.ts`).
+takes about 1.2 GB of memory on the NPU, 1.8 GB on the GPU. A question and its answer are 255 tokens at most (`places`
+in `npu.ts`).
 
-`--cpu` after the question answers it on the CPU as well, and compares. On a Core Ultra 9 285K, for "Explain in a few
-sentences why the sky is blue, and why it is red at sunset.":
+For "Explain in a few sentences why the sky is blue, and why it is red at sunset.", with a Core Ultra 9 285K:
 
-| | NPU | CPU, one thread |
+| | reads 49 tokens | writes a token |
 |---|---|---|
-| reads 49 tokens | 80 ms | 2517 ms |
-| writes 88 tokens | 1440 ms (16 ms each) | 4714 ms (54 ms each) |
+| RTX 5080 | 5 to 6 ms | 2.9 ms |
+| the 285K's NPU | 65 to 98 ms | 17 ms |
+| the 285K's integrated GPU (`TSLANG_GPU=level-zero`) | 438 ms | 37 ms |
+| the 285K's CPU, one thread | 2500 to 2700 ms | 54 to 58 ms |
 
-The CPU would have written 87 of the 88 tokens. The CPU's code is plain loops on one thread, so a tuned library on all
-cores is faster than that.
+The RTX 5080 and the integrated GPU write the same 81 tokens, and the CPU would have written all 81 of the RTX 5080's. The
+NPU, in `f16`, picks another word in one place and writes 88; the GPU would have written 87 of those. The CPU's code is
+plain loops on one thread, so a tuned library on all cores is faster than that. It has not been run on an AMD GPU.
 
-## How it runs
+## How it runs on the NPU
 
 A layer is 7 `npuRun` calls one after another, which the runtime makes one graph. The weights are inputs, so one graph
 serves all 30 layers. They are `NpuArray`s ([docs/npu.md](../../../npu.md)): in memory the NPU reads itself, and not
@@ -66,3 +76,17 @@ Three things a model in `f16` needs:
 - **A fixed size.** The keys and values of 255 earlier tokens are always given, and a mask hides those not there yet.
   They are `NpuArray`s too: after each layer `npuWrite` puts the new token's into its place, where copying all of them
   at every call took 1 to 2 ms more a token.
+
+## How it runs on the GPU
+
+A layer is four products (`gpuMatMul`) and five launches of four kernels, and all they read and write are `GpuArray`s: a
+token copies its number to the GPU and how likely each token is to come next back, and nothing else. None of what the NPU
+needs is needed here: the numbers are `f32`, and a kernel reads as many earlier tokens as there are, so a prompt is read in
+one go, however long it is.
+
+- **Products joined.** The queries, keys and values are products of the same numbers, and so are a network's two halves.
+  Their weights are put one after another, and each is one product: the GPU starts 9 pieces of work a layer, not 12.
+  With small kernels, starting them is a large part of the time.
+- **Attention in blocks.** A block of 256 threads is one head of one token. A thread each scores an earlier token, then
+  they add up in shared memory, and then 4 threads each work out one of the head's 64 numbers.
+- **No 64-bit steps.** A number written in a kernel is a `number`, so the constants are `float`s of their own first.
