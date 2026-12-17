@@ -409,6 +409,10 @@ namespace mlirgen
 
         variableDeclarationInfo.detectFlags(isFullName, varClass, forceLocalVar, genContext);
         variableDeclarationInfo.setName(name);
+        if (variableDeclarationInfo.isGlobal && !isFullName && !variableDeclarationInfo.isExternal && isShadowingVariable(name))
+        {
+            variableDeclarationInfo.fullName = StringRef((".u." + name).str()).copy(stringAllocator);
+        }
 
         if (declarationMode)
             variableDeclarationInfo.setExternal(true);
@@ -4519,6 +4523,19 @@ namespace mlirgen
 
     mlir::Value MLIRGenImpl::resolveOwnIdentifier(mlir::Location location, StringRef name, const GenContext &genContext)
     {
+        // a variable of the program named as a function of the default library: the variable (one not declared yet is
+        // not found, and what names it is made again later)
+        if (isShadowingVariable(name))
+        {
+            if (getGlobalsMap().count(name))
+            {
+                return globalVariableAccess(location, getGlobalsMap().lookup(name), false, genContext);
+            }
+
+            // (a const function is a function of the variable's name, with no variable)
+            return resolveOwnIdentifier(location, (".u." + name).str(), genContext);
+        }
+
         // a function of the program named as one of the default library is `.u.<name>` (getNameOfFunction): the
         // program's code calls it, the library's code (a generic of it instantiated here) still the library's
         if (!shadowedLibraryFunctionNames.empty() && shadowedLibraryFunctionNames.contains(name) && !isGeneratingDefaultLib())

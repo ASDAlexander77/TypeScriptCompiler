@@ -2579,12 +2579,20 @@ namespace mlirgen
                 }
 
                 // no default library: the elements joined by ",", as Array.prototype.toString does
-                return callInspectHelper(location, "array_join",
-                    "function __array_join<TArrayJoin>(__a: TArrayJoin[]): string {\n"
+                // (one that is null or undefined is "", #1674)
+                auto elementType = arrayType.getElementType();
+                auto elementUnion = dyn_cast<mlir_ts::UnionType>(elementType);
+                auto isMissing = [](mlir::Type member) { return isa<mlir_ts::NullType, mlir_ts::UndefinedType>(member); };
+                auto mayBeMissing = isa<mlir_ts::OptionalType, mlir_ts::AnyType, mlir_ts::UnknownType>(elementType)
+                    || isMissing(elementType) || (elementUnion && llvm::any_of(elementUnion.getTypes(), isMissing));
+                auto name = std::string(mayBeMissing ? "array_join_missing" : "array_join");
+                return callInspectHelper(location, name,
+                    "function __" + name + "<TArrayJoin>(__a: TArrayJoin[]): string {\n"
                     "    let __s = \"\";\n"
                     "    for (let __i = 0; __i < __a.length; __i++) {\n"
-                    "        if (__i > 0) __s += \",\";\n"
-                    "        __s += __a[__i];\n"
+                    "        if (__i > 0) __s += \",\";\n" +
+                    std::string(mayBeMissing ? "        if (__a[__i] != null) __s += __a[__i];\n" : "        __s += __a[__i];\n") +
+                    ""
                     "    }\n"
                     "    return __s;\n"
                     "}\n",
@@ -7613,6 +7621,10 @@ namespace mlirgen
                 return dictionaryClassInfoOf(member, genContext) != nullptr
                     || (arrayType && isa<mlir_ts::RecursiveAliasType>(arrayType.getStoredElement()));
             });
+            // ...and two arrays, `typeof` of which is "array" for both: the function made below read the first as the last
+            // (`"" + [[1], ["a"]][0]`, #1676)
+            memberText = memberText || (isa<mlir_ts::StringType>(type) && llvm::count_if(unionType.getTypes(), [](mlir::Type member) {
+                return isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType>(member); }) > 1);
             if (memberText && isUnionToldApartByTag(location, unionType, true))
             {
                 return mlirGenOfUnionMember(location, type, value, [&](mlir::Value memberValue) -> ValueOrLogicalResult {

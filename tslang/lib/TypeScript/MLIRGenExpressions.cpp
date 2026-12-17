@@ -6080,7 +6080,8 @@ namespace mlirgen
 
         // needed to use optimizers
         TypeOfOpHelper toh(builder);
-        auto typeOfValue = toh.typeOfLogic(location, resultValue, resultValue.getType(), compileOptions);
+        auto typeOfValue = toh.typeOfLogic(location, resultValue, resultValue.getType(), compileOptions,
+                                           /*asksNull*/ !isInHelperSource(location, genContext));
         return typeOfValue;
     }
 

@@ -1,5 +1,15 @@
 # What's new
 
+- `xs.reduce((a, b) => a + b, 0)` over fractions gives their sum: the 0 made the result an integer, with no warning. A type
+  parameter known from an integer literal alone is a `number` where the callback gives one (#1672).
+- `typeof cb === "function"` and `typeof s === "string"` are false for a null `cb` or `s`, and `typeof s === "object"` is true:
+  a null function passed the test and was called (#1673).
+- `"" + a[0]` of `[[1], ["a"]]`, a value of one of two array types, is its own text: it crashed (#1676). An element that is null
+  or undefined is empty text in an array's text, as in JavaScript (#1674).
+- `r[0] = v` in a static method of a generic class with an indexer compiles wherever the class is first used (#1677).
+- A file-level variable of a script named as a C function the default library uses (`const log: string[] = []`, `floor`,
+  `exp`, `time`) is the program's own: it was taken for the function (#1668).
+- `K extends number` takes what `.length` gives, and an `f32` (`maxBy(words, w => w.length)`): it was refused (#1669).
 - An interface value's keys are read and written through an `any` (`Reflect.set(x, "n", 5)`) also when an imported getter
   returns a generic class the program makes no instance of: they were reported as not known (#1654).
 - An array of functions given to a function type that takes an array of itself (`type Fn = (xs: Fn[]) => number`, `f([f, g])`)

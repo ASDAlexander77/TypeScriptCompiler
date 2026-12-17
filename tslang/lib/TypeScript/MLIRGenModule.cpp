@@ -252,6 +252,49 @@ namespace mlirgen
         currentNamespace = rootNamespace;
         if (!isModuleFile(module))
         {
+            // a variable of the program named as a function of the default library (`const log: string[] = []` beside its
+            // `declare function log(x: number): number`, the C function) is the program's own, as a function is
+            // (getNameOfFunction). Known before any code is: a function above it may name it
+            if (!libraryFunctionNames.empty() && !isGeneratingDefaultLib())
+            {
+                std::function<void(Node)> addNames = [&](Node name) {
+                    if (name == SyntaxKind::Identifier)
+                    {
+                        if (auto text = MLIRHelper::getName(name.as<Identifier>()); libraryFunctionNames.contains(text))
+                        {
+                            shadowingVariableNames.insert(text);
+                        }
+                    }
+                    else if (name == SyntaxKind::ObjectBindingPattern || name == SyntaxKind::ArrayBindingPattern)
+                    {
+                        auto addElement = [&](Node element) {
+                            if (element == SyntaxKind::BindingElement)
+                            {
+                                addNames(element.as<BindingElement>()->name);
+                            }
+                        };
+                        if (name == SyntaxKind::ObjectBindingPattern)
+                        {
+                            for (auto element : name.as<ObjectBindingPattern>()->elements) addElement(element);
+                        }
+                        else
+                        {
+                            for (auto element : name.as<ArrayBindingPattern>()->elements) addElement(element);
+                        }
+                    }
+                };
+                for (auto statement : module->statements)
+                {
+                    if (statement == SyntaxKind::VariableStatement && !hasModifier(statement, SyntaxKind::DeclareKeyword))
+                    {
+                        for (auto declaration : statement.as<VariableStatement>()->declarationList->declarations)
+                        {
+                            addNames(declaration->name);
+                        }
+                    }
+                }
+            }
+
             return;
         }
 
