@@ -350,8 +350,9 @@ namespace mlirgen
             }
 
             // ...and on a static method (`static create(this: typeof Model, n: string)`): its `this` is the class, known by
-            // its type, which no argument gives (#1880: "Expected 2 arguments, but got 1")
-            if (namePtr == THIS_NAME && isStatic
+            // its type, which no argument gives (#1880: "Expected 2 arguments, but got 1"). Only one of `typeof` a class: a
+            // `static class Number { static toString(this: number) }` adds a method to its type's values, `this` given
+            if (namePtr == THIS_NAME && isStatic && arg->type && arg->type == SyntaxKind::TypeQuery
                 && (kind == SyntaxKind::MethodDeclaration || kind == SyntaxKind::GetAccessor || kind == SyntaxKind::SetAccessor))
             {
                 continue;
