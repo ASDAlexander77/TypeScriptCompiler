@@ -1766,8 +1766,22 @@ namespace mlirgen
 
         newClassPtr->isExpression = true;
 
-        // a class expression is a value, members with code or not: `const C = class {}` (or `class { x: number }`) was
-        // taken as declared elsewhere, its `new` was never made and `new C()` failed to link (#1925)
+        // a class expression is a value unless a method of it has no body (`x = class { static func(); }`, a type only):
+        // `const C = class {}` (or `class { x: number }`) was taken as declared elsewhere, its `new` was never made and
+        // `new C()` failed to link (#1925)
+        for (auto &classMember : classDeclarationAST->members)
+        {
+            if (classMember == SyntaxKind::MethodDeclaration || classMember == SyntaxKind::Constructor ||
+                classMember == SyntaxKind::GetAccessor || classMember == SyntaxKind::SetAccessor)
+            {
+                if (!classMember.as<FunctionLikeDeclarationBase>()->body)
+                {
+                    newClassPtr->isDeclaration = true;
+                    return mlir::success();
+                }
+            }
+        }
+
         return mlir::success();
     }
 
