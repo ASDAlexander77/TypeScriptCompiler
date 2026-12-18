@@ -847,6 +847,7 @@ class MLIRGenImpl
         return false;
     }
 
+    mlir::LogicalResult checkVarOverLexical(ArrayRef<Statement> statements);
     mlir::LogicalResult mlirGen(ts::Block blockAST, const GenContext &genContext, int skipStatements = 0);
 
     // A block whose statements include a top-level `using` needs to dispose even when an

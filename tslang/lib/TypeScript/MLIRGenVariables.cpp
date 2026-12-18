@@ -3485,6 +3485,45 @@ namespace mlirgen
         // yet ("can't resolve name: n"). It is one of the function's variables, declared before the body, as a
         // `var` is; its declaration gives it its value.
         llvm::StringSet<> forwardReferenced;
+
+        // a `var` of a name a block around it declares by let, const or class (#1904): before the vars are hoisted out
+        // of their blocks, which takes the var for an assignment of the block's name
+        if (body == SyntaxKind::Block)
+        {
+            auto result = checkVarOverLexical(body.as<ts::Block>()->statements);
+            FilterVisitorSkipFuncsAST<ts::Block> blocks(SyntaxKind::Block, [&](auto block) {
+                if (mlir::succeeded(result))
+                {
+                    result = checkVarOverLexical(block->statements);
+                }
+            });
+            FilterVisitorSkipFuncsAST<CaseBlock> caseBlocks(SyntaxKind::CaseBlock, [&](auto caseBlock) {
+                SmallVector<Statement> caseStatements;
+                for (auto clause : caseBlock->clauses)
+                {
+                    for (auto statement : clause.template as<CaseOrDefaultClause>()->statements)
+                    {
+                        caseStatements.push_back(statement);
+                    }
+                }
+
+                if (mlir::succeeded(result))
+                {
+                    result = checkVarOverLexical(caseStatements);
+                }
+            });
+            for (auto statement : body.as<ts::Block>()->statements)
+            {
+                blocks.visit(statement);
+                caseBlocks.visit(statement);
+            }
+
+            if (mlir::failed(result))
+            {
+                return mlir::failure();
+            }
+        }
+
         if (body == SyntaxKind::Block)
         {
             // (an arrow read so is the local function it stands for first, #1871)

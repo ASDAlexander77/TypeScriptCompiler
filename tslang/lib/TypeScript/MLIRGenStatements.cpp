@@ -921,8 +921,117 @@ namespace mlirgen
         return mlir::success();
     }
 
+    // A `var` of the name of a `let`, `const` or class of the block around it (`{ let f = 1; var f = 2; }`, of a block or
+    // of a switch's cases): the var is the function's, and its name is the block's already - a SyntaxError, tsc's TS2451
+    // (#1904: both were taken)
+    mlir::LogicalResult MLIRGenImpl::checkVarOverLexical(ArrayRef<Statement> statements)
+    {
+        llvm::StringSet<> lexicalNames;
+        for (auto statement : statements)
+        {
+            if (statement == SyntaxKind::VariableStatement)
+            {
+                auto variableStatement = statement.as<VariableStatement>();
+                auto list = variableStatement->declarationList;
+                auto lexical = (list->flags & (NodeFlags::Let | NodeFlags::Const)) != NodeFlags::None
+                               || (variableStatement->internalFlags & InternalFlags::HoistedLexical) == InternalFlags::HoistedLexical;
+                for (auto declaration : list->declarations)
+                {
+                    if (lexical && declaration->name == SyntaxKind::Identifier)
+                    {
+                        lexicalNames.insert(MLIRHelper::getName(declaration->name));
+                    }
+                }
+            }
+            else if (statement == SyntaxKind::ClassDeclaration && statement.as<ClassDeclaration>()->name)
+            {
+                lexicalNames.insert(MLIRHelper::getName(statement.as<ClassDeclaration>()->name));
+            }
+        }
+
+        if (lexicalNames.empty())
+        {
+            return mlir::success();
+        }
+
+        auto result = mlir::success();
+        auto checkList = [&](VariableDeclarationList list) {
+            if (!list || (list->flags & (NodeFlags::Let | NodeFlags::Const)) != NodeFlags::None || mlir::failed(result))
+            {
+                return;
+            }
+
+            for (auto declaration : list->declarations)
+            {
+                if (declaration->name == SyntaxKind::Identifier && lexicalNames.contains(MLIRHelper::getName(declaration->name)))
+                {
+                    emitError(loc(declaration)) << "'" << MLIRHelper::getName(declaration->name)
+                                                << "' is declared by let, const or class in this block already: a var can't "
+                                                << "declare it again";
+                    result = mlir::failure();
+                    return;
+                }
+            }
+        };
+
+        FilterVisitorSkipFuncsAST<VariableStatement> varStatements(SyntaxKind::VariableStatement, [&](auto variableStatement) {
+            if ((variableStatement->internalFlags & InternalFlags::HoistedLexical) != InternalFlags::HoistedLexical)
+            {
+                checkList(variableStatement->declarationList);
+            }
+        });
+        auto initializerOf = [&](Node node) {
+            if (node == SyntaxKind::VariableDeclarationList)
+            {
+                checkList(node.as<VariableDeclarationList>());
+            }
+        };
+        FilterVisitorSkipFuncsAST<ForStatement> forStatements(SyntaxKind::ForStatement, [&](auto forStatement) {
+            initializerOf(forStatement->initializer);
+        });
+        FilterVisitorSkipFuncsAST<ForInStatement> forInStatements(SyntaxKind::ForInStatement, [&](auto forInStatement) {
+            initializerOf(forInStatement->initializer);
+        });
+        FilterVisitorSkipFuncsAST<ForOfStatement> forOfStatements(SyntaxKind::ForOfStatement, [&](auto forOfStatement) {
+            initializerOf(forOfStatement->initializer);
+        });
+        for (auto statement : statements)
+        {
+            // (a visitor walks what is inside the node it is given, not the node)
+            if (statement == SyntaxKind::VariableStatement
+                && (statement->internalFlags & InternalFlags::HoistedLexical) != InternalFlags::HoistedLexical)
+            {
+                checkList(statement.as<VariableStatement>()->declarationList);
+            }
+            else if (statement == SyntaxKind::ForStatement)
+            {
+                initializerOf(statement.as<ForStatement>()->initializer);
+            }
+            else if (statement == SyntaxKind::ForInStatement)
+            {
+                initializerOf(statement.as<ForInStatement>()->initializer);
+            }
+            else if (statement == SyntaxKind::ForOfStatement)
+            {
+                initializerOf(statement.as<ForOfStatement>()->initializer);
+            }
+
+            varStatements.visit(statement);
+            forStatements.visit(statement);
+            forInStatements.visit(statement);
+            forOfStatements.visit(statement);
+        }
+
+        return result;
+    }
+
     mlir::LogicalResult MLIRGenImpl::mlirGen(ts::Block blockAST, const GenContext &genContext, int skipStatements)
     {
+        if (mlir::failed(checkVarOverLexical(blockAST->statements)))
+        {
+            return mlir::failure();
+        }
+
         // one field's copy of a `for...in` body (mlirGen(ForInStatement)): its arrow functions and the like are its
         // own, named for its key, which its first statement sets
         if ((blockAST->internalFlags & InternalFlags::ForInFieldCopy) == InternalFlags::ForInFieldCopy)
@@ -3976,6 +4085,22 @@ namespace mlirgen
     mlir::LogicalResult MLIRGenImpl::mlirGen(SwitchStatement switchStatementAST, const GenContext &genContext)
     {
         SymbolTableScopeT varScope(symbolTable);
+
+        {
+            SmallVector<Statement> caseStatements;
+            for (auto clause : switchStatementAST->caseBlock->clauses)
+            {
+                for (auto statement : clause.as<CaseOrDefaultClause>()->statements)
+                {
+                    caseStatements.push_back(statement);
+                }
+            }
+
+            if (mlir::failed(checkVarOverLexical(caseStatements)))
+            {
+                return mlir::failure();
+            }
+        }
 
         auto location = loc(switchStatementAST);
 
