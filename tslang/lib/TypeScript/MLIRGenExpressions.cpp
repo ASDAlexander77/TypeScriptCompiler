@@ -7685,6 +7685,35 @@ namespace mlirgen
             return raw;
         };
 
+        // String.raw`a\n${x}`: its texts as written - a backslash and an `n` - and the values between them, as strings
+        // (#1872: "can't resolve property/field/base 'raw' of class 'String'")
+        if (auto tag = taggedTemplateExpressionAST->tag; tag == SyntaxKind::PropertyAccessExpression)
+        {
+            auto access = tag.as<PropertyAccessExpression>();
+            if (access->expression == SyntaxKind::Identifier && MLIRHelper::getName(access->expression.as<Identifier>()) == "String"
+                && access->name == SyntaxKind::Identifier && MLIRHelper::getName(access->name.as<Identifier>()) == "raw")
+            {
+                NodeFactory nf(NodeFactoryFlags::None);
+                auto text = [&](ts::TemplateLiteralLikeNode node) {
+                    return nf.createStringLiteral(stows(rawTextOf(node)));
+                };
+                Expression concatenation = templateExpressionAST->head
+                    ? text(templateExpressionAST->head.as<ts::TemplateLiteralLikeNode>())
+                    : text(templateExpressionAST.as<ts::TemplateLiteralLikeNode>());
+                for (auto span : templateExpressionAST->templateSpans)
+                {
+                    concatenation = nf.createBinaryExpression(concatenation, nf.createToken(SyntaxKind::PlusToken),
+                                                              nf.createParenthesizedExpression(span->expression));
+                    concatenation = nf.createBinaryExpression(concatenation, nf.createToken(SyntaxKind::PlusToken),
+                                                              text(span->literal.as<ts::TemplateLiteralLikeNode>()));
+                }
+
+                concatenation->pos = taggedTemplateExpressionAST->pos;
+                concatenation->_end = taggedTemplateExpressionAST->_end;
+                return mlirGen(concatenation, genContext);
+            }
+        }
+
         // a generic tag (`id\`hello\`` with `function id<T>(x: T)`) is the call `id(["hello"])`, which
         // infers its type arguments; called as is, its reference named no function ('ts.Call' op 'id'
         // does not reference a valid function). The tag is evaluated first, as in JavaScript.
