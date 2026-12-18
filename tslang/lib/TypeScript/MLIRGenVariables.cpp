@@ -2141,9 +2141,12 @@ namespace mlirgen
             // function itself. A `let`/`var` holds one function, instantiated with `any`. Kept generic,
             // a module variable named a function that was never instantiated (TSLANG 106) and a local
             // one crashed.
+            // (a module's `const` too: it is a global, which holds one function - called through it, the generic
+            // function's call was left with its type parameters, "failed to legalize 'ts.CallInternal'", #1922)
+            auto moduleLevel = !genContext.funcOp || genContext.funcOp == genContext.rootStatementsFuncOp;
             if (auto initValue = std::get<1>(typeAndInit);
                 initValue && std::get<2>(typeAndInit) == TypeProvided::No
-                && varClass.type != VariableType::Const && varClass.type != VariableType::ConstRef
+                && ((varClass.type != VariableType::Const && varClass.type != VariableType::ConstRef) || moduleLevel)
                 && (item->internalFlags & InternalFlags::ForceConst) != InternalFlags::ForceConst
                 && (item->internalFlags & InternalFlags::ForceConstRef) != InternalFlags::ForceConstRef
                 && isGenericFunctionReference(initValue))
