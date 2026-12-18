@@ -1,5 +1,17 @@
 # What's new
 
+- Everyday programs (#1871-#1906): two local `const` arrows that call each other compile (#1871); ``String.raw`a\n${x}` ``
+  (#1872); a generator with no type written has `return()` and `throw()`, under gc and rc, when its body has no `try` and
+  no `yield*` (#1874); `Number([5])` is 5 and `Number([1, 2])` NaN, not the array's address (#1878); a written type
+  argument (`xs.reduce<T | undefined>(...)` in a generic function) is read where it is written (#1879); a static method's
+  `this: typeof C` parameter (#1880); a tuple's optional element, named (`[name: string, note?: string]`) or not, may be
+  left out, and its length counts only the elements there (#1881, #1882); `Parameters<typeof f>` of a function of one
+  parameter is a tuple of one (#1883); `JSON.parse` given to `number[]`, `string[]` or an array of objects (#1886);
+  `raw.map(Pt.from)` of a `from(o: { x: number })` (#1887); `counts[k]++` of a key union (#1888); `Capitalize`,
+  `Uppercase`, `Lowercase` and `Uncapitalize` of a union (#1889); `<number>` of a `number | null` (#1890); `BigInt("0x1f")`,
+  `BigInt("0b101")`, `BigInt("0o7")` (#1900); and these are errors now, as in JavaScript and tsc: a `var` of a name its
+  block declares by `let`, `const` or `class` (#1904), `"use strict"` in a function with non-simple parameters (#1905),
+  two parameters of one name (#1906).
 - Everyday programs (#1850-#1868): `for (const k in Dir)` of an enum lists its names (#1850);
   `[{ name: "a" }, {}, { name: "b" }]` keeps `name` optional through the last element, which read undefined (#1851); an
   `any` holding undefined given for a `string | number | null | undefined` is undefined, not the text "undefined"
