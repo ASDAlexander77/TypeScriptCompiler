@@ -884,3 +884,4 @@ In the text, `…` stands for the parts of the message made at compile time (nam
 | 20873 | error | a function whose parameters have a default value, a rest or a pattern can't …have a "use strict" directive | MLIRGenFunctions.cpp |
 | 20874 | error | '…' is declared by let, const or class in this block already: a var can't …declare it again | MLIRGenStatements.cpp |
 | 20875 | error | the value's [Symbol.…asyncIterator…iterator…]() returns nothing: it gives no iterator to loop over | MLIRGenStatements.cpp |
+| 20876 | error | a value spread into a call must be an array, a tuple or an iterable: this one has a length but no elements to read | MLIRGenAccessCall.cpp |

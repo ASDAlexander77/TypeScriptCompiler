@@ -13287,6 +13287,15 @@ function __gpu_sort_T(__a: T[]) {
             CAST(lengthValue, location, builder.getIndexType(), lengthValue, genContext);
 
             auto elementType = evaluateElementAccess(location, source, false, genContext);
+            // an object with a length and no elements to read (`f(...{ length: 0 })`, Reflect.apply given one): no
+            // array, as tsc's TS2488 has it (the compiler crashed, #1921)
+            if (!elementType)
+            {
+                emitError(location) << TSLANG_CODE(20876) << "a value spread into a call must be an array, a tuple or an iterable: this one has a length "
+                                       "but no elements to read";
+                return mlir::failure();
+            }
+
             if (genContext.receiverType && genContext.receiverType != elementType)
             {
                 elementType = genContext.receiverType;
