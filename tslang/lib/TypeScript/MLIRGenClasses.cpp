@@ -2027,10 +2027,19 @@ namespace mlirgen
             {
                 // class can depend on other class declarations
                 // theModule.emitError("can't resolve dependencies in class: ") << newClassPtr->name;
+                staticBlockConstructors.clear();
                 return mlir::failure();
             }
 
         } while (notResolved > 0);
+
+        // the static blocks, after the static constructor that makes the static fields (mlirGenClassStaticBlockMember)
+        for (auto &[location, name] : staticBlockConstructors)
+        {
+            addGlobalConstructor(location, name);
+        }
+
+        staticBlockConstructors.clear();
 
         clearMembersProcessStates(classDeclarationAST, newClassPtr);
 
@@ -6892,7 +6901,12 @@ genContext);
                 return mlir::failure();
             }
 
-            addGlobalConstructor(location, fullInitGlobalFuncName);
+            // run after the class's static initializers, made by its static constructor once all members are (#1860):
+            // `static d = { level: 2 }; static { C.d.level = 3; }` read d before it was made
+            if (llvm::none_of(staticBlockConstructors, [&](auto &entry) { return entry.second == fullInitGlobalFuncName; }))
+            {
+                staticBlockConstructors.push_back({location, fullInitGlobalFuncName.str()});
+            }
         }
 
         return mlir::success();

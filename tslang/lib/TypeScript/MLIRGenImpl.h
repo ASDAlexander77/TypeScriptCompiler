@@ -30461,6 +30461,8 @@ class MLIRGenImpl
     // functions of the module's top level entered in the function map by their declared type before their body was
     // discovered (mlirGenFunctionPrototype): registerFunctionOp puts in the entry of the function it makes
     llvm::StringSet<> preRegisteredFunctions;
+    // the global constructors of the static blocks of the class being made, added after its static constructor's
+    SmallVector<std::pair<mlir::Location, std::string>> staticBlockConstructors;
 
     mlir::StringRef mainSourceFileName;
 
