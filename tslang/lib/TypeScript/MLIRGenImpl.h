@@ -9692,13 +9692,59 @@ class MLIRGenImpl
                                               nf.createPropertyAccessExpression(_a, nf.createIdentifier(S(LENGTH_FIELD_NAME))));
 
         // incr
-        auto incr = nf.createPrefixUnaryExpression(nf.createToken(SyntaxKind::PlusPlusToken), _i);
+        Expression incr = nf.createPrefixUnaryExpression(nf.createToken(SyntaxKind::PlusPlusToken), _i);
+
+        // A string is walked by its characters, not its bytes: the text is UTF-8, and `for (const c of "héllo")` gave
+        // the two bytes of `é` apart, broken (#1777, USER RULING 2026-12-18: length and indexing stay bytes)
+        Expression element;
+        auto _ci = nf.createIdentifier(S(".ci"));
+        // (not in a generator under -mm=own, whose state keeps the string a borrow, which a call of the helper may not take:
+        // there a string is walked by its bytes, as before)
+        auto walksCharacters = isa<mlir_ts::StringType>(mth.stripLiteralType(exprValue.getType())) && !forOfStringBytes
+                               && !(compileOptions.memoryModel == MemoryModelOwn && genContext.allocateVarsInContextThis);
+        forOfStringBytes = false;
+        if (walksCharacters)
+        {
+            // (generic, so made in the module that calls them, as the library's are: one made in a dry run's module was gone)
+            if (!existGenericFunctionMap(".utf8_char_at"))
+            {
+                std::string src = "function __utf8_len<S>(s: S, i: int): int {\n"
+                                  "const b = <u8><char>s[i];\n"
+                                  "return b < 0xC0 ? 1 : b >= 0xF0 ? 4 : b >= 0xE0 ? 3 : 2;\n"
+                                  "}\n"
+                                  "function __utf8_char_at<S>(s: S, i: int): string {\n"
+                                  "const n = __utf8_len(s, i);\n"
+                                  "let r: string = \"\" + <string>s[i];\n"
+                                  "for (let k = 1; k < n && i + k < s.length; k++) r = r + <string>s[i + k];\n"
+                                  "return r;\n"
+                                  "}\n";
+                MLIRLocationGuard vgLoc(overwriteLoc);
+                overwriteLoc = location;
+                if (mlir::failed(parsePartialStatements(stows(src))))
+                {
+                    return mlir::failure();
+                }
+            }
+
+            NodeArray<Expression> lenArguments;
+            lenArguments.push_back(_a);
+            lenArguments.push_back(_i);
+            incr = nf.createBinaryExpression(_i, nf.createToken(SyntaxKind::PlusEqualsToken),
+                                             nf.createCallExpression(nf.createIdentifier(S(".utf8_len")), undefined, lenArguments));
+            NodeArray<Expression> charArguments;
+            charArguments.push_back(_a);
+            charArguments.push_back(_ci);
+            element = nf.createCallExpression(nf.createIdentifier(S(".utf8_char_at")), undefined, charArguments);
+        }
+        else
+        {
+            element = nf.createElementAccessExpression(_a, _ci);
+        }
 
         // block
         NodeArray<ts::Statement> statements;
 
         NodeArray<VariableDeclaration> varOfConstDeclarations;
-        auto _ci = nf.createIdentifier(S(".ci"));
         varOfConstDeclarations.push_back(nf.createVariableDeclaration(_ci, undefined, undefined, _i));
         auto varsOfConst = nf.createVariableDeclarationList(varOfConstDeclarations, NodeFlags::Const);
 
@@ -9712,7 +9758,7 @@ class MLIRGenImpl
             auto varDeclList = forOfStatementAST->initializer.as<VariableDeclarationList>();
             if (!varDeclList->declarations.empty())
             {
-                varDeclList->declarations.front()->initializer = nf.createElementAccessExpression(_a, _ci);
+                varDeclList->declarations.front()->initializer = element;
                 statements.push_back(nf.createVariableStatement(undefined, varDeclList));
             }
         }
@@ -9720,7 +9766,7 @@ class MLIRGenImpl
         {
             // set value
             statements.push_back(nf.createExpressionStatement(
-                nf.createBinaryExpression(forOfStatementAST->initializer, nf.createToken(SyntaxKind::EqualsToken), nf.createElementAccessExpression(_a, _ci))
+                nf.createBinaryExpression(forOfStatementAST->initializer, nf.createToken(SyntaxKind::EqualsToken), element)
             ));
         }
 
@@ -12480,6 +12526,31 @@ class MLIRGenImpl
             }
 
             return written;
+        }
+
+        // a write to a field of an object of fixed fields, in a program that freezes one: a TypeError where it is frozen
+        // (#1787, USER RULING 2026-12-18), as JavaScript's strict mode has it
+        if (auto loadOp = dyn_cast_or_null<mlir_ts::LoadOp>(leftDefiningOp); loadOp && fileFreezesObjects()
+            && !genContext.allowPartialResolve && !isInHelperSource(location, genContext))
+        {
+            if (auto propertyRef = loadOp.getReference().getDefiningOp<mlir_ts::PropertyRefOp>();
+                propertyRef && isa<mlir_ts::ObjectType, mlir_ts::ClassType>(propertyRef.getObjectRef().getType())
+                && !inFrozenWriteCheck)
+            {
+                // (the library's function asked here: a helper's source names its own `__x` as `.x`)
+                MLIRValueGuard<bool> checkGuard(inFrozenWriteCheck);
+                inFrozenWriteCheck = true;
+                if (auto isFrozen = mlirGenFrozenRegistryCall(location, "__object_is_frozen", propertyRef.getObjectRef(), genContext))
+                {
+                    auto frozenResult = *isFrozen;
+                    EXIT_IF_FAILED_OR_NO_VALUE(frozenResult)
+                    auto source = "function __frozen_write<TFrozenWrite>(__frozen: boolean): void {\n"
+                                  "    if (__frozen) " + throwTypeErrorSource("Cannot assign to read only property of a frozen object") + "\n"
+                                  "}\n";
+                    auto checked = callInspectHelper(location, "frozen_write", source, {V(frozenResult)}, genContext);
+                    EXIT_IF_FAILED(checked)
+                }
+            }
         }
 
         auto leftExpressionValueBeforeCast = leftExpressionValue;
@@ -20260,6 +20331,9 @@ class MLIRGenImpl
 
         LLVM_DEBUG(printDebug(forOfStat););
 
+        // (a string spread into an array of characters, `const b: char[] = [...s]`: its bytes, as before)
+        MLIRValueGuard<bool> bytesGuard(forOfStringBytes);
+        forOfStringBytes = isa<mlir_ts::StringType>(mth.stripLiteralType(arraySrc.getType()));
         auto result = mlirGen(forOfStat, genContext);
         EXIT_IF_FAILED(result)
         releaseScopeOwnedVars(location, loopOwnedVars);
@@ -20458,6 +20532,141 @@ class MLIRGenImpl
         bool inspectLater = false;
     };
 
+    // two shapes that differ only in a number field being an integer in one, a number in the other (`{ u: 3 }`, `{ u: 12.5 }`,
+    // `[1]` and `[2.5]` inside): the one shape with `number` there; else none
+    mlir::Type mergeNumericShapes(mlir::Type left, mlir::Type right, bool ofObjects = false)
+    {
+        if (left == right)
+        {
+            return left;
+        }
+
+        if (mth.isNumericType(left) && mth.isNumericType(right)
+            && (isa<mlir_ts::NumberType>(left) || isa<mlir_ts::NumberType>(right))
+            && !isa<mlir_ts::BigIntType>(left) && !isa<mlir_ts::BigIntType>(right))
+        {
+            return getNumberType();
+        }
+
+        if (auto leftArray = dyn_cast<mlir_ts::ArrayType>(left))
+        {
+            if (auto rightArray = dyn_cast<mlir_ts::ArrayType>(right))
+            {
+                auto element = mergeNumericShapes(leftArray.getElementType(), rightArray.getElementType());
+                // `[[1], [2, [3]]]`: an array of `s32 | s32[]` takes an array of `s32` as one of it, as TypeScript's
+                // best common type does (`flat()` of the two kinds failed in the library, #1785)
+                auto memberOf = [](mlir::Type member, mlir::Type of) {
+                    auto unionType = dyn_cast<mlir_ts::UnionType>(of);
+                    return unionType && llvm::is_contained(unionType.getTypes(), member);
+                };
+                if (!element && memberOf(leftArray.getElementType(), rightArray.getElementType()))
+                {
+                    element = rightArray.getElementType();
+                }
+                else if (!element && memberOf(rightArray.getElementType(), leftArray.getElementType()))
+                {
+                    element = leftArray.getElementType();
+                }
+
+                return element ? mlir::Type(getArrayType(element)) : mlir::Type();
+            }
+
+            return mlir::Type();
+        }
+
+        if (auto leftObject = dyn_cast<mlir_ts::ObjectType>(left))
+        {
+            if (auto rightObject = dyn_cast<mlir_ts::ObjectType>(right))
+            {
+                auto storage = mergeNumericShapes(leftObject.getStorageType(), rightObject.getStorageType(), true);
+                return storage && isa<mlir_ts::TupleType>(storage) ? mlir::Type(getObjectType(storage)) : mlir::Type();
+            }
+
+            return mlir::Type();
+        }
+
+        auto leftTuple = dyn_cast<mlir_ts::TupleType>(left);
+        auto rightTuple = dyn_cast<mlir_ts::TupleType>(right);
+        if (!leftTuple || !rightTuple)
+        {
+            return mlir::Type();
+        }
+
+        // objects one of which has fields the other has not (`[{ age: 3 }, {}]`): the one shape with those fields
+        // optional, as TypeScript types the literal (`{ age?: number }`); `{}`'s `age` read undefined, and given for
+        // `{ age?: number }` the first's 3 was lost (#1774, #1776). Only where every field of the smaller one is the
+        // larger one's: shapes apart (`{ a: 1 }`, `{ b: "x" }`) stay a union told apart by its tag
+        if (ofObjects && leftTuple.size() != rightTuple.size())
+        {
+            auto larger = leftTuple.size() > rightTuple.size() ? leftTuple : rightTuple;
+            auto smaller = larger == leftTuple ? rightTuple : leftTuple;
+            auto smallerFields = smaller.getFields();
+            SmallVector<mlir_ts::FieldInfo> fields;
+            auto matched = 0;
+            for (auto &field : larger.getFields())
+            {
+                auto inSmaller = llvm::find_if(smallerFields, [&](auto &other) { return other.id == field.id; });
+                if (inSmaller == smallerFields.end())
+                {
+                    if (!field.id || field.isConditional)
+                    {
+                        return mlir::Type();
+                    }
+
+                    auto optionalType = isa<mlir_ts::OptionalType>(field.type) ? field.type : getOptionalType(field.type);
+                    fields.push_back({field.id, optionalType, false, field.accessLevel});
+                    continue;
+                }
+
+                if (inSmaller->isConditional != field.isConditional || inSmaller->accessLevel != field.accessLevel)
+                {
+                    return mlir::Type();
+                }
+
+                auto fieldType = mergeNumericShapes(field.type, inSmaller->type);
+                if (!fieldType)
+                {
+                    return mlir::Type();
+                }
+
+                matched++;
+                fields.push_back({field.id, fieldType, field.isConditional, field.accessLevel});
+            }
+
+            if (matched != (int)smallerFields.size())
+            {
+                return mlir::Type();
+            }
+
+            return getTupleType(fields);
+        }
+
+        if (leftTuple.size() != rightTuple.size())
+        {
+            return mlir::Type();
+        }
+
+        SmallVector<mlir_ts::FieldInfo> fields;
+        for (auto [leftField, rightField] : llvm::zip(leftTuple.getFields(), rightTuple.getFields()))
+        {
+            if (leftField.id != rightField.id || leftField.isConditional != rightField.isConditional
+                || leftField.accessLevel != rightField.accessLevel)
+            {
+                return mlir::Type();
+            }
+
+            auto fieldType = mergeNumericShapes(leftField.type, rightField.type);
+            if (!fieldType)
+            {
+                return mlir::Type();
+            }
+
+            fields.push_back({leftField.id, fieldType, leftField.isConditional, leftField.accessLevel});
+        }
+
+        return getTupleType(fields);
+    }
+
     mlir::LogicalResult accumulateArrayItemType(mlir::Location location, mlir::Type type, struct ArrayInfo &arrayInfo,
                                                 bool keepLiteralType = false)
     {
@@ -20509,8 +20718,32 @@ class MLIRGenImpl
                 arrayInfo.dataType = TypeData::Tuple;
             }
             
-            auto merged = false;
-            elementType = mth.mergeType(location, elementType, wideType, merged);
+            // `[{ u: 12.5 }, { u: 3 }]`: one shape whose number fields are numbers, as `[12.5, 3]` is a number[] - not a
+            // union of two shapes, which no `{ u: number }[]` was given ("invalid cast", #1786). The elements still
+            // differ, and are cast to it
+            // (two arrays only where one's element is a union with the other's in it, `[[1], [2, [3]]]`: a literal of
+            // integer arrays and number arrays, `[[1], [2.5]]`, is made of constants of their own types)
+            auto unionHolds = [](mlir::Type of, mlir::Type member) {
+                auto unionType = dyn_cast<mlir_ts::UnionType>(of);
+                return unionType && llvm::is_contained(unionType.getTypes(), member);
+            };
+            auto leftArray = dyn_cast<mlir_ts::ArrayType>(elementType);
+            auto rightArray = dyn_cast<mlir_ts::ArrayType>(wideType);
+            auto arraysOfUnion = leftArray && rightArray
+                                 && (unionHolds(leftArray.getElementType(), rightArray.getElementType())
+                                     || unionHolds(rightArray.getElementType(), leftArray.getElementType()));
+            auto sameShape = !arrayInfo.recevierContext.receiverElementType
+                                && ((isa<mlir_ts::ObjectType>(elementType) && isa<mlir_ts::ObjectType>(wideType)) || arraysOfUnion)
+                                ? mergeNumericShapes(elementType, wideType) : mlir::Type();
+            if (sameShape)
+            {
+                elementType = sameShape;
+            }
+            else
+            {
+                auto merged = false;
+                elementType = mth.mergeType(location, elementType, wideType, merged);
+            }
         }
 
         //LLVM_DEBUG(llvm::dbgs() << "\n!! result element type: " << elementType << "\n";);
@@ -20559,6 +20792,41 @@ class MLIRGenImpl
             accumulateArrayItemType(location, arrayElementType, arrayInfo);
 
             return mlir::success();
+        }
+
+        // `[..."héllo"]`: the string's characters, as `for...of` walks them, not its UTF-8 bytes (#1777); spread as the
+        // array of them. `const b: char[] = [...s]` keeps its bytes
+        // (not in a run that only finds types: the type is string[] either way, and a helper made there left an empty block
+        // in `const b: char[] = [...s]`, whose run that makes code keeps the bytes)
+        if (isa<mlir_ts::StringType>(mth.stripLiteralType(type))
+            && !isa_and_nonnull<mlir_ts::CharType>(arrayInfo.recevierContext.receiverElementType) && !genContext.dummyRun
+            && !genContext.allowPartialResolve)
+        {
+            if (!existGenericFunctionMap(".utf8_chars"))
+            {
+                std::string src = "function __utf8_chars<S>(s: S): string[] {\n"
+                                  "const r: string[] = [];\n"
+                                  "for (const c of s) r.push(c);\n"
+                                  "return r;\n"
+                                  "}\n";
+                MLIRLocationGuard vgLoc(overwriteLoc);
+                overwriteLoc = location;
+                if (mlir::failed(parsePartialStatements(stows(src))))
+                {
+                    return mlir::failure();
+                }
+            }
+
+            auto charsRef = resolveIdentifier(location, ".utf8_chars", genContext);
+            if (!charsRef)
+            {
+                return mlir::failure();
+            }
+
+            SmallVector<mlir::Value, 4> operands{itemValue};
+            auto chars = mlirGenCallExpression(location, charsRef, {}, operands, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(chars)
+            return processArrayValuesSpreadElement(location, V(chars), values, arrayInfo, genContext);
         }
 
         if (auto array = dyn_cast<mlir_ts::StringType>(type))
@@ -24097,6 +24365,54 @@ class MLIRGenImpl
     void mlirGenClassFieldAccessorsForBase(ClassInfo::TypePtr newClassPtr, PropertyDeclaration propertyDeclaration);
 
     mlir::Type overriddenNumericReturnType(ClassInfo::TypePtr classInfo, StringRef methodName);
+    bool overriddenInFile(StringRef baseName, StringRef methodName);
+    // a write being checked against the frozen objects (mlirGenSaveLogicOneItem): not again from inside the check
+    bool inFrozenWriteCheck = false;
+    // the next for...of made walks a string's bytes (mlirGenAppendArrayByEachElement), not its characters
+    bool forOfStringBytes = false;
+
+    // a call of the default library's frozen-object registry (`__object_freeze(o)`, `__object_is_frozen(o)`) with the object
+    // as an Opaque; none where the library has no such function (#1787)
+    std::optional<ValueOrLogicalResult> mlirGenFrozenRegistryCall(mlir::Location location, StringRef functionName,
+                                                                  mlir::Value objectValue, const GenContext &genContext)
+    {
+        auto funcRef = resolveIdentifier(location, functionName, genContext);
+        if (!funcRef)
+        {
+            funcRef = resolveIdentifier(location, ("_" + functionName).str(), genContext);
+        }
+
+        if (!funcRef)
+        {
+            return std::nullopt;
+        }
+
+        mlir::Value opaque = builder.create<mlir_ts::CastOp>(location, getOpaqueType(), objectValue);
+        SmallVector<mlir::Value, 4> operands{opaque};
+        return mlirGenCallExpression(location, funcRef, {}, operands, genContext);
+    }
+
+    // whether the file being compiled freezes an object (`Object.freeze(` in its text): only then is a write to a field of
+    // an object checked against the frozen ones (#1787)
+    bool fileFreezesObjects()
+    {
+        if (!sourceFile)
+        {
+            return false;
+        }
+
+        auto [entry, inserted] = fileFreezesObjectsCache.try_emplace(sourceFile.operator->(), false);
+        if (inserted)
+        {
+            entry->second = sourceFile->text.find(S("Object.freeze(")) != string::npos;
+        }
+
+        return entry->second;
+    }
+
+    llvm::DenseMap<const void *, bool> fileFreezesObjectsCache;
+    // (overriddenInFile: for each file, each base class's names of the methods its subclasses override)
+    llvm::DenseMap<const void *, llvm::StringMap<llvm::StringSet<>>> overriddenMethodsByFile;
 
     void mlirGenClassGetterOnlyForBase(ClassInfo::TypePtr newClassPtr, ClassLikeDeclaration classDeclarationAST);
 

@@ -14,7 +14,7 @@ export class Weights {
         for (let i = 3; i >= 0; i--) size = size * 256 + this.bytes[i];
         let text = "";
         for (let i = 0; i < size; i++) text += String.fromCharCode(this.bytes[8 + i]);
-        this.header = JSON.parse(text);
+        this.header = JsonValue.parse(text);
         this.start = 8 + size;
         for (let b = 0; b < 65536; b++) {
             const exponent = (b >> 7) & 255, fraction = (b & 127) / 128.0;
