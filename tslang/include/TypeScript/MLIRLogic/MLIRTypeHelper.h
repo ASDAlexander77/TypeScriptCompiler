@@ -4438,6 +4438,13 @@ class MLIRTypeHelper
     // TODO: review all union merge logic
     mlir::Type getUnionTypeMergeTypes(mlir::Location location, UnionTypeProcessContext &unionContext, bool mergeLiterals = true, bool mergeTypes = true, bool disableStrickNullCheck = false)
     {
+        // `T | undefined` of a T that is optional already (`number | undefined` given for T): that optional, not an
+        // optional of it - the library's ObjectDictionary<number | undefined> read each value as undefined, and a
+        // `Box<number | undefined>` ran out of memory (#1865)
+        auto optionalOf = [](mlir::Type type) -> mlir::Type {
+            return isa<mlir_ts::OptionalType>(type) ? type : mlir::Type(mlir_ts::OptionalType::get(type));
+        };
+
         // merge types with literal types
         for (auto literalType : unionContext.literalTypes)
         {
@@ -4516,7 +4523,7 @@ class MLIRTypeHelper
 
             if (unionContext.isUndefined)
             {
-                return mlir_ts::OptionalType::get(resType);
+                return optionalOf(resType);
             }
 
             return resType;
@@ -4538,7 +4545,7 @@ class MLIRTypeHelper
             mlir::Type retType = mergedTypesAll.size() == 1 ? mergedTypesAll.front() : getUnionType(mergedTypesAll);
             if (unionContext.isUndefined)
             {
-                return mlir_ts::OptionalType::get(retType);
+                return optionalOf(retType);
             }
 
             return retType;
@@ -4553,7 +4560,7 @@ class MLIRTypeHelper
         mlir::Type retType = typesAll.size() == 1 ? typesAll.front() : getUnionType(typesAll);
         if (unionContext.isUndefined)
         {
-            return mlir_ts::OptionalType::get(retType);
+            return optionalOf(retType);
         }
 
         return retType;
