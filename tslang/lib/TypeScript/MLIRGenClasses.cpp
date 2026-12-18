@@ -353,9 +353,13 @@ namespace mlirgen
             // real body would: then the real body finds it generated. (Not into the module an
             // expression is evaluated in for its type, which is erased: marked as generated, it was half made by the next dry run
             // of the real module and then made again. `class L<T> { m = new Bx<T>(); }`, #1753.)
+            // (or met by the discovery pass only, generated into its module, which is gone: `swap(): Pair<B, A>` of
+            // `Pair<number, string>`, a dry run of `p.map(...)` meeting `Pair<string, number>` first, #1810)
             if (genContext.allowPartialResolve && discoveryDepth == 0
                 && newClassPtr->processingAtEvaluation < ProcessingStages::Processing
-                && newClassPtr->processing < ProcessingStages::Processing && theModule != tempModule)
+                && (newClassPtr->processing < ProcessingStages::Processing
+                    || newClassPtr->processingModule != theModule.getOperation())
+                && theModule != tempModule)
             {
                 GenContext realGenContext{};
                 realGenContext.rootContext = genContext.rootContext;
@@ -3256,6 +3260,32 @@ namespace mlirgen
             {
                 type = baseType;
             }
+            // `legs = 4` implementing an interface's `legs?: number`: a number, as TypeScript has it, not the s32 of
+            // the literal, which the interface's field could not read (#1815, as an override widens, USER RULING #1781)
+            else if (fromIntegerLiteral)
+            {
+                for (auto &implement : newClassPtr->implements)
+                {
+                    auto interfaceField = implement.interface ? implement.interface->findField(fieldId) : nullptr;
+                    if (!interfaceField)
+                    {
+                        continue;
+                    }
+
+                    auto interfaceFieldType = interfaceField->type;
+                    if (auto optionalType = dyn_cast_or_null<mlir_ts::OptionalType>(interfaceFieldType))
+                    {
+                        interfaceFieldType = optionalType.getElementType();
+                    }
+
+                    if (isa_and_nonnull<mlir_ts::NumberType>(interfaceFieldType))
+                    {
+                        type = getNumberType();
+                    }
+
+                    break;
+                }
+            }
         }
 
         LLVM_DEBUG(dbgs() << "\n!! class field: " << fieldId << " type: " << type << " access level: " << accessLevel);
@@ -5015,8 +5045,8 @@ genContext);
             }
 
             GenContext callGenContext(genContext);
-            callGenContext.typeAliasMap.insert({".TYPE_ALIAS_T", mlir::cast<mlir_ts::ArrayType>(rest.getType()).getElementType()});
-            callGenContext.typeAliasMap.insert({".TYPE_ALIAS_U", elementType});
+            callGenContext.typeAliasMap.insert_or_assign(".TYPE_ALIAS_T", mlir::cast<mlir_ts::ArrayType>(rest.getType()).getElementType());
+            callGenContext.typeAliasMap.insert_or_assign(".TYPE_ALIAS_U", elementType);
             SmallVector<mlir::Value, 4> operands{first, rest,
                 builder.create<mlir_ts::ConstantOp>(location, builder.getIndexType(), builder.getIndexAttr(start))};
             NodeFactory nf(NodeFactoryFlags::None);

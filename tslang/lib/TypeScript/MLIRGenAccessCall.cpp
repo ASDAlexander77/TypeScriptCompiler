@@ -13204,6 +13204,17 @@ function __gpu_sort_T(__a: T[]) {
             return mlir::success();
         }
 
+        // a tuple gives as many as it has, the parameters after them (an optional one, or one an argument after the
+        // spread is for) left to what follows (`fmt(...t)` of `fmt(a, b, c?)` and a pair t, #1814)
+        if (auto tupleType = dyn_cast<mlir_ts::TupleType>(mth.stripValueType(source.getType())))
+        {
+            count = std::min<int>(count, tupleType.size());
+        }
+        else if (auto constTupleType = dyn_cast<mlir_ts::ConstTupleType>(source.getType()))
+        {
+            count = std::min<int>(count, constTupleType.size());
+        }
+
         if (hasIterator(location, source, genContext))
         {
             // treat it as <???>.next().value structure

@@ -2704,14 +2704,27 @@ namespace mlirgen
             {
                 if (!isa<mlir_ts::NullType, mlir_ts::AnyType, mlir_ts::UnknownType>(effectiveType))
                 {
-                    auto hasNullOrAny = false;
-                    if (auto unionType = dyn_cast<mlir_ts::UnionType>(effectiveType))
-                    {
-                        auto foundType = llvm::find_if(unionType.getTypes(), [&] (auto elementOfUnionType) {
-                            return elementOfUnionType == valueType || isa<mlir_ts::AnyType, mlir_ts::UnknownType>(elementOfUnionType);
-                        });
-                        hasNullOrAny |= foundType != unionType.getTypes().end();
-                    }
+                    // (a member may be a union or an optional of its own: `[null, undefined, "abc", 1.5]`'s element type,
+                    // `number | null | string | undefined`, holds null inside, #1809)
+                    std::function<bool(mlir::Type)> hasNullOrAnyIn = [&](mlir::Type member) -> bool {
+                        if (member == valueType || isa<mlir_ts::AnyType, mlir_ts::UnknownType>(member))
+                        {
+                            return true;
+                        }
+
+                        if (auto optType = dyn_cast<mlir_ts::OptionalType>(member))
+                        {
+                            return hasNullOrAnyIn(optType.getElementType());
+                        }
+
+                        if (auto unionType = dyn_cast<mlir_ts::UnionType>(member))
+                        {
+                            return llvm::any_of(unionType.getTypes(), hasNullOrAnyIn);
+                        }
+
+                        return false;
+                    };
+                    auto hasNullOrAny = isa<mlir_ts::UnionType>(effectiveType) && hasNullOrAnyIn(effectiveType);
 
                     if (!hasNullOrAny)
                     {
@@ -3295,11 +3308,11 @@ namespace mlirgen
         NodeFactory nf(NodeFactoryFlags::None);
         GenContext iterGenContext(genContext);
         NodeArray<TypeNode> typeArguments;
-        iterGenContext.typeAliasMap.insert({".ITER_T", elementType});
+        iterGenContext.typeAliasMap.insert_or_assign(".ITER_T", elementType);
         typeArguments.push_back(nf.createTypeReferenceNode(nf.createIdentifier(S(".ITER_T")).as<Node>()));
-        iterGenContext.typeAliasMap.insert({".ITER_S", srcInterfaceType});
+        iterGenContext.typeAliasMap.insert_or_assign(".ITER_S", srcInterfaceType);
         typeArguments.push_back(nf.createTypeReferenceNode(nf.createIdentifier(S(".ITER_S")).as<Node>()));
-        iterGenContext.typeAliasMap.insert({".ITER_I", interfaceType});
+        iterGenContext.typeAliasMap.insert_or_assign(".ITER_I", interfaceType);
         typeArguments.push_back(nf.createTypeReferenceNode(nf.createIdentifier(S(".ITER_I")).as<Node>()));
 
         SmallVector<mlir::Value, 4> operands{value};
@@ -3405,17 +3418,17 @@ namespace mlirgen
         // generic, the string one too (its T unused): a function made only in a pass whose module is thrown away
         // (an evaluation, a discovery pass) left a call to nothing; a specialization is made again where it is used
         NodeFactory nf(NodeFactoryFlags::None);
-        iterGenContext.typeAliasMap.insert({".ITER_T", elementType});
+        iterGenContext.typeAliasMap.insert_or_assign(".ITER_T", elementType);
         typeArguments.push_back(nf.createTypeReferenceNode(nf.createIdentifier(S(".ITER_T")).as<Node>()));
         if (isClass)
         {
-            iterGenContext.typeAliasMap.insert({".ITER_C", baseValueType});
+            iterGenContext.typeAliasMap.insert_or_assign(".ITER_C", baseValueType);
             typeArguments.push_back(nf.createTypeReferenceNode(nf.createIdentifier(S(".ITER_C")).as<Node>()));
         }
 
         if (ownModel)
         {
-            iterGenContext.typeAliasMap.insert({".ITER_I", interfaceType});
+            iterGenContext.typeAliasMap.insert_or_assign(".ITER_I", interfaceType);
             typeArguments.push_back(nf.createTypeReferenceNode(nf.createIdentifier(S(".ITER_I")).as<Node>()));
         }
 
@@ -3859,7 +3872,19 @@ namespace mlirgen
                 return isNumericSource(nestedArrayType.getElementType());
             }
 
-            return isa<mlir::IntegerType>(type) || isa<mlir::FloatType>(type);
+            // number literals, and unions of them (`(0 | 1)[]` of a callback `(_, j) => i === j ? 1 : 0`, #1807)
+            auto isNumericLiteral = [&](mlir::Type member) {
+                auto literalType = dyn_cast<mlir_ts::LiteralType>(member);
+                return literalType && (isa<mlir::IntegerType>(literalType.getElementType())
+                                       || isa<mlir::FloatType>(literalType.getElementType())
+                                       || isa<mlir_ts::NumberType>(literalType.getElementType()));
+            };
+            if (auto unionType = dyn_cast<mlir_ts::UnionType>(type))
+            {
+                return llvm::all_of(unionType.getTypes(), isNumericLiteral);
+            }
+
+            return isa<mlir::IntegerType>(type) || isa<mlir::FloatType>(type) || isNumericLiteral(type);
         };
 
         // what a number can be assigned to: another number type, `any`, or a union holding a number
@@ -5178,10 +5203,19 @@ namespace mlirgen
 
             // `<any[]>a` of a box that holds an array of anything else (`[1, 2]`, `["a"]`): a new array of its elements,
             // each boxed. They were read as boxes, which crashed (#1707)
+            // (`unknown[]` too, laid out as `any[]`: `if (Array.isArray(x)) flat(x)` of an `x: unknown` and a
+            // `flat(a: unknown[])` read the s32s of `[2, 3]` as boxes, #1802)
             if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(type); arrayType && !genContext.allowPartialResolve
-                && isa<mlir_ts::AnyType>(arrayType.getElementType()) && compileOptions.memoryModel != MemoryModelOwn
+                && isa<mlir_ts::AnyType, mlir_ts::UnknownType>(arrayType.getElementType()) && compileOptions.memoryModel != MemoryModelOwn
                 && !isInHelperSource(location, genContext))
             {
+                if (isa<mlir_ts::UnknownType>(arrayType.getElementType()))
+                {
+                    auto boxes = cast(location, getArrayType(getAnyType()), value, genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(boxes)
+                    return V(builder.create<mlir_ts::CastOp>(location, type, V(boxes)));
+                }
+
                 auto holdsBoxes = builder.create<mlir_ts::IsTupleOfLayoutOp>(location, getBooleanType(), value,
                                                                              mlir::TypeAttr::get(type));
                 return conditionalValue(location, holdsBoxes,
@@ -7083,11 +7117,11 @@ namespace mlirgen
         assert(funcResult);
 
         GenContext funcCallGenContext(genContext);
-        funcCallGenContext.typeAliasMap.insert({".TYPE_ALIAS_T", type});
+        funcCallGenContext.typeAliasMap.insert_or_assign(".TYPE_ALIAS_T", type);
 
         for (auto [index, instanceOfType] : enumerate(classInstances))
         {
-            funcCallGenContext.typeAliasMap.insert({"TYPE_INST_ALIAS" + std::to_string(index), instanceOfType});
+            funcCallGenContext.typeAliasMap.insert_or_assign("TYPE_INST_ALIAS" + std::to_string(index), instanceOfType);
         }
 
         // Any interface type will do to read an interface value back out of the box: they all
@@ -7148,7 +7182,11 @@ namespace mlirgen
                 auto implementsIt = llvm::any_of(classInfo->implements, [&](const ImplementInfo &implementInfo) {
                     return implementInfo.interface && implementInfo.interface->isOrExtends(interfaceInfo.get());
                 });
-                if (implementsIt || classInterfaceVTablesCast.contains(interfaceVTableNameForClass(classInfo, interfaceInfo)))
+                // (a dictionary - what JSON.parse made - is read by the interface's fields, castAnyToInterface: one
+                // asked as a class with a vtable for the interface failed on its fields, #1804)
+                auto dictionary = StringRef(classInfo->fullName).starts_with("ObjectDictionary<");
+                if (implementsIt
+                    || (!dictionary && classInterfaceVTablesCast.contains(interfaceVTableNameForClass(classInfo, interfaceInfo))))
                 {
                     implementers.push_back(classInfo);
                 }
@@ -7294,6 +7332,67 @@ namespace mlirgen
         SmallVector<ClassInfo::TypePtr> others;
         collectAnyToInterfaceClasses(interfaceInfo, implementers, others);
 
+        // a dictionary - an object JSON.parse made (#1782) - given as an interface of fields only (`const o: Order =
+        // JSON.parse(text)`): an object of the interface's fields, each read from it by name and cast to its type
+        // (#1804). A copy: what is written through the interface is not seen in the dictionary.
+        SmallVector<std::pair<std::string, mlir::Type>> dictionaryFields;
+        auto fromDictionary = compileOptions.memoryModel != MemoryModelOwn && !!getGenericClassInfoByFullName("ObjectDictionary");
+        std::function<void(InterfaceInfo::TypePtr)> collectFields = [&](InterfaceInfo::TypePtr info) {
+            if (!info || !info->methods.empty() || !info->accessors.empty() || !info->indexes.empty())
+            {
+                fromDictionary = false;
+                return;
+            }
+
+            for (auto &field : info->fields)
+            {
+                auto id = dyn_cast_or_null<mlir::StringAttr>(field.id);
+                if (!id || !field.type || isa<mlir_ts::FunctionType, mlir_ts::HybridFunctionType, mlir_ts::BoundFunctionType>(field.type)
+                    || llvm::any_of(dictionaryFields, [&](auto &known) { return known.first == id.getValue(); }))
+                {
+                    fromDictionary &= !!id && !!field.type;
+                    continue;
+                }
+
+                auto fieldType = field.isConditional && !isa<mlir_ts::OptionalType>(field.type)
+                    ? mlir::Type(mlir_ts::OptionalType::get(field.type)) : field.type;
+                dictionaryFields.push_back({id.getValue().str(), fieldType});
+            }
+
+            for (auto &extent : info->extends)
+            {
+                collectFields(std::get<1>(extent));
+            }
+        };
+        if (fromDictionary)
+        {
+            collectFields(interfaceInfo);
+        }
+
+        // the class of a dictionary of any values, asked by `instanceof` as an implementer is (by its generic's name
+        // the instance's global was not there to ask)
+        mlir_ts::ClassType dictionaryClassType;
+        if (fromDictionary && !dictionaryFields.empty())
+        {
+            NodeFactory nf(NodeFactoryFlags::None);
+            NodeArray<TypeNode> typeArguments;
+            typeArguments.push_back(nf.createToken(SyntaxKind::AnyKeyword).as<TypeNode>());
+            auto dictionaryTypeNode = nf.createTypeReferenceNode(nf.createIdentifier(S("ObjectDictionary")).as<Node>(), typeArguments);
+            // (in a context of its own: the class may be made here first, and its methods were made for the cast's
+            // receiver - the interface - when made in the cast's context: `d["id"]` read as the interface)
+            GenContext dictionaryGenContext{};
+            dictionaryGenContext.allowPartialResolve = genContext.allowPartialResolve;
+            dictionaryClassType = dyn_cast_or_null<mlir_ts::ClassType>(getType(dictionaryTypeNode, dictionaryGenContext));
+        }
+
+        // (asked by its fields, not as a class that implements the interface: its index signature is no field of it)
+        if (dictionaryClassType)
+        {
+            auto isDictionary = [&](ClassInfo::TypePtr classInfo) { return classInfo->classType == dictionaryClassType; };
+            implementers.erase(std::remove_if(implementers.begin(), implementers.end(), isDictionary), implementers.end());
+            others.erase(std::remove_if(others.begin(), others.end(), isDictionary), others.end());
+        }
+
         // info, we add "_" extra as scanner append "_" in front of "__";
         // (one made at the end of the module has a name of its own: refreshAnyToInterfaceCasts)
         auto funcName = late ? ".unbox_interface_late" : ".unbox_interface";
@@ -7308,7 +7407,7 @@ namespace mlirgen
 
         // `a` narrowed by `typeof` is the first word of the box; `b` is the box
         stringstream ss;
-        ss << S("function __") << convertUTF8toWide(std::string(funcName + 1)) << S("<T>(a: any) : T {\nconst b = a;\n");
+        ss << S("function __") << convertUTF8toWide(std::string(funcName + 1)) << S("<TInterface>(a: any) : TInterface {\nconst b = a;\n");
         ss << S("if (typeof a == 'class') {\n");
         for (auto [index, _] : enumerate(implementers))
         {
@@ -7319,6 +7418,19 @@ namespace mlirgen
         {
             ss << S("if (a instanceof TYPE_OTHER_ALIAS") << index << S(") ");
             throwNotImplemented(ss, other->fullName);
+        }
+
+        if (dictionaryClassType)
+        {
+            // (`b`, the box: a narrowed by it was read as the dictionary on past the block, in the `return` at the end)
+            ss << S("if (b instanceof TYPE_DICT_ALIAS) {\nconst d = <TYPE_DICT_ALIAS>b;\nconst r: TYPE_IFACE_ALIAS = { ");
+            for (auto [index, field] : enumerate(dictionaryFields))
+            {
+                auto name = nameInGeneratedString(field.first);
+                ss << S("\"") << name << S("\": <TYPE_FIELD_ALIAS") << index << S(">d[\"") << name << S("\"], ");
+            }
+
+            ss << S("};\nreturn <TInterface>r;\n}\n");
         }
 
         ss << S("throw \"Can't cast from any: the class object has no vtable for interface '")
@@ -7343,8 +7455,8 @@ namespace mlirgen
         ss << S("if (typeof a == 'object' || typeof a == 'tuple') throw \"Can't cast from any: an object literal has no vtable for interface '")
            << nameInGeneratedString(interfaceInfo->fullName) << S("'\";\n");
         // null and undefined have a box of their own under the counting models, not the null pair
-        ss << S("if (typeof a == 'null' || typeof a == 'undefined') {\nconst n: TYPE_ANY_INTERFACE_ALIAS | null = null;\nreturn <T>n;\n}\n");
-        ss << S("return <T><TYPE_ANY_INTERFACE_ALIAS>a;\n}\n");
+        ss << S("if (typeof a == 'null' || typeof a == 'undefined') {\nconst n: TYPE_ANY_INTERFACE_ALIAS | null = null;\nreturn <TInterface>n;\n}\n");
+        ss << S("return <TInterface><TYPE_ANY_INTERFACE_ALIAS>a;\n}\n");
 
         auto src = ss.str();
 
@@ -7364,15 +7476,28 @@ namespace mlirgen
         assert(funcResult);
 
         GenContext funcCallGenContext(genContext);
-        funcCallGenContext.typeAliasMap.insert({".TYPE_ALIAS_T", interfaceType});
+        // (the cast's receiver is not what the body's reads are for: `d["id"]` of the dictionary was read as the
+        // interface, #1804)
+        funcCallGenContext.receiverType = mlir::Type();
+        funcCallGenContext.typeAliasMap.insert_or_assign(".TYPE_ALIAS_T", interfaceType);
         for (auto [index, classInfo] : enumerate(implementers))
         {
-            funcCallGenContext.typeAliasMap.insert({"TYPE_INST_ALIAS" + std::to_string(index), classInfo->classType});
+            funcCallGenContext.typeAliasMap.insert_or_assign("TYPE_INST_ALIAS" + std::to_string(index), classInfo->classType);
         }
 
         for (auto [index, classInfo] : enumerate(others))
         {
-            funcCallGenContext.typeAliasMap.insert({"TYPE_OTHER_ALIAS" + std::to_string(index), classInfo->classType});
+            funcCallGenContext.typeAliasMap.insert_or_assign("TYPE_OTHER_ALIAS" + std::to_string(index), classInfo->classType);
+        }
+
+        if (dictionaryClassType)
+        {
+            funcCallGenContext.typeAliasMap.insert_or_assign("TYPE_DICT_ALIAS", dictionaryClassType);
+            funcCallGenContext.typeAliasMap.insert_or_assign("TYPE_IFACE_ALIAS", interfaceType);
+            for (auto [index, field] : enumerate(dictionaryFields))
+            {
+                funcCallGenContext.typeAliasMap.insert_or_assign("TYPE_FIELD_ALIAS" + std::to_string(index), field.second);
+            }
         }
 
         // see castPrimitiveTypeFromAny: any interface type reads an interface value out of the box
@@ -7445,7 +7570,7 @@ namespace mlirgen
         assert(funcResult);
 
         GenContext funcCallGenContext(genContext);
-        funcCallGenContext.typeAliasMap.insert({".TYPE_ALIAS_T", type});
+        funcCallGenContext.typeAliasMap.insert_or_assign(".TYPE_ALIAS_T", type);
 
         // asked before the call: every box's tag has a descriptor, a tuple's or not
         SmallVector<mlir::Value, 4> operands;
@@ -7825,8 +7950,8 @@ namespace mlirgen
         assert(funcResult);
 
         GenContext funcCallGenContext(genContext);
-        funcCallGenContext.typeAliasMap.insert({".TYPE_ALIAS_T", classType});
-        funcCallGenContext.typeAliasMap.insert({"TYPE_INST_ALIAS0", classType});
+        funcCallGenContext.typeAliasMap.insert_or_assign(".TYPE_ALIAS_T", classType);
+        funcCallGenContext.typeAliasMap.insert_or_assign("TYPE_INST_ALIAS0", classType);
         funcCallGenContext.typeAliasMap.insert(
             {"TYPE_ANY_INTERFACE_ALIAS",
              mlir_ts::InterfaceType::get(builder.getContext(), mlir::FlatSymbolRefAttr::get(builder.getContext(), ".any_interface"))});
@@ -8538,17 +8663,17 @@ namespace mlirgen
                 assert(funcResult);
 
                 GenContext funcCallGenContext(genContext);
-                funcCallGenContext.typeAliasMap.insert({".TYPE_ALIAS_T", value.getType()});
-                funcCallGenContext.typeAliasMap.insert({".TYPE_ALIAS_U", type});
+                funcCallGenContext.typeAliasMap.insert_or_assign(".TYPE_ALIAS_T", value.getType());
+                funcCallGenContext.typeAliasMap.insert_or_assign(".TYPE_ALIAS_U", type);
 
                 for (auto [index, instanceOfType] : enumerate(classInstances))
                 {
-                    funcCallGenContext.typeAliasMap.insert({"TYPE_INST_ALIAS" + std::to_string(index), instanceOfType});
+                    funcCallGenContext.typeAliasMap.insert_or_assign("TYPE_INST_ALIAS" + std::to_string(index), instanceOfType);
                 }
 
                 for (auto [index, tupleType] : enumerate(tupleTypes))
                 {
-                    funcCallGenContext.typeAliasMap.insert({"TYPE_TUPLE_ALIAS" + std::to_string(index), tupleType});
+                    funcCallGenContext.typeAliasMap.insert_or_assign("TYPE_TUPLE_ALIAS" + std::to_string(index), tupleType);
                 }
 
                 SmallVector<mlir::Value, 4> operands;
@@ -9017,12 +9142,12 @@ namespace mlirgen
 
         NodeFactory nf(NodeFactoryFlags::None);
         NodeArray<TypeNode> typeArguments;
-        adapterGenContext.typeAliasMap.insert({".ANY_CALL_F", funcType});
+        adapterGenContext.typeAliasMap.insert_or_assign(".ANY_CALL_F", funcType);
         typeArguments.push_back(nf.createTypeReferenceNode(nf.createIdentifier(S(".ANY_CALL_F")).as<Node>()));
         for (auto [index, input] : enumerate(inputs))
         {
             auto alias = ".ANY_CALL_P" + std::to_string(index);
-            adapterGenContext.typeAliasMap.insert({alias, input});
+            adapterGenContext.typeAliasMap.insert_or_assign(alias, input);
             typeArguments.push_back(nf.createTypeReferenceNode(nf.createIdentifier(stows(alias)).as<Node>()));
         }
 
@@ -9093,7 +9218,7 @@ namespace mlirgen
 
         NodeFactory nf(NodeFactoryFlags::None);
         GenContext checkGenContext(genContext);
-        checkGenContext.typeAliasMap.insert({".ANY_CHECK_T", getAnyType()});
+        checkGenContext.typeAliasMap.insert_or_assign(".ANY_CHECK_T", getAnyType());
 
         SmallVector<mlir::Value, 4> operands;
         operands.push_back(value);
@@ -9180,7 +9305,7 @@ namespace mlirgen
         }
 
         GenContext invokeGenContext(genContext);
-        invokeGenContext.typeAliasMap.insert({".ANY_INVOKE_T", getAnyType()});
+        invokeGenContext.typeAliasMap.insert_or_assign(".ANY_INVOKE_T", getAnyType());
 
         SmallVector<mlir::Value, 4> operands;
         operands.push_back(callee);
@@ -9666,7 +9791,7 @@ namespace mlirgen
                 NodeArray<TypeNode> typeArguments;
                 GenContext callGenContext(genContext);
                 auto addTypeArgument = [&](StringRef alias, mlir::Type type) {
-                    callGenContext.typeAliasMap.insert({alias, type});
+                    callGenContext.typeAliasMap.insert_or_assign(alias, type);
                     typeArguments.push_back(nf.createTypeReferenceNode(nf.createIdentifier(stows(alias.str())).as<Node>()));
                 };
                 addTypeArgument(".HELD_I", call.interfaceType);
@@ -10112,7 +10237,7 @@ namespace mlirgen
 
         NodeFactory nf(NodeFactoryFlags::None);
         NodeArray<TypeNode> typeArguments;
-        adapterGenContext.typeAliasMap.insert({".ANY_KEYS_T", type});
+        adapterGenContext.typeAliasMap.insert_or_assign(".ANY_KEYS_T", type);
         typeArguments.push_back(nf.createTypeReferenceNode(nf.createIdentifier(S(".ANY_KEYS_T")).as<Node>()));
 
         SmallVector<mlir::Value, 4> noOperands;
@@ -10258,7 +10383,7 @@ namespace mlirgen
 
         NodeFactory nf(NodeFactoryFlags::None);
         GenContext keyGenContext(genContext);
-        keyGenContext.typeAliasMap.insert({".ANY_KEY_T", getAnyType()});
+        keyGenContext.typeAliasMap.insert_or_assign(".ANY_KEY_T", getAnyType());
 
         mlir::Value valueValue;
         if (value)

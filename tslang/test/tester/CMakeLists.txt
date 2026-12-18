@@ -6056,6 +6056,27 @@ foreach(everyday_mm gc rc own)
     endforeach()
 endforeach()
 
+# Everyday programs compared with Node (3): fills, JSON.parse to an interface, overloads, Promise.any (#1797-#1815)
+foreach(hunt3_mm gc rc)
+    foreach(hunt3_mode jit compile)
+        add_test(NAME test-${hunt3_mode}-${hunt3_mm}-defaultlib-everyday-hunt3
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DMODE=${hunt3_mode}"
+                         "-DMM=${hunt3_mm}"
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DTSLANG_BIN=${CMAKE_BINARY_DIR}/bin"
+                         "-DTEST=${CMAKE_CURRENT_SOURCE_DIR}/defaultlib/everyday_hunt3.ts"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/everyday-hunt3-${hunt3_mm}-${hunt3_mode}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DLLVM_LIB=${defaultlib_collector_llvm_lib}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         "-DOPT=${defaultlib_collector_opt}"
+                         "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
+        set_tests_properties(test-${hunt3_mode}-${hunt3_mm}-defaultlib-everyday-hunt3 PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    endforeach()
+endforeach()
+
 # Methods called on an `any` (#1749). Not own, which reads no `any` by key.
 foreach(any_methods_mm gc rc)
     foreach(any_methods_mode jit compile)
