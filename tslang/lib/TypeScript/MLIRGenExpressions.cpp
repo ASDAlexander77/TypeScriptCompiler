@@ -6871,9 +6871,39 @@ namespace mlirgen
                     auto receiverClassInfo = getClassInfoByFullName(receiverClassType.getName().getValue());
                     if (receiverClassInfo && receiverClassInfo->originClassType == genericClassType)
                     {
-                        value = builder.create<mlir_ts::ClassRefOp>(
-                            location, receiverClassType,
-                            mlir::FlatSymbolRefAttr::get(builder.getContext(), receiverClassType.getName().getValue()));
+                        // specialized as `new Box<number>(5)` is: a class made for a type only (a function's return type,
+                        // `function mk(): Box<number> { return new Box(5); }`) has no constructor yet, "'Box<number>.constructor'
+                        // does not reference a valid function"
+                        auto specializedValue = mlir::Value();
+                        if (genericClassInfo && !genericClassInfo->typeParams.empty()
+                            && llvm::all_of(genericClassInfo->typeParams, [&](auto &typeParam) {
+                                   auto found = receiverClassInfo->typeParamsWithArgs.find(typeParam->getName());
+                                   return found != receiverClassInfo->typeParamsWithArgs.end() && found->getValue().second;
+                               }))
+                        {
+                            NodeFactory nf(NodeFactoryFlags::None);
+                            GenContext argsGenContext(genContext);
+                            NodeArray<TypeNode> typeArgumentNodes;
+                            for (auto [index, typeParam] : llvm::enumerate(genericClassInfo->typeParams))
+                            {
+                                auto alias = ".NEW_RECEIVER_CLASS_ARG" + std::to_string(index);
+                                argsGenContext.typeAliasMap.insert_or_assign(
+                                    alias, receiverClassInfo->typeParamsWithArgs.find(typeParam->getName())->getValue().second);
+                                typeArgumentNodes.push_back(nf.createTypeReferenceNode(nf.createIdentifier(stows(alias)).as<Node>()));
+                            }
+
+                            auto specialized = mlirGen(typeExpression, typeArgumentNodes, argsGenContext);
+                            if (!specialized.failed() && V(specialized) && V(specialized).getType() == receiverClassType)
+                            {
+                                specializedValue = V(specialized);
+                            }
+                        }
+
+                        value = specializedValue ? specializedValue
+                                                 : builder.create<mlir_ts::ClassRefOp>(
+                                                       location, receiverClassType,
+                                                       mlir::FlatSymbolRefAttr::get(builder.getContext(), receiverClassType.getName().getValue()))
+                                                       .getResult();
                     }
                 }
             }
