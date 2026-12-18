@@ -20,7 +20,7 @@ class Rc implements Shape {
 }
 
 function sum(shapes: Shape[]): number {
-    let total = 0;
+    let total: number = 0;
     for (let i = 0; i < shapes.length; i++) total += shapes[i].area();
     return total;
 }
@@ -36,10 +36,10 @@ function main() {
         else shapes.push(new Rc(i, 2));
     }
 
-    let local = 0;
+    let local: number = 0;
     for (let i = 0; i < shapes.length; i++) local += shapes[i].area();
 
-    let steps = 0;
+    let steps: number = 0;
     for (const v of count(3)) steps += v;
 
     assert(sum(shapes) == 170, "sum");

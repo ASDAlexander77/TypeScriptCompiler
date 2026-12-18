@@ -40,14 +40,14 @@ function last(items: Item[]): number {
 }
 
 function main() {
-    let total = 0;
+    let total: number = 0;
     for (let i = 0; i < 1000; i++) {
         G.push(new Big(i, [1, 2, 3]));
         total += last(G);
     }
     assert(total == 502500, "Big.take");
 
-    let total2 = 0;
+    let total2: number = 0;
     for (let i = 0; i < 1000; i++) {
         G.push(new Reset(i, [1, 2]));
         total2 += last(G);
