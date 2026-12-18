@@ -614,6 +614,8 @@ enum class InternalFlags : number
     MergedSignatures = 1 << 28,
     // a method that calls itself in a function of its body: known to its class while the body is discovered
     NamesItselfInFunction = 1 << 29,
+    // `a.map(f)` of an `any` that holds no array and no string: looked up in what it holds (mlirGenMethodOfAny)
+    CallOfAnyAsIs = 1 << 30,
 };
 
 ENUM_OPS(InternalFlags)

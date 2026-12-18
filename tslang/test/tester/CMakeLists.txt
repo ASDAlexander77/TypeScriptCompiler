@@ -2238,6 +2238,12 @@ endforeach()
 # a string given to a union of literals of mixed kinds is the ordinary error (#1491)
 add_test(NAME test-compile-00-literal-union-assign-error COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00literal_union_assign_error.ts")
 set_tests_properties(test-compile-00-literal-union-assign-error PROPERTIES PASS_REGULAR_EXPRESSION "type 'string' is not assignable to type '\"a\" \\| 0'" FAIL_REGULAR_EXPRESSION "ts.Cast|Stack dump|Assertion failed")
+# the strings of a generic tag are not found again at the address of their freed array: a compile failed now and then
+add_test(NAME test-template-strings-address
+         COMMAND ${CMAKE_COMMAND}
+                 "-DTSLANG=$<TARGET_FILE:tslang>"
+                 "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}/test/tester/template-strings"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/template-strings-address.cmake")
 # a parameter property's default reads the parameters before it (#1494)
 foreach(mm gc rc none own)
     tslang_add_test(NAME test-compile-${mm}-00-param-property-default-reads-earlier COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00param_property_default_reads_earlier.ts")
@@ -4737,6 +4743,12 @@ set(TSLANG_CORPUS
     00private_member_in_brackets.ts
     00read_held_object.ts
     00any_null_interface.ts
+    00any_compare_typeof.ts
+    00const_arrow_recursive_void.ts
+    00generic_class_members.ts
+    00generator_next_untyped.ts
+    00union_shape_members_cast.ts
+    00indexed_access_callback.ts
     00type_literal_accessors.ts
     00array_conversions.ts
     00with_statement.ts
@@ -6018,6 +6030,69 @@ foreach(map_result_mm gc own)
                          "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
                          -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
         set_tests_properties(test-${map_result_mode}-${map_result_mm}-defaultlib-map-declared-result PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    endforeach()
+endforeach()
+
+# Everyday classes over the default library (#1753, #1756)
+foreach(everyday_mm gc rc own)
+    foreach(everyday_mode jit compile)
+        add_test(NAME test-${everyday_mode}-${everyday_mm}-defaultlib-everyday-classes
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DMODE=${everyday_mode}"
+                         "-DMM=${everyday_mm}"
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DTSLANG_BIN=${CMAKE_BINARY_DIR}/bin"
+                         "-DTEST=${CMAKE_CURRENT_SOURCE_DIR}/defaultlib/everyday_classes.ts"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/everyday-classes-${everyday_mm}-${everyday_mode}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DLLVM_LIB=${defaultlib_collector_llvm_lib}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         "-DOPT=${defaultlib_collector_opt}"
+                         "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
+        set_tests_properties(test-${everyday_mode}-${everyday_mm}-defaultlib-everyday-classes PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    endforeach()
+endforeach()
+
+# Methods called on an `any` (#1749). Not own, which reads no `any` by key.
+foreach(any_methods_mm gc rc)
+    foreach(any_methods_mode jit compile)
+        add_test(NAME test-${any_methods_mode}-${any_methods_mm}-defaultlib-any-methods
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DMODE=${any_methods_mode}"
+                         "-DMM=${any_methods_mm}"
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DTSLANG_BIN=${CMAKE_BINARY_DIR}/bin"
+                         "-DTEST=${CMAKE_CURRENT_SOURCE_DIR}/defaultlib/any_methods.ts"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/any-methods-${any_methods_mm}-${any_methods_mode}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DLLVM_LIB=${defaultlib_collector_llvm_lib}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         "-DOPT=${defaultlib_collector_opt}"
+                         "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
+        set_tests_properties(test-${any_methods_mode}-${any_methods_mm}-defaultlib-any-methods PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    endforeach()
+endforeach()
+
+# JSON.stringify of a union of interfaces (#1744); own waits for the default library's next release
+foreach(json_iface_mm gc rc)
+    foreach(json_iface_mode jit compile)
+        add_test(NAME test-${json_iface_mode}-${json_iface_mm}-defaultlib-json-interface-union
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DMODE=${json_iface_mode}"
+                         "-DMM=${json_iface_mm}"
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DTSLANG_BIN=${CMAKE_BINARY_DIR}/bin"
+                         "-DTEST=${CMAKE_CURRENT_SOURCE_DIR}/defaultlib/json_interface_union.ts"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/json-interface-union-${json_iface_mm}-${json_iface_mode}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DLLVM_LIB=${defaultlib_collector_llvm_lib}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         "-DOPT=${defaultlib_collector_opt}"
+                         "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
+        set_tests_properties(test-${json_iface_mode}-${json_iface_mm}-defaultlib-json-interface-union PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
     endforeach()
 endforeach()
 
@@ -7454,6 +7529,13 @@ add_test(NAME test-compile-diagnostic-location-static-field-initializer
 set_tests_properties(test-compile-diagnostic-location-static-field-initializer
                      PROPERTIES PASS_REGULAR_EXPRESSION "static_field_initializer\\.ts:6:32: error: can't cast from 'null' to 'Reference<string>' in 'strict null mode'"
                                 FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed|static_field_initializer\\.ts:1:")
+add_test(NAME test-compile-diagnostic-location-private-constructor
+         COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=none
+                 "${PROJECT_SOURCE_DIR}/test/tester/diagnostic-location/private_constructor.ts"
+                 -o "${CMAKE_CURRENT_BINARY_DIR}/diagnostic-location-private-constructor.obj")
+set_tests_properties(test-compile-diagnostic-location-private-constructor
+                     PROPERTIES PASS_REGULAR_EXPRESSION "private_constructor\\.ts:8:15: error: Constructor of class 'Single<.*' is private"
+                                FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
 add_test(NAME test-compile-diagnostic-location-implicit-constructor
          COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=none
                  "${PROJECT_SOURCE_DIR}/test/tester/diagnostic-location/implicit_constructor.ts"
@@ -9206,6 +9288,18 @@ tslang_add_test(NAME test-jit-00-read-held-object COMMAND test-runner -jit "${PR
 tslang_add_test(NAME test-jit-own-00-read-held-object COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00read_held_object.ts")
 tslang_add_test(NAME test-compile-00-any-null-interface COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_null_interface.ts")
 tslang_add_test(NAME test-jit-00-any-null-interface COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_null_interface.ts")
+tslang_add_test(NAME test-compile-00-any-compare-typeof COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_compare_typeof.ts")
+tslang_add_test(NAME test-jit-00-any-compare-typeof COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_compare_typeof.ts")
+tslang_add_test(NAME test-compile-00-const-arrow-recursive-void COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00const_arrow_recursive_void.ts")
+tslang_add_test(NAME test-jit-00-const-arrow-recursive-void COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00const_arrow_recursive_void.ts")
+tslang_add_test(NAME test-compile-00-generic-class-members COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_class_members.ts")
+tslang_add_test(NAME test-jit-00-generic-class-members COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_class_members.ts")
+tslang_add_test(NAME test-compile-00-generator-next-untyped COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00generator_next_untyped.ts")
+tslang_add_test(NAME test-jit-00-generator-next-untyped COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00generator_next_untyped.ts")
+tslang_add_test(NAME test-compile-00-union-shape-members-cast COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00union_shape_members_cast.ts")
+tslang_add_test(NAME test-jit-00-union-shape-members-cast COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00union_shape_members_cast.ts")
+tslang_add_test(NAME test-compile-00-indexed-access-callback COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00indexed_access_callback.ts")
+tslang_add_test(NAME test-jit-00-indexed-access-callback COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00indexed_access_callback.ts")
 tslang_add_test(NAME test-compile-00-type-literal-accessors COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00type_literal_accessors.ts")
 tslang_add_test(NAME test-compile-own-00-type-literal-accessors COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00type_literal_accessors.ts")
 tslang_add_test(NAME test-jit-00-type-literal-accessors COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00type_literal_accessors.ts")

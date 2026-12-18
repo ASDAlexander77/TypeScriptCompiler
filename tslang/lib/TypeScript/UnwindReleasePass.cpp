@@ -1600,6 +1600,13 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
             // it again. A call given it that is not the move borrows it (`checkC(c); this.items.push(c);`)
             for (auto &[slot, takers] : keptParams)
             {
+                // (nothing to give back yet where the call makes the parameter's default: `constructor(private m = new
+                // Map<K, V>())`, whose slot is made after it, #1756)
+                if (auto *slotOp = slot.getDefiningOp(); slotOp && !dominance.properlyDominates(slotOp, site.call))
+                {
+                    continue;
+                }
+
                 if (llvm::any_of(plan.releases, [&](mlir::Operation *release) { return resourceOf(release) == slot; }) ||
                     llvm::is_contained(takers, site.call) ||
                     llvm::any_of(takers, [&](mlir::Operation *taker) { return mayRunAfter(region, taker, site.call); }) ||

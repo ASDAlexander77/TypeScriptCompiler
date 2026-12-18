@@ -13463,6 +13463,15 @@ function __gpu_sort_T(__a: T[]) {
                     return mlir::failure();
                 }
 
+                // (a constructor that can't be reached from here was not called, with nothing said, #1760)
+                if (classInfo->getHasConstructor() && detectAccessLevel(classInfo->classType, genContext) < classInfo->constructorAccessLevel)
+                {
+                    auto isPrivate = classInfo->constructorAccessLevel == mlir_ts::AccessLevel::Private;
+                    emitError(location) << "Constructor of class '" << classInfo->fullName << "' is " << (isPrivate ? "private" : "protected")
+                                        << " and only accessible within the class declaration";
+                    return mlir::failure();
+                }
+
                 auto funcValueRef = evaluateProperty(location, newOp, constructorName, thisTypeGenContext);
                 if (funcValueRef)
                 {

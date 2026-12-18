@@ -2734,6 +2734,41 @@ namespace mlirgen
             }
         }
 
+        // with no type written, next() takes what its yields are given to: `const r: boolean = yield x` a boolean, as
+        // TypeScript types it, `const r = yield x` an any. A generator that uses the value of none takes nothing (#1757)
+        else if (!functionLikeDeclarationBaseAST->type && functionLikeDeclarationBaseAST->body
+                 && !hasModifier(functionLikeDeclarationBaseAST, SyntaxKind::AsyncKeyword))
+        {
+            auto yields = 0;
+            auto unused = 0;
+            SmallVector<TypeNode> givenTo;
+            FilterVisitorSkipFuncsAST<YieldExpression> yieldsVisitor(SyntaxKind::YieldExpression, [&](auto yieldExpression) {
+                yields += yieldExpression->asteriskToken ? 0 : 1;
+            });
+            yieldsVisitor.visit(functionLikeDeclarationBaseAST->body);
+            auto isYield = [](Node node) {
+                return node == SyntaxKind::YieldExpression && !node.as<YieldExpression>()->asteriskToken;
+            };
+            FilterVisitorSkipFuncsAST<ExpressionStatement> statementsVisitor(SyntaxKind::ExpressionStatement, [&](auto statement) {
+                unused += isYield(statement->expression) ? 1 : 0;
+            });
+            statementsVisitor.visit(functionLikeDeclarationBaseAST->body);
+            FilterVisitorSkipFuncsAST<VariableDeclaration> variablesVisitor(SyntaxKind::VariableDeclaration, [&](auto variable) {
+                if (variable->type && variable->initializer && isYield(variable->initializer))
+                {
+                    givenTo.push_back(variable->type);
+                }
+            });
+            variablesVisitor.visit(functionLikeDeclarationBaseAST->body);
+            if (yields > unused)
+            {
+                TypeNode sentType = givenTo.size() == 1 && yields - unused == 1 ? givenTo.front()
+                                                                                : nf.createToken(SyntaxKind::AnyKeyword).as<TypeNode>();
+                nextParameters.push_back(nf.createParameterDeclaration(undefined, undefined, nf.createIdentifier(S(GENERATOR_SENT_NAME)),
+                                                                       nf.createToken(SyntaxKind::QuestionToken), sentType));
+            }
+        }
+
         // create method next in object
         auto nextMethodDecl =
             nf.createMethodDeclaration(undefined, undefined, nf.createIdentifier(S(ITERATOR_NEXT)), undefined,

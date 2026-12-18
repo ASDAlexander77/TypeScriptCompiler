@@ -1029,6 +1029,8 @@ namespace mlirgen
 
             // its own type parameters are its own, not those of the same names of the function it is given to
             GenContext valueGenContext(genContext);
+            // ...and it is code of the class it is written in: `ps.forEach(p => this.ps.push(p))` (#1752)
+            valueGenContext.thisClassType = functionGenericTypeInfo->thisClassType;
             for (auto &typeParam : functionGenericTypeInfo->typeParams)
             {
                 valueGenContext.typeParamsWithArgs.erase(typeParam->getName());
@@ -2357,6 +2359,7 @@ namespace mlirgen
             genericTypeGenContext.dummyRun = false;
             genericTypeGenContext.cleanUps = nullptr;
             genericTypeGenContext.cleanUpOps = nullptr;
+            leaveInstantiatingCode(genericClassInfo, genericTypeGenContext);
             auto typeParams = genericClassInfo->typeParams;
             shadowTypeParameters(typeParams, genericTypeGenContext);
             auto [result, hasAnyNamedGenericType] = zipTypeParametersWithArguments(
@@ -2464,6 +2467,7 @@ namespace mlirgen
             genericTypeGenContext.dummyRun = false;
             genericTypeGenContext.cleanUps = nullptr;
             genericTypeGenContext.cleanUpOps = nullptr;
+            leaveInstantiatingCode(genericClassInfo, genericTypeGenContext);
             auto typeParams = genericClassInfo->typeParams;
             auto [result, hasAnyNamedGenericType] = zipTypeParametersWithArguments(
                 location, typeParams, typeArguments, genericTypeGenContext.typeParamsWithArgs, genContext);
@@ -2586,6 +2590,13 @@ namespace mlirgen
             }
 
             typeArguments.push_back(std::get<1>(found->getValue()));
+        }
+
+        // one of an argument still generic (`flatMap<U>(f: (v: T) => Maybe<U>)` in Maybe) is a type only, nothing of it is
+        // generated: deferred, it was never known to be the generic's, and U could not be inferred through it (#1759)
+        if (llvm::any_of(typeArguments, [&](mlir::Type type) { return mth.isGenericType(type); }))
+        {
+            return mlir_ts::ClassType();
         }
 
         auto namePtr = StringRef(name).copy(stringAllocator);

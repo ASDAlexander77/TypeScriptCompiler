@@ -2576,6 +2576,22 @@ namespace mlirgen
             }
         }
 
+        // `const f = ((n: number) => ... f(n - 1) ...) as T`: a T (#1751)
+        if (initializer == SyntaxKind::AsExpression || initializer == SyntaxKind::TypeAssertionExpression)
+        {
+            TypeNode assertedType = initializer == SyntaxKind::AsExpression ? initializer.as<AsExpression>()->type
+                                                                            : initializer.as<TypeAssertion>()->type;
+            auto asserted = withoutAssertions(initializer);
+            if (assertedType == SyntaxKind::TypeReference && MLIRHelper::getName(assertedType.as<TypeReferenceNode>()->typeName) == "const"
+                || asserted != SyntaxKind::ArrowFunction && asserted != SyntaxKind::FunctionExpression
+                || !functionInInitializerReadsName(initializer, MLIRHelper::getName(item->name)))
+            {
+                return mlir::Type();
+            }
+
+            return getType(assertedType, genContext);
+        }
+
         // An object literal with a method or an accessor (`const counter = { n: 0, inc() { counter.n++; ... } }`,
         // `const a = { prop: 42, get self() { return a; } }`) is the type its own methods take for `this`: the
         // object type named for the literal (mlirGen of ObjectLiteralExpression), whose fields are set before the
@@ -2592,7 +2608,23 @@ namespace mlirgen
         }
 
         auto function = initializer.as<FunctionLikeDeclarationBase>();
-        if (!function->type || (function->typeParameters && function->typeParameters.size() > 0)
+        // `const go = (n: number) => { if (n > 0) go(n - 1); }`: no result written, and none returned: void (#1750)
+        TypeNode resultType = function->type;
+        if (!resultType && function->body == SyntaxKind::Block)
+        {
+            auto returnsValue = false;
+            FilterVisitorSkipFuncsAST<ReturnStatement> returns(SyntaxKind::ReturnStatement, [&](auto returnStatement) {
+                returnsValue |= !!returnStatement->expression;
+            });
+            returns.visit(function->body);
+            if (!returnsValue)
+            {
+                NodeFactory voidFactory(NodeFactoryFlags::None);
+                resultType = voidFactory.createToken(SyntaxKind::VoidKeyword);
+            }
+        }
+
+        if (!resultType || (function->typeParameters && function->typeParameters.size() > 0)
             || hasModifier(function, SyntaxKind::AsyncKeyword) || function->asteriskToken)
         {
             return mlir::Type();
@@ -2619,7 +2651,7 @@ namespace mlirgen
             parameters.push_back(parameter);
         }
 
-        auto signature = nf.createFunctionTypeNode(undefined, parameters, function->type);
+        auto signature = nf.createFunctionTypeNode(undefined, parameters, resultType);
         return getType(signature, genContext);
     }
     // An object literal of constants only (`{ a: 1, b: "x", c: { d: true } }`): what a `const` folds into a constant

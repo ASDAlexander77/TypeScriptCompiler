@@ -3758,9 +3758,153 @@ namespace mlirgen
         }
     }
 
+    std::optional<ValueOrLogicalResult> MLIRGenImpl::mlirGenMethodOfAny(CallExpression callExpression, const GenContext &genContext)
+    {
+        auto location = loc(callExpression);
+        auto callee = callExpression->expression;
+        if (callee != SyntaxKind::PropertyAccessExpression || callExpression->questionDotToken
+            || (callExpression->internalFlags & InternalFlags::CallOfAnyAsIs) == InternalFlags::CallOfAnyAsIs
+            // (which reads no `any` by key)
+            || compileOptions.memoryModel == MemoryModelOwn || isInHelperSource(location, genContext))
+        {
+            return std::nullopt;
+        }
+
+        auto access = callee.as<PropertyAccessExpression>();
+        auto name = MLIRHelper::getName(access->name);
+        auto ofArray = isArrayReadMember(name);
+        auto ofString = isStringMember(name);
+        auto ofNumber = llvm::is_contained({"toFixed", "toPrecision", "toExponential"}, name);
+        if ((!ofArray && !ofString && !ofNumber) || access->questionDotToken || access->expression == SyntaxKind::SuperKeyword)
+        {
+            return std::nullopt;
+        }
+
+        auto savedErrorMessagesCount = genContext.postponedMessages ? genContext.postponedMessages->size() : 0;
+        auto forgetErrors = [&]() {
+            if (genContext.postponedMessages)
+            {
+                rollbackPostponedErrorMessages(genContext.postponedMessages, savedErrorMessagesCount);
+            }
+        };
+
+        auto objectType = evaluate(access->expression, genContext);
+        forgetErrors();
+        if (!isa_and_nonnull<mlir_ts::AnyType>(objectType) || isAnyKnownToBeArray(access->expression))
+        {
+            return std::nullopt;
+        }
+
+        auto object = mlirGen(access->expression, genContext);
+        if (object.failed_or_no_value())
+        {
+            return mlir::failure();
+        }
+
+        // what the method is called of is made once
+        constexpr auto OBJECT_NAME = ".any_object";
+        SymbolTableScopeT varScope(symbolTable);
+        auto varDecl = std::make_shared<VariableDeclarationDOM>(OBJECT_NAME, V(object).getType(), location);
+        if (mlir::failed(declare(location, varDecl, V(object), genContext)))
+        {
+            return mlir::failure();
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        auto placed = [&](auto made) {
+            made->pos = callExpression->pos;
+            made->_end = callExpression->_end;
+            return made;
+        };
+        auto objectName = [&]() { return placed(nf.createIdentifier(S(".any_object"))); };
+        auto callOf = [&](Expression of) {
+            return placed(nf.createCallExpression(placed(nf.createPropertyAccessExpression(of, access->name)), callExpression->typeArguments,
+                                                  callExpression->arguments));
+        };
+
+        auto asIs = callOf(objectName());
+        asIs->internalFlags |= InternalFlags::CallOfAnyAsIs;
+        Expression result = asIs;
+
+        // not where the method takes other arguments: `o.find("x")` of a class of the program
+        mlir::Type firstType;
+        if (callExpression->arguments.size() > 0 && callExpression->arguments.front() != SyntaxKind::SpreadElement)
+        {
+            firstType = evaluate(callExpression->arguments.front(), genContext);
+            forgetErrors();
+        }
+
+        auto isOfAny = isa_and_nonnull<mlir_ts::AnyType, mlir_ts::UnknownType>(firstType);
+        auto takesFunction = llvm::is_contained({"map", "filter", "forEach", "every", "some", "reduce", "reduceRight", "find", "findIndex",
+                                                 "findLast", "findLastIndex", "flatMap"}, name);
+        auto takesText = llvm::is_contained({"indexOf", "lastIndexOf", "includes", "concat", "split", "startsWith", "endsWith",
+                                             "localeCompare"}, name);
+        ofArray = ofArray && (!takesFunction || isOfAny || (firstType && mth.isAnyFunctionType(firstType))
+                              || callExpression->arguments.front() == SyntaxKind::ArrowFunction
+                              || callExpression->arguments.front() == SyntaxKind::FunctionExpression);
+        ofString = ofString && (!takesText || !firstType || isOfAny || !mth.isNumericType(mth.stripLiteralType(firstType)));
+
+        SmallVector<const void *> copies;
+        auto forgetCopies = llvm::make_scope_exit([&]() {
+            for (auto copy : copies)
+            {
+                callCopyNames.erase(copy);
+            }
+        });
+
+        auto addKind = [&](string kind, TypeNode type) {
+            auto call = callOf(placed(nf.createParenthesizedExpression(placed(nf.createAsExpression(objectName(), type)))));
+            copies.push_back(static_cast<const void *>(call.operator->()));
+            callCopyNames[copies.back()] = "." + wstos(kind);
+            auto valueType = evaluate(call, genContext);
+            forgetErrors();
+            if (!valueType && name != "forEach")
+            {
+                return;
+            }
+
+            auto isNothing = !valueType || isa<mlir_ts::VoidType, mlir::NoneType>(valueType);
+            Expression value = isNothing ? Expression(call)
+                                         : Expression(placed(nf.createAsExpression(call, nf.createToken(SyntaxKind::AnyKeyword).as<TypeNode>())));
+            auto test = placed(nf.createBinaryExpression(placed(nf.createTypeOfExpression(objectName())),
+                                                         nf.createToken(SyntaxKind::EqualsEqualsEqualsToken),
+                                                         placed(nf.createStringLiteral(kind))));
+            result = placed(nf.createConditionalExpression(test, nf.createToken(SyntaxKind::QuestionToken), value,
+                                                           nf.createToken(SyntaxKind::ColonToken), result));
+        };
+
+        if (ofNumber)
+        {
+            addKind(S("number"), nf.createToken(SyntaxKind::NumberKeyword).as<TypeNode>());
+        }
+
+        if (ofString)
+        {
+            addKind(S("string"), nf.createToken(SyntaxKind::StringKeyword).as<TypeNode>());
+        }
+
+        if (ofArray)
+        {
+            addKind(S("array"), nf.createArrayTypeNode(nf.createToken(SyntaxKind::AnyKeyword).as<TypeNode>()).as<TypeNode>());
+        }
+
+        return mlirGen(result, genContext);
+    }
+
     ValueOrLogicalResult MLIRGenImpl::mlirGen(CallExpression callExpression, const GenContext &genContext)
     {
         auto location = loc(callExpression);
+
+        if (auto ofAny = mlirGenMethodOfAny(callExpression, genContext))
+        {
+            return *ofAny;
+        }
+
+        MLIRValueGuard<std::string> copyGuard(MLIRHelper::anonymousNameCopy);
+        if (auto copyName = callCopyNames.find(static_cast<const void *>(callExpression.operator->())); copyName != callCopyNames.end())
+        {
+            MLIRHelper::anonymousNameCopy += copyName->second;
+        }
 
         if (auto settled = allSettledOfCalls(callExpression))
         {
@@ -6743,7 +6887,13 @@ namespace mlirgen
 
                 auto stringsLiteral = nf.createArrayLiteralExpression(strings, false);
                 callArguments.push_back(stringsLiteral);
-                auto &rawTexts = templateRawTexts[static_cast<const void *>(stringsLiteral.operator->())];
+                // (known by the array's address only while the call is made: the array is freed after it, and an
+                // array made later at that address - the arguments of a call of an `any` in the function's next pass -
+                // was taken for these strings, its elements read as string literals, and the compiler failed with
+                // bad_alloc, now and then)
+                auto stringsKey = static_cast<const void *>(stringsLiteral.operator->());
+                auto forgetStrings = llvm::make_scope_exit([&]() { templateRawTexts.erase(stringsKey); });
+                auto &rawTexts = templateRawTexts[stringsKey];
                 rawTexts.push_back(rawTextOf(templateExpressionAST->head ? templateExpressionAST->head.as<ts::TemplateLiteralLikeNode>()
                                                                          : templateExpressionAST.as<ts::TemplateLiteralLikeNode>()));
                 for (auto span : templateExpressionAST->templateSpans)
