@@ -1,5 +1,17 @@
 # What's new
 
+- Everyday programs, compared with Node (2):
+  - The elements of an array literal: `[{ age: 3 }, {}]` is an array of `{ age?: number }`, so `{}`'s `age` is undefined (it
+    read null) and the first given for `{ age?: number }` keeps its 3 (#1774, #1776); `[{ u: 12.5 }, { u: 3 }]` is of one
+    shape with a number field, and `[[1], [2, [3]]]` an array of `(s32 | s32[])[]`, not unions no typed array was given
+    (#1778, #1785, #1786).
+  - `for (const i in arr)` gives strings, `"0"`, `"1"`, as JavaScript does: `i + 1` was 1, and `i === "1"` false (#1792).
+  - `a.with(i, v)` (#1784); `a.flat(2)` of a number literal (#1783); `m?.join()` of a `string[] | null` failed to compile (#1788);
+    `p.split("=") as [string, string]` is a tuple of the first elements (#1791); `new Set("banana")` is a set of its characters
+    (#1780).
+  - `T extends { length: number }` takes a string or an array (#1789); `type Ctor<T = {}> = ...` named with no arguments takes
+    its defaults, which made the mixin pattern work (#1779); `String(x)` of a value typed by a class with no `toString`, an
+    abstract base, calls its subclass's, found at run time, else gives "[object Object]" (not -mm=own) (#1775).
 - A function with a generic tag (`` id`text` ``) and a call of an `any` (`f(x => x)` with `f: any`) failed to compile now and
   then, with no message: the call's arguments were taken for the tag's strings.
 - The Visual Studio build customization ([docs/VisualStudio/CustomTool](VisualStudio/CustomTool/README.md)) has today's
