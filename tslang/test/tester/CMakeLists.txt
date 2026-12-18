@@ -419,6 +419,12 @@ add_test(NAME test-compile-duplicate-parameter-error COMMAND test-runner "${PROJ
 set_tests_properties(test-compile-duplicate-parameter-error PROPERTIES PASS_REGULAR_EXPRESSION "duplicate parameter name 'a'" FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
 add_test(NAME test-compile-use-strict-non-simple-parameters-error COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00use_strict_non_simple_parameters_error.ts")
 set_tests_properties(test-compile-use-strict-non-simple-parameters-error PROPERTIES PASS_REGULAR_EXPRESSION "can't have a \"use strict\" directive" FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+# a value whose [Symbol.iterator]() returns nothing gives no iterator (#1919)
+add_test(NAME test-compile-for-of-void-iterator-error COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00for_of_void_iterator_error.ts")
+set_tests_properties(test-compile-for-of-void-iterator-error PROPERTIES PASS_REGULAR_EXPRESSION "returns nothing: it gives no iterator to loop over" FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+# a block's let and a catch variable of the module's code are no names after the block (#1924)
+add_test(NAME test-compile-module-block-let-after-block-error COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00module_block_let_after_block_error.ts")
+set_tests_properties(test-compile-module-block-let-after-block-error PROPERTIES PASS_REGULAR_EXPRESSION "can't resolve name: q" FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed|addressof")
 # -mm=own: a method read through a key moves its object
 add_test(NAME test-compile-own-class-keyof-method-error COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00own_class_keyof_method_error.ts")
 set_tests_properties(test-compile-own-class-keyof-method-error PROPERTIES PASS_REGULAR_EXPRESSION "reading a method through a key moves the object under -mm=own; the key set includes 'm'" FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
@@ -6238,6 +6244,29 @@ foreach(everyday_1871_mm gc rc)
                          "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
                          -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
         set_tests_properties(test-${everyday_1871_mode}-${everyday_1871_mm}-defaultlib-everyday-1871 PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    endforeach()
+endforeach()
+
+# Everyday programs (#1916-#1926): a pattern default that returns nothing, a short array default, a module's const
+# of a function with untyped parameters, an empty class expression, accessors of an object literal through any.
+# Not own, which has no any.
+foreach(everyday_1916_mm gc rc)
+    foreach(everyday_1916_mode jit compile)
+        add_test(NAME test-${everyday_1916_mode}-${everyday_1916_mm}-defaultlib-everyday-1916
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DMODE=${everyday_1916_mode}"
+                         "-DMM=${everyday_1916_mm}"
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DTSLANG_BIN=${CMAKE_BINARY_DIR}/bin"
+                         "-DTEST=${CMAKE_CURRENT_SOURCE_DIR}/defaultlib/everyday_1916.ts"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/everyday-1916-${everyday_1916_mm}-${everyday_1916_mode}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DLLVM_LIB=${defaultlib_collector_llvm_lib}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         "-DOPT=${defaultlib_collector_opt}"
+                         "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
+        set_tests_properties(test-${everyday_1916_mode}-${everyday_1916_mm}-defaultlib-everyday-1916 PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
     endforeach()
 endforeach()
 
