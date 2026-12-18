@@ -6943,6 +6943,30 @@ namespace mlirgen
                         emitError(location) << TSLANG_CODE(20371) << "type " << to_print(valueType) << " is not assignable to type " << to_print(type);
                         return mlir::failure();
                     }
+
+                    // ...and a type argument that is `any` (or `unknown`) on one side only: such a value is held boxed,
+                    // the other's as itself, so the object can't be read as the other (`let c = new Set([])`, a
+                    // Set<any>, given a Set<number>: its numbers were read as boxes, and the program crashed, #1917)
+                    auto isBox = [](mlir::Type type) { return isa_and_nonnull<mlir_ts::AnyType, mlir_ts::UnknownType>(type); };
+                    for (auto &typeArg : classInfo->typeParamsWithArgs)
+                    {
+                        auto valueTypeArg = valueClassInfo->typeParamsWithArgs.find(typeArg.getKey());
+                        if (valueTypeArg == valueClassInfo->typeParamsWithArgs.end())
+                        {
+                            continue;
+                        }
+
+                        auto destArg = typeArg.getValue().second;
+                        auto srcArg = valueTypeArg->getValue().second;
+                        if (destArg && srcArg && isBox(destArg) != isBox(srcArg))
+                        {
+                            emitError(location) << TSLANG_CODE(20371) << "type " << to_print(valueType) << " is not assignable to type "
+                                                << to_print(type) << ": a " << typeArg.getKey() << " of " << to_print(isBox(destArg) ? destArg : srcArg)
+                                                << " is kept boxed, one of " << to_print(isBox(destArg) ? srcArg : destArg)
+                                                << " is not: give the variable the type of what it holds";
+                            return mlir::failure();
+                        }
+                    }
                 }
             }
         }
