@@ -2507,6 +2507,15 @@ namespace mlirgen
 
         auto namePtr = MLIRHelper::getName(propertyAccessExpression->name, stringAllocator);
 
+        // `o.#m` of an `any` (or an `unknown`) names the private member of the class the code is in, as JavaScript's
+        // `#m` does: o is read as one of that class (the name was looked up in the box at run time, where no private
+        // member is: "called is not a function", #1923)
+        if (propertyAccessExpression->name == SyntaxKind::PrivateIdentifier && genContext.thisClassType
+            && isa<mlir_ts::AnyType, mlir_ts::UnknownType>(expressionValue.getType()))
+        {
+            CAST(expressionValue, location, genContext.thisClassType, expressionValue, genContext);
+        }
+
         // `Array.isArray(x) ? x.map(f) : 0` of an `any` or an `unknown`: the map of an array of its elements. It was
         // looked up in the box at run time: "called is not a function" (#1707)
         if (isa<mlir_ts::AnyType>(expressionValue.getType()) && isArrayReadMember(namePtr) && isAnyKnownToBeArray(expression)
