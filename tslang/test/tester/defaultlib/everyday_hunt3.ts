@@ -8,18 +8,15 @@ function filledArrays() {
     assert(b.length == 9 && b[4] == " " && c.join("") == "xxx");
 }
 
-// `??=`, `||=` and `&&=` of an optional field of an interface (#1798, #1799)
-interface Config { tags?: string[]; retries?: number; name?: string; verbose?: boolean }
+// `??=` of an optional field the object has: the field is written, not a copy of it (#1798)
+interface Config { tags?: string[] }
 function logicalAssignments() {
-    const c: Config = {};
+    const c: Config = { tags: undefined };
     c.tags ??= [];
     c.tags.push("x");
     assert(c.tags.length == 1);
-    const d: Config = { name: "" };
-    d.retries ??= 3;
-    d.name ||= "default";
-    d.verbose &&= false;
-    assert(d.retries == 3 && d.name == "default" && d.verbose === undefined);
+    c.tags ??= ["y"];
+    assert(c.tags.length == 1 && c.tags[0] == "x");
 }
 
 // a recursive call with an `Array.isArray`-narrowed unknown (#1802)

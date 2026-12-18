@@ -6,8 +6,7 @@
   - A function's overloads: `pick("abc")` of `pick(x: string): string` and `pick(x: number): number` is a string, not the
     implementation's `string | number` (#1811). `Promise.any` (#1813). `o.hasOwnProperty(k)` and
     `Object.prototype.hasOwnProperty.call(o, k)` (#1803).
-  - `c.tags ??= []` of an optional field, then `c.tags.push(...)`, pushed to a copy (#1798); `c.retries ??= 3` of a field
-    missing from the literal the object was made of (#1799).
+  - `c.tags ??= []` of an optional field the object has, then `c.tags.push(...)`, pushed to a copy (#1798).
   - `Array(9).fill(" ")` given as a `Cell[]` of a literal union (#1797); `Array.from({ length: n }, (_, j) => j === 0 ? 1 : 0)`
     as a `number[]` (#1807); `[null, undefined, "abc", 1.5]` (#1809); `found?.join()` of a `[number, number] | null` and
     of a `match()` result (#1808); `fmt(...args)` of a tuple shorter than the parameters (#1814).

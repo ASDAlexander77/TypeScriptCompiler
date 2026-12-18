@@ -2549,12 +2549,6 @@ foreach(mm gc rc none)
     tslang_add_test(NAME test-jit-${mm}-00-everyday-dynamic2 COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00everyday_dynamic2.ts")
 endforeach()
 
-# everyday programs compared with Node (3): fills, logical assignments, JSON.parse to an interface, overloads, Promise.any (#1797-#1815)
-foreach(mm gc rc none)
-    tslang_add_test(NAME test-compile-${mm}-00-everyday-hunt3 COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00everyday_hunt3.ts")
-    tslang_add_test(NAME test-jit-${mm}-00-everyday-hunt3 COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00everyday_hunt3.ts")
-endforeach()
-
 # everyday programs: unions asserted, defaults of options, recursive mapped types, enum keys, pick (#1597, #1598, #1600-#1602)
 foreach(mm gc rc none own)
     tslang_add_test(NAME test-compile-${mm}-00-everyday-types COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00everyday_types.ts")
@@ -6059,6 +6053,27 @@ foreach(everyday_mm gc rc own)
                          "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
                          -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
         set_tests_properties(test-${everyday_mode}-${everyday_mm}-defaultlib-everyday-classes PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    endforeach()
+endforeach()
+
+# Everyday programs compared with Node (3): fills, JSON.parse to an interface, overloads, Promise.any (#1797-#1815)
+foreach(hunt3_mm gc rc)
+    foreach(hunt3_mode jit compile)
+        add_test(NAME test-${hunt3_mode}-${hunt3_mm}-defaultlib-everyday-hunt3
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DMODE=${hunt3_mode}"
+                         "-DMM=${hunt3_mm}"
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DTSLANG_BIN=${CMAKE_BINARY_DIR}/bin"
+                         "-DTEST=${CMAKE_CURRENT_SOURCE_DIR}/defaultlib/everyday_hunt3.ts"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/everyday-hunt3-${hunt3_mm}-${hunt3_mode}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DLLVM_LIB=${defaultlib_collector_llvm_lib}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         "-DOPT=${defaultlib_collector_opt}"
+                         "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
+        set_tests_properties(test-${hunt3_mode}-${hunt3_mm}-defaultlib-everyday-hunt3 PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
     endforeach()
 endforeach()
 

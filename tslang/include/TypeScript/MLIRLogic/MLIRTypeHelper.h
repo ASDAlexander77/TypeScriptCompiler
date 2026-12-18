@@ -4502,8 +4502,16 @@ class MLIRTypeHelper
             {
                 // (flattened: the type may be a union already, `[null, undefined, "abc", 1.5]`'s elements, and a
                 // union in a union is one nothing can be stored in, #1809)
-                mlir::SmallVector<mlir::Type> withNull{resType, getNullType()};
-                resType = normalizeUnionType(withNull);
+                // (only then: normalizing puts null first, and `string | null` is written so in the messages)
+                if (isa<mlir_ts::UnionType, mlir_ts::OptionalType>(resType))
+                {
+                    mlir::SmallVector<mlir::Type> withNull{resType, getNullType()};
+                    resType = normalizeUnionType(withNull);
+                }
+                else
+                {
+                    resType = mlir_ts::UnionType::get(context, {resType, getNullType()});
+                }
             }
 
             if (unionContext.isUndefined)
