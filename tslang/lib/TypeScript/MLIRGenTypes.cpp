@@ -3744,6 +3744,13 @@ namespace mlirgen
                     return {arrayMode, mlir::failure()};
                 }
 
+                // `note?: string`, as `string?` is: optional (#1881: `["a", 1]` of `[name: string, score: number, note?:
+                // string]` was "value is not provided for non-optional type")
+                if (namedTupleMember->questionToken)
+                {
+                    type = getOptionalType(type);
+                }
+
                 types.push_back({TupleFieldName(namedTupleMember->name, genContext), type, false, mlir_ts::AccessLevel::Public});
                 arrayMode = false;
             }
