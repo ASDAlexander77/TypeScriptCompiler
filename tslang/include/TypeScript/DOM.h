@@ -42,6 +42,8 @@ class VariableDeclarationDOM
     // which a `let` given the const widens (#1763)
     unsigned wideningLiterals = 0;
     bool generatorField = false;
+    // a `let`/`const` of a block of the module's code as the module's discovery saw it: a name of that block only
+    bool moduleBlockLocal = false;
 
   public:
     using TypePtr = std::shared_ptr<VariableDeclarationDOM>;
@@ -113,6 +115,15 @@ class VariableDeclarationDOM
     void setGeneratorField(bool value = true)
     {
         generatorField = value;
+    }
+
+    bool getModuleBlockLocal() const
+    {
+        return moduleBlockLocal;
+    }
+    void setModuleBlockLocal(bool value = true)
+    {
+        moduleBlockLocal = value;
     }
 
     unsigned getWideningLiterals() const

@@ -288,6 +288,14 @@ namespace mlirgen
             // first one was kept, and `{ let t = as; ... } { let t = bs; const { title } = t[0]; }` read `title` of
             // an A (GitHub #1202: two `for (const { ... } of ...)` loops of the module, which declare `.a` each).
             // Generated, they are locals of the module's entry function.
+            // (one of a block, `{ let q = 1; }`, is marked: generated, the name after the block is no global the
+            // module defines - its use read a global never made, an LLVM error instead of "can't resolve name", #1924)
+            if ((genContext.parentBlockContext || genContext.declaringCatchVariable)
+                && variableDeclarationInfo.varClass.type != VariableType::Var)
+            {
+                variableDeclaration->setModuleBlockLocal();
+            }
+
             getGlobalsMap().insert_or_assign(variableDeclarationInfo.variableName, variableDeclaration);
         }
         else
@@ -4725,6 +4733,12 @@ namespace mlirgen
         if (getGlobalsMap().count(name))
         {
             auto value = getGlobalsMap().lookup(name);
+            // (a block's local of the module's code, out of its block: no name, #1924)
+            if (value->getModuleBlockLocal() && !genContext.moduleDiscovery)
+            {
+                return mlir::Value();
+            }
+
             return globalVariableAccess(location, value, false, genContext);
         }
 
