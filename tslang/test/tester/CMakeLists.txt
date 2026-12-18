@@ -422,6 +422,9 @@ set_tests_properties(test-compile-use-strict-non-simple-parameters-error PROPERT
 # a value whose [Symbol.iterator]() returns nothing gives no iterator (#1919)
 add_test(NAME test-compile-for-of-void-iterator-error COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00for_of_void_iterator_error.ts")
 set_tests_properties(test-compile-for-of-void-iterator-error PROPERTIES PASS_REGULAR_EXPRESSION "returns nothing: it gives no iterator to loop over" FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+# a value with a length and no elements spread into a call (#1921)
+add_test(NAME test-compile-spread-length-only-error COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00spread_length_only_error.ts")
+set_tests_properties(test-compile-spread-length-only-error PROPERTIES PASS_REGULAR_EXPRESSION "has a length but no elements to read" FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
 # a block's let and a catch variable of the module's code are no names after the block (#1924)
 add_test(NAME test-compile-module-block-let-after-block-error COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00module_block_let_after_block_error.ts")
 set_tests_properties(test-compile-module-block-let-after-block-error PROPERTIES PASS_REGULAR_EXPRESSION "can't resolve name: q" FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed|addressof")
@@ -6248,7 +6251,7 @@ foreach(everyday_1871_mm gc rc)
 endforeach()
 
 # Everyday programs (#1916-#1926): a pattern default that returns nothing, a short array default, a module's const
-# of a function with untyped parameters, an empty class expression, accessors of an object literal through any.
+# of a function with untyped parameters, private members through any, class expressions, accessors through any.
 # Not own, which has no any.
 foreach(everyday_1916_mm gc rc)
     foreach(everyday_1916_mode jit compile)

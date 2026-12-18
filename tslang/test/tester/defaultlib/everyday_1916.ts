@@ -1,6 +1,7 @@
 // A pattern default that returns nothing (#1918), an array pattern's default shorter than the pattern (#1920), a module's
-// const of a function with untyped parameters (#1922), an empty class expression (#1925), an object literal's setter-only
-// and getter-only accessors read through any (#1926)
+// const of a function with untyped parameters (#1922), private members read through any and a static field's class
+// expression (#1923), an empty class expression (#1925), an object literal's setter-only and getter-only accessors read
+// through any (#1926)
 
 let ran = 0;
 function nothing() { ran++; }
@@ -11,6 +12,19 @@ function nested([[a, b, c] = [4, 5, 6]] = []) { return a + b + c; }
 
 function check(args) { return args.n; }
 const alias = check;
+
+class Outer {
+    static B = class {
+        #m() { return "inner"; }
+        static access(o: any) { return o.#m(); }
+        n() { return 1; }
+    };
+}
+
+const Priv = class {
+    #m() { return "p"; }
+    static access(o: any) { return o.#m(); }
+};
 
 const Empty = class {};
 const Typed = class { x: number; };
@@ -30,6 +44,11 @@ function main() {
 
     // #1922
     assert(alias({ n: 2 }) == 2, "a call through a module's const");
+
+    // #1923
+    assert(Outer.B.access(new Outer.B()) == "inner", "a private method of a static field's class expression through any");
+    assert(new Outer.B().n() == 1, "a method of a static field's class expression");
+    assert(Priv.access(new Priv()) == "p", "a private method through any");
 
     // #1925
     const e = new Empty();
