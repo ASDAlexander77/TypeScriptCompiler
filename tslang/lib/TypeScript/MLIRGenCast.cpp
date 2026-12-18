@@ -2800,6 +2800,14 @@ namespace mlirgen
                     }
                 }
 
+                // a class with no `toString` of its own nor of a base (`abstract class A`): a subclass's, found at run time
+                // as an `any`'s is, else "[object Object]" (#1775); it was "can't resolve property 'toString'". Not under -mm=own, which reads no `any` by key
+                if (compileOptions.memoryModel != MemoryModelOwn && !evaluateProperty(location, value, TO_STRING, genContext))
+                {
+                    CAST_A(anyValue, location, getAnyType(), value, genContext);
+                    return callAnyStringHelper(location, anyValue, false, false, genContext);
+                }
+
                 return mlirGenCallThisMethod(location, value, TO_STRING, undefined, undefined, genContext);
             }
 
