@@ -13147,6 +13147,21 @@ function __gpu_sort_T(__a: T[]) {
                         return;
                     }
 
+                    // `Number([5])`: its text read as a number, as JavaScript converts an array (`[]` is 0, `["7"]` 7, `[1, 2]`
+                    // NaN). The array's address was the number (#1878)
+                    if (name == "Number" && isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType>(operands.front().getType()))
+                    {
+                        auto text = cast(location, getStringType(), operands.front(), genContext);
+                        if (text.failed_or_no_value())
+                        {
+                            value = mlir::failure();
+                            return;
+                        }
+
+                        value = cast(location, getNumberType(), V(text), genContext);
+                        return;
+                    }
+
                     if (primitiveType)
                     {
                         value = operands.front().getType() == primitiveType
