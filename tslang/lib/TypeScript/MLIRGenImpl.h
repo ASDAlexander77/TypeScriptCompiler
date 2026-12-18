@@ -20771,6 +20771,25 @@ class MLIRGenImpl
             }
 
             auto fieldType = mergeNumericShapes(leftField.type, rightField.type);
+            // a field made optional by the elements before (`[{ name: "a" }, {}, { name: "b" }]`: `{ name?: string }`
+            // so far, then `{ name: string }`) stays optional: the shape was a union of the two, and the field read
+            // undefined given for `{ name?: string }` (#1851)
+            if (!fieldType && ofObjects)
+            {
+                auto leftOptional = dyn_cast<mlir_ts::OptionalType>(leftField.type);
+                auto rightOptional = dyn_cast<mlir_ts::OptionalType>(rightField.type);
+                if (leftOptional && !rightOptional)
+                {
+                    fieldType = mergeNumericShapes(leftOptional.getElementType(), rightField.type);
+                }
+                else if (rightOptional && !leftOptional)
+                {
+                    fieldType = mergeNumericShapes(leftField.type, rightOptional.getElementType());
+                }
+
+                fieldType = fieldType ? mlir::Type(getOptionalType(fieldType)) : mlir::Type();
+            }
+
             if (!fieldType)
             {
                 return mlir::Type();
