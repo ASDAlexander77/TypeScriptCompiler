@@ -37,11 +37,12 @@ function main() {
     anys.unshift(1);
     assert(anys.length == 2 && anys[0] == 1, "unshift on an any of anys");
 
-    const frozen = Object.freeze({ x: 1 });
+    const frozen = { x: 1 };
+    Object.freeze(frozen);
     assert(Object.isFrozen(frozen) && !Object.isFrozen({ y: 1 }), "isFrozen");
     let threw = false;
     try {
-        (frozen as { x: number }).x = 2;
+        frozen.x = 2;
     } catch (e) {
         threw = true;
     }

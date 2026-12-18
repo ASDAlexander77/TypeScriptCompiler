@@ -9698,7 +9698,10 @@ class MLIRGenImpl
         // the two bytes of `é` apart, broken (#1777, USER RULING 2026-12-18: length and indexing stay bytes)
         Expression element;
         auto _ci = nf.createIdentifier(S(".ci"));
-        auto walksCharacters = isa<mlir_ts::StringType>(mth.stripLiteralType(exprValue.getType())) && !forOfStringBytes;
+        // (not in a generator under -mm=own, whose state keeps the string a borrow, which a call of the helper may not take:
+        // there a string is walked by its bytes, as before)
+        auto walksCharacters = isa<mlir_ts::StringType>(mth.stripLiteralType(exprValue.getType())) && !forOfStringBytes
+                               && !(compileOptions.memoryModel == MemoryModelOwn && genContext.allocateVarsInContextThis);
         forOfStringBytes = false;
         if (walksCharacters)
         {
@@ -9711,7 +9714,7 @@ class MLIRGenImpl
                                   "}\n"
                                   "function __utf8_char_at<S>(s: S, i: int): string {\n"
                                   "const n = __utf8_len(s, i);\n"
-                                  "let r: string = <string>s[i];\n"
+                                  "let r: string = \"\" + <string>s[i];\n"
                                   "for (let k = 1; k < n && i + k < s.length; k++) r = r + <string>s[i + k];\n"
                                   "return r;\n"
                                   "}\n";
@@ -12532,15 +12535,21 @@ class MLIRGenImpl
         {
             if (auto propertyRef = loadOp.getReference().getDefiningOp<mlir_ts::PropertyRefOp>();
                 propertyRef && isa<mlir_ts::ObjectType, mlir_ts::ClassType>(propertyRef.getObjectRef().getType())
-                && (resolveIdentifier(location, "__object_is_frozen", genContext)
-                    || resolveIdentifier(location, "___object_is_frozen", genContext)))
+                && !inFrozenWriteCheck)
             {
-                auto source = "function __frozen_write<TFrozenWrite>(__o: Opaque): void {\n"
-                              "    if (__object_is_frozen(__o)) " + throwTypeErrorSource("Cannot assign to read only property of a frozen object") + "\n"
-                              "}\n";
-                mlir::Value opaque = builder.create<mlir_ts::CastOp>(location, getOpaqueType(), propertyRef.getObjectRef());
-                auto checked = callInspectHelper(location, "frozen_write", source, {opaque}, genContext);
-                EXIT_IF_FAILED(checked)
+                // (the library's function asked here: a helper's source names its own `__x` as `.x`)
+                MLIRValueGuard<bool> checkGuard(inFrozenWriteCheck);
+                inFrozenWriteCheck = true;
+                if (auto isFrozen = mlirGenFrozenRegistryCall(location, "__object_is_frozen", propertyRef.getObjectRef(), genContext))
+                {
+                    auto frozenResult = *isFrozen;
+                    EXIT_IF_FAILED_OR_NO_VALUE(frozenResult)
+                    auto source = "function __frozen_write<TFrozenWrite>(__frozen: boolean): void {\n"
+                                  "    if (__frozen) " + throwTypeErrorSource("Cannot assign to read only property of a frozen object") + "\n"
+                                  "}\n";
+                    auto checked = callInspectHelper(location, "frozen_write", source, {V(frozenResult)}, genContext);
+                    EXIT_IF_FAILED(checked)
+                }
             }
         }
 
@@ -20789,7 +20798,8 @@ class MLIRGenImpl
         // array of them. `const b: char[] = [...s]` keeps its bytes
         // (not in a run that only finds types: the type is string[] either way, and a helper made there left an empty block
         // in `const b: char[] = [...s]`, whose run that makes code keeps the bytes)
-        if (isa<mlir_ts::StringType>(type) && !arrayInfo.recevierContext.receiverElementType && !genContext.dummyRun
+        if (isa<mlir_ts::StringType>(mth.stripLiteralType(type))
+            && !isa_and_nonnull<mlir_ts::CharType>(arrayInfo.recevierContext.receiverElementType) && !genContext.dummyRun
             && !genContext.allowPartialResolve)
         {
             if (!existGenericFunctionMap(".utf8_chars"))
@@ -24356,6 +24366,8 @@ class MLIRGenImpl
 
     mlir::Type overriddenNumericReturnType(ClassInfo::TypePtr classInfo, StringRef methodName);
     bool overriddenInFile(StringRef baseName, StringRef methodName);
+    // a write being checked against the frozen objects (mlirGenSaveLogicOneItem): not again from inside the check
+    bool inFrozenWriteCheck = false;
     // the next for...of made walks a string's bytes (mlirGenAppendArrayByEachElement), not its characters
     bool forOfStringBytes = false;
 
