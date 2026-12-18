@@ -2551,10 +2551,19 @@ namespace mlirgen
             });
             // (a position past the literal's end is undefined, where its type takes it: `function g([x] = []) {}` reads x as
             // undefined. It was read past the literal's data, and the program crashed, #1920)
-            auto takesUndefined = [&](mlir::Type fieldType) {
-                if (isa<mlir_ts::AnyType, mlir_ts::UnknownType, mlir_ts::OptionalType, mlir_ts::UndefinedType>(fieldType))
+            // (an optional element of a tuple type, `[string?, number?]`, is not there: `[]` given as one has length 0,
+            // which the tuple of optionals made otherwise keeps - a pattern's place, `.be...`, is one that is there)
+            auto takesUndefined = [&](const mlir_ts::FieldInfo &field) {
+                auto fieldType = field.type;
+                if (isa<mlir_ts::AnyType, mlir_ts::UnknownType, mlir_ts::UndefinedType>(fieldType))
                 {
                     return true;
+                }
+
+                if (isa<mlir_ts::OptionalType>(fieldType))
+                {
+                    auto name = dyn_cast_or_null<mlir::StringAttr>(field.id);
+                    return name && name.getValue().starts_with(".be");
                 }
 
                 auto unionType = dyn_cast<mlir_ts::UnionType>(fieldType);
@@ -2562,7 +2571,7 @@ namespace mlirgen
             };
             auto shortOnlyOfUndefined = elementAttrs && elementAttrs.size() < tupleType.getFields().size()
                 && llvm::all_of(tupleType.getFields().drop_front(elementAttrs.size()),
-                                [&](const mlir_ts::FieldInfo &field) { return takesUndefined(field.type); });
+                                [&](const mlir_ts::FieldInfo &field) { return takesUndefined(field); });
             if (positional && elementsMade && (elementAttrs.size() >= tupleType.getFields().size() || shortOnlyOfUndefined))
             {
                 SmallVector<mlir::Value> values;
