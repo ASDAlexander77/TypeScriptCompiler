@@ -2472,6 +2472,19 @@ namespace mlirgen
             return global;
         }
 
+        // `g.name` in g's own body (`function g() { return g.name; }`): "g". While g's return type is found its name is
+        // no name yet, "can't resolve name: g" (#1912)
+        if (MLIRHelper::getName(propertyAccessExpression->name) == "name" && expression == SyntaxKind::Identifier)
+        {
+            auto identifierName = MLIRHelper::getName(expression.as<Identifier>());
+            auto bodyName = genContext.bodyFuncProto ? genContext.bodyFuncProto->getNameWithoutNamespace() : StringRef();
+            bodyName = bodyName.take_until([](char c) { return c == '<'; });
+            if (!bodyName.empty() && bodyName == identifierName && !symbolTable.lookup(identifierName).first)
+            {
+                return V(builder.create<mlir_ts::ConstantOp>(location, getStringType(), builder.getStringAttr(identifierName)));
+            }
+        }
+
         // `x.constructor.name`: the name of the actual class (#1691)
         if (MLIRHelper::getName(propertyAccessExpression->name) == "name")
         {
@@ -2514,6 +2527,28 @@ namespace mlirgen
             && isa<mlir_ts::AnyType, mlir_ts::UnknownType>(expressionValue.getType()))
         {
             CAST(expressionValue, location, genContext.thisClassType, expressionValue, genContext);
+        }
+
+        // `f.name` of a function named in the source: its name, known here (`function k() {}`, `k.name` is "k"; an arrow
+        // given to a const is named by it). It was "Can't resolve property 'name'" (#1912)
+        if (namePtr == "name" && mth.isAnyFunctionType(expressionValue.getType()))
+        {
+            if (auto symbolRefOp = expressionValue.getDefiningOp<mlir_ts::SymbolRefOp>())
+            {
+                // (its symbol without a generic's type arguments, its namespaces or a shadowing `.u.`)
+                auto functionName = symbolRefOp.getIdentifier();
+                functionName = functionName.take_until([](char c) { return c == '<'; });
+                auto lastDot = functionName.rfind('.');
+                if (lastDot != StringRef::npos)
+                {
+                    functionName = functionName.drop_front(lastDot + 1);
+                }
+
+                if (!functionName.empty())
+                {
+                    return V(builder.create<mlir_ts::ConstantOp>(location, getStringType(), builder.getStringAttr(functionName)));
+                }
+            }
         }
 
         // `Array.isArray(x) ? x.map(f) : 0` of an `any` or an `unknown`: the map of an array of its elements. It was

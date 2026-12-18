@@ -2,7 +2,8 @@
 // const of a function with untyped parameters (#1922), private members read through any and a static field's class
 // expression (#1923), an empty class expression (#1925), an object literal's setter-only and getter-only accessors read
 // through any (#1926), new of a generic class in a function returning its specialization (#1929), the number of an any
-// holding an object or a class with valueOf (#1902), a promise chain after a callback with no return value (#1892)
+// holding an object or a class with valueOf (#1902), a promise chain after a callback with no return value (#1892),
+// a function's name (#1912)
 
 let ran = 0;
 function nothing() { ran++; }
@@ -36,6 +37,9 @@ function makeBox(): Box<number> { return new Box(5); }
 class Three { valueOf() { return 3; } }
 
 async function one() { return 1; }
+function selfName() { return selfName.name; }
+function named() { return 1; }
+const arrowNamed = (x: number) => x;
 let chained = 0;
 
 let seen: any = 0;
@@ -82,6 +86,9 @@ function main() {
     // #1892
     one().then((v) => { chained += v; }).then(() => { chained += 10; });
     assert(chained == 11, "then after a callback with no return value");
+
+    // #1912
+    assert(selfName() == "selfName" && named.name == "named" && arrowNamed.name == "arrowNamed", "a function's name");
 
     // #1929
     assert(makeBox().v == 5, "new of a generic class returned as its specialization");
