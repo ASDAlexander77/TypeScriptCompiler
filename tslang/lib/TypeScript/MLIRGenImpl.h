@@ -20479,6 +20479,21 @@ class MLIRGenImpl
             if (auto rightArray = dyn_cast<mlir_ts::ArrayType>(right))
             {
                 auto element = mergeNumericShapes(leftArray.getElementType(), rightArray.getElementType());
+                // `[[1], [2, [3]]]`: an array of `s32 | s32[]` takes an array of `s32` as one of it, as TypeScript's
+                // best common type does (`flat()` of the two kinds failed in the library, #1785)
+                auto memberOf = [](mlir::Type member, mlir::Type of) {
+                    auto unionType = dyn_cast<mlir_ts::UnionType>(of);
+                    return unionType && llvm::is_contained(unionType.getTypes(), member);
+                };
+                if (!element && memberOf(leftArray.getElementType(), rightArray.getElementType()))
+                {
+                    element = rightArray.getElementType();
+                }
+                else if (!element && memberOf(rightArray.getElementType(), leftArray.getElementType()))
+                {
+                    element = leftArray.getElementType();
+                }
+
                 return element ? mlir::Type(getArrayType(element)) : mlir::Type();
             }
 
