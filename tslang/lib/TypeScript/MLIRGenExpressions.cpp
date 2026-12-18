@@ -3209,6 +3209,12 @@ namespace mlirgen
                 return mlir::failure();
             }
 
+            // the dictionary's values: the pairs' value type, an integer widened to a number - but not in a union (`[k, o[k]]`
+            // of `{ a: 1, c: true }`, `string | s32 | boolean`): a member widened is laid out otherwise, and the array cast
+            // read the s32 1 as a number's bits, 5e-324 (#1836)
+            auto strippedValueType = mth.stripLiteralType(valueType);
+            auto dictionaryValueType = isa<mlir_ts::UnionType>(strippedValueType) ? strippedValueType : mth.wideStorageType(strippedValueType);
+
             auto entriesResult = mlirGen(arguments.front(), genContext);
             EXIT_IF_FAILED_OR_NO_VALUE(entriesResult)
             auto entriesValue = V(entriesResult);
@@ -3226,7 +3232,7 @@ namespace mlirgen
                     return mlir::failure();
                 }
 
-                CAST(entriesValue, location, getArrayType(getArrayType(mth.wideStorageType(mth.stripLiteralType(valueType)))), entriesValue, genContext);
+                CAST(entriesValue, location, getArrayType(getArrayType(dictionaryValueType)), entriesValue, genContext);
                 SmallVector<mlir::Value, 4> pairOperands{entriesValue};
                 auto pairsResult = mlirGenCallExpression(location, pairsOf, {}, pairOperands, genContext);
                 EXIT_IF_FAILED_OR_NO_VALUE(pairsResult)
@@ -3235,7 +3241,7 @@ namespace mlirgen
 
             // T, the dictionary's values, is the pairs' value type; E the pairs'
             GenContext fromGenContext(genContext);
-            fromGenContext.typeAliasMap.insert({".FROM_ENTRIES_T", mth.wideStorageType(mth.stripLiteralType(valueType))});
+            fromGenContext.typeAliasMap.insert({".FROM_ENTRIES_T", dictionaryValueType});
             fromGenContext.typeAliasMap.insert({".FROM_ENTRIES_E", entriesValue.getType()});
             NodeArray<TypeNode> typeArguments;
             typeArguments.push_back(nf.createTypeReferenceNode(nf.createIdentifier(S(".FROM_ENTRIES_T")).as<Node>()));
@@ -5092,6 +5098,29 @@ namespace mlirgen
                     auto symbolValue = mlirGen(access->expression.as<Expression>(), genContext);
                     EXIT_IF_FAILED_OR_NO_VALUE(symbolValue)
                     return mlirGenSymbolMember(location, V(symbolValue), "toString", genContext);
+                }
+            }
+
+            // `Number.isNaN(x)` / `Number.isFinite(x)` of an `any` or `unknown`: false for what is not a number, as in
+            // JavaScript; it was converted to one first (`Number.isNaN("x")` was true, #1822)
+            if (access->expression == SyntaxKind::Identifier
+                && MLIRHelper::getName(access->expression.as<Identifier>()) == "Number"
+                && callExpression->arguments.size() == 1 && compileOptions.memoryModel != MemoryModelOwn)
+            {
+                auto method = MLIRHelper::getName(access->name);
+                auto argument = callExpression->arguments[0];
+                auto argumentType = (method == "isNaN" || method == "isFinite") ? evaluate(argument, genContext) : mlir::Type();
+                if (argumentType && isa<mlir_ts::AnyType, mlir_ts::UnknownType>(argumentType))
+                {
+                    auto argumentResult = mlirGen(argument, genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(argumentResult)
+                    CAST_A(box, location, getAnyType(), V(argumentResult), genContext);
+                    auto helper = "number_" + method;
+                    return callInspectHelper(location, helper,
+                        "function __" + helper + "<TBox>(__b: TBox): boolean {\n"
+                        "    if (typeof __b == 'number') return Number." + method + "(<number>__b);\n"
+                        "    return false;\n"
+                        "}\n", {box}, genContext);
                 }
             }
 

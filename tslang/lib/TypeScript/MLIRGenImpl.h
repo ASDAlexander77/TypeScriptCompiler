@@ -8453,7 +8453,15 @@ class MLIRGenImpl
     // the numeric member of a union that has one
     mlir::Type onlyNumberOfUnion(Expression expr, const GenContext &genContext)
     {
-        auto unionType = dyn_cast_or_null<mlir_ts::UnionType>(evaluate(expr, genContext));
+        // (of an optional one too, `boolean | s32 | undefined`: narrowed to `number`, its s32 was read as a number's bits -
+        // 5e-324 in JSON of a dictionary of them, #1836)
+        auto exprType = evaluate(expr, genContext);
+        if (auto optionalType = dyn_cast_or_null<mlir_ts::OptionalType>(exprType))
+        {
+            exprType = optionalType.getElementType();
+        }
+
+        auto unionType = dyn_cast_or_null<mlir_ts::UnionType>(exprType);
         if (!unionType)
         {
             return mlir::Type();

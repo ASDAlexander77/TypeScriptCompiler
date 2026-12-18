@@ -1775,6 +1775,20 @@ namespace mlirgen
         LLVM_DEBUG(llvm::dbgs() << "\n!! cast " << valueType << "\n -> " << type
                                 << "\n";);
 
+        // a class object where a number is expected (`+m`, `m * 2` of a class with `valueOf()`): what its valueOf gives,
+        // as JavaScript converts it (#1837). It was refused as a cast of the class to a number
+        if (auto classType = dyn_cast<mlir_ts::ClassType>(valueType);
+            classType && (isa<mlir_ts::NumberType>(type) || isa<mlir::IntegerType, mlir::FloatType>(type)))
+        {
+            auto classInfo = getClassInfoByFullName(classType.getName().getValue());
+            if (classInfo && classInfo->findMethod("valueOf"))
+            {
+                auto result = mlirGenCallThisMethod(location, value, "valueOf", undefined, undefined, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(result)
+                return cast(location, type, V(result), genContext, disableStrictNullCheck);
+            }
+        }
+
         // a match where a `string[]` is expected (#1706)
         if (isMatchObjectOrNull(valueType))
         {
@@ -4064,9 +4078,15 @@ namespace mlirgen
             return ValueOrLogicalResult(V(builder.create<mlir_ts::CastOp>(location, arrayType, value)));
         }
 
+        // ...and an array of `any` given as an array of a type (`const ns: number[] = xs` of an `any[]`, #1840): each element
+        // is read out of its box as that type, checked at run time
+        auto unboxesElements = [&]() {
+            return isa<mlir_ts::AnyType>(srcElementType) && !isa<mlir_ts::AnyType, mlir_ts::UnknownType>(elementType);
+        };
+
         if (srcElementType == elementType
             || !((isNumericSource(srcElementType) && isNumericTarget(elementType)) || boxesElements() || narrowsElements()
-                 || adaptsFunctions() || boxesTuples() || makesInterfaces()))
+                 || adaptsFunctions() || boxesTuples() || makesInterfaces() || unboxesElements()))
         {
             return std::nullopt;
         }
@@ -5526,9 +5546,12 @@ namespace mlirgen
             valueType = MLIRTypeHelper::literalsBaseType(valueType);
         }
 
+        // (and a number where it takes an optional integer - `["10", "10"].map(parseInt)`, its radix the index the
+        // caller gives (#1827): converted, as the call `parseInt(s, i)` converts it)
         return optionalType
             && (optionalType.getElementType() == valueType
-                || (isa<mlir_ts::NumberType>(optionalType.getElementType()) && isa<mlir::IntegerType>(valueType)));
+                || (isa<mlir_ts::NumberType>(optionalType.getElementType()) && isa<mlir::IntegerType>(valueType))
+                || (isa<mlir::IntegerType>(optionalType.getElementType()) && isa<mlir_ts::NumberType>(valueType)));
     }
 
     // Whether a function with the parameters `srcInputs` (those a caller gives) and the results `srcResults` can be
@@ -6790,8 +6813,11 @@ namespace mlirgen
                 auto extendsResult = mth.extendsType(location, valueArrayType.getElementType(), arrayType.getElementType(), typeParamsWithArgs);
                 // (`any[]` and `unknown[]` are one array)
                 auto isBox = [](mlir::Type type) { return isa<mlir_ts::AnyType, mlir_ts::UnknownType>(type); };
+                // (and an `any[]` given as a `T[]`, as TypeScript takes any where a T is: each element is cast, checked at
+                // run time - `a.reduce((acc, x) => acc.concat(...), [])` given as a `number[]`, #1840)
                 if (extendsResult != ExtendsResult::True
-                    && !(isBox(valueArrayType.getElementType()) && isBox(arrayType.getElementType())))
+                    && !(isBox(valueArrayType.getElementType()) && isBox(arrayType.getElementType()))
+                    && !isa<mlir_ts::AnyType>(valueArrayType.getElementType()))
                 {
                     emitError(location) << TSLANG_CODE(20370) << "invalid cast from " << to_print(valueType) << " to " << to_print(type)
                         << " as element type " << to_print(arrayType.getElementType()) << " is not base of type "
