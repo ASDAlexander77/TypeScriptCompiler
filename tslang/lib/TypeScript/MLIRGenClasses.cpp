@@ -1766,34 +1766,8 @@ namespace mlirgen
 
         newClassPtr->isExpression = true;
 
-        for (auto &classMember : classDeclarationAST->members)
-        {
-            // TODO:
-            if (classMember == SyntaxKind::PropertyDeclaration)
-            {
-                // property declaration
-                auto propertyDeclaration = classMember.as<PropertyDeclaration>();
-                if (propertyDeclaration->initializer)
-                {
-                    // no definition
-                    return mlir::success();
-                }
-            }
-
-            if (classMember == SyntaxKind::MethodDeclaration || classMember == SyntaxKind::Constructor ||
-                classMember == SyntaxKind::GetAccessor || classMember == SyntaxKind::SetAccessor)
-            {
-                auto funcLikeDeclaration = classMember.as<FunctionLikeDeclarationBase>();
-                if (funcLikeDeclaration->body)
-                {
-                    // no definition
-                    return mlir::success();
-                }
-            }
-        }
-
-        newClassPtr->isDeclaration = true;
-
+        // a class expression is a value, members with code or not: `const C = class {}` (or `class { x: number }`) was
+        // taken as declared elsewhere, its `new` was never made and `new C()` failed to link (#1925)
         return mlir::success();
     }
 
