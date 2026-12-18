@@ -1,5 +1,27 @@
 # What's new
 
+- `setTimeout`, `setInterval`, `clearTimeout` and `clearInterval`: the callbacks run after `main` returns, in the order
+  they are due (then the order they were set), the program sleeping until each is due (#1824). A timer's id is a number,
+  not Node's Timeout object. Not under `-mm=own`, where it throws. `const id = setInterval(() => { ... clearInterval(id);
+  }, 5)` compiles: a local read by a function in its own initializer, a call of a declared function, is declared first
+  ("can't resolve name: id").
+- `Number.isNaN("x")` / `Number.isFinite("5")` of an `any` are false, as in JavaScript: the value was converted to a
+  number first (#1822).
+- `pair([1, 2])` of a `pair<T>(p: [T, T])` (#1826) and `a.reduce<[number[], number[]]>(f, [[], []])` (#1832) compile and
+  run; they crashed.
+- `["10", "10"].map(parseInt)` compiles: a function whose optional parameter is an integer takes the number index there
+  (#1827). A radix out of 2-36 reads no number: 0, where Node gives NaN (tslang's parseInt returns an int).
+- `Object.keys`, `for...in` and `JSON.stringify` of an object literal list integer-like keys first, ascending (#1835).
+- `typeof v == "number"` of a `boolean | s32 | undefined` narrows to its s32: it was read as a number's bits, so
+  `Object.fromEntries` of such pairs gave 5e-324 in JSON (#1836).
+- `+m` and `m * 2` of a class with `valueOf()` use it, as JavaScript converts an object (#1837).
+- An `any[]` is given as a `number[]` (or another `T[]`): each element is read as T, checked at run time (#1840).
+- `const r: Repo<X> = new MemRepo()` of a `class MemRepo<T> implements Repo<T>` makes a `MemRepo<X>`; it was made for T's
+  constraint and refused ("method signature not matching", #1839).
+- Library: `toUpperCase` / `toLowerCase` map Latin-1, Latin Extended-A, Greek and Cyrillic (`"straße"` is `"STRASSE"`,
+  #1825); `join` and a Set's `toString` of functions (#1828); `JSON.stringify(v, ["a", "b"])` (#1830); `toLocaleString()`
+  of a number with en-US grouping and options (#1831); `performance.now()` (#1834); `flat(Infinity)` and `flat(depth)`
+  (#1823); `[NaN].includes(NaN)` is true (#1841).
 - An object literal given to an interface has a place for each optional field it leaves out: `const t: Todo = { id: 1 }`
   then `t.done ??= false` or `t.due = "mon"` writes the field, as in JavaScript. It threw "the object has no place for
   the optional field" (#1798, #1799). So does a literal given as an argument, returned, or pushed into an array of the
