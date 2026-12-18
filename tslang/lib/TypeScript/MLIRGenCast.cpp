@@ -5577,6 +5577,44 @@ namespace mlirgen
                 || (isa<mlir::IntegerType>(optionalType.getElementType()) && isa<mlir_ts::NumberType>(valueType)));
     }
 
+    // An object of the same fields whose numbers are integers in what the caller gives (`{ x: s32 }`, an untyped literal's
+    // element, USER RULING 2026-12-12) where the function takes numbers (`{ x: number }`): converted by the adapter's call
+    // (#1887: `raw.map(Pt.from)` of a `from(o: { x: number })`)
+    static bool objectNumbersWiden(mlir::Type srcInput, mlir::Type destInput)
+    {
+        auto srcObject = dyn_cast<mlir_ts::ObjectType>(srcInput);
+        auto destObject = dyn_cast<mlir_ts::ObjectType>(destInput);
+        auto srcTuple = srcObject ? dyn_cast<mlir_ts::TupleType>(srcObject.getStorageType()) : mlir_ts::TupleType();
+        auto destTuple = destObject ? dyn_cast<mlir_ts::TupleType>(destObject.getStorageType()) : mlir_ts::TupleType();
+        if (!srcTuple || !destTuple || srcTuple.size() != destTuple.size())
+        {
+            return false;
+        }
+
+        auto widens = false;
+        for (auto [srcField, destField] : llvm::zip(srcTuple.getFields(), destTuple.getFields()))
+        {
+            if (srcField.id != destField.id)
+            {
+                return false;
+            }
+
+            if (srcField.type == destField.type)
+            {
+                continue;
+            }
+
+            if (!isa<mlir_ts::NumberType>(srcField.type) || !isa<mlir::IntegerType>(destField.type))
+            {
+                return false;
+            }
+
+            widens = true;
+        }
+
+        return widens;
+    }
+
     // Whether a function with the parameters `srcInputs` (those a caller gives) and the results `srcResults` can be
     // given as one with `destInputs` and `destResults` through an adapter that calls it - and needs one: fewer
     // parameters ignore the rest of the arguments, as JavaScript does; more are left out when each extra one is
@@ -5630,7 +5668,7 @@ namespace mlirgen
             if (srcInput != destInput && !isOptionalTaking(srcInput, destInput) && !MLIRTypeHelper::takesWiderType(srcInput, destInput)
                 && !(isa<mlir_ts::NumberType>(srcInput) && isa<mlir::IntegerType>(destInput))
                 && !(isa<mlir_ts::AnyType>(destInput) && !isa<mlir_ts::AnyType>(srcInput))
-                && !boxesInput)
+                && !boxesInput && !objectNumbersWiden(srcInput, destInput))
             {
                 return false;
             }
