@@ -5323,6 +5323,8 @@ namespace mlirgen
             // as Ts: numbers of garbage, an interface[] crashed (#1886)
             if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(type); arrayType && !genContext.allowPartialResolve
                 && !isa<mlir_ts::AnyType, mlir_ts::UnknownType>(arrayType.getElementType()) && !castingAnyHoldingBoxes
+                // (not of a union or an array of elements - `flat`'s `(T | T[])[]` - a box is no such element to read)
+                && !isa<mlir_ts::UnionType, mlir_ts::ArrayType>(arrayType.getElementType())
                 && compileOptions.memoryModel != MemoryModelOwn && !isInHelperSource(location, genContext))
             {
                 auto boxesType = getArrayType(getAnyType());
