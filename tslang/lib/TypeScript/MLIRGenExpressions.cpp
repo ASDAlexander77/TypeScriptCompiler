@@ -4786,7 +4786,20 @@ namespace mlirgen
                         && (anyArg
                             || (unionArgType
                                 && llvm::any_of(unionArgType.getTypes(), [](mlir::Type member) { return isa<mlir_ts::ArrayType>(member); })))
-                        && ensureSourceHelper(location, "concat_part",
+                        // (an `any` is walked as itself: narrowed by its typeof, a number[]'s elements were read as `any`s)
+                        && (anyArg ? ensureSourceHelper(location, "concat_any_part",
+                                                        "function __concat_any_part<TConcatE, TConcatV>(__v: any): TConcatE[] {\n"
+                                                        "    const __r: TConcatE[] = [];\n"
+                                                        "    if (!Array.isArray(__v)) {\n"
+                                                        "        __r.push(<TConcatE>__v);\n"
+                                                        "        return __r;\n"
+                                                        "    }\n"
+                                                        "    const __whole: any = __v;\n"
+                                                        "    for (const __x of __whole) __r.push(<TConcatE>__x);\n"
+                                                        "    return __r;\n"
+                                                        "}\n",
+                                                        genContext)
+                                   : ensureSourceHelper(location, "concat_part",
                                               "function __concat_part<TConcatE, TConcatV>(__v: TConcatV): TConcatE[] {\n"
                                               "    if (typeof __v == 'array') {\n"
                                               "        const __r: TConcatE[] = [];\n"
@@ -4795,7 +4808,7 @@ namespace mlirgen
                                               "    }\n"
                                               "    return [<TConcatE>__v];\n"
                                               "}\n",
-                                              genContext))
+                                              genContext)))
                     {
                         auto elementAlias = ".CONCAT_PART_E" + std::to_string(argIndex);
                         auto valueAlias = ".CONCAT_PART_V" + std::to_string(argIndex);
@@ -4806,7 +4819,7 @@ namespace mlirgen
                         partTypeArguments.push_back(nf.createTypeReferenceNode(nf.createIdentifier(stows(valueAlias)).as<Node>()));
                         NodeArray<Expression> partArguments;
                         partArguments.push_back(arg);
-                        arguments.push_back(nf.createCallExpression(nf.createIdentifier(S(".concat_part")), partTypeArguments, partArguments));
+                        arguments.push_back(nf.createCallExpression(nf.createIdentifier(anyArg ? S(".concat_any_part") : S(".concat_part")), partTypeArguments, partArguments));
                         changed = true;
                         continue;
                     }
