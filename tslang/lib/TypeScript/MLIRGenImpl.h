@@ -9692,13 +9692,54 @@ class MLIRGenImpl
                                               nf.createPropertyAccessExpression(_a, nf.createIdentifier(S(LENGTH_FIELD_NAME))));
 
         // incr
-        auto incr = nf.createPrefixUnaryExpression(nf.createToken(SyntaxKind::PlusPlusToken), _i);
+        Expression incr = nf.createPrefixUnaryExpression(nf.createToken(SyntaxKind::PlusPlusToken), _i);
+
+        // A string is walked by its characters, not its bytes: the text is UTF-8, and `for (const c of "héllo")` gave
+        // the two bytes of `é` apart, broken (#1777, USER RULING 2026-12-18: length and indexing stay bytes)
+        Expression element;
+        auto _ci = nf.createIdentifier(S(".ci"));
+        if (isa<mlir_ts::StringType>(mth.stripLiteralType(exprValue.getType())))
+        {
+            // (generic, so made in the module that calls them, as the library's are: one made in a dry run's module was gone)
+            if (!existGenericFunctionMap(".utf8_char_at"))
+            {
+                std::string src = "function __utf8_len<S>(s: S, i: int): int {\n"
+                                  "const b = <u8><char>s[i];\n"
+                                  "return b < 0xC0 ? 1 : b >= 0xF0 ? 4 : b >= 0xE0 ? 3 : 2;\n"
+                                  "}\n"
+                                  "function __utf8_char_at<S>(s: S, i: int): string {\n"
+                                  "const n = __utf8_len(s, i);\n"
+                                  "let r: string = <string>s[i];\n"
+                                  "for (let k = 1; k < n && i + k < s.length; k++) r = r + <string>s[i + k];\n"
+                                  "return r;\n"
+                                  "}\n";
+                MLIRLocationGuard vgLoc(overwriteLoc);
+                overwriteLoc = location;
+                if (mlir::failed(parsePartialStatements(stows(src))))
+                {
+                    return mlir::failure();
+                }
+            }
+
+            NodeArray<Expression> lenArguments;
+            lenArguments.push_back(_a);
+            lenArguments.push_back(_i);
+            incr = nf.createBinaryExpression(_i, nf.createToken(SyntaxKind::PlusEqualsToken),
+                                             nf.createCallExpression(nf.createIdentifier(S(".utf8_len")), undefined, lenArguments));
+            NodeArray<Expression> charArguments;
+            charArguments.push_back(_a);
+            charArguments.push_back(_ci);
+            element = nf.createCallExpression(nf.createIdentifier(S(".utf8_char_at")), undefined, charArguments);
+        }
+        else
+        {
+            element = nf.createElementAccessExpression(_a, _ci);
+        }
 
         // block
         NodeArray<ts::Statement> statements;
 
         NodeArray<VariableDeclaration> varOfConstDeclarations;
-        auto _ci = nf.createIdentifier(S(".ci"));
         varOfConstDeclarations.push_back(nf.createVariableDeclaration(_ci, undefined, undefined, _i));
         auto varsOfConst = nf.createVariableDeclarationList(varOfConstDeclarations, NodeFlags::Const);
 
@@ -9712,7 +9753,7 @@ class MLIRGenImpl
             auto varDeclList = forOfStatementAST->initializer.as<VariableDeclarationList>();
             if (!varDeclList->declarations.empty())
             {
-                varDeclList->declarations.front()->initializer = nf.createElementAccessExpression(_a, _ci);
+                varDeclList->declarations.front()->initializer = element;
                 statements.push_back(nf.createVariableStatement(undefined, varDeclList));
             }
         }
@@ -9720,7 +9761,7 @@ class MLIRGenImpl
         {
             // set value
             statements.push_back(nf.createExpressionStatement(
-                nf.createBinaryExpression(forOfStatementAST->initializer, nf.createToken(SyntaxKind::EqualsToken), nf.createElementAccessExpression(_a, _ci))
+                nf.createBinaryExpression(forOfStatementAST->initializer, nf.createToken(SyntaxKind::EqualsToken), element)
             ));
         }
 
@@ -20636,16 +20677,6 @@ class MLIRGenImpl
             wideType = mth.wideStorageType(wideType);
         }
 
-        // `[{ u: 12.5 }, { u: 3 }]`: one shape whose number fields are numbers, as `[12.5, 3]` is a number[] - not a union
-        // of two shapes, which no `{ u: number }[]` was given ("invalid cast", #1786)
-        if (elementType != wideType && !arrayInfo.recevierContext.receiverElementType)
-        {
-            if (auto sameShape = mergeNumericShapes(elementType, wideType))
-            {
-                elementType = wideType = sameShape;
-            }
-        }
-
         if (elementType != wideType)
         {
             if (arrayInfo.dataType == TypeData::NotSet)
@@ -20654,8 +20685,32 @@ class MLIRGenImpl
                 arrayInfo.dataType = TypeData::Tuple;
             }
             
-            auto merged = false;
-            elementType = mth.mergeType(location, elementType, wideType, merged);
+            // `[{ u: 12.5 }, { u: 3 }]`: one shape whose number fields are numbers, as `[12.5, 3]` is a number[] - not a
+            // union of two shapes, which no `{ u: number }[]` was given ("invalid cast", #1786). The elements still
+            // differ, and are cast to it
+            // (two arrays only where one's element is a union with the other's in it, `[[1], [2, [3]]]`: a literal of
+            // integer arrays and number arrays, `[[1], [2.5]]`, is made of constants of their own types)
+            auto unionHolds = [](mlir::Type of, mlir::Type member) {
+                auto unionType = dyn_cast<mlir_ts::UnionType>(of);
+                return unionType && llvm::is_contained(unionType.getTypes(), member);
+            };
+            auto leftArray = dyn_cast<mlir_ts::ArrayType>(elementType);
+            auto rightArray = dyn_cast<mlir_ts::ArrayType>(wideType);
+            auto arraysOfUnion = leftArray && rightArray
+                                 && (unionHolds(leftArray.getElementType(), rightArray.getElementType())
+                                     || unionHolds(rightArray.getElementType(), leftArray.getElementType()));
+            auto sameShape = !arrayInfo.recevierContext.receiverElementType
+                                && ((isa<mlir_ts::ObjectType>(elementType) && isa<mlir_ts::ObjectType>(wideType)) || arraysOfUnion)
+                                ? mergeNumericShapes(elementType, wideType) : mlir::Type();
+            if (sameShape)
+            {
+                elementType = sameShape;
+            }
+            else
+            {
+                auto merged = false;
+                elementType = mth.mergeType(location, elementType, wideType, merged);
+            }
         }
 
         //LLVM_DEBUG(llvm::dbgs() << "\n!! result element type: " << elementType << "\n";);
@@ -20704,6 +20759,37 @@ class MLIRGenImpl
             accumulateArrayItemType(location, arrayElementType, arrayInfo);
 
             return mlir::success();
+        }
+
+        // `[..."héllo"]`: the string's characters, as `for...of` walks them, not its UTF-8 bytes (#1777); spread as the
+        // array of them. `const b: char[] = [...s]` keeps its bytes
+        if (isa<mlir_ts::StringType>(type) && !arrayInfo.recevierContext.receiverElementType)
+        {
+            if (!existGenericFunctionMap(".utf8_chars"))
+            {
+                std::string src = "function __utf8_chars<S>(s: S): string[] {\n"
+                                  "const r: string[] = [];\n"
+                                  "for (const c of s) r.push(c);\n"
+                                  "return r;\n"
+                                  "}\n";
+                MLIRLocationGuard vgLoc(overwriteLoc);
+                overwriteLoc = location;
+                if (mlir::failed(parsePartialStatements(stows(src))))
+                {
+                    return mlir::failure();
+                }
+            }
+
+            auto charsRef = resolveIdentifier(location, ".utf8_chars", genContext);
+            if (!charsRef)
+            {
+                return mlir::failure();
+            }
+
+            SmallVector<mlir::Value, 4> operands{itemValue};
+            auto chars = mlirGenCallExpression(location, charsRef, {}, operands, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(chars)
+            return processArrayValuesSpreadElement(location, V(chars), values, arrayInfo, genContext);
         }
 
         if (auto array = dyn_cast<mlir_ts::StringType>(type))
