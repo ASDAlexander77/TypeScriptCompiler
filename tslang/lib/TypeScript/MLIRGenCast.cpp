@@ -7329,13 +7329,6 @@ namespace mlirgen
                     ss << "\n}";
                 }
 
-                // ...and an object's (`{ valueOf() { return 1; } }` in an `any`, #1902), asked through its keys: what it
-                // gives is taken only as a number of its own (`typeof`), so no cast here makes this helper again
-                if (compileOptions.memoryModel != MemoryModelOwn)
-                {
-                    ss << "\nif (typeof a == 'object') { const o = b; if (\"valueOf\" in o) { const r = o.valueOf();"
-                          " if (typeof r == 'number') return r; if (typeof r == 's32') return r; if (typeof r == 'f64') return r; } }";
-                }
             }
 
             if (isInteger) {
