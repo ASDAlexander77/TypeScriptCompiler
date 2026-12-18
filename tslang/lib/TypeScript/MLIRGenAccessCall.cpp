@@ -108,6 +108,40 @@ namespace mlirgen
                                                               bool isConditional, MLIRPropertyAccessCodeLogic &cl,
                                                               const GenContext &genContext)
     {
+        // `p.then(cb).then(next)`, a cb returning nothing: the first `then` (the default library's) gives an `any` (R of a
+        // callback of no value), and `then` of it was looked up in the box at run time - an undefined has no keys, "a key of
+        // null or undefined can't be read or written" (#1892). A promise is its value here: the chain goes on with the
+        // library's `then`, `catch` (`__catch`) and `finally` (`__finally`)
+        if (isa<mlir_ts::AnyType>(objectValue.getType()) && compileOptions.memoryModel != MemoryModelOwn)
+        {
+            auto name = cl.getName();
+            if (name == "then" || name == "catch" || name == "finally")
+            {
+                auto callee = StringRef();
+                if (auto callOp = objectValue.getDefiningOp<mlir_ts::CallOp>())
+                {
+                    callee = callOp.getCallee();
+                }
+                else if (auto callIndirectOp = objectValue.getDefiningOp<mlir_ts::CallIndirectOp>())
+                {
+                    if (auto symbolRefOp = callIndirectOp.getCallee().getDefiningOp<mlir_ts::SymbolRefOp>())
+                    {
+                        callee = symbolRefOp.getIdentifier();
+                    }
+                }
+                if (callee.starts_with("then<") || callee.starts_with("__catch<") || callee.starts_with("__finally<"))
+                {
+                    auto functionName = name == "catch" ? "__catch" : name == "finally" ? "__finally" : "then";
+                    MLIRValueGuard<bool> promiseChainGuard(promiseChainOfAny);
+                    promiseChainOfAny = true;
+                    if (auto funcRef = extensionFunction(location, objectValue, functionName, genContext))
+                    {
+                        return funcRef;
+                    }
+                }
+            }
+        }
+
         if (isConditional && MLIRTypeCore::isNullableOrOptionalType(objectValue.getType()))
         {
             // TODO: replace with one op "Optional <has_value>, <value>"
@@ -971,7 +1005,7 @@ namespace mlirgen
         // a key of an `any` is read at run time: a function of the same name found in some namespace is no member
         // of it unless it takes an `any` (`foo.get = class {}` with `foo: any` found the library's generic
         // `Reflect.get<T, K>(target: T, ...)`, whose `T` takes anything, and assigned to it)
-        if (isa<mlir_ts::AnyType>(thisValue.getType()) && !isa_and_nonnull<mlir_ts::AnyType>(thisTypeFromFunc))
+        if (isa<mlir_ts::AnyType>(thisValue.getType()) && !isa_and_nonnull<mlir_ts::AnyType>(thisTypeFromFunc) && !promiseChainOfAny)
         {
             return mlir::Value();
         }

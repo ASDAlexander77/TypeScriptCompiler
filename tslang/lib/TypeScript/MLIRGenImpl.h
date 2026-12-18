@@ -30884,6 +30884,8 @@ class MLIRGenImpl
     // set when checkSharedElements refuses a type argument: a `new` whose inferred type arguments
     // were refused does not go on to the defaults (`any`), which would only be refused again
     bool sharedElementsRefused = false;
+    // a promise chain's `then` of an `any` the library's `then` gave (#1892): its extension function takes the `any`
+    bool promiseChainOfAny = false;
 
     // a narrowing by `x instanceof C` is being cast (addSafeCastStatement): an interface x holds a C, checked at run
     // time, so it is cast to the object it holds, with no other way for what is not a C (castInterfaceToClass)
