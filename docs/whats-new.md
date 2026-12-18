@@ -12,6 +12,16 @@
   - `T extends { length: number }` takes a string or an array (#1789); `type Ctor<T = {}> = ...` named with no arguments takes
     its defaults, which made the mixin pattern work (#1779); `String(x)` of a value typed by a class with no `toString`, an
     abstract base, calls its subclass's, found at run time, else gives "[object Object]" (not -mm=own) (#1775).
+  - USER RULINGS of 2026-12-18, with the default library of the same release:
+    - `JSON.parse` gives an `any`, read by name: `JSON.parse(t).a`, `.b[2]` (#1782). `JsonValue.parse` gives the `JsonValue`
+      it gave before (and is the one to use under -mm=own).
+    - `for (const c of s)`, `[...s]`, `Array.from(s)` and `new Set(s)` walk a string's characters, not its UTF-8 bytes;
+      `length` and `s[i]` stay bytes (#1777). `const b: char[] = [...s]`, and a generator under -mm=own, keep bytes.
+    - A method that a class of the same file overrides, with no return type written, returns a `number`: `area() {
+      return 0; }` of a Shape whose Circle returns `Math.PI * r * r` cut the circle's area to 3 (#1781).
+    - `push`, `pop`, `sort` and the other methods that change an array work on an `any` that holds one (#1773).
+    - `Object.freeze` of an object of fixed fields freezes it: `Object.isFrozen` is true, and in a program that freezes
+      one, a write to a frozen object's field throws a TypeError (#1787).
 - A function with a generic tag (`` id`text` ``) and a call of an `any` (`f(x => x)` with `f: any`) failed to compile now and
   then, with no message: the call's arguments were taken for the tag's strings.
 - The Visual Studio build customization ([docs/VisualStudio/CustomTool](VisualStudio/CustomTool/README.md)) has today's
