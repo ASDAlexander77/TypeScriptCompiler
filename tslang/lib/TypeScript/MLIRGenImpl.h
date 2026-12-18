@@ -6703,6 +6703,8 @@ class MLIRGenImpl
         FunctionLikeDeclarationBase functionLikeDeclarationBaseAST, mlir::Location location,
         const GenContext *genContext = nullptr);
 
+    void addGeneratorFinishMethods(NodeFactory &nf, FunctionLikeDeclarationBase functionLikeDeclarationBaseAST,
+                                   NodeArray<ObjectLiteralElementLike> &generatorObjectProperties);
     void addGeneratorResumeMethods(NodeFactory &nf, FunctionLikeDeclarationBase functionLikeDeclarationBaseAST,
                                    TypeNode yieldType, NodeArray<ObjectLiteralElementLike> &generatorObjectProperties);
 

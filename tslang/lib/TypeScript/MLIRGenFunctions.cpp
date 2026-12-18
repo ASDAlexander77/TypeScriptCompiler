@@ -2364,6 +2364,59 @@ namespace mlirgen
         }
     }
 
+    // return(value) and throw(e) of a generator with no type written and nothing to run on the way out (no try, no yield*)
+    void MLIRGenImpl::addGeneratorFinishMethods(NodeFactory &nf, FunctionLikeDeclarationBase functionLikeDeclarationBaseAST,
+                                                NodeArray<ObjectLiteralElementLike> &generatorObjectProperties)
+    {
+        auto anyType = [&]() { return nf.createToken(SyntaxKind::AnyKeyword).as<TypeNode>(); };
+        auto finished = [&]() {
+            return nf.createExpressionStatement(nf.createBinaryExpression(
+                nf.createPropertyAccessExpression(nf.createToken(SyntaxKind::ThisKeyword), nf.createIdentifier(S(GENERATOR_STEP))),
+                nf.createToken(SyntaxKind::EqualsToken),
+                nf.createPrefixUnaryExpression(SyntaxKind::MinusToken, nf.createNumericLiteral(S("1"), TokenFlags::None))));
+        };
+        auto resultType = [&]() {
+            NodeArray<TypeElement> members;
+            members.push_back(nf.createPropertySignature(undefined, nf.createIdentifier(S("value")), undefined, anyType()));
+            members.push_back(nf.createPropertySignature(undefined, nf.createIdentifier(S("done")), undefined,
+                                                         nf.createToken(SyntaxKind::BooleanKeyword).as<TypeNode>()));
+            return nf.createTypeLiteralNode(members);
+        };
+        auto addMethod = [&](const char *name, const char *parameterName, NodeArray<Statement> statements) {
+            NodeArray<ParameterDeclaration> parameters;
+            parameters.push_back(nf.createParameterDeclaration(undefined, undefined, nf.createIdentifier(stows(std::string(parameterName))),
+                                                               undefined, anyType()));
+            auto method = nf.createMethodDeclaration(undefined, undefined, nf.createIdentifier(stows(std::string(name))), undefined,
+                                                     undefined, parameters, resultType(), nf.createBlock(statements, false));
+            method->pos = functionLikeDeclarationBaseAST->pos;
+            method->_end = functionLikeDeclarationBaseAST->_end;
+            generatorObjectProperties.push_back(method);
+        };
+
+        {
+            NodeArray<ObjectLiteralElementLike> resultProperties;
+            resultProperties.push_back(nf.createPropertyAssignment(nf.createIdentifier(S("value")), nf.createIdentifier(S("value"))));
+            resultProperties.push_back(nf.createPropertyAssignment(nf.createIdentifier(S("done")), nf.createToken(SyntaxKind::TrueKeyword)));
+            // (its storage is named after its location: the body's span, which no other literal of the generator has)
+            auto result = nf.createObjectLiteralExpression(resultProperties, false);
+            Node spanOf = functionLikeDeclarationBaseAST->body;
+            result->pos = spanOf->pos;
+            result->_end = spanOf->_end;
+
+            NodeArray<Statement> statements;
+            statements.push_back(finished());
+            statements.push_back(nf.createReturnStatement(result));
+            addMethod("return", "value", statements);
+        }
+
+        {
+            NodeArray<Statement> statements;
+            statements.push_back(finished());
+            statements.push_back(nf.createThrowStatement(nf.createIdentifier(S("e"))));
+            addMethod("throw", "e", statements);
+        }
+    }
+
     // Where a yield of a generator typed Generator<...> resumes (GeneratorResumable): throw() asked it to throw
     // there, return() to finish there (addGeneratorResumeMethods).
     //     if (this.mode == 1) { this.mode = 0; throw this.thrown; }
@@ -2864,6 +2917,27 @@ namespace mlirgen
         if (resumableYieldType)
         {
             addGeneratorResumeMethods(nf, functionLikeDeclarationBaseAST, resumableYieldType, generatorObjectProperties);
+        }
+        // a generator with no type written has return() and throw() too, as JavaScript's (#1874: "Can't resolve property
+        // 'return'"): with no try statement and no yield* in its body there is nothing to run on the way out, so either
+        // finishes it where it is - `{ this.step = -1; return { value: value, done: true }; }`, `{ this.step = -1; throw e; }`.
+        // (Not resumed through next(), which has no type written to be called by before its body is made.) The value is
+        // an `any`: the yields' type is not known before then either. (Not under -mm=own: the result would hold the value the
+        // caller lends, "a value that borrows 'value' cannot be stored, returned or captured")
+        else if (!functionLikeDeclarationBaseAST->type && functionLikeDeclarationBaseAST->body
+                 && !hasModifier(functionLikeDeclarationBaseAST, SyntaxKind::AsyncKeyword) && compileOptions.memoryModel != MemoryModelOwn)
+        {
+            auto needsResume = false;
+            FilterVisitorSkipFuncsAST<TryStatement> tryVisitor(SyntaxKind::TryStatement, [&](auto) { needsResume = true; });
+            tryVisitor.visit(functionLikeDeclarationBaseAST->body);
+            FilterVisitorSkipFuncsAST<YieldExpression> yieldStarVisitor(SyntaxKind::YieldExpression, [&](auto yieldExpression) {
+                needsResume |= !!yieldExpression->asteriskToken;
+            });
+            yieldStarVisitor.visit(functionLikeDeclarationBaseAST->body);
+            if (!needsResume)
+            {
+                addGeneratorFinishMethods(nf, functionLikeDeclarationBaseAST, generatorObjectProperties);
+            }
         }
 
         auto generatorObject = nf.createObjectLiteralExpression(generatorObjectProperties, false);
