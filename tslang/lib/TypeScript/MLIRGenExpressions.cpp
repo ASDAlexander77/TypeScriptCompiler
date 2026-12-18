@@ -7870,6 +7870,16 @@ namespace mlirgen
             return strings;
         }
 
+        // given to the library's `Array<X>` (`const pairs: Array<[string, number]> = [["b", 2]]`): made as the X[] it holds,
+        // as for `[string, number][]` - made of its own type, `(string | s32)[][]`, it could not be cast (#1863)
+        if (auto receiverElement = genContext.receiverType ? libraryArrayElementType(genContext.receiverType) : mlir::Type())
+        {
+            GenContext arrayGenContext(genContext);
+            arrayGenContext.clearReceiverTypes();
+            arrayGenContext.receiverType = getArrayType(receiverElement);
+            return mlirGen(arrayLiteral, arrayGenContext);
+        }
+
         // `[E.A, E.B]`: an array of E. Each is a constant, the enum's value, and the array was of those: a `string[]`, whose
         // element could not index a `Record<E, T>` (#1601)
         Node pattern = genContext.destructuringPattern;
