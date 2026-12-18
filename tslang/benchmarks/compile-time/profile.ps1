@@ -37,6 +37,8 @@ if ($Relink -or -not (Test-Path $exe) -or (Get-Item $exe).LastWriteTime -lt (Get
     $cmd = $cmd -replace '/PDB:"[^"]*"', "/PDB:`"$out\tslang_prof.pdb`""
     $cmd = $cmd -replace '/IMPLIB:"[^"]*"', "/IMPLIB:`"$out\tslang_prof.lib`""
     $cmd = $cmd -replace '/ERRORREPORT:\S+', ''
+    # (the .tlog writes the command in capitals: the symbol `-INCLUDE:malloc` names too, LNK2001 "MALLOC")
+    $cmd = $cmd -creplace '-INCLUDE:MALLOC', '-INCLUDE:malloc'
     $cmd += ' /DEBUG:FULL /OPT:REF /OPT:NOICF'
     Set-Content "$out\link.rsp" $cmd -Encoding Unicode
     Push-Location (Join-Path $BuildDir "tslang")

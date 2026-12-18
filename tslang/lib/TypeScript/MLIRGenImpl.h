@@ -19399,6 +19399,9 @@ class MLIRGenImpl
     // ...and with them what a program build needs to make null the vtable slots no virtual call names (#1339,
     // ProgramClassFacts.h): the names this module's calls read a slot by, its classes read by name, its vtables
     void recordVirtualSlotFacts();
+    void indexModuleSymbols(llvm::DenseMap<mlir::StringAttr, mlir::Operation *> &symbols);
+    // the module's symbols while makeMemberTables makes the tables (#1846)
+    llvm::DenseMap<mlir::StringAttr, mlir::Operation *> *moduleSymbolsIndex = nullptr;
     // the slots a virtual call of the module reads: {the receiver's class, the method's name} of every
     // VirtualSymbolRef and ThisVirtualSymbolRef of a method made, a discarded one too (#1451: by its name alone, a
     // call of `Motion.setVelocity` kept `Body.setVelocity` of an unrelated class)
