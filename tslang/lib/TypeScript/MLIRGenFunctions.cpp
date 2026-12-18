@@ -3270,7 +3270,13 @@ namespace mlirgen
         auto resultFromBody = mlir::failure();
         {
             MLIRNamespaceGuard nsGuard(currentNamespace);
-            registerNamespace(funcProto->getNameWithoutNamespace(), true);
+            // a class's static constructor runs its static fields' initializers, whose types were found outside it: what
+            // they make is named as it was then (`static B = class { m() {} }` made a second class, `.f_C.static_constructor`'s,
+            // and the field's type named the first, whose methods were never made, #1923)
+            if (!funcProto->getNameWithoutNamespace().ends_with(STATIC_CONSTRUCTOR_NAME))
+            {
+                registerNamespace(funcProto->getNameWithoutNamespace(), true);
+            }
 
             SymbolTableScopeT varScope(symbolTable);
             // The module's discovery pass needs only the prototype of a function a dry run can teach nothing

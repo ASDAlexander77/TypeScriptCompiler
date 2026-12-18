@@ -5909,6 +5909,13 @@ class MLIRGenImpl
         if (objectBindingElement->initializer)
         {
             auto evalType = evaluate(objectBindingElement->initializer, genContext);
+            // a default of no value (`{ x = g() }` of a `g()` that returns nothing) is undefined: an `any` here, as
+            // TypeScript gives such an element no type of its own (#1918: the compiler crashed)
+            if (!evalType || mth.isNoneType(evalType) || isa<mlir_ts::VoidType>(evalType))
+            {
+                evalType = getAnyType();
+            }
+
             auto widenType = mth.wideStorageType(evalType);
 
             // if it has initializer - it should have optional type to support default values
@@ -7005,8 +7012,10 @@ class MLIRGenImpl
         if (defaultExpr)
         {
             auto result = mlirGen(defaultExpr, genContext);
-            EXIT_IF_FAILED_OR_NO_VALUE(result);
-            defaultValue = V(result);
+            EXIT_IF_FAILED(result);
+            // a default of no value (`{ x = g() }` of a `g()` that returns nothing): undefined, after the call (#1918)
+            defaultValue = result.value ? V(result)
+                                        : builder.create<mlir_ts::UndefOp>(location, getUndefinedType()).getResult();
         }
         else
         {
@@ -30675,6 +30684,7 @@ class MLIRGenImpl
 
     // class members named by a key known only at run time: entries of the class's `.dyn` table (TSLANG 191)
     void lowerRunTimeNamedMembers(ClassLikeDeclaration classDeclarationAST, const GenContext &genContext);
+    void lowerStringIndexSignatureStorage(ClassLikeDeclaration classDeclarationAST, const GenContext &genContext);
 
     // the type of a computed name's key whose value is known only at run time: a string, a number, an any, or a
     // union of string and number literals (`const k = cond ? "f1" : "f2"`)
@@ -30875,6 +30885,8 @@ class MLIRGenImpl
     // set when checkSharedElements refuses a type argument: a `new` whose inferred type arguments
     // were refused does not go on to the defaults (`any`), which would only be refused again
     bool sharedElementsRefused = false;
+    // a promise chain's `then` of an `any` the library's `then` gave (#1892): its extension function takes the `any`
+    bool promiseChainOfAny = false;
 
     // a narrowing by `x instanceof C` is being cast (addSafeCastStatement): an interface x holds a C, checked at run
     // time, so it is cast to the object it holds, with no other way for what is not a C (castInterfaceToClass)

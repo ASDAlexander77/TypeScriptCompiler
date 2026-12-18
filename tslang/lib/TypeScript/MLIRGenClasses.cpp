@@ -228,6 +228,126 @@ namespace mlirgen
         classDeclarationAST->members = kept;
     }
 
+    // A class's string index signature with nothing behind it (`class Registry { [key: string]: unknown; }`): its
+    // entries are kept per object, in an ObjectDictionary<T> of its own (`.entries`, a name no program can write), which
+    // the class's indexer - its `get` and `set` - reads and writes. `r["a"] = 1` was "property does not have an index set
+    // accessor" (#1876). A class with a `get` or a `set` of its own, a declaration, and the default library's own classes
+    // keep what they had.
+    void MLIRGenImpl::lowerStringIndexSignatureStorage(ClassLikeDeclaration classDeclarationAST, const GenContext &genContext)
+    {
+        if (isGeneratingDefaultLib() || !getGenericClassInfoByFullName(OBJECT_DICTIONARY_CLASS_NAME)
+            || (classDeclarationAST->flags & NodeFlags::Ambient) == NodeFlags::Ambient
+            || hasModifier(classDeclarationAST, SyntaxKind::DeclareKeyword))
+        {
+            return;
+        }
+
+        auto entriesName = S(".entries");
+        TypeNode valueType;
+        Node signatureNode;
+        for (auto member : classDeclarationAST->members)
+        {
+            auto memberName = member->name ? MLIRHelper::getName(member->name) : std::string();
+            if (memberName == INDEX_ACCESS_GET_FIELD_NAME || memberName == INDEX_ACCESS_SET_FIELD_NAME
+                || memberName == ".entries")
+            {
+                // (made already: a generic class's AST is the one of each of its instantiations)
+                return;
+            }
+
+            if (member == SyntaxKind::IndexSignature && !hasModifier(member, SyntaxKind::StaticKeyword))
+            {
+                auto indexSignature = member.as<IndexSignatureDeclaration>();
+                if (indexSignature->parameters.size() == 1 && indexSignature->parameters.front()->type
+                    && indexSignature->parameters.front()->type == SyntaxKind::StringKeyword && indexSignature->type)
+                {
+                    if (valueType)
+                    {
+                        return;
+                    }
+
+                    valueType = indexSignature->type;
+                    signatureNode = member;
+                }
+                else
+                {
+                    // (a number index, `[i: number]: T`, has its own `get`/`set` to write)
+                    return;
+                }
+            }
+        }
+
+        if (!valueType)
+        {
+            return;
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        auto dictionaryName = [&]() { return nf.createIdentifier(S(OBJECT_DICTIONARY_CLASS_NAME)); };
+        auto typeArguments = [&]() {
+            NodeArray<TypeNode> arguments;
+            arguments.push_back(valueType);
+            return arguments;
+        };
+        auto entries = [&]() {
+            return nf.createPropertyAccessExpression(nf.createToken(SyntaxKind::ThisKeyword), nf.createIdentifier(entriesName));
+        };
+        auto keyParameter = [&]() {
+            return nf.createParameterDeclaration(undefined, undefined, nf.createIdentifier(S("key")), undefined,
+                                                 nf.createToken(SyntaxKind::StringKeyword).as<TypeNode>());
+        };
+
+        NodeArray<Expression> noArguments;
+        NodeArray<ModifierLike> privateModifiers;
+        privateModifiers.push_back(nf.createToken(SyntaxKind::PrivateKeyword));
+        auto storage = nf.createPropertyDeclaration(privateModifiers, nf.createIdentifier(entriesName), undefined,
+                                                    nf.createTypeReferenceNode(dictionaryName(), typeArguments()),
+                                                    nf.createNewExpression(dictionaryName(), typeArguments(), noArguments));
+
+        // get(key: string): T { return <T>this..entries[key]; }
+        // (a dictionary's `.get` outside its own methods is its entry "get": its entries are read by key)
+        auto getCall = nf.createElementAccessExpression(entries(), nf.createIdentifier(S("key")));
+        NodeArray<Statement> getStatements;
+        getStatements.push_back(nf.createReturnStatement(nf.createTypeAssertion(valueType, getCall)));
+        NodeArray<ParameterDeclaration> getParameters;
+        getParameters.push_back(keyParameter());
+        NodeArray<ModifierLike> noModifiers;
+        auto getMethod = nf.createMethodDeclaration(noModifiers, undefined, nf.createIdentifier(S(INDEX_ACCESS_GET_FIELD_NAME)),
+                                                    undefined, undefined, getParameters, valueType,
+                                                    nf.createBlock(getStatements, true));
+
+        // set(key: string, value: T) { this..entries[key] = value; }
+        auto setCall = nf.createBinaryExpression(nf.createElementAccessExpression(entries(), nf.createIdentifier(S("key"))),
+                                                 nf.createToken(SyntaxKind::EqualsToken), nf.createIdentifier(S("value")));
+        NodeArray<Statement> setStatements;
+        setStatements.push_back(nf.createExpressionStatement(setCall));
+        NodeArray<ParameterDeclaration> setParameters;
+        setParameters.push_back(keyParameter());
+        setParameters.push_back(nf.createParameterDeclaration(undefined, undefined, nf.createIdentifier(S("value")), undefined, valueType));
+        auto setMethod = nf.createMethodDeclaration(noModifiers, undefined, nf.createIdentifier(S(INDEX_ACCESS_SET_FIELD_NAME)),
+                                                    undefined, undefined, setParameters, undefined,
+                                                    nf.createBlock(setStatements, true));
+
+        NodeArray<ClassElement> members;
+        for (auto member : classDeclarationAST->members)
+        {
+            members.push_back(member);
+        }
+
+        // (said at the signature: under -mm=own an entry of a heap type is a borrow `get` can't give back)
+        for (Node node : {Node(storage), Node(getMethod), Node(setMethod)})
+        {
+            node->pos = signatureNode->pos;
+            node->_end = signatureNode->_end;
+            node->parent = classDeclarationAST;
+        }
+
+        members.push_back(storage);
+        members.push_back(getMethod);
+        members.push_back(setMethod);
+        classDeclarationAST->members = members;
+    }
+
     std::pair<mlir::LogicalResult, mlir::StringRef> MLIRGenImpl::mlirGen(ClassLikeDeclaration classDeclarationAST,
                                                             const GenContext &genContext)
     {
@@ -273,6 +393,7 @@ namespace mlirgen
         }
 
         lowerRunTimeNamedMembers(classDeclarationAST, genContext);
+        lowerStringIndexSignatureStorage(classDeclarationAST, genContext);
 
         auto newClassPtr = mlirGenClassInfo(classDeclarationAST, genContext);
         if (!newClassPtr)
@@ -1766,33 +1887,21 @@ namespace mlirgen
 
         newClassPtr->isExpression = true;
 
+        // a class expression is a value unless a method of it has no body (`x = class { static func(); }`, a type only):
+        // `const C = class {}` (or `class { x: number }`) was taken as declared elsewhere, its `new` was never made and
+        // `new C()` failed to link (#1925)
         for (auto &classMember : classDeclarationAST->members)
         {
-            // TODO:
-            if (classMember == SyntaxKind::PropertyDeclaration)
-            {
-                // property declaration
-                auto propertyDeclaration = classMember.as<PropertyDeclaration>();
-                if (propertyDeclaration->initializer)
-                {
-                    // no definition
-                    return mlir::success();
-                }
-            }
-
             if (classMember == SyntaxKind::MethodDeclaration || classMember == SyntaxKind::Constructor ||
                 classMember == SyntaxKind::GetAccessor || classMember == SyntaxKind::SetAccessor)
             {
-                auto funcLikeDeclaration = classMember.as<FunctionLikeDeclarationBase>();
-                if (funcLikeDeclaration->body)
+                if (!classMember.as<FunctionLikeDeclarationBase>()->body)
                 {
-                    // no definition
+                    newClassPtr->isDeclaration = true;
                     return mlir::success();
                 }
             }
         }
-
-        newClassPtr->isDeclaration = true;
 
         return mlir::success();
     }

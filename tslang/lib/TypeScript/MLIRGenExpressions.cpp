@@ -2472,6 +2472,19 @@ namespace mlirgen
             return global;
         }
 
+        // `g.name` in g's own body (`function g() { return g.name; }`): "g". While g's return type is found its name is
+        // no name yet, "can't resolve name: g" (#1912)
+        if (MLIRHelper::getName(propertyAccessExpression->name) == "name" && expression == SyntaxKind::Identifier)
+        {
+            auto identifierName = MLIRHelper::getName(expression.as<Identifier>());
+            auto bodyName = genContext.bodyFuncProto ? genContext.bodyFuncProto->getNameWithoutNamespace() : StringRef();
+            bodyName = bodyName.take_until([](char c) { return c == '<'; });
+            if (!bodyName.empty() && bodyName == identifierName && !symbolTable.lookup(identifierName).first)
+            {
+                return V(builder.create<mlir_ts::ConstantOp>(location, getStringType(), builder.getStringAttr(identifierName)));
+            }
+        }
+
         // `x.constructor.name`: the name of the actual class (#1691)
         if (MLIRHelper::getName(propertyAccessExpression->name) == "name")
         {
@@ -2506,6 +2519,37 @@ namespace mlirgen
         auto expressionValue = V(result);
 
         auto namePtr = MLIRHelper::getName(propertyAccessExpression->name, stringAllocator);
+
+        // `o.#m` of an `any` (or an `unknown`) names the private member of the class the code is in, as JavaScript's
+        // `#m` does: o is read as one of that class (the name was looked up in the box at run time, where no private
+        // member is: "called is not a function", #1923)
+        if (propertyAccessExpression->name == SyntaxKind::PrivateIdentifier && genContext.thisClassType
+            && isa<mlir_ts::AnyType, mlir_ts::UnknownType>(expressionValue.getType()))
+        {
+            CAST(expressionValue, location, genContext.thisClassType, expressionValue, genContext);
+        }
+
+        // `f.name` of a function named in the source: its name, known here (`function k() {}`, `k.name` is "k"; an arrow
+        // given to a const is named by it). It was "Can't resolve property 'name'" (#1912)
+        if (namePtr == "name" && mth.isAnyFunctionType(expressionValue.getType()))
+        {
+            if (auto symbolRefOp = expressionValue.getDefiningOp<mlir_ts::SymbolRefOp>())
+            {
+                // (its symbol without a generic's type arguments, its namespaces or a shadowing `.u.`)
+                auto functionName = symbolRefOp.getIdentifier();
+                functionName = functionName.take_until([](char c) { return c == '<'; });
+                auto lastDot = functionName.rfind('.');
+                if (lastDot != StringRef::npos)
+                {
+                    functionName = functionName.drop_front(lastDot + 1);
+                }
+
+                if (!functionName.empty())
+                {
+                    return V(builder.create<mlir_ts::ConstantOp>(location, getStringType(), builder.getStringAttr(functionName)));
+                }
+            }
+        }
 
         // `Array.isArray(x) ? x.map(f) : 0` of an `any` or an `unknown`: the map of an array of its elements. It was
         // looked up in the box at run time: "called is not a function" (#1707)
@@ -6862,9 +6906,39 @@ namespace mlirgen
                     auto receiverClassInfo = getClassInfoByFullName(receiverClassType.getName().getValue());
                     if (receiverClassInfo && receiverClassInfo->originClassType == genericClassType)
                     {
-                        value = builder.create<mlir_ts::ClassRefOp>(
-                            location, receiverClassType,
-                            mlir::FlatSymbolRefAttr::get(builder.getContext(), receiverClassType.getName().getValue()));
+                        // specialized as `new Box<number>(5)` is: a class made for a type only (a function's return type,
+                        // `function mk(): Box<number> { return new Box(5); }`) has no constructor yet, "'Box<number>.constructor'
+                        // does not reference a valid function"
+                        auto specializedValue = mlir::Value();
+                        if (genericClassInfo && !genericClassInfo->typeParams.empty()
+                            && llvm::all_of(genericClassInfo->typeParams, [&](auto &typeParam) {
+                                   auto found = receiverClassInfo->typeParamsWithArgs.find(typeParam->getName());
+                                   return found != receiverClassInfo->typeParamsWithArgs.end() && found->getValue().second;
+                               }))
+                        {
+                            NodeFactory nf(NodeFactoryFlags::None);
+                            GenContext argsGenContext(genContext);
+                            NodeArray<TypeNode> typeArgumentNodes;
+                            for (auto [index, typeParam] : llvm::enumerate(genericClassInfo->typeParams))
+                            {
+                                auto alias = ".NEW_RECEIVER_CLASS_ARG" + std::to_string(index);
+                                argsGenContext.typeAliasMap.insert_or_assign(
+                                    alias, receiverClassInfo->typeParamsWithArgs.find(typeParam->getName())->getValue().second);
+                                typeArgumentNodes.push_back(nf.createTypeReferenceNode(nf.createIdentifier(stows(alias)).as<Node>()));
+                            }
+
+                            auto specialized = mlirGen(typeExpression, typeArgumentNodes, argsGenContext);
+                            if (!specialized.failed() && V(specialized) && V(specialized).getType() == receiverClassType)
+                            {
+                                specializedValue = V(specialized);
+                            }
+                        }
+
+                        value = specializedValue ? specializedValue
+                                                 : builder.create<mlir_ts::ClassRefOp>(
+                                                       location, receiverClassType,
+                                                       mlir::FlatSymbolRefAttr::get(builder.getContext(), receiverClassType.getName().getValue()))
+                                                       .getResult();
                     }
                 }
             }
@@ -9732,6 +9806,16 @@ namespace mlirgen
         if (name == THIS_NAME && !genContext.thisType && !genContext.thisClassType)
         {
             return V(builder.create<mlir_ts::UndefOp>(location, getUndefinedType()));
+        }
+
+        // `globalThis` itself, where the program declares none (`typeof globalThis`): an object, empty - its members are
+        // the globals, which `globalThis.x` reads (globalThisMember). It was "can't resolve name: globalThis" (#1914)
+        if (name == "globalThis")
+        {
+            NodeFactory nf(NodeFactoryFlags::None);
+            NodeArray<ObjectLiteralElementLike> noProperties;
+            auto emptyObject = nf.createObjectLiteralExpression(noProperties, false);
+            return mlirGen(emptyObject.as<Expression>(), genContext);
         }
 
         // TODO: error, when we use  function_name(index: index) and index value is not provided in call function_name(index), index will be mistakenly tearted

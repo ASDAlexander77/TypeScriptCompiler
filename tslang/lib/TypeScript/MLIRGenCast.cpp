@@ -2527,8 +2527,10 @@ namespace mlirgen
         {
             auto constOp = value.getDefiningOp<mlir_ts::ConstantOp>();
             auto elementAttrs = constOp ? dyn_cast<mlir::ArrayAttr>(constOp.getValue()) : mlir::ArrayAttr();
+            // (a nested pattern's place, `[[x, y] = [4, 5]]`, is named `.be...` and is a position too, #1920)
             auto positional = llvm::all_of(tupleType.getFields(), [](const mlir_ts::FieldInfo &field) {
-                return !isa_and_nonnull<mlir::StringAttr>(field.id);
+                auto name = dyn_cast_or_null<mlir::StringAttr>(field.id);
+                return !name || name.getValue().starts_with(".be");
             });
             auto elementType = mlir::cast<mlir_ts::ConstArrayType>(valueType).getElementType();
             // (an element that is an array, `[[], []]` given as `[number[], number[]]` (#1832): a constant array of its own,
@@ -2547,11 +2549,42 @@ namespace mlirgen
                 auto nestedAttrs = dyn_cast<mlir::ArrayAttr>(attr);
                 return !nestedAttrs || (nestedElementType && llvm::none_of(nestedAttrs, [](mlir::Attribute inner) { return isa<mlir::ArrayAttr>(inner); }));
             });
-            if (positional && elementsMade && elementAttrs.size() >= tupleType.getFields().size())
+            // (a position past the literal's end is undefined, where its type takes it: `function g([x] = []) {}` reads x as
+            // undefined. It was read past the literal's data, and the program crashed, #1920)
+            // (an optional element of a tuple type, `[string?, number?]`, is not there: `[]` given as one has length 0,
+            // which the tuple of optionals made otherwise keeps - a pattern's place, `.be...`, is one that is there)
+            auto takesUndefined = [&](const mlir_ts::FieldInfo &field) {
+                auto fieldType = field.type;
+                if (isa<mlir_ts::AnyType, mlir_ts::UnknownType, mlir_ts::UndefinedType>(fieldType))
+                {
+                    return true;
+                }
+
+                if (isa<mlir_ts::OptionalType>(fieldType))
+                {
+                    auto name = dyn_cast_or_null<mlir::StringAttr>(field.id);
+                    return name && name.getValue().starts_with(".be");
+                }
+
+                auto unionType = dyn_cast<mlir_ts::UnionType>(fieldType);
+                return unionType && llvm::any_of(unionType.getTypes(), [](mlir::Type member) { return isa<mlir_ts::UndefinedType>(member); });
+            };
+            auto shortOnlyOfUndefined = elementAttrs && elementAttrs.size() < tupleType.getFields().size()
+                && llvm::all_of(tupleType.getFields().drop_front(elementAttrs.size()),
+                                [&](const mlir_ts::FieldInfo &field) { return takesUndefined(field); });
+            if (positional && elementsMade && (elementAttrs.size() >= tupleType.getFields().size() || shortOnlyOfUndefined))
             {
                 SmallVector<mlir::Value> values;
                 for (auto [index, field] : llvm::enumerate(tupleType.getFields()))
                 {
+                    if (index >= elementAttrs.size())
+                    {
+                        mlir::Value undefinedValue = builder.create<mlir_ts::UndefOp>(location, getUndefinedType());
+                        CAST_A(castedUndefined, location, field.type, undefinedValue, genContext);
+                        values.push_back(castedUndefined);
+                        continue;
+                    }
+
                     auto nestedAttrs = dyn_cast<mlir::ArrayAttr>(elementAttrs[index]);
                     mlir::Value element = nestedAttrs
                         ? builder.create<mlir_ts::ConstantOp>(location, getConstArrayType(nestedElementType, nestedAttrs.size()), nestedAttrs)
@@ -6910,6 +6943,30 @@ namespace mlirgen
                         emitError(location) << TSLANG_CODE(20371) << "type " << to_print(valueType) << " is not assignable to type " << to_print(type);
                         return mlir::failure();
                     }
+
+                    // ...and a type argument that is `any` (or `unknown`) on one side only: such a value is held boxed,
+                    // the other's as itself, so the object can't be read as the other (`let c = new Set([])`, a
+                    // Set<any>, given a Set<number>: its numbers were read as boxes, and the program crashed, #1917)
+                    auto isBox = [](mlir::Type type) { return isa_and_nonnull<mlir_ts::AnyType, mlir_ts::UnknownType>(type); };
+                    for (auto &typeArg : classInfo->typeParamsWithArgs)
+                    {
+                        auto valueTypeArg = valueClassInfo->typeParamsWithArgs.find(typeArg.getKey());
+                        if (valueTypeArg == valueClassInfo->typeParamsWithArgs.end())
+                        {
+                            continue;
+                        }
+
+                        auto destArg = typeArg.getValue().second;
+                        auto srcArg = valueTypeArg->getValue().second;
+                        if (destArg && srcArg && isBox(destArg) != isBox(srcArg))
+                        {
+                            emitError(location) << TSLANG_CODE(20371) << "type " << to_print(valueType) << " is not assignable to type "
+                                                << to_print(type) << ": a " << typeArg.getKey() << " of " << to_print(isBox(destArg) ? destArg : srcArg)
+                                                << " is kept boxed, one of " << to_print(isBox(destArg) ? srcArg : destArg)
+                                                << " is not: give the variable the type of what it holds";
+                            return mlir::failure();
+                        }
+                    }
                 }
             }
         }
@@ -7074,8 +7131,10 @@ namespace mlirgen
                 }
 
                 auto &methodInfo = classInfo->methods[methodIndex];
+                // (a number of any kind: `valueOf() { return 3; }` gives an s32, #1902)
                 if (methodInfo.isStatic || !methodInfo.funcType || methodInfo.funcType.getNumResults() != 1
-                    || !isa<mlir_ts::NumberType>(methodInfo.funcType.getResult(0)) || methodInfo.funcType.getNumInputs() != 1
+                    || !isa<mlir_ts::NumberType, mlir::IntegerType, mlir::FloatType>(mth.stripLiteralType(methodInfo.funcType.getResult(0)))
+                    || methodInfo.funcType.getNumInputs() != 1
                     || llvm::is_contained(valueOfClasses, classInfo->classType))
                 {
                     continue;
@@ -7263,12 +7322,13 @@ namespace mlirgen
                     ss << "\nif (typeof a == 'class') {";
                     for (auto [index, _] : enumerate(valueOfClasses))
                     {
-                        ss << "\nif (a instanceof TYPE_VALUE_OF_ALIAS" << index << ") return (<TYPE_VALUE_OF_ALIAS" << index
+                        ss << "\nif (a instanceof TYPE_VALUE_OF_ALIAS" << index << ") return <number>(<TYPE_VALUE_OF_ALIAS" << index
                            << ">a).valueOf();";
                     }
 
                     ss << "\n}";
                 }
+
             }
 
             if (isInteger) {
@@ -10219,6 +10279,30 @@ namespace mlirgen
             return;
         }
 
+        // an object literal's accessor (its `get_k` / `set_k` fields): one with no getter reads as undefined, one with no
+        // setter is not written - as JavaScript's. The adapter read the getter that was not there and did not compile, and
+        // the program with it (`x = this` in a setter, #1926)
+        llvm::StringSet<> writeOnly;
+        if (isa<mlir_ts::ObjectType>(type))
+        {
+            for (auto &key : values)
+            {
+                auto hasField = [&](StringRef fieldName) {
+                    return (bool)mth.getFieldTypeByFieldName(type, MLIRHelper::TupleFieldName(fieldName, builder.getContext()));
+                };
+                auto getter = hasField("get_" + key);
+                auto setter = hasField("set_" + key);
+                if (setter && !getter)
+                {
+                    writeOnly.insert(key);
+                }
+                else if (getter && !setter)
+                {
+                    readOnly.insert(key);
+                }
+            }
+        }
+
         auto hash = MLIRHelper::hashOfType(type);
         if (anyKeysAdaptersInProgress.contains(hash))
         {
@@ -10491,7 +10575,7 @@ namespace mlirgen
                     continue;
                 }
 
-                src += "return op == " + has + " ? <any>true : <any>" + read + ";\n}\n";
+                src += "return op == " + has + " ? <any>true : " + (writeOnly.contains(key) ? std::string("undefined") : "<any>" + read) + ";\n}\n";
             }
 
             for (auto &key : methods)

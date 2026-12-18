@@ -288,11 +288,28 @@ namespace mlirgen
             // first one was kept, and `{ let t = as; ... } { let t = bs; const { title } = t[0]; }` read `title` of
             // an A (GitHub #1202: two `for (const { ... } of ...)` loops of the module, which declare `.a` each).
             // Generated, they are locals of the module's entry function.
+            // (one of a block, `{ let q = 1; }`, is marked: generated, the name after the block is no global the
+            // module defines - its use read a global never made, an LLVM error instead of "can't resolve name", #1924)
+            if ((genContext.parentBlockContext || genContext.declaringCatchVariable)
+                && variableDeclarationInfo.varClass.type != VariableType::Var)
+            {
+                variableDeclaration->setModuleBlockLocal();
+            }
+
             getGlobalsMap().insert_or_assign(variableDeclarationInfo.variableName, variableDeclaration);
         }
         else
         {
-            getGlobalsMap().insert({variableDeclarationInfo.variableName, variableDeclaration});
+            // (a global of the name over a block's local the discovery left - `const b = a; ... for (const b of arr)`)
+            auto existing = getGlobalsMap().find(variableDeclarationInfo.variableName);
+            if (existing != getGlobalsMap().end() && existing->getValue()->getModuleBlockLocal())
+            {
+                getGlobalsMap().insert_or_assign(variableDeclarationInfo.variableName, variableDeclaration);
+            }
+            else
+            {
+                getGlobalsMap().insert({variableDeclarationInfo.variableName, variableDeclaration});
+            }
         }
 
         return mlir::success();
@@ -2141,9 +2158,14 @@ namespace mlirgen
             // function itself. A `let`/`var` holds one function, instantiated with `any`. Kept generic,
             // a module variable named a function that was never instantiated (TSLANG 106) and a local
             // one crashed.
+            // (a module's `const` too: it is a global, which holds one function - called through it, the generic
+            // function's call was left with its type parameters, "failed to legalize 'ts.CallInternal'", #1922)
+            // (an alias only, `const alias = check`: a generic written there, `const f = <T>(x: T) => x`, is the generic itself)
+            auto moduleLevel = (!genContext.funcOp || genContext.funcOp == genContext.rootStatementsFuncOp)
+                && item->initializer && stripParentheses(item->initializer) == SyntaxKind::Identifier;
             if (auto initValue = std::get<1>(typeAndInit);
                 initValue && std::get<2>(typeAndInit) == TypeProvided::No
-                && varClass.type != VariableType::Const && varClass.type != VariableType::ConstRef
+                && ((varClass.type != VariableType::Const && varClass.type != VariableType::ConstRef) || moduleLevel)
                 && (item->internalFlags & InternalFlags::ForceConst) != InternalFlags::ForceConst
                 && (item->internalFlags & InternalFlags::ForceConstRef) != InternalFlags::ForceConstRef
                 && isGenericFunctionReference(initValue))
@@ -4722,6 +4744,14 @@ namespace mlirgen
         if (getGlobalsMap().count(name))
         {
             auto value = getGlobalsMap().lookup(name);
+            // (a block's local of the module's code, read by the module's code out of its block: no name, #1924. A
+            // function or a class declared in the block reads it so, InModuleBlock)
+            if (value->getModuleBlockLocal() && !genContext.moduleDiscovery && genContext.funcOp
+                && genContext.funcOp == genContext.rootStatementsFuncOp)
+            {
+                return mlir::Value();
+            }
+
             return globalVariableAccess(location, value, false, genContext);
         }
 
