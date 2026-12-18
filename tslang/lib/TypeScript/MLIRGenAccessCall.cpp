@@ -319,6 +319,38 @@ namespace mlirgen
                 // a tuple's length is its number of elements, known here
                 if (name == LENGTH_FIELD_NAME && isTupleOfElements(tupleType))
                 {
+                    // ...but for its optional elements at the end, which count up to the last one there: `["a", 1]` of a
+                    // `[string, number, string?]` is 2 long, as in JavaScript (#1882; it was 3)
+                    auto fields = tupleType.getFields();
+                    auto required = fields.size();
+                    while (required > 0 && isa<mlir_ts::OptionalType>(fields[required - 1].type))
+                    {
+                        required--;
+                    }
+
+                    mlir::Value length = builder.create<mlir_ts::ConstantOp>(location, getNumberType(),
+                                                                             builder.getF64FloatAttr(required));
+                    if (required < fields.size() && isa<mlir_ts::TupleType>(objectValue.getType()))
+                    {
+                        for (auto index = required; index < fields.size(); index++)
+                        {
+                            auto element = builder.create<mlir_ts::ExtractPropertyOp>(
+                                location, fields[index].type, objectValue, builder.getDenseI64ArrayAttr({(int64_t)index}));
+                            auto there = builder.create<mlir_ts::HasValueOp>(location, getBooleanType(), element);
+                            auto ifOp = builder.create<mlir_ts::IfOp>(location, mlir::TypeRange{getNumberType()}, there, true);
+                            builder.setInsertionPointToStart(&ifOp.getThenRegion().front());
+                            mlir::Value upTo = builder.create<mlir_ts::ConstantOp>(location, getNumberType(),
+                                                                                   builder.getF64FloatAttr(index + 1));
+                            builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{upTo});
+                            builder.setInsertionPointToStart(&ifOp.getElseRegion().front());
+                            builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{length});
+                            builder.setInsertionPointAfter(ifOp);
+                            length = ifOp.getResults().front();
+                        }
+
+                        return length;
+                    }
+
                     return builder.create<mlir_ts::ConstantOp>(location, getNumberType(),
                                                                builder.getF64FloatAttr(tupleType.size()));
                 }
