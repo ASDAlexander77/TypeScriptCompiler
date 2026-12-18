@@ -2084,16 +2084,17 @@ class OwnedReturnConsumptionPass
             return thisSymbolRefOp ? thisSymbolRefOp.getIdentifier() : mlir::StringRef();
         };
 
-        // #1843, rc: the methods a call through an interface may run, when every one is known (interfaceCalleesClosed,
+        // #1843, rc: the methods a call through an interface may run, when every one is known (openInterfaces,
         // interfaceCallees) - otherwise it may run any function here, as any call through a value may. Under rc a
         // call `shapes[i].area()` held its object across the call (#1252's hold of the interface value): read out of
         // an element of a parameter's array, to a call taken to give any global a new value, or with an element
         // written anywhere in the module. Twice the time of the loop, for `area`s that write nothing.
-        auto calleesKnown = compileOptions.isRefCounted() && interfaceCalleesClosed(module, compileOptions);
+        llvm::StringSet<> openInterfaceNames;
+        auto calleesKnown = compileOptions.isRefCounted() && openInterfaces(module, compileOptions, openInterfaceNames);
         auto interfaceVTableSlots = calleesKnown ? collectVTableSlots(module)
                                                  : llvm::StringMap<llvm::DenseMap<int64_t, mlir::StringRef>>();
         auto knownCallees = [&](mlir::Operation *op, llvm::SmallVectorImpl<mlir::StringRef> &found) {
-            return calleesKnown && interfaceCallees(op, interfaceVTableSlots, found);
+            return calleesKnown && interfaceCallees(op, interfaceVTableSlots, openInterfaceNames, found);
         };
 
         // The globals each function may give a new value: by a store to the global or into a place
@@ -5844,113 +5845,199 @@ class OwnedReturnConsumptionPass
         return vtableSlots;
     }
 
-    // Does a type mention an interface, through its fields, elements, parameters and results?
-    static bool mentionsInterface(mlir::Type type, llvm::DenseSet<mlir::Type> &seen)
+    // The interfaces a type names, through its fields, elements, parameters and results: put into `found`. `seen`
+    // is kept across calls - a type walked once has put its interfaces there already.
+    static bool addInterfacesOf(mlir::Type type, llvm::StringSet<> &found, llvm::DenseSet<mlir::Type> &seen)
     {
         if (!type || !seen.insert(type).second)
         {
             return false;
         }
 
-        if (mlir::isa<mlir_ts::InterfaceType>(type))
+        if (auto interfaceType = mlir::dyn_cast<mlir_ts::InterfaceType>(type))
         {
-            return true;
+            return found.insert(interfaceType.getName().getValue()).second;
         }
 
+        auto added = false;
         auto fields = [&](llvm::ArrayRef<mlir_ts::FieldInfo> infos) {
-            return llvm::any_of(infos, [&](const mlir_ts::FieldInfo &info) { return mentionsInterface(info.type, seen); });
+            for (auto &info : infos)
+            {
+                added |= addInterfacesOf(info.type, found, seen);
+            }
         };
 
         // the types whose fields are not parameters of the type (OwnershipSignaturePass::anyInterfaces)
         if (auto classStorageType = mlir::dyn_cast<mlir_ts::ClassStorageType>(type))
         {
-            return fields(classStorageType.getFields());
+            fields(classStorageType.getFields());
         }
-
-        if (auto objectStorageType = mlir::dyn_cast<mlir_ts::ObjectStorageType>(type))
+        else if (auto objectStorageType = mlir::dyn_cast<mlir_ts::ObjectStorageType>(type))
         {
-            return fields(objectStorageType.getFields());
+            fields(objectStorageType.getFields());
         }
-
-        if (auto tupleType = mlir::dyn_cast<mlir_ts::TupleType>(type))
+        else if (auto tupleType = mlir::dyn_cast<mlir_ts::TupleType>(type))
         {
-            return fields(tupleType.getFields());
+            fields(tupleType.getFields());
         }
-
-        if (auto constTupleType = mlir::dyn_cast<mlir_ts::ConstTupleType>(type))
+        else if (auto constTupleType = mlir::dyn_cast<mlir_ts::ConstTupleType>(type))
         {
-            return fields(constTupleType.getFields());
+            fields(constTupleType.getFields());
+        }
+        else
+        {
+            type.walkImmediateSubElements([](mlir::Attribute) {}, [&](mlir::Type sub) { added |= addInterfacesOf(sub, found, seen); });
         }
 
-        auto found = false;
-        type.walkImmediateSubElements([](mlir::Attribute) {},
-                                      [&](mlir::Type sub) { found = found || mentionsInterface(sub, seen); });
-        return found;
+        return added;
     }
 
-    // #1843, rc: are the methods a call through an interface may run all known here - each one what a vtable this
-    // module defines puts in the member's slot? Only when no interface value comes from anywhere else:
-    // - the program's own module (no other module calls its exports and hands it interface values: not a DLL, not a
-    //   module compiled for an importer, nor a library object without --entry-point);
-    // - no function with no body here, and no global another module defines, mentions an interface in its type: what
-    //   they give - an import's, the default library's, a shared library's - may be an interface value whose vtable is
-    //   another module's (and an interface's methods may hand back other interfaces: any mention opens them all);
-    // - every interface value is made of a class or an object literal here (their vtables name the interface): no
-    //   cast to an interface from another interface (whose vtable is the source's, at its own slots, or remapped at
-    //   run time), a union, an `any` or anything else.
-    static bool interfaceCalleesClosed(mlir::ModuleOp module, const CompileOptions &compileOptions)
+    // The interface a call through an interface's method reads its method from (`shapes[i].area()`), or null.
+    static mlir_ts::InterfaceSymbolRefOp interfaceMethodOf(mlir::Operation *op)
+    {
+        auto callOp = mlir::dyn_cast<mlir_ts::CallIndirectOp>(op);
+        auto getMethodOp = callOp && callOp.getNumOperands() > 0 ? callOp.getOperand(0).getDefiningOp<mlir_ts::GetMethodOp>()
+                                                                 : mlir_ts::GetMethodOp();
+        return getMethodOp ? getMethodOp.getBoundFunc().getDefiningOp<mlir_ts::InterfaceSymbolRefOp>() : mlir_ts::InterfaceSymbolRefOp();
+    }
+
+    // #1843, rc: the interfaces whose values may come from somewhere else than this module's classes and object
+    // literals - so that what their vtables here put in a member's slot is not all a call through them may run. False
+    // when the module may be given interface values by another one outright: anything but the program's own module
+    // (a DLL, a module compiled for an importer, a library object without --entry-point), whose exports others call.
+    // An interface is open where its values come from:
+    // - a call of a function with no body here (an import's, the default library's, a shared library's) or through a
+    //   value, or a getter: what it is given (a callback it may call with its own values) and what it returns;
+    // - a global another module defines;
+    // - a cast to it from anything but a class: from another interface (whose vtable is the source's, at its own slots
+    //   or remapped at run time), a union, an `any`;
+    // - a member of an open interface: what its methods are given and return, what its fields hold.
+    // A class named there opens the interfaces its fields hold.
+    static bool openInterfaces(mlir::ModuleOp module, const CompileOptions &compileOptions, llvm::StringSet<> &open)
     {
         if (!compileOptions.generateEntryPoint || compileOptions.isDLL || compileOptions.compiledAsImport)
         {
             return false;
         }
 
-        llvm::DenseSet<mlir::Type> seen;
-        auto open = false;
-        module.walk([&](mlir::Operation *op) {
-            if (auto funcOp = mlir::dyn_cast<mlir_ts::FuncOp>(op))
+        llvm::StringSet<> bodied;
+        module.walk([&](mlir_ts::FuncOp funcOp) {
+            if (!funcOp.getBody().empty())
             {
-                if (funcOp.getBody().empty() && mentionsInterface(funcOp.getFunctionType(), seen))
-                {
-                    open = true;
-                }
+                bodied.insert(funcOp.getSymName());
             }
-            else if (auto globalOp = mlir::dyn_cast<mlir_ts::GlobalOp>(op))
-            {
-                if (globalOp.getInitializerRegion().empty() && mentionsInterface(globalOp.getType(), seen))
-                {
-                    open = true;
-                }
-            }
-            else if (auto castOp = mlir::dyn_cast<mlir_ts::CastOp>(op))
-            {
-                if (mlir::isa<mlir_ts::InterfaceType>(castOp.getType()) &&
-                    !mlir::isa<mlir_ts::ClassType>(castOp.getIn().getType()))
-                {
-                    open = true;
-                }
-            }
-
-            return open ? mlir::WalkResult::interrupt() : mlir::WalkResult::advance();
         });
 
-        return !open;
+        llvm::DenseSet<mlir::Type> seen;
+        auto opensAll = [&](mlir::Operation *op) {
+            auto added = false;
+            for (auto type : op->getOperandTypes())
+            {
+                added |= addInterfacesOf(type, open, seen);
+            }
+
+            for (auto type : op->getResultTypes())
+            {
+                added |= addInterfacesOf(type, open, seen);
+            }
+
+            return added;
+        };
+
+        for (auto changed = true; changed;)
+        {
+            changed = false;
+            module.walk([&](mlir::Operation *op) {
+                if (auto globalOp = mlir::dyn_cast<mlir_ts::GlobalOp>(op))
+                {
+                    if (globalOp.getInitializerRegion().empty() && !globalOp.getValue())
+                    {
+                        changed |= addInterfacesOf(globalOp.getType(), open, seen);
+                    }
+
+                    return;
+                }
+
+                if (auto castOp = mlir::dyn_cast<mlir_ts::CastOp>(op))
+                {
+                    auto interfaceType = mlir::dyn_cast<mlir_ts::InterfaceType>(castOp.getType());
+                    if (interfaceType && !mlir::isa<mlir_ts::ClassType>(castOp.getIn().getType()))
+                    {
+                        changed |= open.insert(interfaceType.getName().getValue()).second;
+                    }
+
+                    return;
+                }
+
+                // a member read off an open interface's value: the method it binds, or the field
+                if (auto interfaceRefOp = mlir::dyn_cast<mlir_ts::InterfaceSymbolRefOp>(op))
+                {
+                    auto interfaceType = mlir::dyn_cast<mlir_ts::InterfaceType>(interfaceRefOp.getInterfaceVal().getType());
+                    if (!interfaceType || open.contains(interfaceType.getName().getValue()))
+                    {
+                        changed |= opensAll(op);
+                    }
+
+                    return;
+                }
+
+                if (isGetterRead(op))
+                {
+                    changed |= opensAll(op);
+                    return;
+                }
+
+                if (!own_facts::isCall(op))
+                {
+                    return;
+                }
+
+                // a function of this module (named outright, or through its symbol: `ts.CallIndirect` of a
+                // `ts.SymbolRef`, as holdGlobalArguments' calleeOf names it), or a method of an interface whose values all
+                // come from here
+                if (auto callee = own_facts::directCallee(op); callee && bodied.contains(callee.getValue()))
+                {
+                    return;
+                }
+
+                if (auto value = own_facts::calleeValue(op))
+                {
+                    auto symbolRefOp = value.getDefiningOp<mlir_ts::SymbolRefOp>();
+                    auto thisSymbolRefOp = value.getDefiningOp<mlir_ts::ThisSymbolRefOp>();
+                    if ((symbolRefOp && bodied.contains(symbolRefOp.getIdentifier())) ||
+                        (thisSymbolRefOp && bodied.contains(thisSymbolRefOp.getIdentifier())))
+                    {
+                        return;
+                    }
+                }
+
+                if (auto interfaceRefOp = interfaceMethodOf(op))
+                {
+                    auto interfaceType = mlir::dyn_cast<mlir_ts::InterfaceType>(interfaceRefOp.getInterfaceVal().getType());
+                    if (interfaceType && !open.contains(interfaceType.getName().getValue()))
+                    {
+                        return;
+                    }
+                }
+
+                changed |= opensAll(op);
+            });
+        }
+
+        return true;
     }
 
     // #1843: the functions a call through an interface's method may run (`shapes[i].area()`): what every vtable of
-    // the interface puts in the member's slot. False when one is not known (a slot that is no symbol, a vtable another
-    // module defines) or there is none.
+    // the interface puts in the member's slot, for an interface none of whose values comes from elsewhere
+    // (openInterfaces). False when one is not known (a slot that is no symbol, a vtable another module defines) or
+    // there is none.
     static bool interfaceCallees(mlir::Operation *op, const llvm::StringMap<llvm::DenseMap<int64_t, mlir::StringRef>> &vtableSlots,
-                                 llvm::SmallVectorImpl<mlir::StringRef> &callees)
+                                 const llvm::StringSet<> &open, llvm::SmallVectorImpl<mlir::StringRef> &callees)
     {
-        auto callOp = mlir::dyn_cast<mlir_ts::CallIndirectOp>(op);
-        auto getMethodOp = callOp && callOp.getNumOperands() > 0 ? callOp.getOperand(0).getDefiningOp<mlir_ts::GetMethodOp>()
-                                                                 : mlir_ts::GetMethodOp();
-        auto interfaceRefOp =
-            getMethodOp ? getMethodOp.getBoundFunc().getDefiningOp<mlir_ts::InterfaceSymbolRefOp>() : mlir_ts::InterfaceSymbolRefOp();
+        auto interfaceRefOp = interfaceMethodOf(op);
         auto interfaceType =
             interfaceRefOp ? mlir::dyn_cast<mlir_ts::InterfaceType>(interfaceRefOp.getInterfaceVal().getType()) : mlir_ts::InterfaceType();
-        if (!interfaceType)
+        if (!interfaceType || open.contains(interfaceType.getName().getValue()))
         {
             return false;
         }

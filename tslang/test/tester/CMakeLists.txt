@@ -3861,6 +3861,8 @@ foreach(ifacecall_mm gc rc none)
     tslang_add_test(NAME test-compile-00interface_call_writes_nothing-${ifacecall_mm} COMMAND test-runner -mm=${ifacecall_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00interface_call_writes_nothing.ts")
     tslang_add_test(NAME test-jit-00interface_method_frees_its_element-${ifacecall_mm} COMMAND test-runner -jit -mm=${ifacecall_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00interface_method_frees_its_element.ts")
     tslang_add_test(NAME test-compile-00interface_method_frees_its_element-${ifacecall_mm} COMMAND test-runner -mm=${ifacecall_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00interface_method_frees_its_element.ts")
+    tslang_add_test(NAME test-jit-00interface_call_extended_frees_its_element-${ifacecall_mm} COMMAND test-runner -jit -mm=${ifacecall_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00interface_call_extended_frees_its_element.ts")
+    tslang_add_test(NAME test-compile-00interface_call_extended_frees_its_element-${ifacecall_mm} COMMAND test-runner -mm=${ifacecall_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00interface_call_extended_frees_its_element.ts")
 endforeach()
 add_test(NAME test-rc-interface-call-no-hold
          COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib -mm=rc --entry-point
