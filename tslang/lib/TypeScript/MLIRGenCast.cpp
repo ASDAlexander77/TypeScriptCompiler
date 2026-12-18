@@ -5318,6 +5318,28 @@ namespace mlirgen
                     });
             }
 
+            // `const nums: number[] = JSON.parse("[1, 2.5]")`: a box that holds an any[] (JSON.parse's array, an array
+            // of boxes) given as a T[] - each element read as T, as an any[] given so is (#1840). Its boxes were read
+            // as Ts: numbers of garbage, an interface[] crashed (#1886)
+            if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(type); arrayType && !genContext.allowPartialResolve
+                && !isa<mlir_ts::AnyType, mlir_ts::UnknownType>(arrayType.getElementType()) && !castingAnyHoldingBoxes
+                && compileOptions.memoryModel != MemoryModelOwn && !isInHelperSource(location, genContext))
+            {
+                auto boxesType = getArrayType(getAnyType());
+                auto holdsBoxes = builder.create<mlir_ts::IsTupleOfLayoutOp>(location, getBooleanType(), value,
+                                                                             mlir::TypeAttr::get(boxesType));
+                return conditionalValue(location, holdsBoxes,
+                    [&]() -> ValueOrLogicalResult {
+                        mlir::Value boxes = builder.create<mlir_ts::CastOp>(location, boxesType, value);
+                        return cast(location, type, boxes, genContext);
+                    },
+                    [&](mlir::Type) -> ValueOrLogicalResult {
+                        MLIRValueGuard<bool> guard(castingAnyHoldingBoxes);
+                        castingAnyHoldingBoxes = true;
+                        return cast(location, type, value, genContext);
+                    });
+            }
+
             // `<number[]>a` of a box that holds an int[], as `[1, 2]` boxed does: its elements are converted, as an
             // object's are below. They were read as doubles (#1710)
             if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(type); arrayType && !genContext.allowPartialResolve
@@ -7929,6 +7951,70 @@ namespace mlirgen
     ValueOrLogicalResult MLIRGenImpl::castAnyToObjectOfTuple(mlir::Location location, mlir_ts::ObjectType objectType,
                                                              mlir::Value value, const GenContext &genContext)
     {
+        // a box of a dictionary (what JSON.parse makes of an object, `JSON.parse(t) as { x: number }[]`'s elements): the
+        // object made of its entries by the type's field names, each read as its field's type - as an interface is read
+        // from one (castAnyToInterface, #1804). It was read as the type's tuple and refused (#1886). Not under -mm=own,
+        // whose JSON.parse gives no any
+        auto storageTuple = dyn_cast<mlir_ts::TupleType>(objectType.getStorageType());
+        if (storageTuple && storageTuple.size() > 0 && !castingAnyNotDictionary && !genContext.allowPartialResolve
+            && compileOptions.memoryModel != MemoryModelOwn && !isInHelperSource(location, genContext)
+            && llvm::all_of(storageTuple.getFields(), [](auto &field) { return isa_and_nonnull<mlir::StringAttr>(field.id); })
+            && getGenericClassInfoByFullName("ObjectDictionary"))
+        {
+            NodeFactory nf(NodeFactoryFlags::None);
+            NodeArray<TypeNode> typeArguments;
+            typeArguments.push_back(nf.createToken(SyntaxKind::AnyKeyword).as<TypeNode>());
+            auto dictionaryTypeNode = nf.createTypeReferenceNode(nf.createIdentifier(S("ObjectDictionary")).as<Node>(), typeArguments);
+            // (in a context of its own, as castAnyToInterface makes it)
+            GenContext dictionaryGenContext{};
+            auto dictionaryClassType = dyn_cast_or_null<mlir_ts::ClassType>(getType(dictionaryTypeNode, dictionaryGenContext));
+            if (dictionaryClassType)
+            {
+                auto holds = anyHoldsInstanceOf(location, dictionaryClassType, value, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(holds)
+                auto ifOp = builder.create<mlir_ts::IfOp>(location, mlir::TypeRange{objectType}, V(holds), true);
+
+                builder.setInsertionPointToStart(&ifOp.getThenRegion().front());
+                auto dictionary = cast(location, dictionaryClassType, value, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(dictionary)
+                SmallVector<mlir::Value> fields;
+                for (auto &field : storageTuple.getFields())
+                {
+                    auto getMethod = mlirGenPropertyAccessExpression(location, V(dictionary), "get", false, genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(getMethod)
+                    SmallVector<mlir::Value, 4> operands;
+                    operands.push_back(builder.create<mlir_ts::ConstantOp>(location, getStringType(),
+                                                                           mlir::cast<mlir::StringAttr>(field.id)));
+                    auto entry = mlirGenCallExpression(location, V(getMethod), {}, operands, genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(entry)
+                    auto fieldValue = cast(location, field.type, V(entry), genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(fieldValue)
+                    fields.push_back(V(fieldValue));
+                }
+
+                auto made = cast(location, objectType, ownTupleOfFields(location, storageTuple, fields), genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(made)
+                builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{V(made)});
+
+                builder.setInsertionPointToStart(&ifOp.getElseRegion().front());
+                ValueOrLogicalResult otherwise = mlir::failure();
+                {
+                    MLIRValueGuard<bool> guard(castingAnyNotDictionary);
+                    castingAnyNotDictionary = true;
+                    otherwise = castAnyToObjectOfTuple(location, objectType, value, genContext);
+                }
+
+                EXIT_IF_FAILED_OR_NO_VALUE(otherwise)
+                builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{V(otherwise)});
+                builder.setInsertionPointAfter(ifOp);
+                return V(ifOp.getResults().front());
+            }
+        }
+
+        // (a nested object's fields are asked again)
+        MLIRValueGuard<bool> notDictionaryGuard(castingAnyNotDictionary);
+        castingAnyNotDictionary = false;
+
         // a box of an object of the type (its layout id says so, TypeOfOpHelper::layoutIdOf) is the object; anything
         // else is read as the type's tuple, checked - a class object, a number, a tuple of other fields throw
         mlir::Value holdsObject = builder.create<mlir_ts::IsTupleOfLayoutOp>(location, getBooleanType(), value,

@@ -30629,6 +30629,10 @@ class MLIRGenImpl
     llvm::StringSet<> preRegisteredFunctions;
     // the global constructors of the static blocks of the class being made, added after its static constructor's
     SmallVector<std::pair<mlir::Location, std::string>> staticBlockConstructors;
+    // an any cast to a T[] whose box was found to hold no any[] (castFromAny): cast as it was
+    bool castingAnyHoldingBoxes = false;
+    // an any cast to an object type whose box was found to hold no dictionary (castAnyToObjectOfTuple)
+    bool castingAnyNotDictionary = false;
 
     mlir::StringRef mainSourceFileName;
 
