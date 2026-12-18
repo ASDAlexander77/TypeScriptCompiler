@@ -2507,6 +2507,31 @@ namespace mlirgen
             return *result;
         }
 
+        // an array literal given as a tuple of positions (`swap([1, 2])` of a `swap<T>([a, b]: [T, T])`, #1826): the tuple
+        // of its elements, each cast to its position's type. The literal's data was read as the tuple's layout
+        if (auto tupleType = dyn_cast<mlir_ts::TupleType>(type); tupleType && isa<mlir_ts::ConstArrayType>(valueType))
+        {
+            auto constOp = value.getDefiningOp<mlir_ts::ConstantOp>();
+            auto elementAttrs = constOp ? dyn_cast<mlir::ArrayAttr>(constOp.getValue()) : mlir::ArrayAttr();
+            auto positional = llvm::all_of(tupleType.getFields(), [](const mlir_ts::FieldInfo &field) {
+                return !isa_and_nonnull<mlir::StringAttr>(field.id);
+            });
+            auto scalars = elementAttrs && llvm::none_of(elementAttrs, [](mlir::Attribute attr) { return isa<mlir::ArrayAttr>(attr); });
+            if (positional && scalars && elementAttrs.size() >= tupleType.getFields().size())
+            {
+                auto elementType = mlir::cast<mlir_ts::ConstArrayType>(valueType).getElementType();
+                SmallVector<mlir::Value> values;
+                for (auto [index, field] : llvm::enumerate(tupleType.getFields()))
+                {
+                    mlir::Value element = builder.create<mlir_ts::ConstantOp>(location, elementType, elementAttrs[index]);
+                    CAST_A(castedElement, location, field.type, element, genContext);
+                    values.push_back(castedElement);
+                }
+
+                return V(builder.create<mlir_ts::CreateTupleOp>(location, tupleType, values));
+            }
+        }
+
         if (auto result = castToOptionalType(location, type, value, valueType, genContext))
         {
             return *result;
