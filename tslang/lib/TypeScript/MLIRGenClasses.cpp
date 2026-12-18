@@ -2560,6 +2560,94 @@ namespace mlirgen
         return mlir::Type();
     }
 
+    // whether a class of the file being compiled extends the class named `baseName` and has a method `methodName` of
+    // its own (an override): the names of each base's overridden methods, read once from the file's classes
+    bool MLIRGenImpl::overriddenInFile(StringRef baseName, StringRef methodName)
+    {
+        if (!sourceFile)
+        {
+            return false;
+        }
+
+        auto [entry, inserted] = overriddenMethodsByFile.try_emplace(sourceFile.operator->());
+        auto &overridden = entry->second;
+        if (inserted)
+        {
+            std::function<void(NodeArray<Statement>)> walkStatements;
+            std::function<void(Node)> walk = [&](Node node) {
+                if (!node)
+                {
+                    return;
+                }
+
+                switch ((SyntaxKind)node)
+                {
+                case SyntaxKind::Block:
+                    walkStatements(node.as<ts::Block>()->statements);
+                    break;
+                case SyntaxKind::ModuleDeclaration:
+                    if (auto body = node.as<ModuleDeclaration>()->body)
+                    {
+                        if (body == SyntaxKind::ModuleBlock)
+                        {
+                            walkStatements(body.as<ModuleBlock>()->statements);
+                        }
+                        else
+                        {
+                            walk(body);
+                        }
+                    }
+                    break;
+                case SyntaxKind::FunctionDeclaration:
+                    walk(node.as<FunctionDeclaration>()->body);
+                    break;
+                case SyntaxKind::ClassDeclaration: {
+                    auto classDeclaration = node.as<ClassDeclaration>();
+                    for (auto &heritageClause : classDeclaration->heritageClauses)
+                    {
+                        if (heritageClause->token != SyntaxKind::ExtendsKeyword || heritageClause->types.empty())
+                        {
+                            continue;
+                        }
+
+                        auto baseExpression = heritageClause->types.front()->expression;
+                        if (baseExpression != SyntaxKind::Identifier)
+                        {
+                            continue;
+                        }
+
+                        auto base = MLIRHelper::getName(baseExpression.as<Identifier>());
+                        for (auto member : classDeclaration->members)
+                        {
+                            if (member == SyntaxKind::MethodDeclaration && !hasModifier(member, SyntaxKind::StaticKeyword)
+                                && member.as<MethodDeclaration>()->name == SyntaxKind::Identifier)
+                            {
+                                overridden[base].insert(MLIRHelper::getName(member.as<MethodDeclaration>()->name.as<Identifier>()));
+                            }
+                        }
+                    }
+
+                    break;
+                }
+                default:
+                    break;
+                }
+            };
+
+            walkStatements = [&](NodeArray<Statement> statements) {
+                for (auto statement : statements)
+                {
+                    walk(statement);
+                }
+            };
+
+            walkStatements(sourceFile->statements);
+        }
+
+        auto found = overridden.find(baseName);
+        return found != overridden.end() && found->second.contains(methodName);
+    }
+
     // the nearest base class's accessor of the name: one implemented on the way is not abstract
     static AccessorInfo *nearestBaseAccessor(ClassInfo::TypePtr classInfo, StringRef name)
     {
@@ -6627,6 +6715,16 @@ genContext);
             if (auto baseReturnType = overriddenNumericReturnType(newClassPtr, classMethodMemberInfo.methodName))
             {
                 funcGenContext.overriddenReturnType = baseReturnType;
+                funcGenContext.overriddenReturnFor = funcLikeDeclaration.operator->();
+            }
+            // ...and a method a class of the file overrides returns a `number`, not the s32 of its literals: `area() {
+            // return 0; }` of a Shape whose Circle returns Math.PI * r * r cut the circle's area to 3 (#1781, USER RULING
+            // 2026-12-18: the base widens)
+            else if (classDeclarationAST->name && classDeclarationAST->name == SyntaxKind::Identifier
+                     && overriddenInFile(MLIRHelper::getName(classDeclarationAST->name.as<Identifier>()),
+                                         classMethodMemberInfo.methodName))
+            {
+                funcGenContext.overriddenReturnType = getNumberType();
                 funcGenContext.overriddenReturnFor = funcLikeDeclaration.operator->();
             }
         }

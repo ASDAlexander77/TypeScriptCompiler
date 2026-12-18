@@ -6086,6 +6086,28 @@ foreach(everyday_1792_mm gc rc)
     endforeach()
 endforeach()
 
+# USER RULINGS 2026-12-18 (#1773, #1777, #1781, #1782, #1787): JSON.parse an any, methods that change an array on an
+# any, Object.freeze, strings by characters, a base method widened. Not own, which reads no `any` by key.
+foreach(everyday_rulings_mm gc rc)
+    foreach(everyday_rulings_mode jit compile)
+        add_test(NAME test-${everyday_rulings_mode}-${everyday_rulings_mm}-defaultlib-everyday-rulings
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DMODE=${everyday_rulings_mode}"
+                         "-DMM=${everyday_rulings_mm}"
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DTSLANG_BIN=${CMAKE_BINARY_DIR}/bin"
+                         "-DTEST=${CMAKE_CURRENT_SOURCE_DIR}/defaultlib/everyday_rulings.ts"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/everyday-rulings-${everyday_rulings_mm}-${everyday_rulings_mode}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DLLVM_LIB=${defaultlib_collector_llvm_lib}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         "-DOPT=${defaultlib_collector_opt}"
+                         "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
+        set_tests_properties(test-${everyday_rulings_mode}-${everyday_rulings_mm}-defaultlib-everyday-rulings PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    endforeach()
+endforeach()
+
 # JSON.stringify of a union of interfaces (#1744); own waits for the default library's next release
 foreach(json_iface_mm gc rc)
     foreach(json_iface_mode jit compile)

@@ -9698,7 +9698,9 @@ class MLIRGenImpl
         // the two bytes of `é` apart, broken (#1777, USER RULING 2026-12-18: length and indexing stay bytes)
         Expression element;
         auto _ci = nf.createIdentifier(S(".ci"));
-        if (isa<mlir_ts::StringType>(mth.stripLiteralType(exprValue.getType())))
+        auto walksCharacters = isa<mlir_ts::StringType>(mth.stripLiteralType(exprValue.getType())) && !forOfStringBytes;
+        forOfStringBytes = false;
+        if (walksCharacters)
         {
             // (generic, so made in the module that calls them, as the library's are: one made in a dry run's module was gone)
             if (!existGenericFunctionMap(".utf8_char_at"))
@@ -12521,6 +12523,25 @@ class MLIRGenImpl
             }
 
             return written;
+        }
+
+        // a write to a field of an object of fixed fields, in a program that freezes one: a TypeError where it is frozen
+        // (#1787, USER RULING 2026-12-18), as JavaScript's strict mode has it
+        if (auto loadOp = dyn_cast_or_null<mlir_ts::LoadOp>(leftDefiningOp); loadOp && fileFreezesObjects()
+            && !genContext.allowPartialResolve && !isInHelperSource(location, genContext))
+        {
+            if (auto propertyRef = loadOp.getReference().getDefiningOp<mlir_ts::PropertyRefOp>();
+                propertyRef && isa<mlir_ts::ObjectType, mlir_ts::ClassType>(propertyRef.getObjectRef().getType())
+                && (resolveIdentifier(location, "__object_is_frozen", genContext)
+                    || resolveIdentifier(location, "___object_is_frozen", genContext)))
+            {
+                auto source = "function __frozen_write<TFrozenWrite>(__o: Opaque): void {\n"
+                              "    if (__object_is_frozen(__o)) " + throwTypeErrorSource("Cannot assign to read only property of a frozen object") + "\n"
+                              "}\n";
+                mlir::Value opaque = builder.create<mlir_ts::CastOp>(location, getOpaqueType(), propertyRef.getObjectRef());
+                auto checked = callInspectHelper(location, "frozen_write", source, {opaque}, genContext);
+                EXIT_IF_FAILED(checked)
+            }
         }
 
         auto leftExpressionValueBeforeCast = leftExpressionValue;
@@ -20301,6 +20322,9 @@ class MLIRGenImpl
 
         LLVM_DEBUG(printDebug(forOfStat););
 
+        // (a string spread into an array of characters, `const b: char[] = [...s]`: its bytes, as before)
+        MLIRValueGuard<bool> bytesGuard(forOfStringBytes);
+        forOfStringBytes = isa<mlir_ts::StringType>(mth.stripLiteralType(arraySrc.getType()));
         auto result = mlirGen(forOfStat, genContext);
         EXIT_IF_FAILED(result)
         releaseScopeOwnedVars(location, loopOwnedVars);
@@ -20763,7 +20787,10 @@ class MLIRGenImpl
 
         // `[..."héllo"]`: the string's characters, as `for...of` walks them, not its UTF-8 bytes (#1777); spread as the
         // array of them. `const b: char[] = [...s]` keeps its bytes
-        if (isa<mlir_ts::StringType>(type) && !arrayInfo.recevierContext.receiverElementType)
+        // (not in a run that only finds types: the type is string[] either way, and a helper made there left an empty block
+        // in `const b: char[] = [...s]`, whose run that makes code keeps the bytes)
+        if (isa<mlir_ts::StringType>(type) && !arrayInfo.recevierContext.receiverElementType && !genContext.dummyRun
+            && !genContext.allowPartialResolve)
         {
             if (!existGenericFunctionMap(".utf8_chars"))
             {
@@ -24328,6 +24355,52 @@ class MLIRGenImpl
     void mlirGenClassFieldAccessorsForBase(ClassInfo::TypePtr newClassPtr, PropertyDeclaration propertyDeclaration);
 
     mlir::Type overriddenNumericReturnType(ClassInfo::TypePtr classInfo, StringRef methodName);
+    bool overriddenInFile(StringRef baseName, StringRef methodName);
+    // the next for...of made walks a string's bytes (mlirGenAppendArrayByEachElement), not its characters
+    bool forOfStringBytes = false;
+
+    // a call of the default library's frozen-object registry (`__object_freeze(o)`, `__object_is_frozen(o)`) with the object
+    // as an Opaque; none where the library has no such function (#1787)
+    std::optional<ValueOrLogicalResult> mlirGenFrozenRegistryCall(mlir::Location location, StringRef functionName,
+                                                                  mlir::Value objectValue, const GenContext &genContext)
+    {
+        auto funcRef = resolveIdentifier(location, functionName, genContext);
+        if (!funcRef)
+        {
+            funcRef = resolveIdentifier(location, ("_" + functionName).str(), genContext);
+        }
+
+        if (!funcRef)
+        {
+            return std::nullopt;
+        }
+
+        mlir::Value opaque = builder.create<mlir_ts::CastOp>(location, getOpaqueType(), objectValue);
+        SmallVector<mlir::Value, 4> operands{opaque};
+        return mlirGenCallExpression(location, funcRef, {}, operands, genContext);
+    }
+
+    // whether the file being compiled freezes an object (`Object.freeze(` in its text): only then is a write to a field of
+    // an object checked against the frozen ones (#1787)
+    bool fileFreezesObjects()
+    {
+        if (!sourceFile)
+        {
+            return false;
+        }
+
+        auto [entry, inserted] = fileFreezesObjectsCache.try_emplace(sourceFile.operator->(), false);
+        if (inserted)
+        {
+            entry->second = sourceFile->text.find(S("Object.freeze(")) != string::npos;
+        }
+
+        return entry->second;
+    }
+
+    llvm::DenseMap<const void *, bool> fileFreezesObjectsCache;
+    // (overriddenInFile: for each file, each base class's names of the methods its subclasses override)
+    llvm::DenseMap<const void *, llvm::StringMap<llvm::StringSet<>>> overriddenMethodsByFile;
 
     void mlirGenClassGetterOnlyForBase(ClassInfo::TypePtr newClassPtr, ClassLikeDeclaration classDeclarationAST);
 
