@@ -65,6 +65,7 @@
 #include "llvm/Transforms/Scalar/SimplifyCFG.h"
 #include "llvm/Transforms/Scalar/EarlyCSE.h"
 #include "TypeScript/Pass/ArrayGrowVersioningPass.h"
+#include "TypeScript/Pass/ArrayNestAliasPass.h"
 #include "TypeScript/Pass/ArrayLoopIntBoundPass.h"
 #include "TypeScript/Pass/ArrayRangeCheckFormPass.h"
 #include "TypeScript/Pass/FastReductionsPass.h"
@@ -1466,6 +1467,11 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
             // the copy's preheader computes again what the loop's entry already had (the array's header, read
             // through the empty-array select): one value, or a header phi of the two looks loop-variant
             fpm.addPass(llvm::EarlyCSEPass(/*UseMemorySSA=*/true));
+            fpm.addPass(llvm::createFunctionToLoopPassAdaptor(llvm::LICMPass(llvm::LICMOptions()), /*UseMemorySSA=*/true));
+            // a loop nest whose arrays LICM has left where they are: when no array written overlaps another, a copy
+            // that says so (alias scopes), so the vectorizer checks nothing and LICM keeps what is written in
+            // registers across the outer loop (#1845)
+            fpm.addPass(ts::ArrayNestAliasPass());
             fpm.addPass(llvm::createFunctionToLoopPassAdaptor(llvm::LICMPass(llvm::LICMOptions()), /*UseMemorySSA=*/true));
         });
         // --sanitize=address: as clang does it, after the optimizer, at -O0 too (the O0 pipeline runs these
