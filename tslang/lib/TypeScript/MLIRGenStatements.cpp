@@ -933,7 +933,7 @@ namespace mlirgen
             {
                 auto variableStatement = statement.as<VariableStatement>();
                 auto list = variableStatement->declarationList;
-                auto lexical = (list->flags & (NodeFlags::Let | NodeFlags::Const)) != NodeFlags::None
+                auto lexical = (list->flags & NodeFlags::BlockScoped) != NodeFlags::None
                                || (variableStatement->internalFlags & InternalFlags::HoistedLexical) == InternalFlags::HoistedLexical;
                 for (auto declaration : list->declarations)
                 {
@@ -956,7 +956,7 @@ namespace mlirgen
 
         auto result = mlir::success();
         auto checkList = [&](VariableDeclarationList list) {
-            if (!list || (list->flags & (NodeFlags::Let | NodeFlags::Const)) != NodeFlags::None || mlir::failed(result))
+            if (!list || (list->flags & NodeFlags::BlockScoped) != NodeFlags::None || mlir::failed(result))
             {
                 return;
             }
