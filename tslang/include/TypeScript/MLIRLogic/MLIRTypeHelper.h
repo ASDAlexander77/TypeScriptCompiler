@@ -4676,6 +4676,13 @@ class MLIRTypeHelper
             flatten(type);
         }
 
+        // `any | T` is `any`, as getUnionTypeWithMerge has it: `["a"].reduce((acc: any, k) => acc?.[k], o)`'s result,
+        // the union of the callback's any and the seed's object, crashed the boxing of it into an any (#1858)
+        if (llvm::any_of(flattened, [](mlir::Type type) { return isa<mlir_ts::AnyType>(type); }))
+        {
+            return mlir_ts::AnyType::get(context);
+        }
+
         mlir::SmallPtrSet<mlir::Type, 2> normalizedTypes;
         auto isUndefined = false;
         for (auto type : flattened)
