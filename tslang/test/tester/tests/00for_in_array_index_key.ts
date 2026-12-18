@@ -57,6 +57,14 @@ function main() {
     for (let i in a) other += b[i];
     assert(other == 26, "other array");
 
+    // the iterated name declared again in the body: its `a[i]` is not the array iterated
+    let shadowed = "";
+    for (let i in a) {
+        const a = ["x", "y", "z", "w"];
+        shadowed += a[i];
+    }
+    assert(shadowed == "xyzw", "shadowed");
+
     // a closure that reads it, and one that only indexes
     const readers: (() => string)[] = [];
     for (let i in a) readers.push(() => i);

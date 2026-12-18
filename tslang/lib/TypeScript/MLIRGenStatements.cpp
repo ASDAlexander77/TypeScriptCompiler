@@ -3211,7 +3211,7 @@ namespace mlirgen
     // be made a string and read back as a number at each step (the ray tracer took 6-27x as long). Any other
     // appearance of its name - read as a value, assigned, captured by name in a shorthand, declared again, the name of
     // a property in a literal - keeps the string.
-    static bool forInKeyOnlyIndexes(Node node, const std::string &key, Node iterated)
+    static bool forInKeyOnlyIndexes(Node node, const std::string &key, Node iterated, const std::string &root)
     {
         if (!node)
         {
@@ -3223,6 +3223,23 @@ namespace mlirgen
             return MLIRHelper::getName(node.as<Identifier>()) != key;
         }
 
+        // a name declared again in the body that the iterated expression starts with (`const a = {...}` in a loop
+        // over `a`): its `a[k]` is not the array iterated
+        if (!root.empty() &&
+            (node == SyntaxKind::VariableDeclaration || node == SyntaxKind::Parameter || node == SyntaxKind::BindingElement ||
+             node == SyntaxKind::FunctionDeclaration || node == SyntaxKind::ClassDeclaration))
+        {
+            auto name = node == SyntaxKind::VariableDeclaration ? node.as<VariableDeclaration>()->name.as<Node>()
+                        : node == SyntaxKind::Parameter       ? node.as<ParameterDeclaration>()->name.as<Node>()
+                        : node == SyntaxKind::BindingElement  ? node.as<BindingElement>()->name.as<Node>()
+                        : node == SyntaxKind::FunctionDeclaration ? node.as<FunctionDeclaration>()->name.as<Node>()
+                                                                  : node.as<ClassDeclaration>()->name.as<Node>();
+            if (name == SyntaxKind::Identifier && MLIRHelper::getName(name.as<Identifier>()) == root)
+            {
+                return false;
+            }
+        }
+
         // `a[k]`: the key as the index of the very thing iterated
         if (node == SyntaxKind::ElementAccessExpression)
         {
@@ -3231,25 +3248,25 @@ namespace mlirgen
             if (index == SyntaxKind::Identifier && MLIRHelper::getName(index.as<Identifier>()) == key &&
                 sameSimpleExpression(access->expression, iterated))
             {
-                return forInKeyOnlyIndexes(access->expression, key, iterated);
+                return forInKeyOnlyIndexes(access->expression, key, iterated, root);
             }
         }
 
         // `o.k` names a property, not the key
         if (node == SyntaxKind::PropertyAccessExpression)
         {
-            return forInKeyOnlyIndexes(node.as<PropertyAccessExpression>()->expression, key, iterated);
+            return forInKeyOnlyIndexes(node.as<PropertyAccessExpression>()->expression, key, iterated, root);
         }
 
         auto only = true;
         ts::FuncT<> visitNode = [&](Node child) -> Node {
-            only = only && forInKeyOnlyIndexes(child, key, iterated);
+            only = only && forInKeyOnlyIndexes(child, key, iterated, root);
             return undefined;
         };
         ts::ArrayFuncT<> visitArray = [&](NodeArray<Node> children) -> Node {
             for (auto child : children)
             {
-                only = only && forInKeyOnlyIndexes(child, key, iterated);
+                only = only && forInKeyOnlyIndexes(child, key, iterated, root);
             }
 
             return undefined;
@@ -3527,9 +3544,18 @@ namespace mlirgen
         {
             auto declarations = initializer.as<VariableDeclarationList>()->declarations;
             auto name = declarations.size() == 1 ? declarations.front()->name.as<Node>() : Node();
+            // (the name the iterated expression starts with: `scene` of `scene.things`; none for `this.items`)
+            Node root = forInStatementAST->expression;
+            while (root == SyntaxKind::ParenthesizedExpression || root == SyntaxKind::PropertyAccessExpression)
+            {
+                root = root == SyntaxKind::ParenthesizedExpression ? root.as<ParenthesizedExpression>()->expression
+                                                                   : root.as<PropertyAccessExpression>()->expression;
+            }
+
+            auto rootName = root == SyntaxKind::Identifier ? MLIRHelper::getName(root.as<Identifier>()) : std::string();
             if (name == SyntaxKind::Identifier &&
                 forInKeyOnlyIndexes(forInStatementAST->statement, MLIRHelper::getName(name.as<Identifier>()),
-                                    forInStatementAST->expression))
+                                    forInStatementAST->expression, rootName))
             {
                 key = _i;
             }
