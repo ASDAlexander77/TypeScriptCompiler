@@ -11006,16 +11006,13 @@ endforeach()
 # A yield inside an expression is an error, not a crash: what the expression computed before the
 # yield would be an SSA value of the turn that returned, gone when the generator resumes.
 foreach(yield_mm gc rc none)
-    foreach(yield_case binary call_argument yield_star_value)
+    # (the value of yield* is the delegate's return value now, #1868: everyday-1850 runs it)
+    foreach(yield_case binary call_argument)
         add_test(NAME test-compile-${yield_mm}-yield-in-expression-${yield_case}
                  COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=${yield_mm}
                          "${PROJECT_SOURCE_DIR}/test/tester/yield-in-expression/${yield_case}.ts"
                          -o "${CMAKE_CURRENT_BINARY_DIR}/yield-in-expression-${yield_mm}-${yield_case}.obj")
-        if (yield_case STREQUAL "yield_star_value")
-            set(yield_message "the value of yield[*] is not supported")
-        else()
-            set(yield_message "a yield inside an expression is not supported")
-        endif()
+        set(yield_message "a yield inside an expression is not supported")
         set_tests_properties(test-compile-${yield_mm}-yield-in-expression-${yield_case}
                              PROPERTIES PASS_REGULAR_EXPRESSION "${yield_message}"
                                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
