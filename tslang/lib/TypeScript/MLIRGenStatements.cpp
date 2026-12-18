@@ -3169,6 +3169,95 @@ namespace mlirgen
         return true;
     }
 
+    // Two expressions that name the same place the same way: a name, `this`, or a chain of `.name`s on one
+    // (`scene.things`, `this.items`). Anything else is not compared.
+    static bool sameSimpleExpression(Node first, Node second)
+    {
+        while (first == SyntaxKind::ParenthesizedExpression)
+        {
+            first = first.as<ParenthesizedExpression>()->expression;
+        }
+
+        while (second == SyntaxKind::ParenthesizedExpression)
+        {
+            second = second.as<ParenthesizedExpression>()->expression;
+        }
+
+        if (first == SyntaxKind::Identifier && second == SyntaxKind::Identifier)
+        {
+            return MLIRHelper::getName(first.as<Identifier>()) == MLIRHelper::getName(second.as<Identifier>());
+        }
+
+        if (first == SyntaxKind::ThisKeyword && second == SyntaxKind::ThisKeyword)
+        {
+            return true;
+        }
+
+        if (first == SyntaxKind::PropertyAccessExpression && second == SyntaxKind::PropertyAccessExpression)
+        {
+            auto firstAccess = first.as<PropertyAccessExpression>();
+            auto secondAccess = second.as<PropertyAccessExpression>();
+            return firstAccess->name == SyntaxKind::Identifier && secondAccess->name == SyntaxKind::Identifier &&
+                   MLIRHelper::getName(firstAccess->name.as<Identifier>()) ==
+                       MLIRHelper::getName(secondAccess->name.as<Identifier>()) &&
+                   sameSimpleExpression(firstAccess->expression, secondAccess->expression);
+        }
+
+        return false;
+    }
+
+    // #1848: is the key of `for (let k in a)` read only as the index of `a` itself - `scene.things[i]` in
+    // `for (let i in scene.things)`? An array's or a string's element at 3 is the one at "3", so such a key need not
+    // be made a string and read back as a number at each step (the ray tracer took 6-27x as long). Any other
+    // appearance of its name - read as a value, assigned, captured by name in a shorthand, declared again, the name of
+    // a property in a literal - keeps the string.
+    static bool forInKeyOnlyIndexes(Node node, const std::string &key, Node iterated)
+    {
+        if (!node)
+        {
+            return true;
+        }
+
+        if (node == SyntaxKind::Identifier)
+        {
+            return MLIRHelper::getName(node.as<Identifier>()) != key;
+        }
+
+        // `a[k]`: the key as the index of the very thing iterated
+        if (node == SyntaxKind::ElementAccessExpression)
+        {
+            auto access = node.as<ElementAccessExpression>();
+            auto index = access->argumentExpression;
+            if (index == SyntaxKind::Identifier && MLIRHelper::getName(index.as<Identifier>()) == key &&
+                sameSimpleExpression(access->expression, iterated))
+            {
+                return forInKeyOnlyIndexes(access->expression, key, iterated);
+            }
+        }
+
+        // `o.k` names a property, not the key
+        if (node == SyntaxKind::PropertyAccessExpression)
+        {
+            return forInKeyOnlyIndexes(node.as<PropertyAccessExpression>()->expression, key, iterated);
+        }
+
+        auto only = true;
+        ts::FuncT<> visitNode = [&](Node child) -> Node {
+            only = only && forInKeyOnlyIndexes(child, key, iterated);
+            return undefined;
+        };
+        ts::ArrayFuncT<> visitArray = [&](NodeArray<Node> children) -> Node {
+            for (auto child : children)
+            {
+                only = only && forInKeyOnlyIndexes(child, key, iterated);
+            }
+
+            return undefined;
+        };
+        ts::forEachChild(node, visitNode, visitArray);
+        return only;
+    }
+
     mlir::LogicalResult MLIRGenImpl::mlirGen(ForInStatement forInStatementAST, const GenContext &genContext)
     {
         SymbolTableScopeT varScope(symbolTable);
@@ -3429,8 +3518,23 @@ namespace mlirgen
 
         // `for (let k in a)` declares the key; `for (k in a)` assigns a variable declared before the loop. The key is
         // a string, as in JavaScript: `k + 1` of the first is "01", and `k === "1"` is true of the second (#1792)
-        auto key = nf.createBinaryExpression(nf.createStringLiteral(S("")), nf.createToken(SyntaxKind::PlusToken), _i);
+        Expression key = nf.createBinaryExpression(nf.createStringLiteral(S("")), nf.createToken(SyntaxKind::PlusToken), _i);
         auto initializer = forInStatementAST->initializer;
+        // ...unless the loop's own key is only ever the index of the array or string iterated: then it is the index
+        // itself (#1848)
+        if (initializer == SyntaxKind::VariableDeclarationList && iteratedType &&
+            isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType, mlir_ts::StringType>(iteratedType))
+        {
+            auto declarations = initializer.as<VariableDeclarationList>()->declarations;
+            auto name = declarations.size() == 1 ? declarations.front()->name.as<Node>() : Node();
+            if (name == SyntaxKind::Identifier &&
+                forInKeyOnlyIndexes(forInStatementAST->statement, MLIRHelper::getName(name.as<Identifier>()),
+                                    forInStatementAST->expression))
+            {
+                key = _i;
+            }
+        }
+
         if (initializer == SyntaxKind::VariableDeclarationList)
         {
             auto varDeclList = initializer.as<VariableDeclarationList>();

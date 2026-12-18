@@ -3864,6 +3864,21 @@ foreach(ifacecall_mm gc rc none)
     tslang_add_test(NAME test-jit-00interface_call_extended_frees_its_element-${ifacecall_mm} COMMAND test-runner -jit -mm=${ifacecall_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00interface_call_extended_frees_its_element.ts")
     tslang_add_test(NAME test-compile-00interface_call_extended_frees_its_element-${ifacecall_mm} COMMAND test-runner -mm=${ifacecall_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00interface_call_extended_frees_its_element.ts")
 endforeach()
+# #1848: the key of `for (let k in a)` read only as the index of that array or string is the index itself; read as a
+# value it is still the string (#1792)
+foreach(forinkey_mm gc rc none)
+    tslang_add_test(NAME test-jit-00for_in_array_index_key-${forinkey_mm} COMMAND test-runner -jit -mm=${forinkey_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00for_in_array_index_key.ts")
+    tslang_add_test(NAME test-compile-00for_in_array_index_key-${forinkey_mm} COMMAND test-runner -mm=${forinkey_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00for_in_array_index_key.ts")
+endforeach()
+add_test(NAME test-for-in-index-key-no-string
+         COMMAND $<TARGET_FILE:tslang> --emit=llvm --opt --opt_level=3 --no-default-lib -mm=gc
+                 "${PROJECT_SOURCE_DIR}/test/tester/tests/00for_in_index_only.ts" -o -)
+set_tests_properties(test-for-in-index-key-no-string
+                     PROPERTIES PASS_REGULAR_EXPRESSION "define[^\n]*@main[(]"
+                                FAIL_REGULAR_EXPRESSION "strtoll|error:|Stack dump")
+foreach(forinonly_mm gc rc none own)
+    tslang_add_test(NAME test-compile-00for_in_index_only-${forinonly_mm} COMMAND test-runner -mm=${forinonly_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00for_in_index_only.ts")
+endforeach()
 add_test(NAME test-rc-interface-call-no-hold
          COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib -mm=rc --entry-point
                  "${PROJECT_SOURCE_DIR}/test/tester/tests/00interface_call_writes_nothing.ts")
