@@ -3177,6 +3177,56 @@ namespace mlirgen
                 pairType = constArrayType.getElementType();
             }
 
+            // a literal of pairs of other value types (`[["a", 1], ["c", true]]`, an array of a union of arrays): made as
+            // pairs of a string and the union of the values (#1836; "not supported")
+            mlir::Type entriesReceiverType;
+            if (auto unionPairType = dyn_cast_or_null<mlir_ts::UnionType>(pairType);
+                unionPairType && arguments.front() == SyntaxKind::ArrayLiteralExpression)
+            {
+                SmallVector<mlir::Type> valueTypes;
+                auto allArrays = llvm::all_of(unionPairType.getTypes(), [&](mlir::Type member) {
+                    mlir::Type elementType;
+                    if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(member))
+                    {
+                        elementType = arrayType.getElementType();
+                    }
+                    else if (auto constArrayType = dyn_cast<mlir_ts::ConstArrayType>(member))
+                    {
+                        elementType = constArrayType.getElementType();
+                    }
+
+                    if (!elementType)
+                    {
+                        return false;
+                    }
+
+                    if (auto elementUnion = dyn_cast<mlir_ts::UnionType>(elementType))
+                    {
+                        valueTypes.append(elementUnion.getTypes().begin(), elementUnion.getTypes().end());
+                    }
+                    else
+                    {
+                        valueTypes.push_back(elementType);
+                    }
+
+                    return true;
+                });
+                if (allArrays && !valueTypes.empty())
+                {
+                    for (auto &valueTypeItem : valueTypes)
+                    {
+                        valueTypeItem = mth.wideStorageType(mth.stripLiteralType(valueTypeItem));
+                    }
+
+                    auto pairValueType = getUnionType(valueTypes);
+                    SmallVector<mlir_ts::FieldInfo> pairFields;
+                    pairFields.push_back({mlir::Attribute(), getStringType(), false, mlir_ts::AccessLevel::Public});
+                    pairFields.push_back({mlir::Attribute(), pairValueType, false, mlir_ts::AccessLevel::Public});
+                    pairType = getTupleType(pairFields);
+                    entriesReceiverType = getArrayType(pairType);
+                }
+            }
+
             // each entry an array of two (`line.split("=")`): made a pair first (#1634)
             auto pairsAreArrays = isa_and_nonnull<mlir_ts::ArrayType, mlir_ts::ConstArrayType>(pairType);
 
@@ -3215,9 +3265,20 @@ namespace mlirgen
             auto strippedValueType = mth.stripLiteralType(valueType);
             auto dictionaryValueType = isa<mlir_ts::UnionType>(strippedValueType) ? strippedValueType : mth.wideStorageType(strippedValueType);
 
-            auto entriesResult = mlirGen(arguments.front(), genContext);
+            GenContext entriesGenContext(genContext);
+            if (entriesReceiverType)
+            {
+                entriesGenContext.receiverType = entriesReceiverType;
+            }
+
+            auto entriesResult = mlirGen(arguments.front(), entriesGenContext);
             EXIT_IF_FAILED_OR_NO_VALUE(entriesResult)
             auto entriesValue = V(entriesResult);
+            if (entriesReceiverType && entriesValue.getType() != entriesReceiverType)
+            {
+                CAST(entriesValue, location, entriesReceiverType, entriesValue, genContext);
+            }
+
             if (pairsAreArrays)
             {
                 auto pairsOf = helperFunction(".array_pairs", "function __array_pairs<T>(items: T[][]): [string, T][] {\n"
@@ -4705,9 +4766,51 @@ namespace mlirgen
                 NodeFactory nf(NodeFactoryFlags::None);
                 NodeArray<Expression> arguments;
                 auto changed = false;
-                for (auto arg : callExpression->arguments)
+                GenContext concatGenContext(genContext);
+                auto receiverElementType = mlir::Type();
+                if (auto receiverArrayType = dyn_cast<mlir_ts::ArrayType>(mth.wideStorageType(objectType)))
+                {
+                    receiverElementType = receiverArrayType.getElementType();
+                }
+
+                for (auto [argIndex, arg] : llvm::enumerate(callExpression->arguments))
                 {
                     auto argType = arg == SyntaxKind::SpreadElement ? mlir::Type() : evaluate(arg, genContext);
+                    // an array or one element, known at run time (`acc.concat(x)` of an `x: number | number[]`): its elements
+                    // or itself (#1840; it was always one element)
+                    auto unionArgType = argType ? dyn_cast<mlir_ts::UnionType>(mth.wideStorageType(mth.stripLiteralType(argType)))
+                                                : mlir_ts::UnionType();
+                    // (or an `any`, an array or not: `acc.concat(Array.isArray(x) ? flat(x) : x)` of an `x: any`)
+                    auto anyArg = isa_and_nonnull<mlir_ts::AnyType>(argType);
+                    if (receiverElementType
+                        && (anyArg
+                            || (unionArgType
+                                && llvm::any_of(unionArgType.getTypes(), [](mlir::Type member) { return isa<mlir_ts::ArrayType>(member); })))
+                        && ensureSourceHelper(location, "concat_part",
+                                              "function __concat_part<TConcatE, TConcatV>(__v: TConcatV): TConcatE[] {\n"
+                                              "    if (typeof __v == 'array') {\n"
+                                              "        const __r: TConcatE[] = [];\n"
+                                              "        for (const __x of __v) __r.push(<TConcatE>__x);\n"
+                                              "        return __r;\n"
+                                              "    }\n"
+                                              "    return [<TConcatE>__v];\n"
+                                              "}\n",
+                                              genContext))
+                    {
+                        auto elementAlias = ".CONCAT_PART_E" + std::to_string(argIndex);
+                        auto valueAlias = ".CONCAT_PART_V" + std::to_string(argIndex);
+                        concatGenContext.typeAliasMap.insert_or_assign(elementAlias, receiverElementType);
+                        concatGenContext.typeAliasMap.insert_or_assign(valueAlias, argType);
+                        NodeArray<TypeNode> partTypeArguments;
+                        partTypeArguments.push_back(nf.createTypeReferenceNode(nf.createIdentifier(stows(elementAlias)).as<Node>()));
+                        partTypeArguments.push_back(nf.createTypeReferenceNode(nf.createIdentifier(stows(valueAlias)).as<Node>()));
+                        NodeArray<Expression> partArguments;
+                        partArguments.push_back(arg);
+                        arguments.push_back(nf.createCallExpression(nf.createIdentifier(S(".concat_part")), partTypeArguments, partArguments));
+                        changed = true;
+                        continue;
+                    }
+
                     if (argType && !isArrayLike(argType))
                     {
                         NodeArray<Expression> elements;
@@ -4725,7 +4828,7 @@ namespace mlirgen
                     auto newCall = nf.createCallExpression(callExpr, callExpression->typeArguments, arguments);
                     newCall->pos = callExpression->pos;
                     newCall->_end = callExpression->_end;
-                    return mlirGen(newCall, genContext);
+                    return mlirGen(newCall, concatGenContext);
                 }
             }
         }

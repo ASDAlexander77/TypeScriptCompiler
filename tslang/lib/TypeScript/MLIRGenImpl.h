@@ -8615,7 +8615,10 @@ class MLIRGenImpl
                 return false;
             }
 
-            return (mth.isNumericType(member) || (!unionType && mth.isAnyFunctionType(member)) ||
+            // (a function in a union is no object, tuple, array, class or interface either: `[1, () => 1]` in JSON.stringify made the "object"
+            // branch for it, its fields walked through Opaque, #1829)
+            auto noObjectFunction = mth.isAnyFunctionType(member) && (kind == "object" || kind == "tuple" || kind == "array" || kind == "class" || kind == "interface");
+            return (mth.isNumericType(member) || (!unionType && mth.isAnyFunctionType(member)) || noObjectFunction ||
                     isa<mlir_ts::StringType, mlir_ts::BooleanType, mlir_ts::NullType, mlir_ts::UndefinedType, mlir_ts::ArrayType,
                         mlir_ts::ConstArrayType, mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::ClassType,
                         mlir_ts::InterfaceType>(member))
