@@ -54,6 +54,10 @@ set(not_compilable_alone
     00element_inside_owning_error.ts
     # an error by design: an inline_asm flag that is not volatile, intel or alignStack (test-compile-inline-asm-flags-error)
     00inline_asm_flags_error.ts
+    # errors by design: a var over a let, a duplicate parameter, "use strict" with non-simple parameters (#1904-#1906)
+    00var_over_let_error.ts
+    00duplicate_parameter_error.ts
+    00use_strict_non_simple_parameters_error.ts
     # alias-tag guards over Float32Array, Float16Array and DataView: they need the default library
     # (test-alias-guard-defaultlib)
     00alias_guard_typed_views.ts
