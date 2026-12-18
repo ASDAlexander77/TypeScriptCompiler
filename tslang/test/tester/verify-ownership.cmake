@@ -58,6 +58,12 @@ set(not_compilable_alone
     00var_over_let_error.ts
     00duplicate_parameter_error.ts
     00use_strict_non_simple_parameters_error.ts
+    # ...and a loop over an iterator that returns nothing, a block's let after its block, a spread of a length only, a
+    # generic class's object given where its type argument is any (#1917-#1924)
+    00for_of_void_iterator_error.ts
+    00module_block_let_after_block_error.ts
+    00spread_length_only_error.ts
+    00generic_class_boxed_arg_error.ts
     # alias-tag guards over Float32Array, Float16Array and DataView: they need the default library
     # (test-alias-guard-defaultlib)
     00alias_guard_typed_views.ts
