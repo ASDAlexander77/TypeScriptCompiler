@@ -15,6 +15,9 @@
 - `typeof v == "number"` of a `boolean | s32 | undefined` narrows to its s32: it was read as a number's bits, so
   `Object.fromEntries` of such pairs gave 5e-324 in JSON (#1836).
 - `+m` and `m * 2` of a class with `valueOf()` use it, as JavaScript converts an object (#1837).
+- `JSON.stringify([1, () => 1])` compiles (#1829); `Object.fromEntries([["a", 1], ["c", true]])` too (#1836);
+  `Array.from(gen(xs, x => ...))` of a generic generator no longer fails with "redefinition of symbol" (#1838);
+  `a.concat(x)` of an `x` that may be an array (a union with one, or an `any`) takes its elements when it is one.
 - An `any[]` is given as a `number[]` (or another `T[]`): each element is read as T, checked at run time (#1840).
 - `const r: Repo<X> = new MemRepo()` of a `class MemRepo<T> implements Repo<T>` makes a `MemRepo<X>`; it was made for T's
   constraint and refused ("method signature not matching", #1839).

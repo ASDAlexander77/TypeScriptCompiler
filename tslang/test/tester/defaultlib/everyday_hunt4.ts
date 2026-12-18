@@ -83,6 +83,23 @@ function anyArray() {
     assert(ns[0] + ns[1] == 3, "any[] as number[]");
 }
 
+// JSON.stringify of a function in a union (#1829); fromEntries of pairs of mixed values (#1836); Array.from of a generic
+// generator given an arrow (#1838); concat of a value that is an array or not
+function* mapGen<T, U>(it: Iterable<T>, f: (x: T) => U) {
+    for (const x of it) {
+        yield f(x);
+    }
+}
+
+function mixedValues() {
+    assert(JSON.stringify([1, () => 1]) == "[1,null]", "a function in an array");
+    assert(JSON.stringify(Object.fromEntries([["a", 1], ["c", true]])) == "{\"a\":1,\"c\":true}", "mixed pairs");
+    assert(Array.from(mapGen([1, 2], c => c * 2)).join() == "2,4", "Array.from of a generator");
+    const v: number | number[] = [2, 3];
+    const a: any = [1];
+    assert(JSON.stringify(a.concat(v)) == "[1,2,3]", "concat of a union");
+}
+
 // timers run after main returns, in time order (#1824)
 let timerTrace = "";
 function timers() {
@@ -122,6 +139,7 @@ function main() {
     assert(+m == 330 && m * 2 == 660, "valueOf");
     repo();
     anyArray();
+    mixedValues();
     timers();
     assert(timerTrace == "", "no timer before main returns");
 }
