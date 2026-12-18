@@ -2707,6 +2707,100 @@ class OwnershipRoutineLogic
         return fields;
     }
 
+    // The field of a class that holds the next object of a chain: of the class's own type, or of it or null, laid out as
+    // the class's reference is. -1 if none, or if the class has subclasses (released through their vtables).
+    int32_t chainFieldOf(mlir_ts::ClassType classType)
+    {
+        if (!subclassesOf(classType).empty())
+        {
+            return -1;
+        }
+
+        TypeConverterHelper tch(typeConverter);
+        auto llvmClassType = tch.convertType(classType);
+        auto storageType = classType.getStorageType();
+        auto borrowing = borrowingFieldsOf(storageType);
+        auto yielded = fieldsOf(OWN_YIELDED_FIELDS_ATTR_NAME, storageType);
+        for (auto [index, fieldType] : llvm::enumerate(getFieldTypes(storageType)))
+        {
+            if (llvm::is_contained(borrowing, static_cast<int32_t>(index)) || llvm::is_contained(yielded, static_cast<int32_t>(index)))
+            {
+                continue;
+            }
+
+            auto ofChain = fieldType == classType;
+            if (auto unionType = dyn_cast<mlir_ts::UnionType>(fieldType))
+            {
+                ofChain = llvm::all_of(unionType.getTypes(), [&](mlir::Type member) {
+                    return member == classType || isa<mlir_ts::NullType, mlir_ts::UndefinedType>(member);
+                });
+            }
+
+            if (ofChain && tch.convertType(fieldType) == llvmClassType)
+            {
+                return static_cast<int32_t>(index);
+            }
+        }
+
+        return -1;
+    }
+
+    // `next` = the slot's object; while it is not null and this was its last reference: release its other fields, take
+    // its chain field's object as the next, free it
+    bool buildChainBody(mlir_ts::ClassType classType, mlir::Value slotPtr)
+    {
+        auto chainField = chainFieldOf(classType);
+        if (chainField < 0)
+        {
+            return false;
+        }
+
+        TypeHelper th(rewriter);
+        TypeConverterHelper tch(typeConverter);
+        CodeLogicHelper clh(op, rewriter);
+
+        auto loc = op->getLoc();
+        auto ptrTy = th.getPtrType();
+        auto storageType = classType.getStorageType();
+        auto llvmStorageType = tch.convertType(storageType);
+
+        auto nextSlot = rewriter.create<LLVM::AllocaOp>(loc, ptrTy, ptrTy, clh.createI32ConstantOf(1));
+        rewriter.create<LLVM::StoreOp>(loc, rewriter.create<LLVM::LoadOp>(loc, ptrTy, slotPtr), nextSlot);
+
+        auto *entryBlock = rewriter.getInsertionBlock();
+        auto *headerBlock = rewriter.splitBlock(entryBlock, rewriter.getInsertionPoint());
+        rewriter.setInsertionPointToEnd(entryBlock);
+        rewriter.create<LLVM::BrOp>(loc, ValueRange{}, headerBlock);
+
+        rewriter.setInsertionPointToStart(headerBlock);
+        auto instanceValue = rewriter.create<LLVM::LoadOp>(loc, ptrTy, nextSlot);
+        rewriter.create<LLVM::StoreOp>(loc, rewriter.create<LLVM::ZeroOp>(loc, ptrTy), nextSlot);
+        emitIfLastReference(instanceValue, [&]() {
+            releaseFields(storageType, instanceValue, false, {chainField});
+            auto chainPtr = rewriter.create<LLVM::GEPOp>(loc, ptrTy, llvmStorageType, instanceValue,
+                                                         ArrayRef<LLVM::GEPArg>{0, chainField});
+            rewriter.create<LLVM::StoreOp>(loc, rewriter.create<LLVM::LoadOp>(loc, ptrTy, chainPtr), nextSlot);
+            // under own, an object WeakRefs still refer to stays as a tombstone (spec 84)
+            if (compileOptions.memoryModel == MemoryModelOwn)
+            {
+                emitFreeOrBury(instanceValue);
+            }
+            else
+            {
+                emitFreeBlock(instanceValue);
+            }
+        });
+
+        auto *continuationBlock = rewriter.getInsertionBlock();
+        auto *exitBlock = rewriter.splitBlock(continuationBlock, rewriter.getInsertionPoint());
+        rewriter.setInsertionPointToEnd(continuationBlock);
+        auto next = rewriter.create<LLVM::LoadOp>(loc, ptrTy, nextSlot);
+        auto hasNext = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::ne, next, rewriter.create<LLVM::ZeroOp>(loc, ptrTy));
+        rewriter.create<LLVM::CondBrOp>(loc, hasNext, headerBlock, exitBlock);
+        rewriter.setInsertionPointToStart(exitBlock);
+        return true;
+    }
+
     void buildBody(mlir::Type typeIn, mlir::Value slotPtr)
     {
         // a @value value is its storage tuple: released field by field below
@@ -2732,6 +2826,16 @@ class OwnershipRoutineLogic
         {
             buildArrayBody(arrayType, slotPtr);
             return;
+        }
+
+        // a class with a field of its own type (a linked list's `next`): a loop down the chain, not a call for each
+        // object - 20,000 nodes overflowed the stack under own (#1844)
+        if (auto classType = dyn_cast<mlir_ts::ClassType>(type))
+        {
+            if (buildChainBody(classType, slotPtr))
+            {
+                return;
+            }
         }
 
         // a class or object reference owns the instance block

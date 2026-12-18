@@ -296,10 +296,17 @@ namespace mlirgen
             makePendingAnyKeysAdapters(genContext);
         }
 
+        // the module's symbols by name, looked up once for all the classes: theModule.lookupSymbol walks the module, and
+        // asked for each class it made the module's generation grow with the square of its classes (#1846)
+        llvm::DenseMap<mlir::StringAttr, mlir::Operation *> symbols;
+        indexModuleSymbols(symbols);
+        moduleSymbolsIndex = &symbols;
         for (auto &[location, classInfo] : membersTableClasses)
         {
             makeMemberTable(location, classInfo, genContext);
         }
+
+        moduleSymbolsIndex = nullptr;
 
         recordVirtualSlotFacts();
 
@@ -330,9 +337,27 @@ namespace mlirgen
         return mlir::ArrayAttr::get(context, attrs);
     }
 
+    void MLIRGenImpl::indexModuleSymbols(llvm::DenseMap<mlir::StringAttr, mlir::Operation *> &symbols)
+    {
+        for (auto &op : *theModule.getBody())
+        {
+            if (auto name = op.getAttrOfType<mlir::StringAttr>(mlir::SymbolTable::getSymbolAttrName()))
+            {
+                // (the first of a name, as lookupSymbol finds)
+                symbols.try_emplace(name, &op);
+            }
+        }
+    }
+
     void MLIRGenImpl::recordVirtualSlotFacts()
     {
         auto context = builder.getContext();
+        llvm::DenseMap<mlir::StringAttr, mlir::Operation *> symbols;
+        indexModuleSymbols(symbols);
+        auto lookup = [&](mlir::StringAttr name) {
+            auto found = symbols.find(name);
+            return found != symbols.end() ? found->second : nullptr;
+        };
         auto sortedNames = [&](const llvm::StringSet<> &set) {
             SmallVector<StringRef> names;
             for (auto &entry : set)
@@ -362,7 +387,8 @@ namespace mlirgen
                 continue;
             }
 
-            auto globalOp = theModule.lookupSymbol<mlir_ts::GlobalOp>(concat(classInfo->fullName, VTABLE_NAME));
+            auto globalOp =
+                dyn_cast_or_null<mlir_ts::GlobalOp>(lookup(mlir::StringAttr::get(context, concat(classInfo->fullName, VTABLE_NAME))));
             if (!globalOp)
             {
                 continue;
@@ -408,7 +434,7 @@ namespace mlirgen
 
                 auto symbolRefOp = insertOp.getValue().getDefiningOp<mlir_ts::SymbolRefOp>();
                 if (!symbolRefOp || keptFuncs.contains(symbolRefOp.getIdentifier()) ||
-                    !theModule.lookupSymbol<mlir_ts::FuncOp>(symbolRefOp.getIdentifierAttr()))
+                    !isa_and_nonnull<mlir_ts::FuncOp>(lookup(symbolRefOp.getIdentifierAttr().getAttr())))
                 {
                     return;
                 }
@@ -445,9 +471,15 @@ namespace mlirgen
     {
         auto tableName = concat(classInfo->fullName, expected ? MEMBERS_EXPECTED_NAME : MEMBERS_NAME);
         auto entriesTableName = concat(classInfo->fullName, expected ? MEMBERS_EXPECTED_ENTRIES_NAME : MEMBERS_ENTRIES_NAME);
-        if (theModule.lookupSymbol(tableName))
+        auto tableNameAttr = mlir::StringAttr::get(builder.getContext(), tableName);
+        if (moduleSymbolsIndex ? moduleSymbolsIndex->count(tableNameAttr) > 0 : !!theModule.lookupSymbol(tableName))
         {
             return;
+        }
+
+        if (moduleSymbolsIndex)
+        {
+            moduleSymbolsIndex->try_emplace(tableNameAttr, nullptr);
         }
 
         mlir::OpBuilder::InsertionGuard insertionGuard(builder);

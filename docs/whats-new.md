@@ -1,5 +1,9 @@
 # What's new
 
+- A linked list of any length is freed: the release of an object whose class has a field of its own type walks down the
+  chain in a loop. 20,000 nodes overflowed the stack under `-mm=own`, one call for each node (#1844).
+- Compile time of programs with many classes is linear again: the member tables looked each class's symbols up by
+  walking the module. MLIR generation of 4,000 classes with interfaces: 12.0 s -> 1.8 s (#1846).
 - `setTimeout`, `setInterval`, `clearTimeout` and `clearInterval`: the callbacks run after `main` returns, in the order
   they are due (then the order they were set), the program sleeping until each is due (#1824). A timer's id is a number,
   not Node's Timeout object. Not under `-mm=own`, where it throws. `const id = setInterval(() => { ... clearInterval(id);
