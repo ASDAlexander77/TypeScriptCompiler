@@ -6533,6 +6533,20 @@ class MLIRGenImpl
 
     mlir::LogicalResult mlirGenGeneratorResumeChecks(mlir::Location location, const GenContext &genContext);
 
+    // the type parameters of the code a generic class is instantiated in are not the class's: `new List<U>()` in `static
+    // of<U>` registered the class's own `map<U>` as if its U were known (#1754). A class declared in a function may be in
+    // its scope
+    void leaveInstantiatingCode(GenericClassInfo::TypePtr genericClassInfo, GenContext &genContext)
+    {
+        // ...nor are the fields a constructor it is instantiated in has still to set (`constructor(readonly rows: number,
+        // private data = new Array<number>(rows))` set the array's `rows`, #1756)
+        genContext.generatedStatements.clear();
+        if (!genericClassInfo->declaredInFunction)
+        {
+            genContext.typeParamsWithArgs.clear();
+        }
+    }
+
     std::pair<mlir::LogicalResult, std::string> registerGenericFunctionLike(
         FunctionLikeDeclarationBase functionLikeDeclarationBaseAST, bool ignoreFunctionArgsDetection,
         const GenContext &genContext)
@@ -7657,6 +7671,22 @@ class MLIRGenImpl
         bool anyIsArray = false;
     };
 
+    // `a.map(f)`, `a.slice(1)` of an `any`, by what it holds: an array, a string or a number has the default library's
+    // method, anything else its own (#1749)
+    std::optional<ValueOrLogicalResult> mlirGenMethodOfAny(CallExpression callExpression, const GenContext &genContext);
+
+    // the calls it makes of one written: what each names by its place (an arrow's function) is named for the call too
+    llvm::DenseMap<const void *, std::string> callCopyNames;
+
+    // A member of String, none of which changes it
+    static bool isStringMember(StringRef name)
+    {
+        return llvm::is_contained({"toUpperCase", "toLowerCase", "trim", "trimStart", "trimEnd", "split", "slice", "substring",
+                                   "substr", "charAt", "charCodeAt", "codePointAt", "indexOf", "lastIndexOf", "includes",
+                                   "startsWith", "endsWith", "replace", "replaceAll", "repeat", "padStart", "padEnd", "concat",
+                                   "at", "match", "matchAll", "search", "localeCompare"}, name);
+    }
+
     // A member of Array that reads it, and leaves it as it is
     static bool isArrayReadMember(StringRef name)
     {
@@ -8266,8 +8296,10 @@ class MLIRGenImpl
                 return mlir::failure();
             }
 
-            if (auto stringLiteral = constVal.as<ts::StringLiteral>())
+            // (`typeof a === typeof b`, or a name kept in a variable, narrows nothing: read as a literal it crashed, #1745)
+            if (constVal == SyntaxKind::StringLiteral || constVal == SyntaxKind::NoSubstitutionTemplateLiteral)
             {
+                auto stringLiteral = constVal.as<ts::StringLiteral>();
                 // create 'expression' = <string>'expression;
                 NodeFactory nf(NodeFactoryFlags::None);
 
@@ -8478,12 +8510,40 @@ class MLIRGenImpl
 
         // ...but several object shapes are the union of them (JSON.stringify of `[1, { a: 1 }, { b: "x" }]`, #1569): an
         // object's fields can't be walked through Opaque. Not in the helper, which returns what it is given.
-        if (members.size() > 1 && (typeOfName == "tuple" || typeOfName == "object") && !isInHelperSource(loc(expr), genContext))
+        // (and several interfaces, of which nothing can be read through it either, #1744)
+        if (members.size() > 1 && (typeOfName == "tuple" || typeOfName == "object" || typeOfName == "interface") && !isInHelperSource(loc(expr), genContext))
         {
             return members.size() == unionType.getTypes().size() ? mlir::Type(unionType) : getUnionType(members);
         }
 
         return mlir::Type();
+    }
+
+    // in an instance of a generic function, `typeof v == "interface"` of a `v` whose type is a union of interfaces: true, and
+    // the branch where it is not is not made (JSON.stringify of an `(A | B)[]`, #1744)
+    bool isTypeOfTestOfInterfacesOnly(Expression condition, const GenContext &genContext)
+    {
+        auto test = stripParentheses(condition);
+        if (genContext.typeParamsWithArgs.empty() || test != SyntaxKind::BinaryExpression)
+        {
+            return false;
+        }
+
+        auto binary = test.as<BinaryExpression>();
+        auto opCode = (SyntaxKind)binary->operatorToken;
+        auto left = stripParentheses(binary->left);
+        auto right = stripParentheses(binary->right);
+        if ((opCode != SyntaxKind::EqualsEqualsToken && opCode != SyntaxKind::EqualsEqualsEqualsToken)
+            || left != SyntaxKind::TypeOfExpression || right != SyntaxKind::StringLiteral
+            || right.as<ts::StringLiteral>()->text != S("interface"))
+        {
+            return false;
+        }
+
+        auto operand = stripParentheses(left.as<TypeOfExpression>()->expression);
+        auto unionType = operand == SyntaxKind::Identifier ? dyn_cast_or_null<mlir_ts::UnionType>(evaluate(operand, genContext))
+                                                           : mlir_ts::UnionType();
+        return unionType && llvm::all_of(unionType.getTypes(), [](mlir::Type member) { return isa<mlir_ts::InterfaceType>(member); });
     }
 
     // in an instance of a generic function, `typeof v == "array"` of a `v` whose type is a union with no array in it: false,
@@ -16216,7 +16276,14 @@ class MLIRGenImpl
         if (genContext.thisClassType) {
             LLVM_DEBUG(llvm::dbgs() << "\n\t scope type \t'" << genContext.thisClassType << "' \n\t accessing type: \t" << classType << "\n";);
 
-            if (genContext.thisClassType == classType) {
+            // (and code of a generic class is inside every instance of it: `new Maybe<A>(v)` in its static `some<A>` - its
+            // private constructor was not called, #1760)
+            auto isSameGeneric = [&]() {
+                auto genericName = genericClassNameOfInstance(classType.getName().getValue());
+                auto thisName = genContext.thisClassType.getName().getValue();
+                return !genericName.empty() && (thisName == genericName || genericClassNameOfInstance(thisName) == genericName);
+            };
+            if (genContext.thisClassType == classType || isSameGeneric()) {
                 accessingFromLevel = mlir_ts::AccessLevel::Private;
             } else {
                 // check if protected level
@@ -19422,6 +19489,11 @@ class MLIRGenImpl
             std::swap(leftValue, rightValue);
         }
 
+        if (stripParentheses(left) == SyntaxKind::TypeOfExpression && stripParentheses(right) == SyntaxKind::TypeOfExpression)
+        {
+            return typeOfCompareWithTypeOf(location, isEquals, leftValue, rightValue, genContext);
+        }
+
         auto literalOp = rightValue.getDefiningOp<mlir_ts::ConstantOp>();
         auto name = literalOp ? dyn_cast<mlir::StringAttr>(literalOp.getValue()) : mlir::StringAttr();
         // (a value narrowed to nothing has no tag: UndefOp)
@@ -19432,7 +19504,6 @@ class MLIRGenImpl
             return std::nullopt;
         }
 
-        auto isNumber = name.getValue() == "number";
         if (auto descriptorOp = leftValue.getDefiningOp<mlir_ts::TypeDescriptorOp>())
         {
             auto same = isTypeOfName(descriptorOp.getDescriptorType(), name.getValue());
@@ -19444,16 +19515,97 @@ class MLIRGenImpl
             return mlirGenBooleanValue(location, isEquals ? same : !same);
         }
 
+        auto same = isTagOfName(location, leftValue, name.getValue());
+        if (isNotEquals)
+        {
+            same = mlirGenNot(location, same);
+        }
+
+        return ValueOrLogicalResult(same);
+    }
+
+    mlir::Value mlirGenNot(mlir::Location location, mlir::Value value)
+    {
+        return builder.create<mlir_ts::LogicalBinaryOp>(location, getBooleanType(),
+                                                        builder.getI32IntegerAttr((int)SyntaxKind::EqualsEqualsToken), value,
+                                                        V(mlirGenBooleanValue(location, false)));
+    }
+
+    // `typeof a === typeof b`: true of 1 and 1.5, whose tags are `s32` and `number`, and of null and an object (#1747)
+    std::optional<ValueOrLogicalResult> typeOfCompareWithTypeOf(mlir::Location location, bool isEquals, mlir::Value leftValue,
+                                                                mlir::Value rightValue, const GenContext &genContext)
+    {
+        if (leftValue.getDefiningOp<mlir_ts::UndefOp>() || rightValue.getDefiningOp<mlir_ts::UndefOp>() || isInHelperSource(location, genContext))
+        {
+            return std::nullopt;
+        }
+
+        // the name JavaScript has for the type of a value known at compile time, if tslang has others
+        auto nameOf = [&](mlir::Value typeOf) -> StringRef {
+            if (auto descriptorOp = typeOf.getDefiningOp<mlir_ts::TypeDescriptorOp>())
+            {
+                for (auto name : {"number", "string", "object"})
+                {
+                    if (isTypeOfName(descriptorOp.getDescriptorType(), name))
+                    {
+                        return name;
+                    }
+                }
+            }
+
+            return {};
+        };
+
+        auto isOfName = [&](mlir::Value typeOf, StringRef name) -> mlir::Value {
+            if (typeOf.getDefiningOp<mlir_ts::TypeDescriptorOp>())
+            {
+                return V(mlirGenBooleanValue(location, nameOf(typeOf) == name));
+            }
+
+            return isTagOfName(location, typeOf, name);
+        };
+        auto logical = [&](SyntaxKind opCode, mlir::Value left, mlir::Value right) -> mlir::Value {
+            return builder.create<mlir_ts::LogicalBinaryOp>(location, getBooleanType(), builder.getI32IntegerAttr((int)opCode), left, right);
+        };
+
+        auto leftName = nameOf(leftValue);
+        auto rightName = nameOf(rightValue);
+        mlir::Value same;
+        if (!leftName.empty() && !rightName.empty())
+        {
+            same = V(mlirGenBooleanValue(location, leftName == rightName));
+        }
+        else if (!leftName.empty() || !rightName.empty())
+        {
+            same = !leftName.empty() ? isOfName(rightValue, leftName) : isOfName(leftValue, rightName);
+        }
+        else
+        {
+            same = builder.create<mlir_ts::StringCompareOp>(location, getBooleanType(), leftValue, rightValue,
+                                                            builder.getI32IntegerAttr((int)SyntaxKind::EqualsEqualsToken));
+            for (auto name : {"number", "string", "object"})
+            {
+                same = logical(SyntaxKind::BarBarToken, same,
+                               logical(SyntaxKind::AmpersandAmpersandToken, isOfName(leftValue, name), isOfName(rightValue, name)));
+            }
+        }
+
+        return ValueOrLogicalResult(isEquals ? same : mlirGenNot(location, same));
+    }
+
+    // whether a run-time tag is of a type whose `typeof` is the name in JavaScript: "number", "string" or "object"
+    mlir::Value isTagOfName(mlir::Location location, mlir::Value tag, StringRef name)
+    {
         auto isOfKind = [&](mlir::Type type) -> mlir::Value {
-            return builder.create<mlir_ts::IsTypeTagOfOp>(location, getBooleanType(), leftValue, mlir::TypeAttr::get(type),
+            return builder.create<mlir_ts::IsTypeTagOfOp>(location, getBooleanType(), tag, mlir::TypeAttr::get(type),
                                                           builder.getUnitAttr());
         };
         SmallVector<mlir::Type> kinds;
-        if (isNumber)
+        if (name == "number")
         {
             kinds.push_back(getNumberType());
         }
-        else if (name.getValue() == "string")
+        else if (name == "string")
         {
             kinds.append({getStringType(), mlir_ts::CharType::get(builder.getContext())});
         }
@@ -19476,14 +19628,7 @@ class MLIRGenImpl
                         : isKind;
         }
 
-        if (isNotEquals)
-        {
-            same = builder.create<mlir_ts::LogicalBinaryOp>(location, getBooleanType(),
-                                                            builder.getI32IntegerAttr((int)SyntaxKind::EqualsEqualsToken), same,
-                                                            V(mlirGenBooleanValue(location, false)));
-        }
-
-        return ValueOrLogicalResult(same);
+        return same;
     }
 
     // `typeof x ==/===/!=/!== "name"` (either operand order) where `typeof x` is a TypeDescriptor, i.e.

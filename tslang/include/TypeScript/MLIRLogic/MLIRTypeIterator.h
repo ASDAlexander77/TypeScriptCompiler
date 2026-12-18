@@ -314,9 +314,11 @@ class MLIRTypeIterator
                               return true;
                           })
                           .Case<mlir_ts::IndexAccessType>([&](auto t) {
-                              if (!iterate(t.getType()))
-                                  return false;
+                              // the key first: a walk ends at a type it met before, and the object's types repeat
+                              // (`{ a: { x: number }; b: { x: number } }[K]` was no generic type, #1758)
                               if (!iterate(t.getIndexType()))
+                                  return false;
+                              if (!iterate(t.getType()))
                                   return false;
 
                               return true;

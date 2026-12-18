@@ -2450,8 +2450,42 @@ class AnyCompareOpLowering : public TsLlvmPattern<mlir_ts::AnyCompareOp>
         // made two equal strings unequal unless they were the same literal
         TypeConverterHelper tch(getTypeConverter());
         TypeDescriptorLogic tdl(rewriter, tch, loc, tsLlvmContext->compileOptions);
-        auto bothStrings = rewriter.create<LLVM::AndOp>(loc, tdl.isKind(al.getTypeOfAny(op1), TYPE_KIND_STRING),
-                                                        tdl.isKind(al.getTypeOfAny(op2), TYPE_KIND_STRING));
+        auto tag1 = al.getTypeOfAny(op1);
+        auto tag2 = al.getTypeOfAny(op2);
+        auto bothStrings = rewriter.create<LLVM::AndOp>(loc, tdl.isKind(tag1, TYPE_KIND_STRING), tdl.isKind(tag2, TYPE_KIND_STRING));
+        auto isNotEquals = code == SyntaxKind::ExclamationEqualsToken || code == SyntaxKind::ExclamationEqualsEqualsToken;
+        auto isEquality = isNotEquals || code == SyntaxKind::EqualsEqualsToken || code == SyntaxKind::EqualsEqualsEqualsToken;
+        auto compareOthers = [&](OpBuilder &, Location) -> mlir::Value {
+            if (!isEquality)
+            {
+                return compareBytes(op, op1, op2, code, loc, al, clh, th, ch, llvmtch, rewriter);
+            }
+
+            // an object literal held in the box itself is that box: `f({ a: 1 }, { a: 1 })` gives two objects, and they were
+            // the same one by their bytes (#1746). And a value of another kind is another value, whatever its bytes
+            // (`{ a: 1 }` and 1)
+            auto kind1 = tdl.getKindFromTag(tag1);
+            auto kind2 = tdl.getKindFromTag(tag2);
+            auto isOf = [&](mlir::Value kind, int expected) {
+                return rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, kind, clh.createI32ConstantOf(expected));
+            };
+            auto isAnyOf = [&](mlir::Value kind) {
+                return rewriter.create<LLVM::OrOp>(
+                    loc, isOf(kind, TYPE_KIND_TUPLE), rewriter.create<LLVM::OrOp>(loc, isOf(kind, TYPE_KIND_NUMBER), isOf(kind, TYPE_KIND_STRING)));
+            };
+            auto otherKind = rewriter.create<LLVM::AndOp>(loc, rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::ne, kind1, kind2),
+                                                          rewriter.create<LLVM::OrOp>(loc, isAnyOf(kind1), isAnyOf(kind2)));
+            auto names = rewriter.create<LLVM::AndOp>(loc, tdl.getLayoutFromTag(tag1), clh.createI32ConstantOf(LAYOUT_HAS_NAMES));
+            auto isObject = rewriter.create<LLVM::AndOp>(loc, isOf(kind1, TYPE_KIND_TUPLE),
+                                                         rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::ne, names, clh.createI32ConstantOf(0)));
+            auto byReference = rewriter.create<LLVM::OrOp>(loc, otherKind, isObject);
+            return clh.conditionalExpressionLowering(
+                loc, th.getLLVMBoolType(), byReference,
+                [&](OpBuilder &, Location) -> mlir::Value {
+                    return rewriter.create<LLVM::ICmpOp>(loc, isNotEquals ? LLVM::ICmpPredicate::ne : LLVM::ICmpPredicate::eq, op1, op2);
+                },
+                [&](OpBuilder &, Location) { return compareBytes(op, op1, op2, code, loc, al, clh, th, ch, llvmtch, rewriter); });
+        };
         return clh.conditionalExpressionLowering(
             loc, th.getLLVMBoolType(), bothStrings,
             [&](OpBuilder &, Location) {
@@ -2460,7 +2494,7 @@ class AnyCompareOpLowering : public TsLlvmPattern<mlir_ts::AnyCompareOp>
                     loc, strcmpFuncOp, ValueRange{al.UnboxAny(op1, i8PtrTy), al.UnboxAny(op2, i8PtrTy)});
                 return compareResultWith0(compareResult.getResult());
             },
-            [&](OpBuilder &, Location) { return compareBytes(op, op1, op2, code, loc, al, clh, th, ch, llvmtch, rewriter); });
+            compareOthers);
     }
 
     // the payloads' bytes: for everything but a string, whose payload is a pointer

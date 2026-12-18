@@ -9,6 +9,27 @@
 - `let x = b ? 1.25 : 2.1` is a `number`, as `let x = 1.25` is, and `let s = b ? "a" : "b"` a `string`: with no type written, a
   variable was held to the values it starts as, and `x += 0.5` was an error. A number that a written type does not name is an
   error: `let x: 0 | 4 = 0; x = 3` stored 3 (#1763).
+- Everyday programs, compared with Node:
+  - `a.map(f)`, `a.filter(f)`, `a.join()`, `s.toUpperCase()`, `n.toFixed(2)` and the other methods of an array, a string or a
+    number that read it, called on an `any` that holds one: "the value called is not a function". An object of a class that has
+    a method of the name calls its own; `push` and the other methods that change an array are still not reached (#1749).
+  - Two `any` compared with `===`: an object literal is itself only, not one with the same fields (#1746). `typeof a === typeof
+    b` compares JavaScript's names, as `typeof a === "number"` does (#1747); `typeof a !== typeof b || ...` crashed (#1745).
+  - `JSON.stringify` of a union with interfaces in it, `(A | B)[]`, `(A | number)[]`, compiles (#1744).
+  - `R<T, never>` given where `R<T, E>` is expected, the `Ok`/`Err` of a Result type: a module verification error (#1755).
+  - A callback of `E[K]` (`on<K extends keyof E>(k: K, h: (e: E[K]) => void)`) when two keys' values have the same fields: the
+    compiler took the type for no generic one (#1758).
+  - A generic class: `new Map<K, V>()` as a field of a class whose type parameters are K and V (#1753); a static method whose
+    type parameter is named as the class's (#1754); a callback that returns the class again, `flatMap` (#1759); a private
+    constructor called by the class, which was not called (#1760); a private field read in an arrow of a method whose
+    parameter has its name (#1752).
+  - `new C()` of a private or protected constructor from outside the class is an error; the object was made and its
+    constructor not called (#1764).
+  - A recursive `const` arrow with no value (#1750), or written with `as` (#1751); a parameter property made from an earlier
+    parameter, `private cells = new Array<string>(rows)` (#1756; under -mm=own a default made by a constructor that may
+    throw failed to compile); a generator with no type whose `yield` is given a value, `const x: number = yield t` (#1757).
+  - `-mm=rc`: an arrow of no value whose parameter is destructured, `({ user }) => print(user)`, gave back its names after its
+    return, which never ran (#1770).
 - `-mm=own`: `JSON.stringify` of an interface value writes the object it holds, with the default library of the same release; it
   threw a TypeError. An object literal made in another module still throws: its type is not known (#1740).
 - A null interface value in an `any` is null: `x === null` was false, and its `typeof` "interface" (#1742).
