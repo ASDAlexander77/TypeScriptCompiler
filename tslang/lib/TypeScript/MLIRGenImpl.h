@@ -3083,7 +3083,8 @@ class MLIRGenImpl
                                                              bool skipThisParam,
                                                              IsGeneric &anyNamedGenericType,
                                                              GenContext &genericTypeGenContext,
-                                                             const ReferenceScope &referredIn);
+                                                             const ReferenceScope &referredIn,
+                                                             const GenContext &callerGenContext);
 
     std::tuple<mlir::LogicalResult, mlir_ts::FunctionType, std::string> instantiateSpecializedFunction(
         mlir::Location location, StringRef name, NodeArray<TypeNode> typeArguments, bool skipThisParam, 
