@@ -1084,6 +1084,15 @@ int main(int argc, char **argv)
 
     if (emitAction == Action::DumpObj || emitAction == Action::DumpAssembly)
     {
+        // a module compiled on its own runs its top-level code after that of the modules it imports, as the JIT and
+        // --emit=exe run them (#1543): by the link order of the objects, `const n = w.length` read an import's `w`
+        // not made yet. One that imports none keeps its constructors as they are, before every one of these.
+        if (!compileOptions.constructorOrder && compileOptions.importDepth > 0)
+        {
+            compileOptions.constructorOrder = IMPORTER_OBJECT_CONSTRUCTOR_ORDER +
+                (std::min)(compileOptions.importDepth, FIRST_IMPORT_CONSTRUCTOR_ORDER - IMPORTER_OBJECT_CONSTRUCTOR_ORDER - 1);
+        }
+
         return dumpObjOrAssembly(argc, argv, *module, compileOptions);
     }
 

@@ -1,5 +1,9 @@
 # What's new
 
+- A module compiled into an object of its own (`--emit=obj`, as a CMake build does) runs its top-level code after that of
+  the modules it imports, whichever order the objects are linked in, as the JIT and `--emit=exe` run them. Linked before
+  them, `const n = w.length` read an import's `w` not made yet: 0, or null. Optimized builds hid it where the values
+  folded into constants.
 - The Visual Studio build customization ([docs/VisualStudio/CustomTool](VisualStudio/CustomTool/README.md)) has today's
   options (memory model, entry point, exports, tsconfig.json, ...), puts tslang's errors in the Error List with their
   place and `tslang(N)`, and links tslang's runtime into an executable or a DLL.

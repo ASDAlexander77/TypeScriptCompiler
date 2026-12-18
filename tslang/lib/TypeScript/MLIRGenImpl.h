@@ -633,6 +633,10 @@ class MLIRGenImpl
     // A library that the imports of the source module `fullPath` reach - its own, or those of the
     // source modules it imports, and so on - and that holds the module itself (exports one of
     // `declSymbols`).
+    struct ModuleImports;
+    ModuleImports &moduleImportsOf(mlir::Location location, const std::string &file);
+    int importDepthOf(mlir::Location location, const std::string &file, llvm::StringSet<> &onPath,
+                      llvm::StringMap<int> &depths);
     std::optional<ImportedLibrary> libraryHoldingModule(mlir::Location location, StringRef fullPath,
                                                         ArrayRef<std::string> declSymbols);
 

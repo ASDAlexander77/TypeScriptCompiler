@@ -154,6 +154,10 @@ struct CompileOptions
     // --emit=exe and dll: where the module's top-level code runs among those linked with it (#1543): its global
     // constructors are made one, of this priority (obj.cpp, joinGlobalConstructors). 0: each keeps its own
     int constructorOrder = 0;
+    // how deep the module's imports of source modules go (MLIRGenImpl::importDepthOf): 0 with none. Found only for
+    // --emit=obj and asm (findImportDepth), whose object runs its top-level code by it
+    bool findImportDepth = false;
+    int importDepth = 0;
     // -mm=own, a program build (plan own-whole-program-facts Task 3): the driver compiled every module of the program
     // from source in this run (no --obj, --lib, --own-facts or shared library, no import cycle, --emit=exe), and
     // these are the classes a module of it extends that another defines. Every other class is extended by none.
