@@ -2084,6 +2084,27 @@ namespace mlirgen
             }
         }
 
+        // `b == "0"` of a boolean and a string: both as numbers, as JavaScript's `==` does (`false == "0"` is true, #1820).
+        // It was false.
+        if ((opCode == SyntaxKind::EqualsEqualsToken || opCode == SyntaxKind::ExclamationEqualsToken)
+            && leftExpressionValue && rightExpressionValue)
+        {
+            auto baseOf = [](mlir::Type t) {
+                auto literalType = dyn_cast<mlir_ts::LiteralType>(t);
+                return literalType ? literalType.getElementType() : t;
+            };
+            auto leftType = baseOf(leftExpressionValue.getType());
+            auto rightType = baseOf(rightExpressionValue.getType());
+            if ((isa<mlir_ts::BooleanType>(leftType) && isa<mlir_ts::StringType>(rightType))
+                || (isa<mlir_ts::StringType>(leftType) && isa<mlir_ts::BooleanType>(rightType)))
+            {
+                CAST_A(leftNumber, location, getNumberType(), leftExpressionValue, genContext);
+                CAST_A(rightNumber, location, getNumberType(), rightExpressionValue, genContext);
+                leftExpressionValue = leftNumber;
+                rightExpressionValue = rightNumber;
+            }
+        }
+
         // in every model but -mm=own an `object` is an `any` box (MLIRGenImpl::cast): compared as `any`, so by what the boxes
         // hold (`<object>c === c` is true; two boxes of one class object are the same object). Against null or
         // undefined it stays the pointer's test.
@@ -5401,9 +5422,14 @@ namespace mlirgen
             auto elementIsTuple = arrayType
                 && (isa<mlir_ts::TupleType>(objectTypesAsTuples(mth.stripOptionalType(arrayType.getElementType())))
                     || isa<mlir_ts::RecursiveAliasType>(arrayType.getStoredElement()));
-            if (calleeName && arrayType && (mth.isAnyFunctionType(arrayType.getElementType()) || elementIsTuple)
+            // ...and an object literal pushed into an array of an interface (`todos.push({ id: 1, title: "a" })` of a
+            // `Todo[]`) is made as one given to the interface: with a place for each optional field it leaves out, which
+            // `t.done ??= false` writes later (#1799), and its fields of the interface's types
+            auto elementIsInterface = arrayType
+                && isa<mlir_ts::InterfaceType>(mth.stripOptionalType(arrayType.getElementType()));
+            if (calleeName && arrayType && (mth.isAnyFunctionType(arrayType.getElementType()) || elementIsTuple || elementIsInterface)
                 && (calleeName.getValue() == "__array_push" || calleeName.getValue() == "__array_unshift" ||
-                    (elementIsTuple && calleeName.getValue() == "__array_splice")))
+                    ((elementIsTuple || elementIsInterface) && calleeName.getValue() == "__array_splice")))
             {
                 // (`splice(start, deleteCount, ...items)`: the items after its two numbers)
                 auto skip = calleeName.getValue() == "__array_splice" ? 2 : 0;
@@ -5419,7 +5445,9 @@ namespace mlirgen
                     // ...and an object literal pushed into an array of its shape (`ps.push({ x: i, bump() {...} })` of a
                     // `{ x: number, bump(): void }[]`) is made as that shape: made on its own, its `x` was the s32 of
                     // `i`, and its method went on reading and writing an s32 in the element's number (TSLANG 268)
-                    auto takesElementType = elementIsTuple
+                    auto takesElementType = elementIsInterface
+                        ? stripParentheses(argument) == SyntaxKind::ObjectLiteralExpression
+                        : elementIsTuple
                         ? stripParentheses(argument) == SyntaxKind::ArrayLiteralExpression ||
                               stripParentheses(argument) == SyntaxKind::ObjectLiteralExpression
                         : argument == SyntaxKind::ArrowFunction || argument == SyntaxKind::FunctionExpression;
@@ -8536,6 +8564,94 @@ namespace mlirgen
                 literal->_end = objectLiteral->_end;
                 literal->parent = objectLiteral->parent;
                 return mlirGen(literal, genContext);
+            }
+        }
+
+        // Given to an interface (`const c: Config = { name: "" }` of a Config with `retries?: number`): a place, holding
+        // undefined, for each optional field of the interface the literal does not write, as JavaScript's object takes
+        // any field later - `c.retries ??= 3` threw, the object had no place for it (#1799). Only a literal of
+        // named fields: a spread may bring the field.
+        if (auto interfaceType = dyn_cast_or_null<mlir_ts::InterfaceType>(
+                genContext.receiverType ? mth.stripOptionalType(genContext.receiverType) : mlir::Type()))
+        {
+            auto interfaceInfo = getInterfaceInfoByFullName(interfaceType.getName().getValue());
+            llvm::StringSet<> written;
+            auto plain = !!interfaceInfo && !interfaceInfo->isValue;
+            for (auto property : objectLiteral->properties)
+            {
+                Node name = property == SyntaxKind::PropertyAssignment ? property.as<PropertyAssignment>()->name.as<Node>()
+                            : property == SyntaxKind::ShorthandPropertyAssignment ? property.as<ShorthandPropertyAssignment>()->name.as<Node>()
+                            : property == SyntaxKind::MethodDeclaration ? property.as<MethodDeclaration>()->name.as<Node>()
+                            : property == SyntaxKind::GetAccessor ? property.as<GetAccessorDeclaration>()->name.as<Node>()
+                            : property == SyntaxKind::SetAccessor ? property.as<SetAccessorDeclaration>()->name.as<Node>()
+                                                                   : Node();
+                if (!name || (name != SyntaxKind::Identifier && name != SyntaxKind::StringLiteral))
+                {
+                    plain = false;
+                    break;
+                }
+
+                written.insert(name == SyntaxKind::Identifier ? MLIRHelper::getName(name.as<Identifier>())
+                                                              : convertWideToUTF8(name.as<ts::StringLiteral>()->text));
+            }
+
+            SmallVector<std::pair<std::string, mlir::Type>> missing;
+            std::function<void(InterfaceInfo::TypePtr)> collect = [&](InterfaceInfo::TypePtr info) {
+                for (auto &field : info->fields)
+                {
+                    auto id = dyn_cast_or_null<mlir::StringAttr>(field.id);
+                    if (!field.isConditional || !id || written.contains(id.getValue()) || !field.type
+                        || isa<mlir_ts::FunctionType, mlir_ts::HybridFunctionType, mlir_ts::BoundFunctionType>(field.type))
+                    {
+                        continue;
+                    }
+
+                    written.insert(id.getValue());
+                    missing.push_back({id.getValue().str(), field.type});
+                }
+
+                for (auto &extent : info->extends)
+                {
+                    collect(std::get<1>(extent));
+                }
+            };
+
+            if (plain)
+            {
+                collect(interfaceInfo);
+            }
+
+            if (!missing.empty())
+            {
+                NodeFactory nf(NodeFactoryFlags::None);
+                GenContext placesGenContext(genContext);
+                NodeArray<ObjectLiteralElementLike> properties;
+                for (auto property : objectLiteral->properties)
+                {
+                    properties.push_back(property);
+                }
+
+                auto index = 0;
+                for (auto &[name, type] : missing)
+                {
+                    auto alias = ".OPTIONAL_FIELD_" + std::to_string(index++);
+                    auto fieldType = isa<mlir_ts::OptionalType>(type) ? type : mlir::Type(mlir_ts::OptionalType::get(type));
+                    placesGenContext.typeAliasMap.insert_or_assign(alias, fieldType);
+                    auto typeNode = nf.createTypeReferenceNode(nf.createIdentifier(stows(alias)).as<Node>());
+                    auto value = nf.createAsExpression(nf.createIdentifier(S("undefined")), typeNode);
+                    value->pos = objectLiteral->pos;
+                    value->_end = objectLiteral->_end;
+                    auto assignment = nf.createPropertyAssignment(nf.createIdentifier(stows(name)), value);
+                    assignment->pos = objectLiteral->pos;
+                    assignment->_end = objectLiteral->_end;
+                    properties.push_back(assignment);
+                }
+
+                auto literal = nf.createObjectLiteralExpression(properties, false);
+                literal->pos = objectLiteral->pos;
+                literal->_end = objectLiteral->_end;
+                literal->parent = objectLiteral->parent;
+                return mlirGen(literal, placesGenContext);
             }
         }
 
