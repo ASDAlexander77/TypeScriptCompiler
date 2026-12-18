@@ -487,6 +487,26 @@ namespace mlirgen
             return reinterpreted;
         }
 
+        // `p.split("=") as [string, string]`: a tuple of the array's first elements, each cast to its field's type, as
+        // `[a[0], a[1]] as [string, string]` is; TypeScript allows the assertion (#1791). A read past the end is
+        // what a read of the array there gives.
+        if (auto tupleType = dyn_cast<mlir_ts::TupleType>(typeInfo);
+            tupleType && isa<mlir_ts::ArrayType>(exprValue.getType()) && compileOptions.memoryModel != MemoryModelOwn)
+        {
+            SmallVector<mlir::Value> values;
+            for (auto [index, field] : llvm::enumerate(tupleType.getFields()))
+            {
+                auto indexValue = builder.create<mlir_ts::ConstantOp>(location, builder.getI32Type(),
+                                                                      builder.getI32IntegerAttr((int)index));
+                auto element = mlirGenElementAccess(location, exprValue, indexValue, false, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(element)
+                CAST_A(fieldValue, location, field.type, V(element), genContext);
+                values.push_back(fieldValue);
+            }
+
+            return V(builder.create<mlir_ts::CreateTupleOp>(location, tupleType, values));
+        }
+
         // (asserted: an array of a union may be read as an array of members of it, castArrayElementwise)
         MLIRValueGuard<bool> assertionGuard(castIsAssertion);
         castIsAssertion = isa<mlir_ts::ArrayType>(typeInfo) && isa<mlir_ts::ArrayType>(exprValue.getType());
