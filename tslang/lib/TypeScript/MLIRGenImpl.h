@@ -26473,20 +26473,21 @@ class MLIRGenImpl
         return value ? value.getType() : mlir::Type();
     }
 
+    // (the expression made in the scratch module, as evaluate makes it: made here in the program's, a function in it was
+    // made twice - `Array.from(mapGen(s, c => c + c))`, the arrow "redefinition of symbol", #1838)
     mlir::Type evaluateProperty(Expression expression, const std::string &propertyName, const GenContext &genContext)
     {
         auto location = loc(expression);
 
-        auto result = mlirGen(expression, genContext);
-        if (result.failed_or_no_value())
-        {
-            return mlir::Type();
-        }
-
-        auto exprValue = V(result);
-
-        auto value = evaluatePropertyValue(location, exprValue, propertyName, genContext);
-        return value ? value.getType() : mlir::Type();
+        mlir::Type propertyType;
+        evaluate(
+            expression,
+            [&](mlir::Value exprValue) {
+                auto value = evaluatePropertyValue(location, exprValue, propertyName, genContext);
+                propertyType = value ? value.getType() : mlir::Type();
+            },
+            genContext);
+        return propertyType;
     }
 
     mlir::Type evaluateElementAccess(mlir::Location location, mlir::Value expression, bool isConditionalAccess, const GenContext &genContext)
