@@ -546,11 +546,10 @@ namespace mlirgen
 
         if (yieldExpressionAST->asteriskToken)
         {
-            // it gives back nothing yet: it can only stand as a statement of its own
+            // its value: what the delegate returns, the value of its last step (#1868)
             if (supportedYield->second)
             {
-                emitError(location) << TSLANG_CODE(20464) << "the value of yield* is not supported";
-                return mlir::failure();
+                return mlirGenYieldStarValue(yieldExpressionAST, genContext);
             }
 
             return mlirGenYieldStar(yieldExpressionAST, genContext);
@@ -7869,6 +7868,16 @@ namespace mlirgen
             }
 
             return strings;
+        }
+
+        // given to the library's `Array<X>` (`const pairs: Array<[string, number]> = [["b", 2]]`): made as the X[] it holds,
+        // as for `[string, number][]` - made of its own type, `(string | s32)[][]`, it could not be cast (#1863)
+        if (auto receiverElement = genContext.receiverType ? libraryArrayElementType(genContext.receiverType) : mlir::Type())
+        {
+            GenContext arrayGenContext(genContext);
+            arrayGenContext.clearReceiverTypes();
+            arrayGenContext.receiverType = getArrayType(receiverElement);
+            return mlirGen(arrayLiteral, arrayGenContext);
         }
 
         // `[E.A, E.B]`: an array of E. Each is a constant, the enum's value, and the array was of those: a `string[]`, whose

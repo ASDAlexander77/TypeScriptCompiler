@@ -1,5 +1,16 @@
 # What's new
 
+- Everyday programs (#1850-#1868): `for (const k in Dir)` of an enum lists its names (#1850);
+  `[{ name: "a" }, {}, { name: "b" }]` keeps `name` optional through the last element, which read undefined (#1851); an
+  `any` holding undefined given for a `string | number | null | undefined` is undefined, not the text "undefined"
+  (#1852); a local function that spreads a call of itself (`[...f(n - 1), n]`) compiles (#1853); `Number("0b101")` is 5
+  and `Number("0o17")` 15, and `+"text"` is read at run time as `Number(text)` is (#1854); `+true` is 1 (#1855);
+  `acc?.[k]` of an `any` accumulator compiles (`any | T` is any, #1858); `f({ x = 2, y = 3 } = {})` (#1859); a class's
+  static blocks run after its static field initializers (`static d = { level: 2 }; static { C.d.level = 3; }` crashed,
+  #1860); a class expression is given for `new (x: number) => T` (#1861); `const a: Array<[string, number]> = [...]`
+  (#1863); `T | undefined` of an optional T is that optional: `Record<string, number | undefined>` read every value as
+  undefined and a `Box<number | undefined>` ran out of memory (#1865); `throw last` of an `unknown` (#1866); the value
+  of `yield*`, the delegate's return value, under gc and rc (#1868).
 - Array loop nests are fast again: a nest over arrays that do not overlap runs a copy that knows it. Since arrays are
   references, the data of two arrays could be the same memory as far as the optimizer knew, so matmul's `c[i][j] +=
   a[i][k] * b[k][j]` checked `c` against `b` around every row and wrote the row back on every `k`. Before the nest, the

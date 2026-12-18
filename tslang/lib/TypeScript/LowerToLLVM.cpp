@@ -398,8 +398,11 @@ static LLVM::LLVMFuncOp getOrCreateStringToNumberRoutine(Operation *op, Conversi
     auto *readBlock = newBlock();
     auto *nothingBlock = newBlock();
     auto *readSomethingBlock = newBlock();
-    auto *returnValueBlock = newBlock();
-    auto *trailBlock = newBlock({ptrTy});
+    auto *returnValueBlock = newBlock({f64Ty});
+    auto *trailBlock = newBlock({ptrTy, f64Ty});
+    auto *strtodBlock = newBlock();
+    auto *radixBlock = newBlock();
+    auto *radixReadBlock = newBlock();
     auto *trailNextBlock = newBlock();
     auto *trailEndBlock = newBlock();
     auto *nanBlock = newBlock();
@@ -433,30 +436,61 @@ static LLVM::LLVMFuncOp getOrCreateStringToNumberRoutine(Operation *op, Conversi
     rewriter.setInsertionPointToEnd(nothingBlock);
     rewriter.create<LLVM::ReturnOp>(noLoc, ValueRange{zeroOrNaN()});
 
+    // "0b101", "0o17" (whole only: parseFloat reads the "0"): the digits in base 2 or 8, as JavaScript reads them; they
+    // were NaN, strtod reading only hexadecimal (#1854)
     rewriter.setInsertionPointToEnd(readBlock);
+    auto lowerSecond = rewriter.create<LLVM::OrOp>(noLoc, charAt(next(p)), clh.createI8ConstantOf(0x20));
+    auto isBinary = icmp(LLVM::ICmpPredicate::eq, lowerSecond, clh.createI8ConstantOf('b'));
+    auto isOctal = icmp(LLVM::ICmpPredicate::eq, lowerSecond, clh.createI8ConstantOf('o'));
+    mlir::Value radixPrefix = rewriter.create<LLVM::AndOp>(
+        noLoc, icmp(LLVM::ICmpPredicate::eq, pChar, clh.createI8ConstantOf('0')), rewriter.create<LLVM::OrOp>(noLoc, isBinary, isOctal));
+    radixPrefix = rewriter.create<LLVM::AndOp>(noLoc, radixPrefix, whole);
+    rewriter.create<LLVM::CondBrOp>(noLoc, radixPrefix, radixBlock, strtodBlock);
+
+    // a digit must follow the prefix (strtoull would take white space and a sign there)
+    rewriter.setInsertionPointToEnd(radixBlock);
+    mlir::Value digits = rewriter.create<LLVM::GEPOp>(noLoc, ptrTy, i8Ty, p, ArrayRef<LLVM::GEPArg>{2});
+    auto firstDigit = charAt(digits);
+    mlir::Value isDigit = rewriter.create<LLVM::AndOp>(noLoc, icmp(LLVM::ICmpPredicate::uge, firstDigit, clh.createI8ConstantOf('0')),
+                                                       icmp(LLVM::ICmpPredicate::ule, firstDigit, clh.createI8ConstantOf('9')));
+    rewriter.create<LLVM::CondBrOp>(noLoc, isDigit, radixReadBlock, nanBlock);
+
+    rewriter.setInsertionPointToEnd(radixReadBlock);
+    auto i32Ty = rewriter.getI32Type();
+    auto i64Ty = rewriter.getI64Type();
+    mlir::Value base = rewriter.create<LLVM::SelectOp>(noLoc, isBinary, clh.createI32ConstantOf(2), clh.createI32ConstantOf(8));
+    auto strtoullType = th.getFunctionType(i64Ty, {ptrTy, ptrTy, i32Ty});
+    mlir::Value radixInteger = ch.callOrInsertFunction(noLoc, "strtoull", strtoullType, ValueRange{digits, endSlot, base}).getResult();
+    mlir::Value radixValue = rewriter.create<LLVM::UIToFPOp>(noLoc, f64Ty, radixInteger);
+    mlir::Value radixEnd = rewriter.create<LLVM::LoadOp>(noLoc, ptrTy, endSlot);
+    rewriter.create<LLVM::CondBrOp>(noLoc, icmp(LLVM::ICmpPredicate::eq, radixEnd, digits), nanBlock, ValueRange{},
+                                    trailBlock, ValueRange{radixEnd, radixValue});
+
+    rewriter.setInsertionPointToEnd(strtodBlock);
     mlir::Value value = ch.callOrInsertFunction(noLoc, "strtod", strtodType, ValueRange{p, endSlot}).getResult();
     mlir::Value end = rewriter.create<LLVM::LoadOp>(noLoc, ptrTy, endSlot);
     rewriter.create<LLVM::CondBrOp>(noLoc, icmp(LLVM::ICmpPredicate::eq, end, p), nanBlock, readSomethingBlock);
 
     // parseFloat: what follows the number does not matter
     rewriter.setInsertionPointToEnd(readSomethingBlock);
-    rewriter.create<LLVM::CondBrOp>(noLoc, whole, trailBlock, ValueRange{end}, returnValueBlock, ValueRange{});
+    rewriter.create<LLVM::CondBrOp>(noLoc, whole, trailBlock, ValueRange{end, value}, returnValueBlock, ValueRange{value});
 
     rewriter.setInsertionPointToEnd(returnValueBlock);
-    rewriter.create<LLVM::ReturnOp>(noLoc, ValueRange{value});
+    rewriter.create<LLVM::ReturnOp>(noLoc, ValueRange{returnValueBlock->getArgument(0)});
 
     // whole: only white space may follow it
     rewriter.setInsertionPointToEnd(trailBlock);
     mlir::Value q = trailBlock->getArgument(0);
+    mlir::Value read = trailBlock->getArgument(1);
     auto qChar = charAt(q);
     rewriter.create<LLVM::CondBrOp>(noLoc, isSpace(qChar), trailNextBlock, trailEndBlock);
 
     rewriter.setInsertionPointToEnd(trailNextBlock);
-    rewriter.create<LLVM::BrOp>(noLoc, ValueRange{next(q)}, trailBlock);
+    rewriter.create<LLVM::BrOp>(noLoc, ValueRange{next(q), read}, trailBlock);
 
     rewriter.setInsertionPointToEnd(trailEndBlock);
     rewriter.create<LLVM::CondBrOp>(noLoc, icmp(LLVM::ICmpPredicate::eq, qChar, clh.createI8ConstantOf(0)),
-                                    returnValueBlock, nanBlock);
+                                    returnValueBlock, ValueRange{read}, nanBlock, ValueRange{});
 
     rewriter.setInsertionPointToEnd(nanBlock);
     rewriter.create<LLVM::ReturnOp>(noLoc, ValueRange{nan()});

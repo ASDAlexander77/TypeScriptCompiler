@@ -1764,6 +1764,8 @@ namespace mlirgen
             return mlir::success();
         }
 
+        newClassPtr->isExpression = true;
+
         for (auto &classMember : classDeclarationAST->members)
         {
             // TODO:
@@ -2025,10 +2027,19 @@ namespace mlirgen
             {
                 // class can depend on other class declarations
                 // theModule.emitError("can't resolve dependencies in class: ") << newClassPtr->name;
+                staticBlockConstructors.clear();
                 return mlir::failure();
             }
 
         } while (notResolved > 0);
+
+        // the static blocks, after the static constructor that makes the static fields (mlirGenClassStaticBlockMember)
+        for (auto &[location, name] : staticBlockConstructors)
+        {
+            addGlobalConstructor(location, name);
+        }
+
+        staticBlockConstructors.clear();
 
         clearMembersProcessStates(classDeclarationAST, newClassPtr);
 
@@ -6890,7 +6901,12 @@ genContext);
                 return mlir::failure();
             }
 
-            addGlobalConstructor(location, fullInitGlobalFuncName);
+            // run after the class's static initializers, made by its static constructor once all members are (#1860):
+            // `static d = { level: 2 }; static { C.d.level = 3; }` read d before it was made
+            if (llvm::none_of(staticBlockConstructors, [&](auto &entry) { return entry.second == fullInitGlobalFuncName; }))
+            {
+                staticBlockConstructors.push_back({location, fullInitGlobalFuncName.str()});
+            }
         }
 
         return mlir::success();
@@ -7328,6 +7344,14 @@ genContext);
         {
             classType = mlir::cast<mlir_ts::ClassType>(valueClassValueType.getClassType());
             classValue = value;
+        }
+        // the value of a class expression (`const P = class { ... }; make(P, 3)`): an instance standing for the class
+        // (mlirGen(ClassExpression)), given as its class (#1861)
+        else if (auto instanceType = dyn_cast<mlir_ts::ClassType>(value.getType());
+                 instanceType && getClassInfoByFullName(instanceType.getName().getValue())
+                 && getClassInfoByFullName(instanceType.getName().getValue())->isExpression)
+        {
+            classType = instanceType;
         }
         else
         {

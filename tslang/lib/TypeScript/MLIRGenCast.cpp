@@ -4363,12 +4363,13 @@ namespace mlirgen
                     genContext);
             }
             else if (isa<mlir_ts::AnyType>(valueType)
-                     && !isa<mlir_ts::AnyType, mlir_ts::UnknownType, mlir_ts::UnionType>(optType.getElementType())
+                     && !isa<mlir_ts::AnyType, mlir_ts::UnknownType>(optType.getElementType())
                      && !genContext.allowPartialResolve && compileOptions.memoryModel != MemoryModelOwn)
             {
                 // an `any` holding undefined (`const s: string | undefined = a`, a field read through any that the
                 // object has not got, #1818): the empty optional. It was cast to the element: a "string" of
-                // "undefined", a number's 0
+                // "undefined", a number's 0. Of a union too (`string | number | null | undefined`, #1852): the union's string
+                // member took the box's "undefined"
                 TypeOfOpHelper toh(builder);
                 auto typeOfValue = toh.typeOfLogic(location, value, valueType, compileOptions, /*asksNull*/ false);
                 auto undefinedText = builder.create<mlir_ts::ConstantOp>(location, getStringType(), builder.getStringAttr(UNDEFINED_NAME));

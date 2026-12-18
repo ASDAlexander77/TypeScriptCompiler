@@ -7016,6 +7016,74 @@ class MLIRGenImpl
         return retObject;
     };
 
+    // `const r = yield* inner()`: the delegate's steps, each yielded, then the value of its last one - what it returns
+    // (#1868). In the scope of the yield, so that the value read last is still there:
+    //   const .yd<pos> = inner(); let .yr<pos> = .yd<pos>.next();
+    //   while (!.yr<pos>.done) { yield .yr<pos>.value; .yr<pos> = .yd<pos>.next(); }
+    //   ... .yr<pos>.value
+    // A delegate with no next() of its own (an array) or one under -mm=own: not supported yet.
+    ValueOrLogicalResult mlirGenYieldStarValue(YieldExpression yieldExpressionAST, const GenContext &genContext)
+    {
+        auto location = loc(yieldExpressionAST);
+        auto delegateType = evaluate(yieldExpressionAST->expression, genContext);
+        if (compileOptions.memoryModel == MemoryModelOwn || !delegateType
+            || isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType, mlir_ts::StringType, mlir_ts::TupleType,
+                   mlir_ts::ConstTupleType>(mth.stripLiteralType(delegateType))
+            || !evaluateProperty(yieldExpressionAST->expression, ITERATOR_NEXT, genContext))
+        {
+            emitError(location) << TSLANG_CODE(20464) << "the value of yield* is not supported here: only of a generator's, "
+                                << "and not under -mm=own";
+            return mlir::failure();
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        auto site = std::to_string(static_cast<long long>(yieldExpressionAST->pos));
+        auto placed = [&](auto made) {
+            made->pos = yieldExpressionAST->pos;
+            made->_end = yieldExpressionAST->_end;
+            return made;
+        };
+        auto delegateIdent = [&]() { return placed(nf.createIdentifier(stows(".yd" + site))); };
+        auto resultIdent = [&]() { return placed(nf.createIdentifier(stows(".yr" + site))); };
+        auto nextCall = [&]() {
+            return placed(nf.createCallExpression(
+                placed(nf.createPropertyAccessExpression(delegateIdent(), nf.createIdentifier(S(ITERATOR_NEXT)))), undefined,
+                NodeArray<Expression>()));
+        };
+        auto resultField = [&](const char *name) {
+            return placed(nf.createPropertyAccessExpression(resultIdent(), nf.createIdentifier(stows(name))));
+        };
+        auto declare = [&](Identifier name, Expression initializer, NodeFlags flags) {
+            NodeArray<VariableDeclaration> declarations;
+            declarations.push_back(placed(nf.createVariableDeclaration(name, undefined, undefined, initializer)));
+            return placed(nf.createVariableStatement(undefined, placed(nf.createVariableDeclarationList(declarations, flags))));
+        };
+
+        auto yieldStep = placed(nf.createYieldExpression(undefined, resultField("value")));
+        yieldStep->internalFlags |= yieldExpressionAST->internalFlags & InternalFlags::GeneratorResumable;
+
+        NodeArray<Statement> loopStatements;
+        loopStatements.push_back(placed(nf.createExpressionStatement(yieldStep)));
+        loopStatements.push_back(placed(nf.createExpressionStatement(
+            placed(nf.createBinaryExpression(resultIdent(), nf.createToken(SyntaxKind::EqualsToken), nextCall())))));
+
+        NodeArray<Statement> statements;
+        statements.push_back(declare(delegateIdent(), yieldExpressionAST->expression, NodeFlags::Const));
+        statements.push_back(declare(resultIdent(), nextCall(), NodeFlags::Let));
+        statements.push_back(placed(nf.createWhileStatement(
+            placed(nf.createPrefixUnaryExpression(nf.createToken(SyntaxKind::ExclamationToken), resultField("done"))),
+            placed(nf.createBlock(loopStatements, false)))));
+        for (auto statement : statements)
+        {
+            if (mlir::failed(mlirGen(statement, genContext)))
+            {
+                return mlir::failure();
+            }
+        }
+
+        return mlirGen(resultField("value"), genContext);
+    }
+
     ValueOrLogicalResult mlirGenYieldStar(YieldExpression yieldExpressionAST, const GenContext &genContext)
     {
         SymbolTableScopeT varScope(symbolTable);
@@ -10193,10 +10261,16 @@ class MLIRGenImpl
         mlir::Value value;
         auto valueAttr = constantOp.getValueAttr();
 
+        // `+true`, `-true`: a number, made below from the boolean (#1855); folded here it stayed a boolean
+        if ((opCode == SyntaxKind::PlusToken || opCode == SyntaxKind::MinusToken) && isa<mlir::BoolAttr>(valueAttr))
+        {
+            return mlir::Value();
+        }
+
         switch (opCode)
         {
             case SyntaxKind::PlusToken:
-                value = 
+                value =
                     mlir::TypeSwitch<mlir::Attribute, mlir::Value>(valueAttr)
                         .Case<mlir::IntegerAttr>([&](auto intAttr) {
                             return builder.create<mlir_ts::ConstantOp>(
@@ -10206,21 +10280,7 @@ class MLIRGenImpl
                             return builder.create<mlir_ts::ConstantOp>(
                                 location, constantOp.getType(), builder.getFloatAttr(floatAttr.getType(), floatAttr.getValue()));
                         })
-                        .Case<mlir::StringAttr>([&](auto strAttr) {
-#ifdef NUMBER_F64
-                            auto floatType = mlir::Float64Type::get(builder.getContext());
-#else
-                            auto floatType = mlir::Float32Type::get(builder.getContext());
-#endif                            
-                            APFloat fValue(APFloatBase::IEEEdouble());
-                            if (llvm::errorToBool(fValue.convertFromString(strAttr.getValue(), APFloat::rmNearestTiesToEven).takeError()))
-                            {
-                                fValue = APFloat::getNaN(fValue.getSemantics());
-                            }
-
-                            return V(builder.create<mlir_ts::ConstantOp>(
-                                location, floatType, builder.getFloatAttr(floatType, fValue)));
-                        })
+                        // (a string is read at run time, as JavaScript reads one: "0b101" is 5, "" is 0, #1854)
                         .Default([](auto) {
                             return mlir::Value();
                         });                        
@@ -10279,21 +10339,7 @@ class MLIRGenImpl
                             return builder.create<mlir_ts::ConstantOp>(
                                 location, constantOp.getType(), builder.getFloatAttr(floatAttr.getType(), -floatAttr.getValue()));
                         })
-                        .Case<mlir::StringAttr>([&](auto strAttr) {
-#ifdef NUMBER_F64
-                            auto floatType = mlir::Float64Type::get(builder.getContext());
-#else                            
-                            auto floatType = mlir::Float32Type::get(builder.getContext());
-#endif
-                            APFloat fValue(APFloatBase::IEEEdouble());                            
-                            if (llvm::errorToBool(fValue.convertFromString(strAttr.getValue(), APFloat::rmNearestTiesToEven).takeError()))
-                            {
-                                fValue = APFloat::getNaN(fValue.getSemantics());
-                            }
-
-                            return V(builder.create<mlir_ts::ConstantOp>(
-                                location, floatType, builder.getFloatAttr(floatType, -fValue)));
-                        })                        
+                        // (a string is read at run time, as JavaScript reads one: "0b101" is 5, "" is 0, #1854)
                         .Default([](auto) {
                             return mlir::Value();
                         });
@@ -20697,6 +20743,25 @@ class MLIRGenImpl
             }
 
             auto fieldType = mergeNumericShapes(leftField.type, rightField.type);
+            // a field made optional by the elements before (`[{ name: "a" }, {}, { name: "b" }]`: `{ name?: string }`
+            // so far, then `{ name: string }`) stays optional: the shape was a union of the two, and the field read
+            // undefined given for `{ name?: string }` (#1851)
+            if (!fieldType && ofObjects)
+            {
+                auto leftOptional = dyn_cast<mlir_ts::OptionalType>(leftField.type);
+                auto rightOptional = dyn_cast<mlir_ts::OptionalType>(rightField.type);
+                if (leftOptional && !rightOptional)
+                {
+                    fieldType = mergeNumericShapes(leftOptional.getElementType(), rightField.type);
+                }
+                else if (rightOptional && !leftOptional)
+                {
+                    fieldType = mergeNumericShapes(leftField.type, rightOptional.getElementType());
+                }
+
+                fieldType = fieldType ? mlir::Type(getOptionalType(fieldType)) : mlir::Type();
+            }
+
             if (!fieldType)
             {
                 return mlir::Type();
@@ -30387,6 +30452,8 @@ class MLIRGenImpl
     // functions of the module's top level entered in the function map by their declared type before their body was
     // discovered (mlirGenFunctionPrototype): registerFunctionOp puts in the entry of the function it makes
     llvm::StringSet<> preRegisteredFunctions;
+    // the global constructors of the static blocks of the class being made, added after its static constructor's
+    SmallVector<std::pair<mlir::Location, std::string>> staticBlockConstructors;
 
     mlir::StringRef mainSourceFileName;
 

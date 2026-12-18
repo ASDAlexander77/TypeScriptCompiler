@@ -6189,6 +6189,28 @@ foreach(everyday_1792_mm gc rc)
     endforeach()
 endforeach()
 
+# Everyday programs compared with Node (#1850-#1868): for...in of an enum, optional fields across elements, an any for an
+# optional union, static blocks, Number of "0b101", yield* values. Not own, which refuses the value of yield*.
+foreach(everyday_1850_mm gc rc)
+    foreach(everyday_1850_mode jit compile)
+        add_test(NAME test-${everyday_1850_mode}-${everyday_1850_mm}-defaultlib-everyday-1850
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DMODE=${everyday_1850_mode}"
+                         "-DMM=${everyday_1850_mm}"
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DTSLANG_BIN=${CMAKE_BINARY_DIR}/bin"
+                         "-DTEST=${CMAKE_CURRENT_SOURCE_DIR}/defaultlib/everyday_1850.ts"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/everyday-1850-${everyday_1850_mm}-${everyday_1850_mode}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DLLVM_LIB=${defaultlib_collector_llvm_lib}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         "-DOPT=${defaultlib_collector_opt}"
+                         "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
+        set_tests_properties(test-${everyday_1850_mode}-${everyday_1850_mm}-defaultlib-everyday-1850 PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    endforeach()
+endforeach()
+
 # USER RULINGS 2026-12-18 (#1773, #1777, #1781, #1782, #1787): JSON.parse an any, methods that change an array on an
 # any, Object.freeze, strings by characters, a base method widened. Not own, which reads no `any` by key.
 foreach(everyday_rulings_mm gc rc)
@@ -10984,16 +11006,13 @@ endforeach()
 # A yield inside an expression is an error, not a crash: what the expression computed before the
 # yield would be an SSA value of the turn that returned, gone when the generator resumes.
 foreach(yield_mm gc rc none)
-    foreach(yield_case binary call_argument yield_star_value)
+    # (the value of yield* is the delegate's return value now, #1868: everyday-1850 runs it)
+    foreach(yield_case binary call_argument)
         add_test(NAME test-compile-${yield_mm}-yield-in-expression-${yield_case}
                  COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=${yield_mm}
                          "${PROJECT_SOURCE_DIR}/test/tester/yield-in-expression/${yield_case}.ts"
                          -o "${CMAKE_CURRENT_BINARY_DIR}/yield-in-expression-${yield_mm}-${yield_case}.obj")
-        if (yield_case STREQUAL "yield_star_value")
-            set(yield_message "the value of yield[*] is not supported")
-        else()
-            set(yield_message "a yield inside an expression is not supported")
-        endif()
+        set(yield_message "a yield inside an expression is not supported")
         set_tests_properties(test-compile-${yield_mm}-yield-in-expression-${yield_case}
                              PROPERTIES PASS_REGULAR_EXPRESSION "${yield_message}"
                                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
