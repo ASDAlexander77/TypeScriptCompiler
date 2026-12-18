@@ -7016,6 +7016,74 @@ class MLIRGenImpl
         return retObject;
     };
 
+    // `const r = yield* inner()`: the delegate's steps, each yielded, then the value of its last one - what it returns
+    // (#1868). In the scope of the yield, so that the value read last is still there:
+    //   const .yd<pos> = inner(); let .yr<pos> = .yd<pos>.next();
+    //   while (!.yr<pos>.done) { yield .yr<pos>.value; .yr<pos> = .yd<pos>.next(); }
+    //   ... .yr<pos>.value
+    // A delegate with no next() of its own (an array) or one under -mm=own: not supported yet.
+    ValueOrLogicalResult mlirGenYieldStarValue(YieldExpression yieldExpressionAST, const GenContext &genContext)
+    {
+        auto location = loc(yieldExpressionAST);
+        auto delegateType = evaluate(yieldExpressionAST->expression, genContext);
+        if (compileOptions.memoryModel == MemoryModelOwn || !delegateType
+            || isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType, mlir_ts::StringType, mlir_ts::TupleType,
+                   mlir_ts::ConstTupleType>(mth.stripLiteralType(delegateType))
+            || !evaluateProperty(yieldExpressionAST->expression, ITERATOR_NEXT, genContext))
+        {
+            emitError(location) << TSLANG_CODE(20464) << "the value of yield* is not supported here: only of a generator's, "
+                                << "and not under -mm=own";
+            return mlir::failure();
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        auto site = std::to_string(static_cast<long long>(yieldExpressionAST->pos));
+        auto placed = [&](auto made) {
+            made->pos = yieldExpressionAST->pos;
+            made->_end = yieldExpressionAST->_end;
+            return made;
+        };
+        auto delegateIdent = [&]() { return placed(nf.createIdentifier(stows(".yd" + site))); };
+        auto resultIdent = [&]() { return placed(nf.createIdentifier(stows(".yr" + site))); };
+        auto nextCall = [&]() {
+            return placed(nf.createCallExpression(
+                placed(nf.createPropertyAccessExpression(delegateIdent(), nf.createIdentifier(S(ITERATOR_NEXT)))), undefined,
+                NodeArray<Expression>()));
+        };
+        auto resultField = [&](const char *name) {
+            return placed(nf.createPropertyAccessExpression(resultIdent(), nf.createIdentifier(stows(name))));
+        };
+        auto declare = [&](Identifier name, Expression initializer, NodeFlags flags) {
+            NodeArray<VariableDeclaration> declarations;
+            declarations.push_back(placed(nf.createVariableDeclaration(name, undefined, undefined, initializer)));
+            return placed(nf.createVariableStatement(undefined, placed(nf.createVariableDeclarationList(declarations, flags))));
+        };
+
+        auto yieldStep = placed(nf.createYieldExpression(undefined, resultField("value")));
+        yieldStep->internalFlags |= yieldExpressionAST->internalFlags & InternalFlags::GeneratorResumable;
+
+        NodeArray<Statement> loopStatements;
+        loopStatements.push_back(placed(nf.createExpressionStatement(yieldStep)));
+        loopStatements.push_back(placed(nf.createExpressionStatement(
+            placed(nf.createBinaryExpression(resultIdent(), nf.createToken(SyntaxKind::EqualsToken), nextCall())))));
+
+        NodeArray<Statement> statements;
+        statements.push_back(declare(delegateIdent(), yieldExpressionAST->expression, NodeFlags::Const));
+        statements.push_back(declare(resultIdent(), nextCall(), NodeFlags::Let));
+        statements.push_back(placed(nf.createWhileStatement(
+            placed(nf.createPrefixUnaryExpression(nf.createToken(SyntaxKind::ExclamationToken), resultField("done"))),
+            placed(nf.createBlock(loopStatements, false)))));
+        for (auto statement : statements)
+        {
+            if (mlir::failed(mlirGen(statement, genContext)))
+            {
+                return mlir::failure();
+            }
+        }
+
+        return mlirGen(resultField("value"), genContext);
+    }
+
     ValueOrLogicalResult mlirGenYieldStar(YieldExpression yieldExpressionAST, const GenContext &genContext)
     {
         SymbolTableScopeT varScope(symbolTable);
@@ -10193,10 +10261,16 @@ class MLIRGenImpl
         mlir::Value value;
         auto valueAttr = constantOp.getValueAttr();
 
+        // `+true`, `-true`: a number, made below from the boolean (#1855); folded here it stayed a boolean
+        if ((opCode == SyntaxKind::PlusToken || opCode == SyntaxKind::MinusToken) && isa<mlir::BoolAttr>(valueAttr))
+        {
+            return mlir::Value();
+        }
+
         switch (opCode)
         {
             case SyntaxKind::PlusToken:
-                value = 
+                value =
                     mlir::TypeSwitch<mlir::Attribute, mlir::Value>(valueAttr)
                         .Case<mlir::IntegerAttr>([&](auto intAttr) {
                             return builder.create<mlir_ts::ConstantOp>(

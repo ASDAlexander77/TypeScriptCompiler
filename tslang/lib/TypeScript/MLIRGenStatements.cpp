@@ -3330,6 +3330,31 @@ namespace mlirgen
             return mlir::success();
         }
 
+        // an enum (`for (const k in Dir)`): the keys of the object JavaScript makes of it, as Object.keys gives them -
+        // `for (const k of ["0", "1", "Red", "Green"])`. It read `length` of the enum (#1850)
+        if (auto enumType = dyn_cast_if_present<mlir_ts::EnumType>(iteratedType))
+        {
+            SmallVector<std::pair<std::string, mlir::Attribute>> entries;
+            enumKeysAndValues(enumType, entries);
+            NodeArray<Expression> keys;
+            for (auto &entry : entries)
+            {
+                auto key = nf.createStringLiteral(convertUTF8toWide(entry.first));
+                key->pos = forInStatementAST->expression->pos;
+                key->_end = forInStatementAST->expression->_end;
+                keys.push_back(key);
+            }
+
+            auto keysLiteral = nf.createArrayLiteralExpression(keys, false);
+            keysLiteral->pos = forInStatementAST->expression->pos;
+            keysLiteral->_end = forInStatementAST->expression->_end;
+            auto forOf = nf.createForOfStatement(undefined, forInStatementAST->initializer, keysLiteral, forInStatementAST->statement);
+            forOf->pos = forInStatementAST->pos;
+            forOf->_end = forInStatementAST->_end;
+            forOf->parent = forInStatementAST->parent;
+            return mlirGen(forOf.as<Statement>(), genContext);
+        }
+
         // a dictionary that may be missing, read from another (`for (const m in g["a"])`): `const d = g["a"]; if (d !==
         // undefined) for (const m in d) ...`; a missing one has no keys (#1699)
         if (auto optionalType = dyn_cast_or_null<mlir_ts::OptionalType>(iteratedType);
@@ -4714,10 +4739,10 @@ namespace mlirgen
         auto exception = V(result);
         // an object shape, an array, an interface... (`throw { code: 1 }`, `throw e` of a `{ foo } & { baz }`) has no
         // exception record of its own ("Not supported type in throw"): it is thrown boxed, as an `any` - what a
-        // catch variable is
+        // catch variable is. An `unknown` too: a caught error kept and thrown again (#1866)
         if (isa<mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::ArrayType, mlir_ts::ConstArrayType,
                 mlir_ts::InterfaceType, mlir_ts::ObjectType, mlir_ts::UnionType, mlir_ts::NullType,
-                mlir_ts::UndefinedType>(exception.getType()))
+                mlir_ts::UndefinedType, mlir_ts::UnknownType>(exception.getType()))
         {
             // a literal widened first, as a variable keeps it (`{ code: 7 }` read back as a `{ code: number }`)
             if (auto wideType = mth.wideStorageType(exception.getType()); wideType != exception.getType())

@@ -1202,14 +1202,41 @@ namespace mlirgen
                 return true;
             };
 
+            // A function declared in another one, with its type declared (`function f(n: number): number[] { ... return
+            // [...f(n - 1), n]; }`): known by its name in the dry run of its body, as one of the top level is by the pass
+            // over the module's declarations; a spread of a call of itself failed there, "can't resolve name: f" (#1853).
+            // Kept when it captures nothing - its declared type is the type it has - for the body around it too; one that
+            // captures is discovered again on each pass, and an entry would take it as discovered
+            auto discoverWithItself = [&]() {
+                auto itself = functionLikeDeclarationBaseAST == SyntaxKind::FunctionDeclaration
+                    && functionLikeDeclarationBaseAST->type && !functionLikeDeclarationBaseAST->asteriskToken && genContext.funcOp
+                    && !funcProto->getIsGeneric() && funcType && funcType.getNumResults() > 0
+                    && !mth.isNoneType(funcType.getResult(0));
+                auto shortName = funcProto->getNameWithoutNamespace();
+                auto &functions = getFunctionMap();
+                itself = itself && functions.insert({shortName, FunctionEntry{fullName.str(), funcType, std::string()}}).second;
+                auto discovered = discoverFunctionReturnTypeAndCapturedVars(functionLikeDeclarationBaseAST, fullName, argTypes,
+                                                                           funcProto, funcProtoGenContext);
+                if (itself && (mlir::failed(discovered) || funcProto->getHasCapturedVars()))
+                {
+                    functions.erase(shortName);
+                }
+                else if (itself)
+                {
+                    // (until the function is made: registerFunctionOp puts its own entry in)
+                    preRegisteredFunctions.insert(shortName);
+                }
+
+                return discovered;
+            };
+
             if (skippedDryRun)
             {
                 // taken as discovered above
             }
-            else if ((scanned && !checkDryRunSkip && applyScannedCaptures())
-                     || mlir::succeeded(discoverFunctionReturnTypeAndCapturedVars(functionLikeDeclarationBaseAST, fullName,
-                                                                                 argTypes, funcProto, funcProtoGenContext)))
+            else if ((scanned && !checkDryRunSkip && applyScannedCaptures()) || mlir::succeeded(discoverWithItself()))
             {
+
                 if (scanned && checkDryRunSkip)
                 {
                     // the dry run finds what the scan found: the same names, each first read where it was

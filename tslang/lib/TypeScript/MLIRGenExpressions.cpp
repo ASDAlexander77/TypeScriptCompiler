@@ -546,11 +546,10 @@ namespace mlirgen
 
         if (yieldExpressionAST->asteriskToken)
         {
-            // it gives back nothing yet: it can only stand as a statement of its own
+            // its value: what the delegate returns, the value of its last step (#1868)
             if (supportedYield->second)
             {
-                emitError(location) << TSLANG_CODE(20464) << "the value of yield* is not supported";
-                return mlir::failure();
+                return mlirGenYieldStarValue(yieldExpressionAST, genContext);
             }
 
             return mlirGenYieldStar(yieldExpressionAST, genContext);
