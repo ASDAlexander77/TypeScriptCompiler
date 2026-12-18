@@ -1297,6 +1297,16 @@ namespace mlirgen
                     return true;
                 }
 
+                // ...and so is `b: Box` of `type Box<T = number> = ...`, `Ctor` of `type Ctor<T = {}> = new (...) => T` (#1779)
+                NamespaceInfo::TypePtr aliasDeclaredIn;
+                auto aliasInfo = findGenericTypeAlias(name, aliasDeclaredIn);
+                if (!is_default(aliasInfo))
+                {
+                    auto &aliasTypeParams = std::get<0>(aliasInfo);
+                    return !aliasTypeParams.empty()
+                           && llvm::all_of(aliasTypeParams, [](auto &typeParam) { return typeParam->hasDefault(); });
+                }
+
                 MLIRNamespaceGuard outerGuard(currentNamespace);
                 while (currentNamespace->parentNamespace)
                 {
