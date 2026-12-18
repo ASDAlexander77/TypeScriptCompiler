@@ -7131,8 +7131,10 @@ namespace mlirgen
                 }
 
                 auto &methodInfo = classInfo->methods[methodIndex];
+                // (a number of any kind: `valueOf() { return 3; }` gives an s32, #1902)
                 if (methodInfo.isStatic || !methodInfo.funcType || methodInfo.funcType.getNumResults() != 1
-                    || !isa<mlir_ts::NumberType>(methodInfo.funcType.getResult(0)) || methodInfo.funcType.getNumInputs() != 1
+                    || !isa<mlir_ts::NumberType, mlir::IntegerType, mlir::FloatType>(mth.stripLiteralType(methodInfo.funcType.getResult(0)))
+                    || methodInfo.funcType.getNumInputs() != 1
                     || llvm::is_contained(valueOfClasses, classInfo->classType))
                 {
                     continue;
@@ -7320,11 +7322,19 @@ namespace mlirgen
                     ss << "\nif (typeof a == 'class') {";
                     for (auto [index, _] : enumerate(valueOfClasses))
                     {
-                        ss << "\nif (a instanceof TYPE_VALUE_OF_ALIAS" << index << ") return (<TYPE_VALUE_OF_ALIAS" << index
+                        ss << "\nif (a instanceof TYPE_VALUE_OF_ALIAS" << index << ") return <number>(<TYPE_VALUE_OF_ALIAS" << index
                            << ">a).valueOf();";
                     }
 
                     ss << "\n}";
+                }
+
+                // ...and an object's (`{ valueOf() { return 1; } }` in an `any`, #1902), asked through its keys: what it
+                // gives is taken only as a number of its own (`typeof`), so no cast here makes this helper again
+                if (compileOptions.memoryModel != MemoryModelOwn)
+                {
+                    ss << "\nif (typeof a == 'object') { const o = b; if (\"valueOf\" in o) { const r = o.valueOf();"
+                          " if (typeof r == 'number') return r; if (typeof r == 's32') return r; if (typeof r == 'f64') return r; } }";
                 }
             }
 

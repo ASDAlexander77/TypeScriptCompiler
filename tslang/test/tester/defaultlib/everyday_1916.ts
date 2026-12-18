@@ -1,7 +1,8 @@
 // A pattern default that returns nothing (#1918), an array pattern's default shorter than the pattern (#1920), a module's
 // const of a function with untyped parameters (#1922), private members read through any and a static field's class
 // expression (#1923), an empty class expression (#1925), an object literal's setter-only and getter-only accessors read
-// through any (#1926), new of a generic class in a function returning its specialization (#1929)
+// through any (#1926), new of a generic class in a function returning its specialization (#1929), the number of an any
+// holding an object or a class with valueOf (#1902)
 
 let ran = 0;
 function nothing() { ran++; }
@@ -31,6 +32,8 @@ const Typed = class { x: number; };
 
 class Box<T> { constructor(public v: T) {} }
 function makeBox(): Box<number> { return new Box(5); }
+
+class Three { valueOf() { return 3; } }
 
 let seen: any = 0;
 const acc = { v: 1, set foo(n: number) { this.v = n; seen = this; }, get bar() { return 9; } };
@@ -66,6 +69,12 @@ function main() {
     assert(a.bar == 9, "a getter-only accessor reads through any");
     a.foo = 4;
     assert(acc.v == 4 && seen === acc, "a setter called through any, its this the object");
+
+    // #1902
+    const ov: any = { valueOf: function () { return 1; } };
+    assert(ov <= 1 && ov + 1 == 2 && ov * 2 == 2, "an object's valueOf through any");
+    const cv: any = new Three();
+    assert(cv < 5 && cv * 2 == 6, "a class's integer valueOf through any");
 
     // #1929
     assert(makeBox().v == 5, "new of a generic class returned as its specialization");
