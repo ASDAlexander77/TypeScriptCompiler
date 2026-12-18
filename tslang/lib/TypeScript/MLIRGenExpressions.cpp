@@ -5837,6 +5837,30 @@ namespace mlirgen
             return mlirGenNewWeakRef(location, newExpression, genContext);
         }
 
+        // `new Set("banana")`: a string is iterable by its characters, so it is `new Set([..."banana"])`, a Set<string>;
+        // the string was cast to an array, which nothing makes ("cast from type string to array type", #1780)
+        if (typeExpression == SyntaxKind::Identifier && MLIRHelper::getName(typeExpression.as<Identifier>()) == "Set"
+            && newExpression->arguments.size() == 1 && newExpression->arguments[0] != SyntaxKind::SpreadElement)
+        {
+            auto argumentType = evaluate(newExpression->arguments[0], genContext);
+            if (argumentType && isa<mlir_ts::StringType>(mth.stripLiteralType(argumentType)))
+            {
+                NodeFactory nf(NodeFactoryFlags::None);
+                NodeArray<Expression> spreadItems;
+                spreadItems.push_back(nf.createSpreadElement(newExpression->arguments[0]));
+                auto arrayLiteral = nf.createArrayLiteralExpression(spreadItems, false);
+                arrayLiteral->pos = newExpression->arguments[0]->pos;
+                arrayLiteral->_end = newExpression->arguments[0]->_end;
+                NodeArray<Expression> arguments;
+                arguments.push_back(arrayLiteral);
+                auto ofCharacters = nf.createNewExpression(typeExpression, newExpression->typeArguments, arguments);
+                ofCharacters->pos = newExpression->pos;
+                ofCharacters->_end = newExpression->_end;
+                ofCharacters->parent = newExpression->parent;
+                return mlirGen(ofCharacters.as<NewExpression>(), genContext);
+            }
+        }
+
         // `new Array(16)` in a kernel, or for an array variable in a program with kernels (`const buf: number[] =
         // new Array(16)`): an array literal of 16 zeros (falses), as the default library's array is, which a kernel
         // makes on its thread's stack (tslang/gpu.cpp, lowerKernelObjects). The library's, of a length known when
