@@ -4750,6 +4750,7 @@ set(TSLANG_CORPUS
     00union_shape_members_cast.ts
     00indexed_access_callback.ts
     00array_literal_shapes.ts
+    00ctor_signature_and_interface_arrays.ts
     00type_literal_accessors.ts
     00array_conversions.ts
     00with_statement.ts
@@ -9347,6 +9348,8 @@ tslang_add_test(NAME test-compile-00-indexed-access-callback COMMAND test-runner
 tslang_add_test(NAME test-jit-00-indexed-access-callback COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00indexed_access_callback.ts")
 tslang_add_test(NAME test-compile-00-array-literal-shapes COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_literal_shapes.ts")
 tslang_add_test(NAME test-jit-00-array-literal-shapes COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_literal_shapes.ts")
+tslang_add_test(NAME test-compile-00-ctor-signature-and-interface-arrays COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00ctor_signature_and_interface_arrays.ts")
+tslang_add_test(NAME test-jit-00-ctor-signature-and-interface-arrays COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00ctor_signature_and_interface_arrays.ts")
 tslang_add_test(NAME test-compile-00-type-literal-accessors COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00type_literal_accessors.ts")
 tslang_add_test(NAME test-compile-own-00-type-literal-accessors COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00type_literal_accessors.ts")
 tslang_add_test(NAME test-jit-00-type-literal-accessors COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00type_literal_accessors.ts")

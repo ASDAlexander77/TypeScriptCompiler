@@ -1572,6 +1572,34 @@ namespace mlirgen
     {
         if (auto classConstrMethodInfo = classInfo->findMethod(CONSTRUCTOR_NAME))
         {
+            // a class of constructor overloads given for a construct signature (`{ new (): T }`): the overload of as
+            // many parameters as the signature has, else the first that takes them (it was the first declared,
+            // called with arguments missing, #1795); the made function's `new this(...)` picks it by its arguments
+            if (auto fieldFuncType = dyn_cast_or_null<mlir_ts::FunctionType>(fieldType))
+            {
+                auto wanted = fieldFuncType.getNumInputs();
+                MethodInfo *sameCount = nullptr;
+                for (auto &method : classInfo->methods)
+                {
+                    if (method.isStatic || cppOverloadedName(method.name) != CONSTRUCTOR_NAME || !method.funcType
+                        || method.funcType.getNumInputs() == 0)
+                    {
+                        continue;
+                    }
+
+                    if (method.funcType.getNumInputs() - 1 == wanted)
+                    {
+                        sameCount = &method;
+                        break;
+                    }
+                }
+
+                if (sameCount)
+                {
+                    classConstrMethodInfo = sameCount;
+                }
+            }
+
             // a construct signature with no result type written (`f: { new(x: number) }`) returns `unknown`: the made
             // object is boxed into it, as any value given to `unknown` is, which is what owns it (TSLANG 169)
             mlir::Type resultType = classInfo->classType;
@@ -3935,6 +3963,21 @@ namespace mlirgen
                 && isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(srcElementType);
         };
 
+        // ...and an array of objects given as an array of an interface they fit (`const lines = [{ unit: 12.5, qty: 2 }];
+        // sum(lines)` of `sum(l: Line[])`, #1786): each element is given as the interface, over the same object, so a
+        // field written through it is the object's. An interface value is not laid out as an object reference ("cast
+        // from array type ... is not supported" when it was lowered)
+        auto makesInterfaces = [&]() {
+            if (!isa<mlir_ts::InterfaceType>(elementType))
+            {
+                return false;
+            }
+
+            auto objectType = dyn_cast<mlir_ts::ObjectType>(srcElementType);
+            return (objectType && isa<mlir_ts::TupleType>(objectType.getStorageType()))
+                || isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(srcElementType);
+        };
+
         // `Object.keys(x) as (keyof typeof x)[]`: a key is a string, whatever its type says, and the array is the same one
         // (#1638). Only asserted: TypeScript refuses a `string[]` for a `("a" | "b")[]`
         auto isText = [&](mlir::Type type) {
@@ -3955,7 +3998,7 @@ namespace mlirgen
 
         if (srcElementType == elementType
             || !((isNumericSource(srcElementType) && isNumericTarget(elementType)) || boxesElements() || narrowsElements()
-                 || adaptsFunctions() || boxesTuples()))
+                 || adaptsFunctions() || boxesTuples() || makesInterfaces()))
         {
             return std::nullopt;
         }

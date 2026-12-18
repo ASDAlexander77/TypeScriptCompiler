@@ -16,6 +16,11 @@
   - `T extends { length: number }` takes a string or an array (#1789); `type Ctor<T = {}> = ...` named with no arguments takes
     its defaults, which made the mixin pattern work (#1779); `String(x)` of a value typed by a class with no `toString`, an
     abstract base, calls its subclass's, found at run time, else gives "[object Object]" (not -mm=own) (#1775).
+  - A class with constructor overloads given for `{ new (): T }` (`createInstance(Person)`) is made by its constructor
+    of no parameters, not the first declared with its argument missing; T is the class, not `any` (#1795).
+  - An array literal of objects given as an array of an interface (`const lines = [{ unit: 12.5, qty: 2 }]; sum(lines)`
+    of `sum(l: Line[])`) is an array of the interface over the same objects; an integer field the interface expects as
+    `number` is typed `number`, as a single object's is (#1786). Not under -mm=own, which refuses it.
   - USER RULINGS of 2026-12-18, with the default library of the same release:
     - `JSON.parse` gives an `any`, read by name: `JSON.parse(t).a`, `.b[2]` (#1782). `JsonValue.parse` gives the `JsonValue`
       it gave before (and is the one to use under -mm=own).

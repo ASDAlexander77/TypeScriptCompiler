@@ -7455,10 +7455,60 @@ namespace mlirgen
             return;
         }
 
+        // ...or an element of an array literal (`const lines = [{ unit: 12.5, qty: 2 }]; sum(lines)` of `sum(l: Line[])`,
+        // #1786): what is expected of the array's elements, as many arrays down as it is in. (An element has no parent
+        // set: the array literal holding it is found in the file, and the declaration holding that one.)
+        size_t arrayDepth = 0;
+        if (!parent && givenPath.empty() && sourceFile)
+        {
+            auto findHolder = [&](Expression element) -> Node {
+                Node found;
+                ts::visitPreorder(sourceFile, [&](Node node) {
+                    if (found)
+                    {
+                        return false;
+                    }
+
+                    if (node == SyntaxKind::ArrayLiteralExpression
+                        && llvm::is_contained(node.as<ArrayLiteralExpression>()->elements, element))
+                    {
+                        found = node;
+                        return false;
+                    }
+
+                    return true;
+                });
+                return found;
+            };
+
+            for (Node holder = findHolder(givenArgument); holder; holder = findHolder(givenArgument))
+            {
+                givenArgument = holder.as<Expression>();
+                arrayDepth++;
+            }
+
+            if (arrayDepth)
+            {
+                parent = givenArgument->parent;
+                if (!parent)
+                {
+                    ts::visitPreorder(sourceFile, [&](Node node) {
+                        if (!parent && node == SyntaxKind::VariableDeclaration
+                            && node.as<VariableDeclaration>()->initializer == givenArgument)
+                        {
+                            parent = node;
+                        }
+
+                        return !parent;
+                    });
+                }
+            }
+        }
+
         if (parent && parent == SyntaxKind::VariableDeclaration)
         {
             auto declaration = parent.as<VariableDeclaration>();
-            if (declaration->type || declaration->initializer != objectLiteral || declaration->name != SyntaxKind::Identifier)
+            if (declaration->type || declaration->initializer != givenArgument || declaration->name != SyntaxKind::Identifier)
             {
                 return;
             }
@@ -7467,14 +7517,14 @@ namespace mlirgen
         }
         // ...or given itself to a generic function (`test({ n: 2 })`): its type parameter's constraint says what the
         // fields are (#1516). A parameter of a known type is the literal's receiver already.
-        else if (parent && parent == SyntaxKind::CallExpression
+        else if (parent && parent == SyntaxKind::CallExpression && !arrayDepth
                  && llvm::any_of(parent.as<CallExpression>()->arguments, [&](Expression argument) { return argument == givenArgument; }))
         {
             givenTo = parent;
         }
         // ...or returned by a function declared without a result type (`function make() { return { hp: 100 }; }`): the
         // calls of it the file makes, and the untyped variables declared from them, are where it goes
-        else if (Node body = genContext.functionBody; genContext.funcOp && body && sourceFile)
+        else if (Node body = genContext.functionBody; genContext.funcOp && body && sourceFile && !arrayDepth)
         {
             // (`() => ({ n: 2 })`: the body is the literal)
             Node bodyValue = body;
@@ -7566,7 +7616,18 @@ namespace mlirgen
             return;
         }
 
-        std::function<void(mlir::Type)> expects = [&](mlir::Type type) {
+        std::function<void(mlir::Type)> expectsShape;
+        // (a literal in an array literal: the element type of the array type expected, #1786)
+        auto expects = [&](mlir::Type type) {
+            for (size_t depth = 0; depth < arrayDepth && type; depth++)
+            {
+                auto arrayType = dyn_cast<mlir_ts::ArrayType>(mth.stripOptionalType(type));
+                type = arrayType ? arrayType.getElementType() : mlir::Type();
+            }
+
+            expectsShape(type);
+        };
+        expectsShape = [&](mlir::Type type) {
             // (a type that is not known says nothing)
             if (!type)
             {
@@ -7579,7 +7640,7 @@ namespace mlirgen
             {
                 for (auto member : unionType.getTypes())
                 {
-                    expects(member);
+                    expectsShape(member);
                 }
 
                 return;

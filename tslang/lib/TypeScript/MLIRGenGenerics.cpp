@@ -682,6 +682,31 @@ namespace mlirgen
             return;
         }
 
+        // `{ new (): T }` (a tuple of one `.new_ctor`) given a class (`createInstance(Person)`): T is the class's
+        // instance type, as for `new () => T` below (it was any, #1795)
+        if (auto templateTupleType = dyn_cast<mlir_ts::TupleType>(templateType);
+            templateTupleType && templateTupleType.getFields().size() == 1
+            && isa<mlir_ts::ClassType, mlir_ts::ClassValueType>(concreteType))
+        {
+            auto field = templateTupleType.getFields().front();
+            auto fieldName = dyn_cast_or_null<mlir::StringAttr>(field.id);
+            auto ctorType = dyn_cast<mlir_ts::FunctionType>(field.type);
+            if (fieldName && fieldName.getValue() == NEW_CTOR_METHOD_NAME && ctorType && ctorType.getNumResults() == 1)
+            {
+                mlir::Type instanceType = concreteType;
+                if (auto classValueType = dyn_cast<mlir_ts::ClassValueType>(concreteType))
+                {
+                    instanceType = classValueType.getClassType();
+                }
+
+                if (getClassInfoByFullName(mlir::cast<mlir_ts::ClassType>(instanceType).getName().getValue()))
+                {
+                    inferType(location, ctorType.getResult(0), instanceType, results, genContext);
+                    return;
+                }
+            }
+        }
+
         // tuple -> tuple
         if (tryInferTuple(location, templateType, concreteType, results, genContext))
         {
