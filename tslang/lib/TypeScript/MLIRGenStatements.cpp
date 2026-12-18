@@ -965,7 +965,7 @@ namespace mlirgen
             {
                 if (declaration->name == SyntaxKind::Identifier && lexicalNames.contains(MLIRHelper::getName(declaration->name)))
                 {
-                    emitError(loc(declaration)) << "'" << MLIRHelper::getName(declaration->name)
+                    emitError(loc(declaration)) << TSLANG_CODE(20874) << "'" << MLIRHelper::getName(declaration->name)
                                                 << "' is declared by let, const or class in this block already: a var can't "
                                                 << "declare it again";
                     result = mlir::failure();

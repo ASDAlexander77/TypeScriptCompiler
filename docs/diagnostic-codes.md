@@ -476,7 +476,7 @@ In the text, `…` stands for the parts of the message made at compile time (nam
 | 20461 | error | can't find generic function:  | MLIRGenExpressions.cpp |
 | 20462 | error | a yield inside an expression is not supported: the expression's other operands do not survive the generator resuming; assign the yield to a variable first | MLIRGenExpressions.cpp |
 | 20463 | error | a yield in a catch block of a generator is not supported: the generator can't resume inside the block's exception handler; keep what the catch needs in a variable and yield after the try statement | MLIRGenExpressions.cpp |
-| 20464 | error | the value of yield* is not supported | MLIRGenExpressions.cpp |
+| 20464 | error | the value of yield* is not supported here: only of a generator's, …and not under -mm=own | MLIRGenImpl.h |
 | 20465 | error | -mm=own: a value of type '…' sent by next() is kept by the generator, and its callers can't be made to give it up: give the generator's TNext as Shared<…> | MLIRGenExpressions.cpp |
 | 20466 | error | unsupported prefix unary operator | MLIRGenExpressions.cpp |
 | 20467 | error | unsupported postfix unary operator | MLIRGenExpressions.cpp |
@@ -879,3 +879,7 @@ In the text, `…` stands for the parts of the message made at compile time (nam
 | 20868 | error | must have at least one operation in unwind destination | TypeScriptOps.cpp |
 | 20869 | error | '__read_held_object' takes the type of its result, an interface value and a function's name | MLIRGenCast.cpp |
 | 20870 | error | '__read_held_object' takes an interface value, not one of type '…' | MLIRGenCast.cpp |
+| 20871 | error | Constructor of class '…' is …private…protected… and only accessible within the class declaration | MLIRGenAccessCall.cpp |
+| 20872 | error | duplicate parameter name '…' | MLIRGenFunctions.cpp |
+| 20873 | error | a function whose parameters have a default value, a rest or a pattern can't …have a "use strict" directive | MLIRGenFunctions.cpp |
+| 20874 | error | '…' is declared by let, const or class in this block already: a var can't …declare it again | MLIRGenStatements.cpp |

@@ -294,7 +294,7 @@ namespace mlirgen
             auto name = MLIRHelper::getName(arg->name);
             if (!name.empty() && !parameterNames.insert(name).second)
             {
-                emitError(loc(arg)) << "duplicate parameter name '" << name << "'";
+                emitError(loc(arg)) << TSLANG_CODE(20872) << "duplicate parameter name '" << name << "'";
                 return {mlir::failure(), false, params};
             }
         }
@@ -321,7 +321,7 @@ namespace mlirgen
 
                     if (statement.as<ExpressionStatement>()->expression.as<ts::StringLiteral>()->text == S("use strict"))
                     {
-                        emitError(loc(statement)) << "a function whose parameters have a default value, a rest or a pattern can't "
+                        emitError(loc(statement)) << TSLANG_CODE(20873) << "a function whose parameters have a default value, a rest or a pattern can't "
                                                   << "have a \"use strict\" directive";
                         return {mlir::failure(), false, params};
                     }

@@ -13534,7 +13534,7 @@ function __gpu_sort_T(__a: T[]) {
                 if (classInfo->getHasConstructor() && detectAccessLevel(classInfo->classType, genContext) < classInfo->constructorAccessLevel)
                 {
                     auto isPrivate = classInfo->constructorAccessLevel == mlir_ts::AccessLevel::Private;
-                    emitError(location) << "Constructor of class '" << classInfo->fullName << "' is " << (isPrivate ? "private" : "protected")
+                    emitError(location) << TSLANG_CODE(20871) << "Constructor of class '" << classInfo->fullName << "' is " << (isPrivate ? "private" : "protected")
                                         << " and only accessible within the class declaration";
                     return mlir::failure();
                 }
