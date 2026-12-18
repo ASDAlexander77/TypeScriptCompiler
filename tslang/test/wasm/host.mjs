@@ -953,6 +953,17 @@ export function createHost(options = {})
             return 0;
         },
         strcoll: (a, b) => { const x = readStr(a), y = readStr(b); return x < y ? -1 : x > y ? 1 : 0; },
+        // the length of the leading run of `p`'s bytes that are in `accept` (BigInt of text skips its white space, #1900)
+        strspn: (p, accept) =>
+        {
+            const m = u8();
+            p = N(p); accept = N(accept);
+            const set = new Set();
+            for (let a = accept; m[a] !== 0; a++) set.add(m[a]);
+            let n = 0;
+            while (m[p + n] !== 0 && set.has(m[p + n])) n++;
+            return P(n);
+        },
         strchr: (p, c) =>
         {
             const m = u8();
