@@ -487,6 +487,26 @@ namespace mlirgen
             return reinterpreted;
         }
 
+        // `p.split("=") as [string, string]`: a tuple of the array's first elements, each cast to its field's type, as
+        // `[a[0], a[1]] as [string, string]` is; TypeScript allows the assertion (#1791). A read past the end is
+        // what a read of the array there gives.
+        if (auto tupleType = dyn_cast<mlir_ts::TupleType>(typeInfo);
+            tupleType && isa<mlir_ts::ArrayType>(exprValue.getType()) && compileOptions.memoryModel != MemoryModelOwn)
+        {
+            SmallVector<mlir::Value> values;
+            for (auto [index, field] : llvm::enumerate(tupleType.getFields()))
+            {
+                auto indexValue = builder.create<mlir_ts::ConstantOp>(location, builder.getI32Type(),
+                                                                      builder.getI32IntegerAttr((int)index));
+                auto element = mlirGenElementAccess(location, exprValue, indexValue, false, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(element)
+                CAST_A(fieldValue, location, field.type, V(element), genContext);
+                values.push_back(fieldValue);
+            }
+
+            return V(builder.create<mlir_ts::CreateTupleOp>(location, tupleType, values));
+        }
+
         // (asserted: an array of a union may be read as an array of members of it, castArrayElementwise)
         MLIRValueGuard<bool> assertionGuard(castIsAssertion);
         castIsAssertion = isa<mlir_ts::ArrayType>(typeInfo) && isa<mlir_ts::ArrayType>(exprValue.getType());
@@ -3416,6 +3436,26 @@ namespace mlirgen
             }
             else
             {
+                // an object whose fields are fixed (an object literal's, a class's): Object.freeze registers it with the
+                // default library (__object_freeze), Object.isFrozen asks it, and a write to a field of it in a program that
+                // freezes throws (frozenFieldWriteCheck; #1787, USER RULING 2026-12-18)
+                auto fixedObject = isa<mlir_ts::ObjectType, mlir_ts::ClassType>(objectValue.getType());
+                if (fixedObject && (closeLevel == 3 || method == "isFrozen"))
+                {
+                    if (auto registryCall = mlirGenFrozenRegistryCall(location, closeLevel == 3 ? "__object_freeze" : "__object_is_frozen",
+                                                                      objectValue, genContext))
+                    {
+                        auto called = *registryCall;
+                        EXIT_IF_FAILED(called)
+                        if (closeLevel == 3)
+                        {
+                            return objectValue;
+                        }
+
+                        return called;
+                    }
+                }
+
                 if (closeLevel)
                 {
                     return objectValue;
@@ -3775,7 +3815,12 @@ namespace mlirgen
         auto ofArray = isArrayReadMember(name);
         auto ofString = isStringMember(name);
         auto ofNumber = llvm::is_contained({"toFixed", "toPrecision", "toExponential"}, name);
-        if ((!ofArray && !ofString && !ofNumber) || access->questionDotToken || access->expression == SyntaxKind::SuperKeyword)
+        // the methods that change an array (#1773, USER RULING 2026-12-18): called on the array the `any` holds, told by
+        // its elements' type at run time - a cast to an array of other elements is a copy, which they would change
+        auto changesArray = llvm::is_contained({"push", "pop", "shift", "unshift", "splice", "sort", "reverse", "fill",
+                                                "copyWithin"}, name);
+        if ((!ofArray && !ofString && !ofNumber && !changesArray) || access->questionDotToken
+            || access->expression == SyntaxKind::SuperKeyword)
         {
             return std::nullopt;
         }
@@ -3888,6 +3933,41 @@ namespace mlirgen
             addKind(S("array"), nf.createArrayTypeNode(nf.createToken(SyntaxKind::AnyKeyword).as<TypeNode>()).as<TypeNode>());
         }
 
+        if (changesArray)
+        {
+            // an array of each kind of element an `any` most often holds, the one it holds told by its layout
+            // (`.holds_layout<T[]>(o)`, an IsTupleOfLayoutOp); any other is the call as it is, which throws
+            auto addLayout = [&](string kind, TypeNode elementType) {
+                auto arrayTypeNode = nf.createArrayTypeNode(elementType).as<TypeNode>();
+                auto call = callOf(placed(nf.createParenthesizedExpression(placed(nf.createAsExpression(objectName(), arrayTypeNode)))));
+                copies.push_back(static_cast<const void *>(call.operator->()));
+                callCopyNames[copies.back()] = "." + wstos(kind);
+                auto valueType = evaluate(call, genContext);
+                forgetErrors();
+                if (!valueType && !llvm::is_contained({"push", "unshift"}, name))
+                {
+                    return;
+                }
+
+                auto isNothing = !valueType || isa<mlir_ts::VoidType, mlir::NoneType>(valueType);
+                Expression value = isNothing ? Expression(call)
+                                             : Expression(placed(nf.createAsExpression(call, nf.createToken(SyntaxKind::AnyKeyword).as<TypeNode>())));
+                NodeArray<TypeNode> layoutArguments;
+                layoutArguments.push_back(arrayTypeNode);
+                NodeArray<Expression> holdsArguments;
+                holdsArguments.push_back(objectName());
+                auto test = placed(nf.createCallExpression(placed(nf.createIdentifier(S(".holds_layout"))), layoutArguments, holdsArguments));
+                result = placed(nf.createConditionalExpression(test, nf.createToken(SyntaxKind::QuestionToken), value,
+                                                               nf.createToken(SyntaxKind::ColonToken), result));
+            };
+
+            addLayout(S("booleans"), nf.createToken(SyntaxKind::BooleanKeyword).as<TypeNode>());
+            addLayout(S("strings"), nf.createToken(SyntaxKind::StringKeyword).as<TypeNode>());
+            addLayout(S("numbers"), nf.createToken(SyntaxKind::NumberKeyword).as<TypeNode>());
+            addLayout(S("ints"), nf.createTypeReferenceNode(nf.createIdentifier(S("int")).as<Node>()).as<TypeNode>());
+            addLayout(S("anys"), nf.createToken(SyntaxKind::AnyKeyword).as<TypeNode>());
+        }
+
         return mlirGen(result, genContext);
     }
 
@@ -3895,9 +3975,58 @@ namespace mlirgen
     {
         auto location = loc(callExpression);
 
+        // `.holds_layout<T>(o)` (made by mlirGenMethodOfAny): whether the `any` o holds a value of the layout of T
+        if (callExpression->expression == SyntaxKind::Identifier
+            && MLIRHelper::getName(callExpression->expression.as<Identifier>()) == ".holds_layout"
+            && callExpression->typeArguments.size() == 1 && callExpression->arguments.size() == 1)
+        {
+            auto layoutType = getType(callExpression->typeArguments.front(), genContext);
+            auto held = mlirGen(callExpression->arguments.front(), genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(held)
+            if (!layoutType || !isa<mlir_ts::AnyType>(V(held).getType()))
+            {
+                return mlir::failure();
+            }
+
+            return V(builder.create<mlir_ts::IsTupleOfLayoutOp>(location, getBooleanType(), V(held), mlir::TypeAttr::get(layoutType)));
+        }
+
         if (auto ofAny = mlirGenMethodOfAny(callExpression, genContext))
         {
             return *ofAny;
+        }
+
+        // `a.flat(2)` of an array: `a.flat().flat()`, each taking one level away, which is the type TypeScript gives it
+        // (`flat()` takes no depth, #1783); a depth written as a number literal only
+        if (auto callee = stripParentheses(callExpression->expression); callee == SyntaxKind::PropertyAccessExpression
+            && !callExpression->questionDotToken && callExpression->arguments.size() == 1
+            && callExpression->arguments[0] == SyntaxKind::NumericLiteral
+            && MLIRHelper::getName(callee.as<PropertyAccessExpression>()->name) == "flat"
+            && !callee.as<PropertyAccessExpression>()->questionDotToken)
+        {
+            auto object = callee.as<PropertyAccessExpression>()->expression;
+            auto objectType = evaluate(object, genContext);
+            auto depthText = convertWideToUTF8(callExpression->arguments[0].as<NumericLiteral>()->text);
+            int depth = 0;
+            if (objectType && isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType>(objectType)
+                && !StringRef(depthText).getAsInteger(10, depth) && depth >= 1 && depth <= 32)
+            {
+                NodeFactory nf(NodeFactoryFlags::None);
+                Expression flattened = object;
+                for (auto level = 0; level < depth; level++)
+                {
+                    auto access = nf.createPropertyAccessExpression(flattened, nf.createIdentifier(S("flat")));
+                    access->pos = callee->pos;
+                    access->_end = callee->_end;
+                    auto call = nf.createCallExpression(access, undefined, NodeArray<Expression>());
+                    call->pos = callExpression->pos;
+                    call->_end = callExpression->_end;
+                    call->parent = callExpression->parent;
+                    flattened = call;
+                }
+
+                return mlirGen(flattened, genContext);
+            }
         }
 
         MLIRValueGuard<std::string> copyGuard(MLIRHelper::anonymousNameCopy);
@@ -5817,6 +5946,30 @@ namespace mlirgen
             return mlirGenNewWeakRef(location, newExpression, genContext);
         }
 
+        // `new Set("banana")`: a string is iterable by its characters, so it is `new Set([..."banana"])`, a Set<string>;
+        // the string was cast to an array, which nothing makes ("cast from type string to array type", #1780)
+        if (typeExpression == SyntaxKind::Identifier && MLIRHelper::getName(typeExpression.as<Identifier>()) == "Set"
+            && newExpression->arguments.size() == 1 && newExpression->arguments[0] != SyntaxKind::SpreadElement)
+        {
+            auto argumentType = evaluate(newExpression->arguments[0], genContext);
+            if (argumentType && isa<mlir_ts::StringType>(mth.stripLiteralType(argumentType)))
+            {
+                NodeFactory nf(NodeFactoryFlags::None);
+                NodeArray<Expression> spreadItems;
+                spreadItems.push_back(nf.createSpreadElement(newExpression->arguments[0]));
+                auto arrayLiteral = nf.createArrayLiteralExpression(spreadItems, false);
+                arrayLiteral->pos = newExpression->arguments[0]->pos;
+                arrayLiteral->_end = newExpression->arguments[0]->_end;
+                NodeArray<Expression> arguments;
+                arguments.push_back(arrayLiteral);
+                auto ofCharacters = nf.createNewExpression(typeExpression, newExpression->typeArguments, arguments);
+                ofCharacters->pos = newExpression->pos;
+                ofCharacters->_end = newExpression->_end;
+                ofCharacters->parent = newExpression->parent;
+                return mlirGen(ofCharacters.as<NewExpression>(), genContext);
+            }
+        }
+
         // `new Array(16)` in a kernel, or for an array variable in a program with kernels (`const buf: number[] =
         // new Array(16)`): an array literal of 16 zeros (falses), as the default library's array is, which a kernel
         // makes on its thread's stack (tslang/gpu.cpp, lowerKernelObjects). The library's, of a length known when
@@ -6701,6 +6854,24 @@ namespace mlirgen
         {
             optionalChainObjects[key] = builder.create<mlir_ts::ValueOp>(location, optionalType.getElementType(), objectValue);
             optionalChainPresent.insert(key);
+        }
+        // ...and so is a union of one type and null (`m?.join()` of a `string[] | null`: the method was taken as an
+        // optional of it, a library function not made for the array's element type, #1788)
+        else if (auto unionType = dyn_cast<mlir_ts::UnionType>(objectValue.getType()))
+        {
+            auto presentType = NonNullableTypes(unionType);
+            // (an array or a string only, whose methods are the library's functions: a class or an interface value is
+            // read as it was, through its own place, which keeps it alive across the call under rc, #1252)
+            if (presentType && presentType != unionType && isa<mlir_ts::ArrayType, mlir_ts::StringType>(presentType)
+                && !mth.isGenericType(presentType))
+            {
+                auto presentValue = cast(location, presentType, objectValue, genContext);
+                if (!presentValue.failed_or_no_value())
+                {
+                    optionalChainObjects[key] = V(presentValue);
+                    optionalChainPresent.insert(key);
+                }
+            }
         }
 
         auto chainResult = mlirGen(chainAST, genContext);

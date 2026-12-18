@@ -3422,18 +3422,20 @@ namespace mlirgen
         // block
         NodeArray<ts::Statement> statements;
 
-        // `for (let k in a)` declares the key; `for (k in a)` assigns a variable declared before the loop
+        // `for (let k in a)` declares the key; `for (k in a)` assigns a variable declared before the loop. The key is
+        // a string, as in JavaScript: `k + 1` of the first is "01", and `k === "1"` is true of the second (#1792)
+        auto key = nf.createBinaryExpression(nf.createStringLiteral(S("")), nf.createToken(SyntaxKind::PlusToken), _i);
         auto initializer = forInStatementAST->initializer;
         if (initializer == SyntaxKind::VariableDeclarationList)
         {
             auto varDeclList = initializer.as<VariableDeclarationList>();
-            varDeclList->declarations.front()->initializer = _i;
+            varDeclList->declarations.front()->initializer = key;
             statements.push_back(nf.createVariableStatement(undefined, varDeclList));
         }
         else
         {
             statements.push_back(nf.createExpressionStatement(
-                nf.createBinaryExpression(initializer.as<Expression>(), nf.createToken(SyntaxKind::EqualsToken), _i)));
+                nf.createBinaryExpression(initializer.as<Expression>(), nf.createToken(SyntaxKind::EqualsToken), key)));
         }
 
         statements.push_back(forInStatementAST->statement);

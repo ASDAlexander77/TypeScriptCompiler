@@ -797,6 +797,15 @@ namespace mlirgen
                     return funcRef;
                 }
             }
+
+            // `a.with(i, v)` of an array, also a reserved word: the default library's is `_with` (#1784)
+            if (name == "with" && isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType>(objectValue.getType()))
+            {
+                if (auto funcRef = extensionFunction(location, objectValue, "_with", genContext))
+                {
+                    return funcRef;
+                }
+            }
         }
 
         // `s.match(re)!.map(f)`: the map of an array of what it matched (#1706)

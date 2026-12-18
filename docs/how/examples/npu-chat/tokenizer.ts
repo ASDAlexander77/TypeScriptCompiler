@@ -17,7 +17,7 @@ export class Tokenizer {
             this.letters.push(letter);
             this.bytes.set(letter, b);
         }
-        const model = JSON.parse(fs.readTextFileSync(path)).get("model");
+        const model = JsonValue.parse(fs.readTextFileSync(path)).get("model");
         const vocab = model.get("vocab"), merges = model.get("merges");
         const names = vocab.keys();
         for (let i = 0; i < names.length; i++) this.texts.push("");
