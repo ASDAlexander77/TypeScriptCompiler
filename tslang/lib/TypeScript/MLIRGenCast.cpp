@@ -2516,14 +2516,32 @@ namespace mlirgen
             auto positional = llvm::all_of(tupleType.getFields(), [](const mlir_ts::FieldInfo &field) {
                 return !isa_and_nonnull<mlir::StringAttr>(field.id);
             });
-            auto scalars = elementAttrs && llvm::none_of(elementAttrs, [](mlir::Attribute attr) { return isa<mlir::ArrayAttr>(attr); });
-            if (positional && scalars && elementAttrs.size() >= tupleType.getFields().size())
+            auto elementType = mlir::cast<mlir_ts::ConstArrayType>(valueType).getElementType();
+            // (an element that is an array, `[[], []]` given as `[number[], number[]]` (#1832): a constant array of its own,
+            // cast to its position as it is)
+            mlir::Type nestedElementType;
+            if (auto nestedArrayType = dyn_cast<mlir_ts::ArrayType>(elementType))
             {
-                auto elementType = mlir::cast<mlir_ts::ConstArrayType>(valueType).getElementType();
+                nestedElementType = nestedArrayType.getElementType();
+            }
+            else if (auto nestedConstArrayType = dyn_cast<mlir_ts::ConstArrayType>(elementType))
+            {
+                nestedElementType = nestedConstArrayType.getElementType();
+            }
+
+            auto elementsMade = elementAttrs && llvm::all_of(elementAttrs, [&](mlir::Attribute attr) {
+                auto nestedAttrs = dyn_cast<mlir::ArrayAttr>(attr);
+                return !nestedAttrs || (nestedElementType && llvm::none_of(nestedAttrs, [](mlir::Attribute inner) { return isa<mlir::ArrayAttr>(inner); }));
+            });
+            if (positional && elementsMade && elementAttrs.size() >= tupleType.getFields().size())
+            {
                 SmallVector<mlir::Value> values;
                 for (auto [index, field] : llvm::enumerate(tupleType.getFields()))
                 {
-                    mlir::Value element = builder.create<mlir_ts::ConstantOp>(location, elementType, elementAttrs[index]);
+                    auto nestedAttrs = dyn_cast<mlir::ArrayAttr>(elementAttrs[index]);
+                    mlir::Value element = nestedAttrs
+                        ? builder.create<mlir_ts::ConstantOp>(location, getConstArrayType(nestedElementType, nestedAttrs.size()), nestedAttrs)
+                        : builder.create<mlir_ts::ConstantOp>(location, elementType, elementAttrs[index]);
                     CAST_A(castedElement, location, field.type, element, genContext);
                     values.push_back(castedElement);
                 }

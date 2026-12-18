@@ -5456,6 +5456,25 @@ namespace mlirgen
             }
         }
 
+        // `xs.reduce<[number[], number[]]>(f, [[], []])`: the written result type is the accumulator's, so the initial
+        // value is made as it and the callback as `(acc: R, x: T) => R`. Made on its own, `[[], []]` was an `any[][]`, the
+        // reduce made for that, and the result read as the tuple - a crash (#1832)
+        if (auto thisSymbolRefOp = funcResult.getDefiningOp<mlir_ts::ThisSymbolRefOp>();
+            thisSymbolRefOp && mth.isBuiltinFunctionType(funcResult) && argumentReceivers.empty()
+            && callExpression->typeArguments.size() == 1 && callExpression->arguments.size() == 2)
+        {
+            auto calleeName = thisSymbolRefOp->getAttrOfType<mlir::FlatSymbolRefAttr>(StringRef(IDENTIFIER_ATTR_NAME));
+            auto arrayType = dyn_cast<mlir_ts::ArrayType>(thisSymbolRefOp.getThisVal().getType());
+            if (calleeName && arrayType && calleeName.getValue() == "__array_reduce")
+            {
+                if (auto resultType = getType(callExpression->typeArguments[0], genContext); resultType && !mth.isNoneType(resultType))
+                {
+                    argumentReceivers.push_back(getFunctionType({resultType, arrayType.getElementType()}, {resultType}, false));
+                    argumentReceivers.push_back(resultType);
+                }
+            }
+        }
+
         GenContext operandsGenContext(genContext);
         operandsGenContext.inspectArguments = isConsoleOutput;
         std::optional<GenContext> callGenContext;
