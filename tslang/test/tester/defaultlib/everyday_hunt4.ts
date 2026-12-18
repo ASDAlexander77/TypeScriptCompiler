@@ -102,6 +102,14 @@ function mixedValues() {
     assert(JSON.stringify(nested.reduce((acc, x) => acc.concat(x), [])) == "[1,2,3]", "concat of an any");
 }
 
+// a type predicate to an intersection that makes an optional member required (#1833)
+interface Contact { id: number; email?: string }
+function withEmail() {
+    const contacts: Contact[] = [{ id: 1 }, { id: 2, email: "b@x" }];
+    const found = contacts.filter((c): c is Contact & { email: string } => !!c.email);
+    assert(found.map(c => c.email.toUpperCase()).join() == "B@X", "predicate to an intersection");
+}
+
 // timers run after main returns, in time order (#1824)
 let timerTrace = "";
 function timers() {
@@ -142,6 +150,7 @@ function main() {
     repo();
     anyArray();
     mixedValues();
+    withEmail();
     timers();
     assert(timerTrace == "", "no timer before main returns");
 }

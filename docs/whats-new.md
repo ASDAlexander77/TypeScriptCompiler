@@ -15,6 +15,9 @@
 - `typeof v == "number"` of a `boolean | s32 | undefined` narrows to its s32: it was read as a number's bits, so
   `Object.fromEntries` of such pairs gave 5e-324 in JSON (#1836).
 - `+m` and `m * 2` of a class with `valueOf()` use it, as JavaScript converts an object (#1837).
+- `users.filter((u): u is User & { email: string } => !!u.email)` compiles: the intersection keeps User's optional
+  `email` (#1833). `(m as any) > 300` of a class with a `valueOf` uses it (#1837). `acc.concat(x)` of an `x: any`
+  that holds an array takes its elements (#1840).
 - `JSON.stringify([1, () => 1])` compiles (#1829); `Object.fromEntries([["a", 1], ["c", true]])` too (#1836);
   `Array.from(gen(xs, x => ...))` of a generic generator no longer fails with "redefinition of symbol" (#1838);
   `a.concat(x)` of an `x` that may be an array (a union with one, or an `any`) takes its elements when it is one.
