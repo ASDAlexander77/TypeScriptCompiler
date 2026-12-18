@@ -872,6 +872,93 @@ namespace mlirgen
             }
         }
 
+        // a field the object fills with accessors (#1884): the slot is the address of a cell {getter, setter} plus
+        // INTERFACE_ACCESSOR_CELL_TAG, as a class's (mlirGenClassVirtualTableDefinitionForInterface), so a load or a store
+        // through it calls them with the object as `this`
+        auto accessorCellName = [&](mlir::Attribute id) {
+            return concat(fullClassInterfaceVTableFieldName, mlir::cast<mlir::StringAttr>(id).getValue(), "accessor");
+        };
+
+        llvm::SmallVector<mlir::Attribute> accessorFields;
+        for (auto &methodOrField : virtualTable)
+        {
+            if (!methodOrField.isField || methodOrField.isMissing || isInterfaceVTableTypeSlot(methodOrField))
+            {
+                continue;
+            }
+
+            auto id = methodOrField.fieldInfo.id;
+            auto accessors = mth.objectAccessorsForField(tupleStorageType, id);
+            if ((accessors.first < 0 && accessors.second < 0) || llvm::is_contained(accessorFields, id))
+            {
+                continue;
+            }
+
+            // the accessors' functions, known by name: one of an object made in another module is not
+            auto symbolOf = [&](int index) -> std::string {
+                if (index < 0)
+                {
+                    return std::string();
+                }
+
+                auto fieldInfo = tupleStorageType.getFieldInfo(index);
+                return lookupObjectLiteralMethodSymbol(fieldInfo.type, fieldInfo.id);
+            };
+
+            auto getterName = symbolOf(accessors.first);
+            auto setterName = symbolOf(accessors.second);
+            if ((accessors.first >= 0 && getterName.empty()) || (accessors.second >= 0 && setterName.empty()))
+            {
+                emitError(location) << TSLANG_CODE(20878) << "the object's accessors of '" << id
+                                    << "' are not known here: a field of interface '" << newInterfacePtr->fullName
+                                    << "' can be filled by the accessors of an object literal of this module only";
+                return mlir::failure();
+            }
+
+            accessorFields.push_back(id);
+            auto cellType = registerVariable(
+                location, accessorCellName(id), true, VariableType::Var,
+                [&](mlir::Location location, const GenContext &genContext) {
+                    auto accessorValue = [&](int index, StringRef name) -> mlir::Value {
+                        if (index < 0)
+                        {
+                            auto nullValue = builder.create<mlir_ts::NullOp>(location, getNullType());
+                            return cast(location, getOpaqueType(), nullValue, genContext, true);
+                        }
+
+                        auto funcType = mlir::cast<mlir_ts::FunctionType>(tupleStorageType.getFieldInfo(index).type);
+                        auto symbolValue = builder.create<mlir_ts::SymbolRefOp>(
+                            location, funcType, mlir::FlatSymbolRefAttr::get(builder.getContext(), name));
+                        return builder.create<mlir_ts::CastOp>(location, getOpaqueType(), symbolValue);
+                    };
+
+                    auto getterValue = accessorValue(accessors.first, getterName);
+                    auto setterValue = accessorValue(accessors.second, setterName);
+                    if (!getterValue || !setterValue)
+                    {
+                        return TypeValueInitType{mlir::Type(), mlir::Value(), TypeProvided::No};
+                    }
+
+                    mlir::SmallVector<mlir_ts::FieldInfo> cellFields{
+                        {MLIRHelper::TupleFieldName("get", builder.getContext()), getOpaqueType(), false,
+                         mlir_ts::AccessLevel::Public},
+                        {MLIRHelper::TupleFieldName("set", builder.getContext()), getOpaqueType(), false,
+                         mlir_ts::AccessLevel::Public}};
+                    auto cellTupleType = getTupleType(cellFields);
+                    mlir::Value cellValue = builder.create<mlir_ts::UndefOp>(location, cellTupleType);
+                    cellValue = builder.create<mlir_ts::InsertPropertyOp>(location, cellTupleType, getterValue, cellValue,
+                                                                          MLIRHelper::getStructIndex(builder, 0));
+                    cellValue = builder.create<mlir_ts::InsertPropertyOp>(location, cellTupleType, setterValue, cellValue,
+                                                                          MLIRHelper::getStructIndex(builder, 1));
+                    return TypeValueInitType{cellTupleType, cellValue, TypeProvided::Yes};
+                },
+                genContext);
+            if (!cellType)
+            {
+                return mlir::failure();
+            }
+        }
+
         auto thunkFor = [&](mlir::Attribute id) -> StringRef {
             auto found = llvm::find_if(thunksForFields, [&](auto &thunkForField) { return thunkForField.first == id; });
             return found != thunksForFields.end() ? found->second : StringRef();
@@ -942,7 +1029,31 @@ namespace mlirgen
                             }
                         }
 
-                        if (!thunkName.empty() && !isMethod)
+                        if (!methodOrField.isMissing && llvm::is_contained(accessorFields, methodOrField.fieldInfo.id))
+                        {
+                            auto cellRef = resolveFullNameIdentifier(location, accessorCellName(methodOrField.fieldInfo.id), true, genContext);
+                            if (!cellRef)
+                            {
+                                return TypeValueInitType{mlir::Type(), mlir::Value(), TypeProvided::Yes};
+                            }
+
+                            auto ptrIntType = builder.getIntegerType(compileOptions.sizeBits());
+                            auto cellAddress = builder.create<mlir_ts::CastOp>(location, ptrIntType, cellRef);
+                            auto tagValue = builder.create<mlir_ts::ConstantOp>(
+                                location, ptrIntType,
+                                builder.getIntegerAttr(ptrIntType, llvm::APInt(compileOptions.sizeBits(),
+                                                                               INTERFACE_ACCESSOR_CELL_TAG(compileOptions.sizeBits(),
+                                                                                                           compileOptions.isWasm))));
+                            auto taggedValue = builder.create<mlir_ts::ArithmeticBinaryOp>(
+                                location, ptrIntType, builder.getI32IntegerAttr((int)SyntaxKind::PlusToken), cellAddress, tagValue);
+                            auto slotValue = builder.create<mlir_ts::CastOp>(
+                                location, mlir_ts::RefType::get(methodOrField.fieldInfo.type), taggedValue);
+
+                            vtableValue = builder.create<mlir_ts::InsertPropertyOp>(
+                                location, virtTuple, slotValue, vtableValue,
+                                MLIRHelper::getStructIndex(builder, fieldIndex));
+                        }
+                        else if (!thunkName.empty() && !isMethod)
                         {
                             // the slot is the address of the thunk's cell plus INTERFACE_METHOD_CELL_TAG, so an access
                             // reads the cell instead of `this` + offset (InterfaceSymbolRefOpLowering)
