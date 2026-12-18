@@ -412,6 +412,13 @@ tslang_add_test(NAME test-compile-own-00-class-keyof-keys COMMAND test-runner -m
 # a write through a union of field names needs a value every named field can hold
 add_test(NAME test-compile-class-keyof-write-intersection-error COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_keyof_write_intersection_error.ts")
 set_tests_properties(test-compile-class-keyof-write-intersection-error PROPERTIES PASS_REGULAR_EXPRESSION "not assignable" FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+# a var over a let of its block, duplicate parameters, "use strict" with non-simple parameters: errors (#1904, #1906, #1905)
+add_test(NAME test-compile-var-over-let-error COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00var_over_let_error.ts")
+set_tests_properties(test-compile-var-over-let-error PROPERTIES PASS_REGULAR_EXPRESSION "is declared by let, const or class in this block already" FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+add_test(NAME test-compile-duplicate-parameter-error COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00duplicate_parameter_error.ts")
+set_tests_properties(test-compile-duplicate-parameter-error PROPERTIES PASS_REGULAR_EXPRESSION "duplicate parameter name 'a'" FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+add_test(NAME test-compile-use-strict-non-simple-parameters-error COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00use_strict_non_simple_parameters_error.ts")
+set_tests_properties(test-compile-use-strict-non-simple-parameters-error PROPERTIES PASS_REGULAR_EXPRESSION "can't have a \"use strict\" directive" FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
 # -mm=own: a method read through a key moves its object
 add_test(NAME test-compile-own-class-keyof-method-error COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00own_class_keyof_method_error.ts")
 set_tests_properties(test-compile-own-class-keyof-method-error PROPERTIES PASS_REGULAR_EXPRESSION "reading a method through a key moves the object under -mm=own; the key set includes 'm'" FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
@@ -4402,8 +4409,9 @@ if (WIN32)
              COMMAND ${CMAKE_COMMAND}
                      "-DTSLANG=$<TARGET_FILE:tslang>"
                      "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}/test/tester/tests"
-                     "-DEXPECT_RETURN_DRY_RUNS_MAX=12"
-                     "-DEXPECT_DISCOVERY_BODIES_MAX=10"
+                     # (+2 each since a generator with no type written has return() and throw() of its own, #1874)
+                     "-DEXPECT_RETURN_DRY_RUNS_MAX=14"
+                     "-DEXPECT_DISCOVERY_BODIES_MAX=12"
                      "-DEXPECT_LOOP_WRITE_WALKS_MAX=22"
                      "-DEXPECT_LOC_COMPUTED_MAX=280"
                      "-DEXPECT_LOC_CACHE_HITS_MIN=1500"
@@ -6208,6 +6216,29 @@ foreach(everyday_1850_mm gc rc)
                          "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
                          -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
         set_tests_properties(test-${everyday_1850_mode}-${everyday_1850_mm}-defaultlib-everyday-1850 PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    endforeach()
+endforeach()
+
+# Everyday programs compared with Node (#1871-#1900): local arrows calling each other, String.raw, a generator's return(),
+# Number of an array, tuples with optional elements, Parameters<typeof f>, counts[k]++, Capitalize of a union, BigInt of
+# "0x" text. Not own, which has no return() on a generator with no type written.
+foreach(everyday_1871_mm gc rc)
+    foreach(everyday_1871_mode jit compile)
+        add_test(NAME test-${everyday_1871_mode}-${everyday_1871_mm}-defaultlib-everyday-1871
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DMODE=${everyday_1871_mode}"
+                         "-DMM=${everyday_1871_mm}"
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DTSLANG_BIN=${CMAKE_BINARY_DIR}/bin"
+                         "-DTEST=${CMAKE_CURRENT_SOURCE_DIR}/defaultlib/everyday_1871.ts"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/everyday-1871-${everyday_1871_mm}-${everyday_1871_mode}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DLLVM_LIB=${defaultlib_collector_llvm_lib}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         "-DOPT=${defaultlib_collector_opt}"
+                         "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
+        set_tests_properties(test-${everyday_1871_mode}-${everyday_1871_mm}-defaultlib-everyday-1871 PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
     endforeach()
 endforeach()
 

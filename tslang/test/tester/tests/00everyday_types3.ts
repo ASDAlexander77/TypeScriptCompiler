@@ -60,7 +60,8 @@ function main() {
     sameFunctions();
     spreadMethods();
     assert(inner("s", 1) == "yes");
-    assert(optionalTuples() == 4 && optionalTuples(["a", 1]) == 4);
+    // (an optional element of a tuple is there only when given: `[]` has length 0, as in JavaScript, #1882)
+    assert(optionalTuples() == 0 && optionalTuples(["a", 1]) == 2);
     constPairs();
     keysOf();
     print("done.");

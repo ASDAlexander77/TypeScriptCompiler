@@ -1600,7 +1600,8 @@ namespace mlirgen
                                                              bool skipThisParam,
                                                              IsGeneric &anyNamedGenericType,
                                                              GenContext &genericTypeGenContext,
-                                                             const ReferenceScope &referredIn)
+                                                             const ReferenceScope &referredIn,
+                                                             const GenContext &callerGenContext)
     {
         // add provided type arguments, ignoring defaults
         auto typeParams = functionGenericTypeInfo->typeParams;
@@ -1635,8 +1636,10 @@ namespace mlirgen
                 givenNames.insert(typeParam->getName());
             }
 
+            // the types written are the caller's: `xs.reduce<T | undefined>(f, undefined)` in a `last<T>` names the
+            // caller's T, not reduce's own (whose T is the array's) - V was taken for `undefined` alone (#1879)
             auto [result, hasAnyNamedGenericType] = zipTypeParametersWithArgumentsNoDefaults(
-                location, typeParams, typeArguments, genericTypeGenContext.typeParamsWithArgs, genericTypeGenContext, referredIn);
+                location, typeParams, typeArguments, genericTypeGenContext.typeParamsWithArgs, callerGenContext, referredIn);
             if (mlir::failed(result))
             {
                 return mlir::failure();
@@ -2003,7 +2006,8 @@ namespace mlirgen
             {
                 auto result =
                     resolveGenericParamsFromFunctionCall(location, functionGenericTypeInfo, typeArguments,
-                                                         skipThisParam, anyNamedGenericType, genericTypeGenContext, referredIn);
+                                                         skipThisParam, anyNamedGenericType, genericTypeGenContext, referredIn,
+                                                         instantiateGenContext);
                 if (mlir::failed(result))
                 {
                     return {mlir::failure(), mlir_ts::FunctionType(), ""};

@@ -5318,6 +5318,30 @@ namespace mlirgen
                     });
             }
 
+            // `const nums: number[] = JSON.parse("[1, 2.5]")`: a box that holds an any[] (JSON.parse's array, an array
+            // of boxes) given as a T[] - each element read as T, as an any[] given so is (#1840). Its boxes were read
+            // as Ts: numbers of garbage, an interface[] crashed (#1886)
+            if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(type); arrayType && !genContext.allowPartialResolve
+                && !isa<mlir_ts::AnyType, mlir_ts::UnknownType>(arrayType.getElementType()) && !castingAnyHoldingBoxes
+                // (not of a union or an array of elements - `flat`'s `(T | T[])[]` - a box is no such element to read)
+                && !isa<mlir_ts::UnionType, mlir_ts::ArrayType>(arrayType.getElementType())
+                && compileOptions.memoryModel != MemoryModelOwn && !isInHelperSource(location, genContext))
+            {
+                auto boxesType = getArrayType(getAnyType());
+                auto holdsBoxes = builder.create<mlir_ts::IsTupleOfLayoutOp>(location, getBooleanType(), value,
+                                                                             mlir::TypeAttr::get(boxesType));
+                return conditionalValue(location, holdsBoxes,
+                    [&]() -> ValueOrLogicalResult {
+                        mlir::Value boxes = builder.create<mlir_ts::CastOp>(location, boxesType, value);
+                        return cast(location, type, boxes, genContext);
+                    },
+                    [&](mlir::Type) -> ValueOrLogicalResult {
+                        MLIRValueGuard<bool> guard(castingAnyHoldingBoxes);
+                        castingAnyHoldingBoxes = true;
+                        return cast(location, type, value, genContext);
+                    });
+            }
+
             // `<number[]>a` of a box that holds an int[], as `[1, 2]` boxed does: its elements are converted, as an
             // object's are below. They were read as doubles (#1710)
             if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(type); arrayType && !genContext.allowPartialResolve
@@ -5555,6 +5579,44 @@ namespace mlirgen
                 || (isa<mlir::IntegerType>(optionalType.getElementType()) && isa<mlir_ts::NumberType>(valueType)));
     }
 
+    // An object of the same fields whose numbers are integers in what the caller gives (`{ x: s32 }`, an untyped literal's
+    // element, USER RULING 2026-12-12) where the function takes numbers (`{ x: number }`): converted by the adapter's call
+    // (#1887: `raw.map(Pt.from)` of a `from(o: { x: number })`)
+    static bool objectNumbersWiden(mlir::Type srcInput, mlir::Type destInput)
+    {
+        auto srcObject = dyn_cast<mlir_ts::ObjectType>(srcInput);
+        auto destObject = dyn_cast<mlir_ts::ObjectType>(destInput);
+        auto srcTuple = srcObject ? dyn_cast<mlir_ts::TupleType>(srcObject.getStorageType()) : mlir_ts::TupleType();
+        auto destTuple = destObject ? dyn_cast<mlir_ts::TupleType>(destObject.getStorageType()) : mlir_ts::TupleType();
+        if (!srcTuple || !destTuple || srcTuple.size() != destTuple.size())
+        {
+            return false;
+        }
+
+        auto widens = false;
+        for (auto [srcField, destField] : llvm::zip(srcTuple.getFields(), destTuple.getFields()))
+        {
+            if (srcField.id != destField.id)
+            {
+                return false;
+            }
+
+            if (srcField.type == destField.type)
+            {
+                continue;
+            }
+
+            if (!isa<mlir_ts::NumberType>(srcField.type) || !isa<mlir::IntegerType>(destField.type))
+            {
+                return false;
+            }
+
+            widens = true;
+        }
+
+        return widens;
+    }
+
     // Whether a function with the parameters `srcInputs` (those a caller gives) and the results `srcResults` can be
     // given as one with `destInputs` and `destResults` through an adapter that calls it - and needs one: fewer
     // parameters ignore the rest of the arguments, as JavaScript does; more are left out when each extra one is
@@ -5608,7 +5670,7 @@ namespace mlirgen
             if (srcInput != destInput && !isOptionalTaking(srcInput, destInput) && !MLIRTypeHelper::takesWiderType(srcInput, destInput)
                 && !(isa<mlir_ts::NumberType>(srcInput) && isa<mlir::IntegerType>(destInput))
                 && !(isa<mlir_ts::AnyType>(destInput) && !isa<mlir_ts::AnyType>(srcInput))
-                && !boxesInput)
+                && !boxesInput && !objectNumbersWiden(srcInput, destInput))
             {
                 return false;
             }
@@ -7929,6 +7991,70 @@ namespace mlirgen
     ValueOrLogicalResult MLIRGenImpl::castAnyToObjectOfTuple(mlir::Location location, mlir_ts::ObjectType objectType,
                                                              mlir::Value value, const GenContext &genContext)
     {
+        // a box of a dictionary (what JSON.parse makes of an object, `JSON.parse(t) as { x: number }[]`'s elements): the
+        // object made of its entries by the type's field names, each read as its field's type - as an interface is read
+        // from one (castAnyToInterface, #1804). It was read as the type's tuple and refused (#1886). Not under -mm=own,
+        // whose JSON.parse gives no any
+        auto storageTuple = dyn_cast<mlir_ts::TupleType>(objectType.getStorageType());
+        if (storageTuple && storageTuple.size() > 0 && !castingAnyNotDictionary && !genContext.allowPartialResolve
+            && compileOptions.memoryModel != MemoryModelOwn && !isInHelperSource(location, genContext)
+            && llvm::all_of(storageTuple.getFields(), [](auto &field) { return isa_and_nonnull<mlir::StringAttr>(field.id); })
+            && getGenericClassInfoByFullName("ObjectDictionary"))
+        {
+            NodeFactory nf(NodeFactoryFlags::None);
+            NodeArray<TypeNode> typeArguments;
+            typeArguments.push_back(nf.createToken(SyntaxKind::AnyKeyword).as<TypeNode>());
+            auto dictionaryTypeNode = nf.createTypeReferenceNode(nf.createIdentifier(S("ObjectDictionary")).as<Node>(), typeArguments);
+            // (in a context of its own, as castAnyToInterface makes it)
+            GenContext dictionaryGenContext{};
+            auto dictionaryClassType = dyn_cast_or_null<mlir_ts::ClassType>(getType(dictionaryTypeNode, dictionaryGenContext));
+            if (dictionaryClassType)
+            {
+                auto holds = anyHoldsInstanceOf(location, dictionaryClassType, value, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(holds)
+                auto ifOp = builder.create<mlir_ts::IfOp>(location, mlir::TypeRange{objectType}, V(holds), true);
+
+                builder.setInsertionPointToStart(&ifOp.getThenRegion().front());
+                auto dictionary = cast(location, dictionaryClassType, value, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(dictionary)
+                SmallVector<mlir::Value> fields;
+                for (auto &field : storageTuple.getFields())
+                {
+                    auto getMethod = mlirGenPropertyAccessExpression(location, V(dictionary), "get", false, genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(getMethod)
+                    SmallVector<mlir::Value, 4> operands;
+                    operands.push_back(builder.create<mlir_ts::ConstantOp>(location, getStringType(),
+                                                                           mlir::cast<mlir::StringAttr>(field.id)));
+                    auto entry = mlirGenCallExpression(location, V(getMethod), {}, operands, genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(entry)
+                    auto fieldValue = cast(location, field.type, V(entry), genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(fieldValue)
+                    fields.push_back(V(fieldValue));
+                }
+
+                auto made = cast(location, objectType, ownTupleOfFields(location, storageTuple, fields), genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(made)
+                builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{V(made)});
+
+                builder.setInsertionPointToStart(&ifOp.getElseRegion().front());
+                ValueOrLogicalResult otherwise = mlir::failure();
+                {
+                    MLIRValueGuard<bool> guard(castingAnyNotDictionary);
+                    castingAnyNotDictionary = true;
+                    otherwise = castAnyToObjectOfTuple(location, objectType, value, genContext);
+                }
+
+                EXIT_IF_FAILED_OR_NO_VALUE(otherwise)
+                builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{V(otherwise)});
+                builder.setInsertionPointAfter(ifOp);
+                return V(ifOp.getResults().front());
+            }
+        }
+
+        // (a nested object's fields are asked again)
+        MLIRValueGuard<bool> notDictionaryGuard(castingAnyNotDictionary);
+        castingAnyNotDictionary = false;
+
         // a box of an object of the type (its layout id says so, TypeOfOpHelper::layoutIdOf) is the object; anything
         // else is read as the type's tuple, checked - a class object, a number, a tuple of other fields throw
         mlir::Value holdsObject = builder.create<mlir_ts::IsTupleOfLayoutOp>(location, getBooleanType(), value,
@@ -8794,6 +8920,18 @@ namespace mlirgen
                         else if (pair.getKey() == "class")
                         {
                             writeClassTests();
+                        }
+                        else if (pair.getKey() == "null" && compileOptions.strictNullChecks
+                                 && !isa<mlir_ts::StringType, mlir_ts::AnyType, mlir_ts::UnknownType>(type)
+                                 && !MLIRTypeHelper::isNullAbsorbingType(type)
+                                 && !(isa<mlir_ts::UnionType>(type)
+                                      && llvm::any_of(mlir::cast<mlir_ts::UnionType>(type).getTypes(),
+                                                      [](mlir::Type member) { return isa<mlir_ts::NullType>(member); })))
+                        {
+                            // `<number>x` of an `x: number | null` (TypeScript's assertion): its number, and a null there is
+                            // no number - `return t` was the compile error "can't cast from 'null' to 'number'" (#1890: the
+                            // library's reduce over a `(number | null)[]` with a `number` accumulator)
+                            ss << S("throw \"Can't cast from union type\";\n");
                         }
                         else if (isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType>(type) && pair.getKey() != "array"
                                  && pair.getKey() != "null" && pair.getKey() != "undefined" && pair.getKey() != "object")

@@ -317,8 +317,40 @@ namespace mlirgen
             if (fieldIndex < 0)
             {
                 // a tuple's length is its number of elements, known here
-                if (name == LENGTH_FIELD_NAME && isTupleOfElements(tupleType))
+                if (name == LENGTH_FIELD_NAME && (isTupleOfElements(tupleType) || tupleType.size() == 0))
                 {
+                    // ...but for its optional elements at the end, which count up to the last one there: `["a", 1]` of a
+                    // `[string, number, string?]` is 2 long, as in JavaScript (#1882; it was 3)
+                    auto fields = tupleType.getFields();
+                    auto required = fields.size();
+                    while (required > 0 && isa<mlir_ts::OptionalType>(fields[required - 1].type))
+                    {
+                        required--;
+                    }
+
+                    mlir::Value length = builder.create<mlir_ts::ConstantOp>(location, getNumberType(),
+                                                                             builder.getF64FloatAttr(required));
+                    if (required < fields.size() && isa<mlir_ts::TupleType>(objectValue.getType()))
+                    {
+                        for (auto index = required; index < fields.size(); index++)
+                        {
+                            auto element = builder.create<mlir_ts::ExtractPropertyOp>(
+                                location, fields[index].type, objectValue, builder.getDenseI64ArrayAttr({(int64_t)index}));
+                            auto there = builder.create<mlir_ts::HasValueOp>(location, getBooleanType(), element);
+                            auto ifOp = builder.create<mlir_ts::IfOp>(location, mlir::TypeRange{getNumberType()}, there, true);
+                            builder.setInsertionPointToStart(&ifOp.getThenRegion().front());
+                            mlir::Value upTo = builder.create<mlir_ts::ConstantOp>(location, getNumberType(),
+                                                                                   builder.getF64FloatAttr(index + 1));
+                            builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{upTo});
+                            builder.setInsertionPointToStart(&ifOp.getElseRegion().front());
+                            builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{length});
+                            builder.setInsertionPointAfter(ifOp);
+                            length = ifOp.getResults().front();
+                        }
+
+                        return length;
+                    }
+
                     return builder.create<mlir_ts::ConstantOp>(location, getNumberType(),
                                                                builder.getF64FloatAttr(tupleType.size()));
                 }
@@ -13115,6 +13147,21 @@ function __gpu_sort_T(__a: T[]) {
                         return;
                     }
 
+                    // `Number([5])`: its text read as a number, as JavaScript converts an array (`[]` is 0, `["7"]` 7, `[1, 2]`
+                    // NaN). The array's address was the number (#1878)
+                    if (name == "Number" && isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType>(operands.front().getType()))
+                    {
+                        auto text = cast(location, getStringType(), operands.front(), genContext);
+                        if (text.failed_or_no_value())
+                        {
+                            value = mlir::failure();
+                            return;
+                        }
+
+                        value = cast(location, getNumberType(), V(text), genContext);
+                        return;
+                    }
+
                     if (primitiveType)
                     {
                         value = operands.front().getType() == primitiveType
@@ -13487,7 +13534,7 @@ function __gpu_sort_T(__a: T[]) {
                 if (classInfo->getHasConstructor() && detectAccessLevel(classInfo->classType, genContext) < classInfo->constructorAccessLevel)
                 {
                     auto isPrivate = classInfo->constructorAccessLevel == mlir_ts::AccessLevel::Private;
-                    emitError(location) << "Constructor of class '" << classInfo->fullName << "' is " << (isPrivate ? "private" : "protected")
+                    emitError(location) << TSLANG_CODE(20871) << "Constructor of class '" << classInfo->fullName << "' is " << (isPrivate ? "private" : "protected")
                                         << " and only accessible within the class declaration";
                     return mlir::failure();
                 }

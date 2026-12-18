@@ -847,6 +847,7 @@ class MLIRGenImpl
         return false;
     }
 
+    mlir::LogicalResult checkVarOverLexical(ArrayRef<Statement> statements);
     mlir::LogicalResult mlirGen(ts::Block blockAST, const GenContext &genContext, int skipStatements = 0);
 
     // A block whose statements include a top-level `using` needs to dispose even when an
@@ -1133,6 +1134,179 @@ class MLIRGenImpl
         return mlirGen(statement, genContext);
     }
 
+    // `const even = (k: number): boolean => ... odd(k - 1); const odd = (k: number): boolean => ... even(k - 1);` in a
+    // function: an arrow read by a statement before it (here inside `even`, called only later) is declared as the local
+    // function it stands for, as a function declaration is found before its place (#1871: `odd` was read across the
+    // isolated region of `even`, "'ts.Load' op using value defined outside the region"). Only a `const` of one arrow
+    // with its parameters' and its result's types written, not async, a generator, reading `this`, `super` or `arguments`
+    void forwardArrowsAsFunctions(NodeArray<Statement> &statements)
+    {
+        // the arrows that could be declared so, by their statement's place; and the names of all `const` arrows
+        std::map<size_t, std::pair<std::string, ArrowFunction>> candidates;
+        llvm::StringSet<> arrowNames;
+        for (size_t index = 0; index < statements.size(); index++)
+        {
+            auto statement = statements[index];
+            if (statement != SyntaxKind::VariableStatement || statement->modifiers.size() > 0)
+            {
+                continue;
+            }
+
+            auto declarationList = statement.as<VariableStatement>()->declarationList;
+            if ((declarationList->flags & NodeFlags::Const) != NodeFlags::Const || declarationList->declarations.size() != 1)
+            {
+                continue;
+            }
+
+            auto declaration = declarationList->declarations.front();
+            if (declaration->name != SyntaxKind::Identifier || declaration->type || !declaration->initializer)
+            {
+                continue;
+            }
+
+            Node initializer = declaration->initializer;
+            while (initializer == SyntaxKind::ParenthesizedExpression)
+            {
+                initializer = initializer.as<ParenthesizedExpression>()->expression;
+            }
+
+            if (initializer != SyntaxKind::ArrowFunction)
+            {
+                continue;
+            }
+
+            auto arrow = initializer.as<ArrowFunction>();
+            arrowNames.insert(MLIRHelper::getName(declaration->name.as<Identifier>()));
+            if (!arrow->type || arrow->modifiers.size() > 0 || arrow->asteriskToken
+                || llvm::any_of(arrow->parameters, [](auto parameter) { return !parameter->type || parameter->name != SyntaxKind::Identifier; }))
+            {
+                continue;
+            }
+
+            auto lexical = false;
+            FilterVisitorAST<Node> thisReads(SyntaxKind::ThisKeyword, [&](auto) { lexical = true; });
+            FilterVisitorAST<Node> superReads(SyntaxKind::SuperKeyword, [&](auto) { lexical = true; });
+            FilterVisitorAST<Node> argumentsReads(SyntaxKind::Identifier, [&](auto node) {
+                lexical |= MLIRHelper::getName(node.template as<Identifier>()) == "arguments";
+            });
+            thisReads.visit(arrow->body);
+            superReads.visit(arrow->body);
+            argumentsReads.visit(arrow->body);
+            if (!lexical)
+            {
+                candidates[index] = {MLIRHelper::getName(declaration->name.as<Identifier>()), arrow};
+            }
+        }
+
+        if (candidates.size() == 0)
+        {
+            return;
+        }
+
+        auto reads = [&](Node node, StringRef name) {
+            auto found = false;
+            FilterVisitorAST<Node> names(SyntaxKind::Identifier, [&](auto identifier) {
+                found |= MLIRHelper::getName(identifier.template as<Identifier>()) == name;
+            });
+            names.visit(node);
+            return found;
+        };
+
+        // one read before its place; then, until none is added, one whose arrow reads one declared so after it (the
+        // first of `even` and `odd`, whose region would read the second's function before it is made)
+        std::set<size_t> declared;
+        for (auto &[index, candidate] : candidates)
+        {
+            for (size_t before = 0; before < index; before++)
+            {
+                if (reads(statements[before], candidate.first))
+                {
+                    declared.insert(index);
+                    break;
+                }
+            }
+        }
+
+        for (auto added = true; added && declared.size() > 0;)
+        {
+            added = false;
+            for (auto &[index, candidate] : candidates)
+            {
+                if (declared.count(index))
+                {
+                    continue;
+                }
+
+                for (auto later : declared)
+                {
+                    if (later > index && reads(candidate.second->body, candidates[later].first))
+                    {
+                        declared.insert(index);
+                        added = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        // a local function reads no `const` arrow (it is made before the arrow is): every arrow one reads is declared
+        // so too, or - one of them not being one that can - none is
+        for (auto added = true; added;)
+        {
+            added = false;
+            for (auto index : std::set<size_t>(declared))
+            {
+                for (auto &arrowName : arrowNames)
+                {
+                    auto name = arrowName.getKey();
+                    if (name == candidates[index].first || !reads(candidates[index].second->body, name))
+                    {
+                        continue;
+                    }
+
+                    auto other = llvm::find_if(candidates, [&](auto &entry) { return entry.second.first == name; });
+                    if (other == candidates.end())
+                    {
+                        return;
+                    }
+
+                    added |= declared.insert(other->first).second;
+                }
+            }
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        for (auto index : declared)
+        {
+            auto statement = statements[index];
+            auto declaration = statement.as<VariableStatement>()->declarationList->declarations.front();
+            auto arrow = candidates[index].second;
+
+            NodeArray<Statement> bodyStatements;
+            if (arrow->body == SyntaxKind::Block)
+            {
+                for (auto bodyStatement : arrow->body.as<ts::Block>()->statements)
+                {
+                    bodyStatements.push_back(bodyStatement);
+                }
+            }
+            else
+            {
+                bodyStatements.push_back(nf.createReturnStatement(arrow->body.as<Expression>()));
+            }
+
+            auto body = nf.createBlock(bodyStatements, true);
+            body->pos = arrow->body->pos;
+            body->_end = arrow->body->_end;
+            auto function = nf.createFunctionDeclaration(undefined, undefined, declaration->name.as<Identifier>(),
+                                                         arrow->typeParameters, arrow->parameters, arrow->type, body);
+            function->pos = statement->pos;
+            function->_end = statement->_end;
+            function->parent = statement->parent;
+            statements[index] = function;
+        }
+    }
+
     mlir::LogicalResult mlirGenNoScopeVarsAndDisposable(ts::Block blockAST, const GenContext &genContext, int skipStatements = 0)
     {
         auto location = loc(blockAST);
@@ -1213,6 +1387,7 @@ class MLIRGenImpl
         // clear states to be able to run second time
         // for generic methods/types
         clearState(blockAST->statements);
+
 
         // NPU calls one after another (npuLaunch, npuRun, npuMatMul whose arguments are names and numbers): a group,
         // which the runtime runs as one graph (NpuRuntime.c's npuGroupRun)
@@ -2909,7 +3084,8 @@ class MLIRGenImpl
                                                              bool skipThisParam,
                                                              IsGeneric &anyNamedGenericType,
                                                              GenContext &genericTypeGenContext,
-                                                             const ReferenceScope &referredIn);
+                                                             const ReferenceScope &referredIn,
+                                                             const GenContext &callerGenContext);
 
     std::tuple<mlir::LogicalResult, mlir_ts::FunctionType, std::string> instantiateSpecializedFunction(
         mlir::Location location, StringRef name, NodeArray<TypeNode> typeArguments, bool skipThisParam, 
@@ -6528,6 +6704,8 @@ class MLIRGenImpl
         FunctionLikeDeclarationBase functionLikeDeclarationBaseAST, mlir::Location location,
         const GenContext *genContext = nullptr);
 
+    void addGeneratorFinishMethods(NodeFactory &nf, FunctionLikeDeclarationBase functionLikeDeclarationBaseAST,
+                                   NodeArray<ObjectLiteralElementLike> &generatorObjectProperties);
     void addGeneratorResumeMethods(NodeFactory &nf, FunctionLikeDeclarationBase functionLikeDeclarationBaseAST,
                                    TypeNode yieldType, NodeArray<ObjectLiteralElementLike> &generatorObjectProperties);
 
@@ -10403,6 +10581,8 @@ class MLIRGenImpl
         return value;
     }
 
+    ValueOrLogicalResult mlirGenKeyChoiceIncrement(mlir::Location location, SyntaxKind opCode, Expression operand, bool prefix,
+                                                   const GenContext &genContext);
     ValueOrLogicalResult mlirGenAccessorIncrement(mlir::Location location, SyntaxKind opCode, mlir::Value accessorValue,
                                                   bool prefix, const GenContext &genContext);
 
@@ -30454,6 +30634,10 @@ class MLIRGenImpl
     llvm::StringSet<> preRegisteredFunctions;
     // the global constructors of the static blocks of the class being made, added after its static constructor's
     SmallVector<std::pair<mlir::Location, std::string>> staticBlockConstructors;
+    // an any cast to a T[] whose box was found to hold no any[] (castFromAny): cast as it was
+    bool castingAnyHoldingBoxes = false;
+    // an any cast to an object type whose box was found to hold no dictionary (castAnyToObjectOfTuple)
+    bool castingAnyNotDictionary = false;
 
     mlir::StringRef mainSourceFileName;
 
