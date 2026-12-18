@@ -2527,8 +2527,10 @@ namespace mlirgen
         {
             auto constOp = value.getDefiningOp<mlir_ts::ConstantOp>();
             auto elementAttrs = constOp ? dyn_cast<mlir::ArrayAttr>(constOp.getValue()) : mlir::ArrayAttr();
+            // (a nested pattern's place, `[[x, y] = [4, 5]]`, is named `.be...` and is a position too, #1920)
             auto positional = llvm::all_of(tupleType.getFields(), [](const mlir_ts::FieldInfo &field) {
-                return !isa_and_nonnull<mlir::StringAttr>(field.id);
+                auto name = dyn_cast_or_null<mlir::StringAttr>(field.id);
+                return !name || name.getValue().starts_with(".be");
             });
             auto elementType = mlir::cast<mlir_ts::ConstArrayType>(valueType).getElementType();
             // (an element that is an array, `[[], []]` given as `[number[], number[]]` (#1832): a constant array of its own,
@@ -2547,11 +2549,33 @@ namespace mlirgen
                 auto nestedAttrs = dyn_cast<mlir::ArrayAttr>(attr);
                 return !nestedAttrs || (nestedElementType && llvm::none_of(nestedAttrs, [](mlir::Attribute inner) { return isa<mlir::ArrayAttr>(inner); }));
             });
-            if (positional && elementsMade && elementAttrs.size() >= tupleType.getFields().size())
+            // (a position past the literal's end is undefined, where its type takes it: `function g([x] = []) {}` reads x as
+            // undefined. It was read past the literal's data, and the program crashed, #1920)
+            auto takesUndefined = [&](mlir::Type fieldType) {
+                if (isa<mlir_ts::AnyType, mlir_ts::UnknownType, mlir_ts::OptionalType, mlir_ts::UndefinedType>(fieldType))
+                {
+                    return true;
+                }
+
+                auto unionType = dyn_cast<mlir_ts::UnionType>(fieldType);
+                return unionType && llvm::any_of(unionType.getTypes(), [](mlir::Type member) { return isa<mlir_ts::UndefinedType>(member); });
+            };
+            auto shortOnlyOfUndefined = elementAttrs && elementAttrs.size() < tupleType.getFields().size()
+                && llvm::all_of(tupleType.getFields().drop_front(elementAttrs.size()),
+                                [&](const mlir_ts::FieldInfo &field) { return takesUndefined(field.type); });
+            if (positional && elementsMade && (elementAttrs.size() >= tupleType.getFields().size() || shortOnlyOfUndefined))
             {
                 SmallVector<mlir::Value> values;
                 for (auto [index, field] : llvm::enumerate(tupleType.getFields()))
                 {
+                    if (index >= elementAttrs.size())
+                    {
+                        mlir::Value undefinedValue = builder.create<mlir_ts::UndefOp>(location, getUndefinedType());
+                        CAST_A(castedUndefined, location, field.type, undefinedValue, genContext);
+                        values.push_back(castedUndefined);
+                        continue;
+                    }
+
                     auto nestedAttrs = dyn_cast<mlir::ArrayAttr>(elementAttrs[index]);
                     mlir::Value element = nestedAttrs
                         ? builder.create<mlir_ts::ConstantOp>(location, getConstArrayType(nestedElementType, nestedAttrs.size()), nestedAttrs)
