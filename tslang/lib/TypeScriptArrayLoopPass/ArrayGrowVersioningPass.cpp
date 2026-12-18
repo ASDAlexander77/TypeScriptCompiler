@@ -82,6 +82,115 @@ class LoopGrowChecks
         return false;
     }
 
+    // the branch in the preheader that apply made, between the loop for inRange and the copy, and inRange
+    CondBrInst *entryBranch = nullptr;
+    Value *entryInRange = nullptr;
+
+    // The loop around one apply versioned (#1845): when what decided between the inner loop and its copy is the same in
+    // every iteration of this loop that stays in range, it is decided once, before this loop - a copy of the whole of
+    // it with no growth, where the array's data stays where it was and LICM keeps what it reads and writes in
+    // registers across the iterations (matmul's row of c across k). In range is the inner choice's in-range side, and
+    // the blocks the loop reaches going that way, and the taken way of a branch on a constant.
+    bool versionNest(CondBrInst *innerEntry, Value *innerInRange)
+    {
+        preheader = loop.getLoopPreheader();
+        header = loop.getHeader();
+        latch = loop.getLoopLatch();
+        if (!preheader || !latch || !loop.isLoopExiting(latch) || !canCopy() || !loop.contains(innerEntry) ||
+            !dt.dominates(innerEntry->getParent(), latch))
+        {
+            return false;
+        }
+
+        // the blocks of the loop not reached in range
+        SmallPtrSet<BasicBlock *, 32> reached{header};
+        SmallVector<BasicBlock *, 16> work{header};
+        while (!work.empty())
+        {
+            auto *block = work.pop_back_val();
+            SmallVector<BasicBlock *, 2> next;
+            if (auto *branch = dyn_cast<CondBrInst>(block->getTerminator()))
+            {
+                if (branch == innerEntry)
+                {
+                    next.push_back(branch->getSuccessor(0));
+                }
+                else if (auto *known = dyn_cast<ConstantInt>(branch->getCondition()))
+                {
+                    next.push_back(branch->getSuccessor(known->isOne() ? 0 : 1));
+                }
+                else
+                {
+                    next.append(succ_begin(block), succ_end(block));
+                }
+            }
+            else
+            {
+                next.append(succ_begin(block), succ_end(block));
+            }
+
+            for (auto *successor : next)
+            {
+                if (loop.contains(successor) && successor != header && reached.insert(successor).second)
+                {
+                    work.push_back(successor);
+                }
+            }
+        }
+
+        outOfRange.clear();
+        for (auto *block : loop.blocks())
+        {
+            if (!reached.count(block))
+            {
+                outOfRange.insert(block);
+            }
+        }
+
+        if (!reached.count(latch))
+        {
+            return false;
+        }
+
+        // every iteration in range reaches the latch, as runsToLatch asks (no trap here)
+        SmallVector<BasicBlock *, 4> exiting;
+        loop.getExitingBlocks(exiting);
+        for (auto *block : exiting)
+        {
+            if (block != latch && !outOfRange.count(block))
+            {
+                return false;
+            }
+        }
+
+        for (auto *block : loop.blocks())
+        {
+            if (outOfRange.count(block))
+            {
+                continue;
+            }
+
+            for (auto &instruction : *block)
+            {
+                if (!isGuaranteedToTransferExecutionToSuccessor(&instruction))
+                {
+                    return false;
+                }
+            }
+        }
+
+        reset();
+        traps.clear();
+        if (!collect(innerInRange) || !readsKept())
+        {
+            return false;
+        }
+
+        auto *inRange = onEntry(innerInRange);
+        Check check{innerEntry, nullptr, nullptr, ICmpInst::ICMP_SLT, 0, nullptr};
+        return applyTo(check, innerEntry->getCondition(), inRange);
+    }
+
   private:
     Loop &loop;
     LoopInfo &loopInfo;
@@ -390,8 +499,10 @@ class LoopGrowChecks
     // the loop runs a known number of times: its last index against len on entry
     Value *counted(const Check &check)
     {
+        // (an index with no no-wrap flag - `i * m + j`, an s32 sum that may wrap - is one too: the test below that
+        // its first value is not above its last holds only if it did not wrap, #1845)
         auto isSigned = isSignedPredicate(check.predicate);
-        if (check.widened || (isSigned ? !check.iv->hasNoSignedWrap() : !check.iv->hasNoUnsignedWrap()))
+        if (check.widened)
         {
             return nullptr;
         }
@@ -400,9 +511,21 @@ class LoopGrowChecks
         // way out it has
         auto *count = se.getExitCount(&loop, latch);
         auto *ivType = check.iv->getType();
-        if (isa<SCEVCouldNotCompute>(count) || se.getTypeSizeInBits(count->getType()) > se.getTypeSizeInBits(ivType))
+        if (isa<SCEVCouldNotCompute>(count))
         {
             return nullptr;
+        }
+
+        // a count of a wider type (the loop counts in i64, the index is an s32 sum: `i * m + j`, #1845) that fits the
+        // index's type with room to spare: below 2^N, as the no-wrap test below needs
+        if (se.getTypeSizeInBits(count->getType()) > se.getTypeSizeInBits(ivType))
+        {
+            if (se.getUnsignedRangeMax(count).getActiveBits() >= se.getTypeSizeInBits(ivType))
+            {
+                return nullptr;
+            }
+
+            count = se.getTruncateExpr(count, ivType);
         }
 
         if (!readsKept())
@@ -890,7 +1013,10 @@ class LoopGrowChecks
 
             auto *copy = instruction->clone();
             // what held where the loop ran it (nsw, inbounds, !nonnull, !range) need not hold for entry values
-            copy->dropUBImplyingAttrsAndMetadata();
+            copy->dropUBImplyingAttrsAndMetadata(
+                // (but a load's type: it reads the array's header as the loop did, and a loop around this one asks
+                // whether the element writes in range change it - versionNest)
+                {LLVMContext::MD_tbaa});
             for (auto &operand : copy->operands())
             {
                 operand.set(entryValueOf(operand.get()));
@@ -915,6 +1041,12 @@ class LoopGrowChecks
 
     bool apply(const Check &check, Value *inRange)
     {
+        return applyTo(check, check.compare, inRange);
+    }
+
+    // `compare`: the check's condition, when it holds the branch goes to its in-range successor (inRangeIndex 0)
+    bool applyTo(const Check &check, Value *compare, Value *inRange)
+    {
         // made in the preheader, which stays before both copies of the loop
         IRBuilder<> inPreheader(preheader->getTerminator());
         Value *notInRange = nullptr;
@@ -934,8 +1066,8 @@ class LoopGrowChecks
 
         // the check goes to its in-range successor, and each trap stays, whenever inRange holds
         IRBuilder<> atBranch(check.branch);
-        check.branch->setCondition(check.inRangeIndex == 0 ? atBranch.CreateOr(inRangeIs(true), check.compare)
-                                                           : atBranch.CreateAnd(inRangeIs(false), check.compare));
+        check.branch->setCondition(check.inRangeIndex == 0 ? atBranch.CreateOr(inRangeIs(true), compare)
+                                                           : atBranch.CreateAnd(inRangeIs(false), compare));
         for (auto [branch, trapIndex] : traps)
         {
             IRBuilder<> atTrap(branch);
@@ -955,6 +1087,8 @@ class LoopGrowChecks
         IRBuilder<> atEntry(preheader->getTerminator());
         auto *entered = atEntry.CreateFreeze(inRange, "array.in.range.fr");
         ts::enterEither(preheader, entered, inRangePreheader, copy->getLoopPreheader(), dt);
+        entryBranch = cast<CondBrInst>(preheader->getTerminator());
+        entryInRange = inRange;
 
         SmallSetVector<Instruction *, 8> settled;
         auto settle = [&](Value *value, bool known, Loop &in) {
@@ -1061,7 +1195,30 @@ PreservedAnalyses ts::ArrayGrowVersioningPass::run(Function &F, FunctionAnalysis
         // the function passes before this one may have folded a loop's preheader into the block before it - a
         // loop entered from both copies of the one before it, say (TSLANG_ISSUES 273)
         changed |= simplifyLoop(loop, &dt, &loopInfo, &se, &ac, nullptr, /*PreserveLCSSA=*/false);
-        changed |= LoopGrowChecks(*loop, loopInfo, dt, se, aa).run();
+        LoopGrowChecks checks(*loop, loopInfo, dt, se, aa);
+        if (!checks.run())
+        {
+            continue;
+        }
+
+        changed = true;
+
+        // the loops around it, while what chose between it and its copy is the same in each of their iterations
+        // that stays in range (#1845)
+        auto *entry = checks.entryBranch;
+        auto *inRange = checks.entryInRange;
+        for (auto *outer = loop->getParentLoop(); outer && entry; outer = outer->getParentLoop())
+        {
+            simplifyLoop(outer, &dt, &loopInfo, &se, &ac, nullptr, /*PreserveLCSSA=*/false);
+            LoopGrowChecks nest(*outer, loopInfo, dt, se, aa);
+            if (!nest.versionNest(entry, inRange))
+            {
+                break;
+            }
+
+            entry = nest.entryBranch;
+            inRange = nest.entryInRange;
+        }
     }
 
     return changed ? PreservedAnalyses::none() : PreservedAnalyses::all();

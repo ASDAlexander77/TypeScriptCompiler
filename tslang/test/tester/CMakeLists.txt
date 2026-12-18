@@ -1607,7 +1607,8 @@ tslang_add_test(NAME test-jit-rc-00-element-inside COMMAND test-runner -jit -mm=
 tslang_add_test(NAME test-jit-own-00-element-inside COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00element_inside.ts")
 tslang_add_test(NAME test-jit-none-00-element-inside COMMAND test-runner -jit -mm=none "${PROJECT_SOURCE_DIR}/test/tester/tests/00element_inside.ts")
 # Alias-tag guards (GitHub #1144 part b): memory reached two ways in one loop must stay in order, every model
-foreach(guard reference value_elements class_fields grow_in_loop shrink_in_loop shrink_alias number_bound loop_exits)
+# (nest, GitHub #1845: a loop nest given the same array twice runs as written)
+foreach(guard reference value_elements class_fields grow_in_loop shrink_in_loop shrink_alias number_bound loop_exits nest)
     string(REPLACE "_" "-" guard_name "${guard}")
     foreach(mm gc rc own none)
         # -mm=own refuses a second name for a kept parameter
