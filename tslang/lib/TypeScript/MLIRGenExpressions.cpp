@@ -9808,6 +9808,16 @@ namespace mlirgen
             return V(builder.create<mlir_ts::UndefOp>(location, getUndefinedType()));
         }
 
+        // `globalThis` itself, where the program declares none (`typeof globalThis`): an object, empty - its members are
+        // the globals, which `globalThis.x` reads (globalThisMember). It was "can't resolve name: globalThis" (#1914)
+        if (name == "globalThis")
+        {
+            NodeFactory nf(NodeFactoryFlags::None);
+            NodeArray<ObjectLiteralElementLike> noProperties;
+            auto emptyObject = nf.createObjectLiteralExpression(noProperties, false);
+            return mlirGen(emptyObject.as<Expression>(), genContext);
+        }
+
         // TODO: error, when we use  function_name(index: index) and index value is not provided in call function_name(index), index will be mistakenly tearted
         // as embeded type "index"
         if (!isEmbededType(name) && !circularTypeAliases.contains(name) && !valueTypesHoldingThemselves.contains(name))
