@@ -3,7 +3,7 @@
 // expression (#1923), an empty class expression (#1925), an object literal's setter-only and getter-only accessors read
 // through any (#1926), new of a generic class in a function returning its specialization (#1929), the number of an any
 // holding an object or a class with valueOf (#1902), a promise chain after a callback with no return value (#1892),
-// a function's name (#1912)
+// a function's name (#1912), globalThis itself (#1914)
 
 let ran = 0;
 function nothing() { ran++; }
@@ -89,6 +89,9 @@ function main() {
 
     // #1912
     assert(selfName() == "selfName" && named.name == "named" && arrowNamed.name == "arrowNamed", "a function's name");
+
+    // #1914
+    assert(typeof globalThis == "object", "globalThis is an object");
 
     // #1929
     assert(makeBox().v == 5, "new of a generic class returned as its specialization");
