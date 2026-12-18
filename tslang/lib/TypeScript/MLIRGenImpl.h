@@ -633,10 +633,6 @@ class MLIRGenImpl
     // A library that the imports of the source module `fullPath` reach - its own, or those of the
     // source modules it imports, and so on - and that holds the module itself (exports one of
     // `declSymbols`).
-    struct ModuleImports;
-    ModuleImports &moduleImportsOf(mlir::Location location, const std::string &file);
-    int importDepthOf(mlir::Location location, const std::string &file, llvm::StringSet<> &onPath,
-                      llvm::StringMap<int> &depths);
     std::optional<ImportedLibrary> libraryHoldingModule(mlir::Location location, StringRef fullPath,
                                                         ArrayRef<std::string> declSymbols);
 
@@ -30130,6 +30126,10 @@ class MLIRGenImpl
         std::vector<ImportedLibrary> libraries;
     };
     llvm::StringMap<ModuleImports> moduleImportsCache;
+    // (declared with the struct, in the same section: GCC refuses a struct declared and defined under two accesses)
+    ModuleImports &moduleImportsOf(mlir::Location location, const std::string &file);
+    int importDepthOf(mlir::Location location, const std::string &file, llvm::StringSet<> &onPath,
+                      llvm::StringMap<int> &depths);
     // The path an import names each file libraryHoldingModule reached by (includeFilePath): the file's parse there is
     // the one the import makes (parsedImports).
     llvm::StringMap<std::string> moduleImportPaths;
