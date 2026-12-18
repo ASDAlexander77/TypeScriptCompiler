@@ -3852,6 +3852,45 @@ foreach(globalmethod_mm gc rc none)
     tslang_add_test(NAME test-jit-00global_method_replaces_global-${globalmethod_mm} COMMAND test-runner -jit -mm=${globalmethod_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00global_method_replaces_global.ts")
     tslang_add_test(NAME test-compile-00global_method_replaces_global-${globalmethod_mm} COMMAND test-runner -mm=${globalmethod_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00global_method_replaces_global.ts")
 endforeach()
+# #1843: under rc a call through an interface holds its object only where one of the interface's methods may free it
+# (the methods every vtable of the interface puts in the slot, known in the program's own module): not for `area`s
+# that write nothing, read out of a parameter's array, with a generator in the program; still for a `take` that pops
+# or replaces the global array the object is read out of
+foreach(ifacecall_mm gc rc none)
+    tslang_add_test(NAME test-jit-00interface_call_writes_nothing-${ifacecall_mm} COMMAND test-runner -jit -mm=${ifacecall_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00interface_call_writes_nothing.ts")
+    tslang_add_test(NAME test-compile-00interface_call_writes_nothing-${ifacecall_mm} COMMAND test-runner -mm=${ifacecall_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00interface_call_writes_nothing.ts")
+    tslang_add_test(NAME test-jit-00interface_method_frees_its_element-${ifacecall_mm} COMMAND test-runner -jit -mm=${ifacecall_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00interface_method_frees_its_element.ts")
+    tslang_add_test(NAME test-compile-00interface_method_frees_its_element-${ifacecall_mm} COMMAND test-runner -mm=${ifacecall_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00interface_method_frees_its_element.ts")
+    tslang_add_test(NAME test-jit-00interface_call_extended_frees_its_element-${ifacecall_mm} COMMAND test-runner -jit -mm=${ifacecall_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00interface_call_extended_frees_its_element.ts")
+    tslang_add_test(NAME test-compile-00interface_call_extended_frees_its_element-${ifacecall_mm} COMMAND test-runner -mm=${ifacecall_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00interface_call_extended_frees_its_element.ts")
+endforeach()
+# #1848: the key of `for (let k in a)` read only as the index of that array or string is the index itself; read as a
+# value it is still the string (#1792)
+foreach(forinkey_mm gc rc none)
+    tslang_add_test(NAME test-jit-00for_in_array_index_key-${forinkey_mm} COMMAND test-runner -jit -mm=${forinkey_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00for_in_array_index_key.ts")
+    tslang_add_test(NAME test-compile-00for_in_array_index_key-${forinkey_mm} COMMAND test-runner -mm=${forinkey_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00for_in_array_index_key.ts")
+endforeach()
+add_test(NAME test-for-in-index-key-no-string
+         COMMAND $<TARGET_FILE:tslang> --emit=llvm --opt --opt_level=3 --no-default-lib -mm=gc
+                 "${PROJECT_SOURCE_DIR}/test/tester/tests/00for_in_index_only.ts" -o -)
+set_tests_properties(test-for-in-index-key-no-string
+                     PROPERTIES PASS_REGULAR_EXPRESSION "define[^\n]*@main[(]"
+                                FAIL_REGULAR_EXPRESSION "strtoll|error:|Stack dump")
+foreach(forinonly_mm gc rc none own)
+    tslang_add_test(NAME test-compile-00for_in_index_only-${forinonly_mm} COMMAND test-runner -mm=${forinonly_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00for_in_index_only.ts")
+endforeach()
+add_test(NAME test-rc-interface-call-no-hold
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib -mm=rc --entry-point
+                 "${PROJECT_SOURCE_DIR}/test/tester/tests/00interface_call_writes_nothing.ts")
+set_tests_properties(test-rc-interface-call-no-hold
+                     PROPERTIES PASS_REGULAR_EXPRESSION "\"ts[.]InterfaceSymbolRef\"[^\n]*identifier = \"area\""
+                                FAIL_REGULAR_EXPRESSION "\"ts[.]Retain\"[(]%[0-9]+[)] : [(]!ts[.]iface<@Shape>[)] -> [(][)]\n *%[0-9]+ = \"ts[.]InterfaceSymbolRef\"|error:|Stack dump")
+add_test(NAME test-rc-interface-call-hold-kept
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib -mm=rc --entry-point
+                 "${PROJECT_SOURCE_DIR}/test/tester/tests/00interface_method_frees_its_element.ts")
+set_tests_properties(test-rc-interface-call-hold-kept
+                     PROPERTIES PASS_REGULAR_EXPRESSION "\"ts[.]Retain\"[(]%[0-9]+[)] : [(]!ts[.]iface<@Item>[)] -> [(][)]\n *%[0-9]+ = \"ts[.]InterfaceSymbolRef\""
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump")
 # An object literal's method taken as a value holds the literal: under rc the method value counts it, as a class
 # object's method does, so `return o.len` no longer frees the literal under the method
 foreach(litmethod_mm gc rc none)
