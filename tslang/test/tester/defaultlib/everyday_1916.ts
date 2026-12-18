@@ -1,7 +1,7 @@
 // A pattern default that returns nothing (#1918), an array pattern's default shorter than the pattern (#1920), a module's
 // const of a function with untyped parameters (#1922), private members read through any and a static field's class
 // expression (#1923), an empty class expression (#1925), an object literal's setter-only and getter-only accessors read
-// through any (#1926)
+// through any (#1926), new of a generic class in a function returning its specialization (#1929)
 
 let ran = 0;
 function nothing() { ran++; }
@@ -28,6 +28,9 @@ const Priv = class {
 
 const Empty = class {};
 const Typed = class { x: number; };
+
+class Box<T> { constructor(public v: T) {} }
+function makeBox(): Box<number> { return new Box(5); }
 
 let seen: any = 0;
 const acc = { v: 1, set foo(n: number) { this.v = n; seen = this; }, get bar() { return 9; } };
@@ -63,6 +66,9 @@ function main() {
     assert(a.bar == 9, "a getter-only accessor reads through any");
     a.foo = 4;
     assert(acc.v == 4 && seen === acc, "a setter called through any, its this the object");
+
+    // #1929
+    assert(makeBox().v == 5, "new of a generic class returned as its specialization");
 
     print("done.");
 }
