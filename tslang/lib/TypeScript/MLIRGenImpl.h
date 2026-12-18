@@ -5909,6 +5909,13 @@ class MLIRGenImpl
         if (objectBindingElement->initializer)
         {
             auto evalType = evaluate(objectBindingElement->initializer, genContext);
+            // a default of no value (`{ x = g() }` of a `g()` that returns nothing) is undefined: an `any` here, as
+            // TypeScript gives such an element no type of its own (#1918: the compiler crashed)
+            if (!evalType || mth.isNoneType(evalType) || isa<mlir_ts::VoidType>(evalType))
+            {
+                evalType = getAnyType();
+            }
+
             auto widenType = mth.wideStorageType(evalType);
 
             // if it has initializer - it should have optional type to support default values
@@ -7005,8 +7012,10 @@ class MLIRGenImpl
         if (defaultExpr)
         {
             auto result = mlirGen(defaultExpr, genContext);
-            EXIT_IF_FAILED_OR_NO_VALUE(result);
-            defaultValue = V(result);
+            EXIT_IF_FAILED(result);
+            // a default of no value (`{ x = g() }` of a `g()` that returns nothing): undefined, after the call (#1918)
+            defaultValue = result.value ? V(result)
+                                        : builder.create<mlir_ts::UndefOp>(location, getUndefinedType()).getResult();
         }
         else
         {
