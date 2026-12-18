@@ -20460,7 +20460,7 @@ class MLIRGenImpl
 
     // two shapes that differ only in a number field being an integer in one, a number in the other (`{ u: 3 }`, `{ u: 12.5 }`,
     // `[1]` and `[2.5]` inside): the one shape with `number` there; else none
-    mlir::Type mergeNumericShapes(mlir::Type left, mlir::Type right)
+    mlir::Type mergeNumericShapes(mlir::Type left, mlir::Type right, bool ofObjects = false)
     {
         if (left == right)
         {
@@ -20489,7 +20489,7 @@ class MLIRGenImpl
         {
             if (auto rightObject = dyn_cast<mlir_ts::ObjectType>(right))
             {
-                auto storage = mergeNumericShapes(leftObject.getStorageType(), rightObject.getStorageType());
+                auto storage = mergeNumericShapes(leftObject.getStorageType(), rightObject.getStorageType(), true);
                 return storage && isa<mlir_ts::TupleType>(storage) ? mlir::Type(getObjectType(storage)) : mlir::Type();
             }
 
@@ -20498,7 +20498,61 @@ class MLIRGenImpl
 
         auto leftTuple = dyn_cast<mlir_ts::TupleType>(left);
         auto rightTuple = dyn_cast<mlir_ts::TupleType>(right);
-        if (!leftTuple || !rightTuple || leftTuple.size() != rightTuple.size())
+        if (!leftTuple || !rightTuple)
+        {
+            return mlir::Type();
+        }
+
+        // objects one of which has fields the other has not (`[{ age: 3 }, {}]`): the one shape with those fields
+        // optional, as TypeScript types the literal (`{ age?: number }`); `{}`'s `age` read undefined, and given for
+        // `{ age?: number }` the first's 3 was lost (#1774, #1776). Only where every field of the smaller one is the
+        // larger one's: shapes apart (`{ a: 1 }`, `{ b: "x" }`) stay a union told apart by its tag
+        if (ofObjects && leftTuple.size() != rightTuple.size())
+        {
+            auto larger = leftTuple.size() > rightTuple.size() ? leftTuple : rightTuple;
+            auto smaller = larger == leftTuple ? rightTuple : leftTuple;
+            auto smallerFields = smaller.getFields();
+            SmallVector<mlir_ts::FieldInfo> fields;
+            auto matched = 0;
+            for (auto &field : larger.getFields())
+            {
+                auto inSmaller = llvm::find_if(smallerFields, [&](auto &other) { return other.id == field.id; });
+                if (inSmaller == smallerFields.end())
+                {
+                    if (!field.id || field.isConditional)
+                    {
+                        return mlir::Type();
+                    }
+
+                    auto optionalType = isa<mlir_ts::OptionalType>(field.type) ? field.type : getOptionalType(field.type);
+                    fields.push_back({field.id, optionalType, false, field.accessLevel});
+                    continue;
+                }
+
+                if (inSmaller->isConditional != field.isConditional || inSmaller->accessLevel != field.accessLevel)
+                {
+                    return mlir::Type();
+                }
+
+                auto fieldType = mergeNumericShapes(field.type, inSmaller->type);
+                if (!fieldType)
+                {
+                    return mlir::Type();
+                }
+
+                matched++;
+                fields.push_back({field.id, fieldType, field.isConditional, field.accessLevel});
+            }
+
+            if (matched != (int)smallerFields.size())
+            {
+                return mlir::Type();
+            }
+
+            return getTupleType(fields);
+        }
+
+        if (leftTuple.size() != rightTuple.size())
         {
             return mlir::Type();
         }
