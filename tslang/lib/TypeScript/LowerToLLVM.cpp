@@ -307,8 +307,40 @@ class ParseIntOpLowering : public TsLlvmPattern<mlir_ts::ParseIntOp>
             "strtoll", th.getFunctionType(i64Type, {i8PtrTy, th.getPtrType(), rewriter.getI32Type()}));
         auto nullOp = rewriter.create<LLVM::ZeroOp>(loc, th.getPtrType());
         mlir::Value base = transformed.getBase() ? transformed.getBase() : clh.createI32ConstantOf(10);
+        mlir::Value text = transformed.getArg();
+        // BigInt("0x1f"), BigInt("0b101"), BigInt("0o7"): the digits after the prefix in its base, as JavaScript reads them
+        // (#1900: they were 0, base 10 reading the "0"). Past the white space strspn measures; "010" stays 10
+        if (!transformed.getBase() && isa<mlir_ts::BigIntType>(op.getType()))
+        {
+            auto i8Ty = rewriter.getI8Type();
+            auto spaces = ch.getOrCreateGlobalString(std::string(" \t\n\r\v\f"));
+            auto strspnType = th.getFunctionType(getTypeConverter()->convertType(rewriter.getIndexType()), {i8PtrTy, i8PtrTy});
+            mlir::Value skipped = ch.callOrInsertFunction(loc, "strspn", strspnType, ValueRange{text, spaces}).getResult();
+            mlir::Value start = rewriter.create<LLVM::GEPOp>(loc, i8PtrTy, i8Ty, text, ValueRange{skipped});
+            mlir::Value first = rewriter.create<LLVM::LoadOp>(loc, i8Ty, start);
+            auto isZero = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, first, clh.createI8ConstantOf('0'));
+            // (the second character read only after a "0": else the first again, never past the end)
+            mlir::Value secondAt = rewriter.create<LLVM::SelectOp>(
+                loc, isZero, rewriter.create<LLVM::GEPOp>(loc, i8PtrTy, i8Ty, start, ArrayRef<LLVM::GEPArg>{1}), start);
+            mlir::Value second = rewriter.create<LLVM::OrOp>(loc, rewriter.create<LLVM::LoadOp>(loc, i8Ty, secondAt),
+                                                              clh.createI8ConstantOf(0x20));
+            auto is = [&](char c) {
+                return rewriter.create<LLVM::AndOp>(
+                    loc, isZero, rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, second, clh.createI8ConstantOf(c)));
+            };
+            auto isHex = is('x');
+            auto isBinary = is('b');
+            auto isOctal = is('o');
+            mlir::Value prefixed = rewriter.create<LLVM::OrOp>(loc, rewriter.create<LLVM::OrOp>(loc, isHex, isBinary), isOctal);
+            base = rewriter.create<LLVM::SelectOp>(loc, isHex, clh.createI32ConstantOf(16), base);
+            base = rewriter.create<LLVM::SelectOp>(loc, isBinary, clh.createI32ConstantOf(2), base);
+            base = rewriter.create<LLVM::SelectOp>(loc, isOctal, clh.createI32ConstantOf(8), base);
+            text = rewriter.create<LLVM::SelectOp>(
+                loc, prefixed, rewriter.create<LLVM::GEPOp>(loc, i8PtrTy, i8Ty, start, ArrayRef<LLVM::GEPArg>{2}), text);
+        }
+
         mlir::Value parsed =
-            rewriter.create<LLVM::CallOp>(loc, parseIntFuncOp, ValueRange{transformed.getArg(), nullOp, base}).getResult();
+            rewriter.create<LLVM::CallOp>(loc, parseIntFuncOp, ValueRange{text, nullOp, base}).getResult();
 
         // A result narrower than 64 bits saturates at its own range, as strtoll does at i64's
         auto resultType = getTypeConverter()->convertType(op.getType());
