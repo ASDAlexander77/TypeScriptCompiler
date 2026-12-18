@@ -30684,6 +30684,7 @@ class MLIRGenImpl
 
     // class members named by a key known only at run time: entries of the class's `.dyn` table (TSLANG 191)
     void lowerRunTimeNamedMembers(ClassLikeDeclaration classDeclarationAST, const GenContext &genContext);
+    void lowerStringIndexSignatureStorage(ClassLikeDeclaration classDeclarationAST, const GenContext &genContext);
 
     // the type of a computed name's key whose value is known only at run time: a string, a number, an any, or a
     // union of string and number literals (`const k = cond ? "f1" : "f2"`)

@@ -3,7 +3,7 @@
 // expression (#1923), an empty class expression (#1925), an object literal's setter-only and getter-only accessors read
 // through any (#1926), new of a generic class in a function returning its specialization (#1929), the number of an any
 // holding a class with valueOf (#1902), a promise chain after a callback with no return value (#1892),
-// a function's name (#1912), globalThis itself (#1914)
+// a function's name (#1912), globalThis itself (#1914), a class's string index signature written (#1876)
 
 let ran = 0;
 function nothing() { ran++; }
@@ -44,6 +44,9 @@ let chained = 0;
 
 let seen: any = 0;
 const acc = { v: 1, set foo(n: number) { this.v = n; seen = this; }, get bar() { return 9; } };
+
+class Registry1876 { [key: string]: any; register(n: string, v: number) { this[n] = v; } read(n: string) { return this[n]; } }
+class Counts1876 { [word: string]: number; }
 
 function main() {
     // #1918
@@ -87,6 +90,15 @@ function main() {
 
     // #1912
     assert(selfName() == "selfName" && named.name == "named" && arrowNamed.name == "arrowNamed", "a function's name");
+
+    // #1876
+    const registry = new Registry1876();
+    registry.register("x", 5);
+    registry["y"] = 7;
+    assert(registry.read("x") == 5 && registry["x"] == 5 && registry.read("y") == 7, "a class's string index");
+    const counts = new Counts1876();
+    for (const w of ["a", "b", "a"]) counts[w] = (counts[w] ?? 0) + 1;
+    assert(counts["a"] == 2 && counts["b"] == 1, "a class's number entries");
 
     // #1914
     assert(typeof globalThis == "object", "globalThis is an object");
