@@ -11780,7 +11780,12 @@ static void emitBorrowFacts(mlir::ModuleOp m, llvm::StringRef attrName = SHARED_
 // (USER RULING 2026-12-18, #1824): the library's __run_timers, called where main returns
 static void runTimersAfterMain(mlir::ModuleOp m, CompileOptions &compileOptions)
 {
-    if (compileOptions.isDLL || (!m.lookupSymbol("setTimeout") && !m.lookupSymbol("setInterval")))
+    // only where the program uses one: the default library's declarations are in every module
+    auto used = [&](StringRef name) {
+        auto symbol = m.lookupSymbol(name);
+        return symbol && !mlir::SymbolTable::symbolKnownUseEmpty(symbol, m);
+    };
+    if (compileOptions.isDLL || (!used("setTimeout") && !used("setInterval")))
     {
         return;
     }
