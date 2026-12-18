@@ -682,6 +682,25 @@ namespace mlirgen
             return;
         }
 
+        // `[T, T]` (a tuple of positions) given an array (`swap([1, 2])` of `swap<T>([a, b]: [T, T])`): each position is of
+        // the array's element type, as TypeScript reads the literal as the tuple. T was any, and the array was then read
+        // as a tuple of anys (#1826)
+        if (auto templateTupleType = dyn_cast<mlir_ts::TupleType>(templateType);
+            templateTupleType && !templateTupleType.getFields().empty()
+            && llvm::all_of(templateTupleType.getFields(), [](const mlir_ts::FieldInfo &field) { return !isa_and_nonnull<mlir::StringAttr>(field.id); })
+            && isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType>(concreteType))
+        {
+            auto elementType = isa<mlir_ts::ArrayType>(concreteType)
+                ? mlir::cast<mlir_ts::ArrayType>(concreteType).getElementType()
+                : mlir::cast<mlir_ts::ConstArrayType>(concreteType).getElementType();
+            for (auto &field : templateTupleType.getFields())
+            {
+                inferType(location, field.type, mth.wideStorageType(elementType), results, genContext);
+            }
+
+            return;
+        }
+
         // `{ new (): T }` (a tuple of one `.new_ctor`) given a class (`createInstance(Person)`): T is the class's
         // instance type, as for `new () => T` below (it was any, #1795)
         if (auto templateTupleType = dyn_cast<mlir_ts::TupleType>(templateType);
@@ -2764,6 +2783,13 @@ namespace mlirgen
         }
 
         interfaceInfo->originInterfaceType = genericInterfaceInfo->interfaceType;
+        interfaceInfo->typeArgs.clear();
+        for (auto &typeParam : genericInterfaceInfo->typeParams)
+        {
+            auto found = deferred.typeParamsWithArgs.find(typeParam->getName());
+            interfaceInfo->typeArgs.push_back(found != deferred.typeParamsWithArgs.end() ? std::get<1>(found->getValue()) : mlir::Type());
+        }
+
         return interfaceInfo;
     }
 

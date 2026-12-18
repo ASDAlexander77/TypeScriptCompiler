@@ -5231,6 +5231,15 @@ namespace mlirgen
 
                 if (auto *field = dest->findField(item.id))
                 {
+                    // an optional member of an interface it extends made required, of its own type (`User & { email: string }`,
+                    // User's `email?: string`, as a type predicate narrows to): the interface's member, read as it is laid
+                    // out - one of its own, required, refused every User cast to it (#1833)
+                    if (field->isConditional && !isConditional && dest->getFieldIndex(item.id) < 0
+                        && mth.stripOptionalType(field->type) == mth.stripOptionalType(type))
+                    {
+                        continue;
+                    }
+
                     type = intersectFieldTypes(field->type, type);
                     isConditional = isConditional && field->isConditional;
                     if (dest->getFieldIndex(item.id) >= 0)

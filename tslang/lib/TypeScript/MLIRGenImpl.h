@@ -8453,7 +8453,15 @@ class MLIRGenImpl
     // the numeric member of a union that has one
     mlir::Type onlyNumberOfUnion(Expression expr, const GenContext &genContext)
     {
-        auto unionType = dyn_cast_or_null<mlir_ts::UnionType>(evaluate(expr, genContext));
+        // (of an optional one too, `boolean | s32 | undefined`: narrowed to `number`, its s32 was read as a number's bits -
+        // 5e-324 in JSON of a dictionary of them, #1836)
+        auto exprType = evaluate(expr, genContext);
+        if (auto optionalType = dyn_cast_or_null<mlir_ts::OptionalType>(exprType))
+        {
+            exprType = optionalType.getElementType();
+        }
+
+        auto unionType = dyn_cast_or_null<mlir_ts::UnionType>(exprType);
         if (!unionType)
         {
             return mlir::Type();
@@ -8607,7 +8615,10 @@ class MLIRGenImpl
                 return false;
             }
 
-            return (mth.isNumericType(member) || (!unionType && mth.isAnyFunctionType(member)) ||
+            // (a function in a union is no object, tuple, array, class or interface either: `[1, () => 1]` in JSON.stringify made the "object"
+            // branch for it, its fields walked through Opaque, #1829)
+            auto noObjectFunction = mth.isAnyFunctionType(member) && (kind == "object" || kind == "tuple" || kind == "array" || kind == "class" || kind == "interface");
+            return (mth.isNumericType(member) || (!unionType && mth.isAnyFunctionType(member)) || noObjectFunction ||
                     isa<mlir_ts::StringType, mlir_ts::BooleanType, mlir_ts::NullType, mlir_ts::UndefinedType, mlir_ts::ArrayType,
                         mlir_ts::ConstArrayType, mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::ClassType,
                         mlir_ts::InterfaceType>(member))
@@ -25686,6 +25697,13 @@ class MLIRGenImpl
         auto interfaceInfoType = getInterfaceInfoByFullName(fullSpecializedInterfaceName);
         assert(interfaceInfoType);
         interfaceInfoType->originInterfaceType = genericInterfacePtr->interfaceType;
+        interfaceInfoType->typeArgs.clear();
+        for (auto &typeParam : genericInterfacePtr->typeParams)
+        {
+            auto found = genContext.typeParamsWithArgs.find(typeParam->getName());
+            interfaceInfoType->typeArgs.push_back(found != genContext.typeParamsWithArgs.end() ? std::get<1>(found->getValue()) : mlir::Type());
+        }
+
         return interfaceInfoType->interfaceType;
     }
 
@@ -26458,20 +26476,21 @@ class MLIRGenImpl
         return value ? value.getType() : mlir::Type();
     }
 
+    // (the expression made in the scratch module, as evaluate makes it: made here in the program's, a function in it was
+    // made twice - `Array.from(mapGen(s, c => c + c))`, the arrow "redefinition of symbol", #1838)
     mlir::Type evaluateProperty(Expression expression, const std::string &propertyName, const GenContext &genContext)
     {
         auto location = loc(expression);
 
-        auto result = mlirGen(expression, genContext);
-        if (result.failed_or_no_value())
-        {
-            return mlir::Type();
-        }
-
-        auto exprValue = V(result);
-
-        auto value = evaluatePropertyValue(location, exprValue, propertyName, genContext);
-        return value ? value.getType() : mlir::Type();
+        mlir::Type propertyType;
+        evaluate(
+            expression,
+            [&](mlir::Value exprValue) {
+                auto value = evaluatePropertyValue(location, exprValue, propertyName, genContext);
+                propertyType = value ? value.getType() : mlir::Type();
+            },
+            genContext);
+        return propertyType;
     }
 
     mlir::Type evaluateElementAccess(mlir::Location location, mlir::Value expression, bool isConditionalAccess, const GenContext &genContext)

@@ -11776,6 +11776,44 @@ static void emitBorrowFacts(mlir::ModuleOp m, llvm::StringRef attrName = SHARED_
     globalOp.setSection(llvm::StringRef(DLL_EXPORT));
 }
 
+// A program that sets a timer (setTimeout, setInterval) runs the timers' callbacks after main returns, in time order
+// (USER RULING 2026-12-18, #1824): the library's __run_timers, called where main returns
+static void runTimersAfterMain(mlir::ModuleOp m, CompileOptions &compileOptions)
+{
+    // only where the program uses one: the default library's declarations are in every module
+    auto used = [&](StringRef name) {
+        auto symbol = m.lookupSymbol(name);
+        return symbol && !mlir::SymbolTable::symbolKnownUseEmpty(symbol, m);
+    };
+    if (compileOptions.isDLL || (!used("setTimeout") && !used("setInterval")))
+    {
+        return;
+    }
+
+    auto funcOp = dyn_cast_or_null<LLVM::LLVMFuncOp>(m.lookupSymbol(MAIN_ENTRY_NAME));
+    if (!funcOp || funcOp.getBody().empty())
+    {
+        return;
+    }
+
+    auto runTimers = dyn_cast_or_null<LLVM::LLVMFuncOp>(m.lookupSymbol("__run_timers"));
+    if (!runTimers)
+    {
+        mlir::OpBuilder builder(m.getBodyRegion());
+        builder.setInsertionPointToEnd(m.getBody());
+        runTimers = builder.create<LLVM::LLVMFuncOp>(
+            m.getLoc(), "__run_timers", LLVM::LLVMFunctionType::get(LLVM::LLVMVoidType::get(m.getContext()), {}, false));
+    }
+
+    SmallVector<LLVM::ReturnOp> returns;
+    funcOp.walk([&](LLVM::ReturnOp returnOp) { returns.push_back(returnOp); });
+    for (auto returnOp : returns)
+    {
+        mlir::OpBuilder returnBuilder(returnOp);
+        returnBuilder.create<LLVM::CallOp>(returnOp.getLoc(), runTimers, mlir::ValueRange{});
+    }
+}
+
 static void giveEntryPointAnExitCode(mlir::ModuleOp m, CompileOptions &compileOptions)
 {
     if (compileOptions.isJit || compileOptions.isDLL)
@@ -12288,6 +12326,7 @@ void TypeScriptToLLVMLoweringPass::runOnOperation()
 
     cleanupUnrealizedConversionCast(m);
 
+    runTimersAfterMain(m, tsContext.compileOptions);
     giveEntryPointAnExitCode(m, tsContext.compileOptions);
 
     emitBorrowFacts(m);

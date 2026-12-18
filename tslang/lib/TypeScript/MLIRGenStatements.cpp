@@ -3166,6 +3166,27 @@ namespace mlirgen
             }
         }
 
+        // integer-like keys first, ascending, then the rest in the order written, as JavaScript lists an object's keys
+        // (`{ b: 2, a: 1, 10: "x", 2: "y" }` is "2", "10", "b", "a", #1835)
+        auto isIndexKey = [](const std::string &key) {
+            if (key.empty() || key.size() > 10 || (key.size() > 1 && key[0] == '0'))
+            {
+                return false;
+            }
+
+            return llvm::all_of(key, [](char c) { return c >= '0' && c <= '9'; }) && std::stoull(key) < 4294967295ull;
+        };
+        std::stable_sort(keys.begin(), keys.end(), [&](const std::string &left, const std::string &right) {
+            auto leftIndex = isIndexKey(left);
+            auto rightIndex = isIndexKey(right);
+            if (leftIndex != rightIndex)
+            {
+                return leftIndex;
+            }
+
+            return leftIndex && std::stoull(left) < std::stoull(right);
+        });
+
         return true;
     }
 

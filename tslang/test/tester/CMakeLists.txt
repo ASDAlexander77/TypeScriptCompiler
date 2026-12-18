@@ -6116,6 +6116,28 @@ foreach(hunt3_mm gc rc)
     endforeach()
 endforeach()
 
+# Everyday programs compared with Node (4): Number.isNaN of an any, reduce to a tuple, key order, valueOf, a generic
+# class for an interface, timers after main (#1822-#1841)
+foreach(hunt4_mm gc rc)
+    foreach(hunt4_mode jit compile)
+        add_test(NAME test-${hunt4_mode}-${hunt4_mm}-defaultlib-everyday-hunt4
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DMODE=${hunt4_mode}"
+                         "-DMM=${hunt4_mm}"
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DTSLANG_BIN=${CMAKE_BINARY_DIR}/bin"
+                         "-DTEST=${CMAKE_CURRENT_SOURCE_DIR}/defaultlib/everyday_hunt4.ts"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/everyday-hunt4-${hunt4_mm}-${hunt4_mode}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DLLVM_LIB=${defaultlib_collector_llvm_lib}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         "-DOPT=${defaultlib_collector_opt}"
+                         "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
+        set_tests_properties(test-${hunt4_mode}-${hunt4_mm}-defaultlib-everyday-hunt4 PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    endforeach()
+endforeach()
+
 # Methods called on an `any` (#1749). Not own, which reads no `any` by key.
 foreach(any_methods_mm gc rc)
     foreach(any_methods_mode jit compile)

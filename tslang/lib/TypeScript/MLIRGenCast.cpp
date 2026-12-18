@@ -1775,6 +1775,20 @@ namespace mlirgen
         LLVM_DEBUG(llvm::dbgs() << "\n!! cast " << valueType << "\n -> " << type
                                 << "\n";);
 
+        // a class object where a number is expected (`+m`, `m * 2` of a class with `valueOf()`): what its valueOf gives,
+        // as JavaScript converts it (#1837). It was refused as a cast of the class to a number
+        if (auto classType = dyn_cast<mlir_ts::ClassType>(valueType);
+            classType && (isa<mlir_ts::NumberType>(type) || isa<mlir::IntegerType, mlir::FloatType>(type)))
+        {
+            auto classInfo = getClassInfoByFullName(classType.getName().getValue());
+            if (classInfo && classInfo->findMethod("valueOf"))
+            {
+                auto result = mlirGenCallThisMethod(location, value, "valueOf", undefined, undefined, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(result)
+                return cast(location, type, V(result), genContext, disableStrictNullCheck);
+            }
+        }
+
         // a match where a `string[]` is expected (#1706)
         if (isMatchObjectOrNull(valueType))
         {
@@ -2505,6 +2519,49 @@ namespace mlirgen
         if (auto result = castConstArrayToArray(location, type, value, valueType, genContext))
         {
             return *result;
+        }
+
+        // an array literal given as a tuple of positions (`swap([1, 2])` of a `swap<T>([a, b]: [T, T])`, #1826): the tuple
+        // of its elements, each cast to its position's type. The literal's data was read as the tuple's layout
+        if (auto tupleType = dyn_cast<mlir_ts::TupleType>(type); tupleType && isa<mlir_ts::ConstArrayType>(valueType))
+        {
+            auto constOp = value.getDefiningOp<mlir_ts::ConstantOp>();
+            auto elementAttrs = constOp ? dyn_cast<mlir::ArrayAttr>(constOp.getValue()) : mlir::ArrayAttr();
+            auto positional = llvm::all_of(tupleType.getFields(), [](const mlir_ts::FieldInfo &field) {
+                return !isa_and_nonnull<mlir::StringAttr>(field.id);
+            });
+            auto elementType = mlir::cast<mlir_ts::ConstArrayType>(valueType).getElementType();
+            // (an element that is an array, `[[], []]` given as `[number[], number[]]` (#1832): a constant array of its own,
+            // cast to its position as it is)
+            mlir::Type nestedElementType;
+            if (auto nestedArrayType = dyn_cast<mlir_ts::ArrayType>(elementType))
+            {
+                nestedElementType = nestedArrayType.getElementType();
+            }
+            else if (auto nestedConstArrayType = dyn_cast<mlir_ts::ConstArrayType>(elementType))
+            {
+                nestedElementType = nestedConstArrayType.getElementType();
+            }
+
+            auto elementsMade = elementAttrs && llvm::all_of(elementAttrs, [&](mlir::Attribute attr) {
+                auto nestedAttrs = dyn_cast<mlir::ArrayAttr>(attr);
+                return !nestedAttrs || (nestedElementType && llvm::none_of(nestedAttrs, [](mlir::Attribute inner) { return isa<mlir::ArrayAttr>(inner); }));
+            });
+            if (positional && elementsMade && elementAttrs.size() >= tupleType.getFields().size())
+            {
+                SmallVector<mlir::Value> values;
+                for (auto [index, field] : llvm::enumerate(tupleType.getFields()))
+                {
+                    auto nestedAttrs = dyn_cast<mlir::ArrayAttr>(elementAttrs[index]);
+                    mlir::Value element = nestedAttrs
+                        ? builder.create<mlir_ts::ConstantOp>(location, getConstArrayType(nestedElementType, nestedAttrs.size()), nestedAttrs)
+                        : builder.create<mlir_ts::ConstantOp>(location, elementType, elementAttrs[index]);
+                    CAST_A(castedElement, location, field.type, element, genContext);
+                    values.push_back(castedElement);
+                }
+
+                return V(builder.create<mlir_ts::CreateTupleOp>(location, tupleType, values));
+            }
         }
 
         if (auto result = castToOptionalType(location, type, value, valueType, genContext))
@@ -4021,9 +4078,15 @@ namespace mlirgen
             return ValueOrLogicalResult(V(builder.create<mlir_ts::CastOp>(location, arrayType, value)));
         }
 
+        // ...and an array of `any` given as an array of a type (`const ns: number[] = xs` of an `any[]`, #1840): each element
+        // is read out of its box as that type, checked at run time
+        auto unboxesElements = [&]() {
+            return isa<mlir_ts::AnyType>(srcElementType) && !isa<mlir_ts::AnyType, mlir_ts::UnknownType>(elementType);
+        };
+
         if (srcElementType == elementType
             || !((isNumericSource(srcElementType) && isNumericTarget(elementType)) || boxesElements() || narrowsElements()
-                 || adaptsFunctions() || boxesTuples() || makesInterfaces()))
+                 || adaptsFunctions() || boxesTuples() || makesInterfaces() || unboxesElements()))
         {
             return std::nullopt;
         }
@@ -5483,9 +5546,12 @@ namespace mlirgen
             valueType = MLIRTypeHelper::literalsBaseType(valueType);
         }
 
+        // (and a number where it takes an optional integer - `["10", "10"].map(parseInt)`, its radix the index the
+        // caller gives (#1827): converted, as the call `parseInt(s, i)` converts it)
         return optionalType
             && (optionalType.getElementType() == valueType
-                || (isa<mlir_ts::NumberType>(optionalType.getElementType()) && isa<mlir::IntegerType>(valueType)));
+                || (isa<mlir_ts::NumberType>(optionalType.getElementType()) && isa<mlir::IntegerType>(valueType))
+                || (isa<mlir::IntegerType>(optionalType.getElementType()) && isa<mlir_ts::NumberType>(valueType)));
     }
 
     // Whether a function with the parameters `srcInputs` (those a caller gives) and the results `srcResults` can be
@@ -6747,8 +6813,11 @@ namespace mlirgen
                 auto extendsResult = mth.extendsType(location, valueArrayType.getElementType(), arrayType.getElementType(), typeParamsWithArgs);
                 // (`any[]` and `unknown[]` are one array)
                 auto isBox = [](mlir::Type type) { return isa<mlir_ts::AnyType, mlir_ts::UnknownType>(type); };
+                // (and an `any[]` given as a `T[]`, as TypeScript takes any where a T is: each element is cast, checked at
+                // run time - `a.reduce((acc, x) => acc.concat(...), [])` given as a `number[]`, #1840)
                 if (extendsResult != ExtendsResult::True
-                    && !(isBox(valueArrayType.getElementType()) && isBox(arrayType.getElementType())))
+                    && !(isBox(valueArrayType.getElementType()) && isBox(arrayType.getElementType()))
+                    && !isa<mlir_ts::AnyType>(valueArrayType.getElementType()))
                 {
                     emitError(location) << TSLANG_CODE(20370) << "invalid cast from " << to_print(valueType) << " to " << to_print(type)
                         << " as element type " << to_print(arrayType.getElementType()) << " is not base of type "
@@ -6921,8 +6990,43 @@ namespace mlirgen
 
     ValueOrLogicalResult MLIRGenImpl::castPrimitiveTypeFromAny(mlir::Location location, mlir::Type type, mlir::Value value, const GenContext &genContext)
     {
+        // the classes of the program whose valueOf gives a number, so far: a number of an `any` holding one is its
+        // valueOf's (#1837). The helper is named by how many there are, so a later cast, which knows more of them,
+        // makes its own
+        SmallVector<mlir::Type> valueOfClasses;
+        if (mlir::isa<mlir_ts::NumberType>(type))
+        {
+            for (auto &classInfo : moduleClasses)
+            {
+                if (!classInfo || !classInfo->classType || !classInfo->hasRTTI || classInfo->isValue || classInfo->isCppVTable
+                    || classInfo->isDynamicImport || !fullNameGlobalsMap.count(concat(classInfo->fullName, RTTI_NAME)))
+                {
+                    continue;
+                }
+
+                auto methodIndex = classInfo->getMethodIndex("valueOf");
+                if (methodIndex < 0)
+                {
+                    continue;
+                }
+
+                auto &methodInfo = classInfo->methods[methodIndex];
+                if (methodInfo.isStatic || !methodInfo.funcType || methodInfo.funcType.getNumResults() != 1
+                    || !isa<mlir_ts::NumberType>(methodInfo.funcType.getResult(0)) || methodInfo.funcType.getNumInputs() != 1
+                    || llvm::is_contained(valueOfClasses, classInfo->classType))
+                {
+                    continue;
+                }
+
+                valueOfClasses.push_back(classInfo->classType);
+            }
+
+        }
+
         // info, we add "_" extra as scanner append "_" in front of "__";
-        auto funcName = ".unbox";
+        auto helperName = valueOfClasses.empty() ? std::string("unbox") : "unbox_vo" + std::to_string(valueOfClasses.size());
+        auto funcNameStr = "." + helperName;
+        auto funcName = StringRef(funcNameStr);
 
         // we need to remove current implementation as we have different implementation per union type
         removeGenericFunctionMap(funcName);
@@ -6932,7 +7036,7 @@ namespace mlirgen
 
         StringMap<boolean> typeOfs;
         SmallVector<mlir::Type> classInstances;
-        ss << S("function __unbox<T>(a: any) : T {\nconst b = a;\n");
+        ss << S("function __") << stows(helperName) << S("<T>(a: any) : T {\nconst b = a;\n");
         auto subType = type;
         auto hasUnsupportedType = false;
         mlir::TypeSwitch<mlir::Type>(subType)
@@ -7086,6 +7190,24 @@ namespace mlirgen
                 ss << "\nif (typeof a == 'undefined') return NaN;";
             }
 
+            // an object's number is its valueOf's (`(m as any) > 300` of a class with valueOf, #1837): asked of each
+            // class of the program whose valueOf gives a number (not through the `any`'s keys: reading them unboxes a
+            // number, which made this helper again)
+            if (mlir::isa<mlir_ts::NumberType>(type))
+            {
+                if (!valueOfClasses.empty())
+                {
+                    ss << "\nif (typeof a == 'class') {";
+                    for (auto [index, _] : enumerate(valueOfClasses))
+                    {
+                        ss << "\nif (a instanceof TYPE_VALUE_OF_ALIAS" << index << ") return (<TYPE_VALUE_OF_ALIAS" << index
+                           << ">a).valueOf();";
+                    }
+
+                    ss << "\n}";
+                }
+            }
+
             if (isInteger) {
                 ss << "\nif (typeof a == 'undefined') return 0;";
             }
@@ -7141,6 +7263,11 @@ namespace mlirgen
         for (auto [index, instanceOfType] : enumerate(classInstances))
         {
             funcCallGenContext.typeAliasMap.insert_or_assign("TYPE_INST_ALIAS" + std::to_string(index), instanceOfType);
+        }
+
+        for (auto [index, valueOfType] : enumerate(valueOfClasses))
+        {
+            funcCallGenContext.typeAliasMap.insert_or_assign("TYPE_VALUE_OF_ALIAS" + std::to_string(index), valueOfType);
         }
 
         // Any interface type will do to read an interface value back out of the box: they all
