@@ -193,10 +193,52 @@ function implementedFields() {
     assert(a.name == "rex" && a.legs == 4);
 }
 
+// `==` of a union that may be null and undefined (#1816); a boolean member and a string compare as numbers
+function unionEquality() {
+    const x: string | number | null | undefined = "abc";
+    assert(x == "abc" && !(x != "abc") && x === "abc");
+    let y: string | number | null | undefined;
+    assert(!(y == "abc") && y != "abc");
+    const xs = [null, undefined, "abc", 1.5, false];
+    assert(xs[2] == "abc" && !(xs[1] == "abc") && xs[3] == 1.5 && !(xs[4] == "abc"));
+    assert(xs[4] == "0" && !(xs[4] == "1"));
+    assert(looseEquals(false, "0") && looseEquals(true, "1") && !looseEquals(true, "0") && !looseEquals(null, "x"));
+}
+function looseEquals(b: boolean | string | null | undefined, s: string) { return b == s; }
+
+// an object literal written through any into a field of an interface of fields only (#1818); an any holding
+// undefined given as `T | undefined` is the empty one
+interface Point2 { v: number; w?: string }
+interface Holder { name: string; inner: Point2 }
+function throughAny() {
+    const h: Holder = { name: "h", inner: { v: 1 } };
+    const ah: any = h;
+    ah.inner = { v: 5 };
+    assert(h.inner.v == 5 && h.inner.w === undefined);
+    const q: any = { v: 7, w: "s" };
+    const p: Point2 = q;
+    assert(p.v == 7 && p.w == "s");
+    const u: any = undefined;
+    const s: string | undefined = u;
+    const n: number | undefined = u;
+    assert(s === undefined && typeof n == "undefined");
+}
+
+// a literal a `map` callback returns, given as an array of an interface, has its places (#1819)
+interface Pt { x: number; y?: number }
+function mappedPlaces() {
+    const ps: Pt[] = [1, 2].map(x => ({ x }));
+    ps[0].y = 9;
+    assert(ps[0].y == 9 && Object.keys(ps[1]).join(",") == "x");
+}
+
 async function main() {
     filledArrays();
     logicalAssignments();
     optionalPlaces();
+    unionEquality();
+    throughAny();
+    mappedPlaces();
     flattened();
     ownProperties();
     parsedInterfaces();

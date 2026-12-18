@@ -4299,6 +4299,25 @@ namespace mlirgen
                     },
                     genContext);
             }
+            else if (isa<mlir_ts::AnyType>(valueType)
+                     && !isa<mlir_ts::AnyType, mlir_ts::UnknownType, mlir_ts::UnionType>(optType.getElementType())
+                     && !genContext.allowPartialResolve && compileOptions.memoryModel != MemoryModelOwn)
+            {
+                // an `any` holding undefined (`const s: string | undefined = a`, a field read through any that the
+                // object has not got, #1818): the empty optional. It was cast to the element: a "string" of
+                // "undefined", a number's 0
+                TypeOfOpHelper toh(builder);
+                auto typeOfValue = toh.typeOfLogic(location, value, valueType, compileOptions, /*asksNull*/ false);
+                auto undefinedText = builder.create<mlir_ts::ConstantOp>(location, getStringType(), builder.getStringAttr(UNDEFINED_NAME));
+                auto isThere = mlirGenBinaryValues(location, SyntaxKind::ExclamationEqualsEqualsToken, typeOfValue, undefinedText, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(isThere)
+                CAST_A(condValue, location, getBooleanType(), V(isThere), genContext);
+                return optionalValueOrUndefined(
+                    location,
+                    condValue,
+                    [&](auto genContext) { return cast(location, optType.getElementType(), value, genContext); },
+                    genContext);
+            }
             else
             {
                 CAST_A(valueCasted, location, optType.getElementType(), value, genContext);
@@ -7318,8 +7337,9 @@ namespace mlirgen
     // - any other class of this module can't: no vtable for the interface was made for it, and none
     //   is made here (one made here would be a way to the class's fields that nothing else in the
     //   module shows), so the cast throws. A class object no class answers for throws too;
-    // - an object literal boxed as it is (`typeof` 'object' or 'tuple') throws: the box does not say
-    //   which fields it has, so nothing can lay out a vtable for it;
+    // - an object literal boxed as it is (`typeof` 'object' or 'tuple'): no vtable can be laid out for it, so
+    //   of an interface of fields only it gives an object of them, read from it by name (a copy, #1818), and
+    //   of any other interface it throws;
     // - null and undefined give the null interface;
     // - anything else - an interface value over an object literal or a class of another module, a
     //   number used as a token - is read as the interface's pair, as before: an `any` holding the
@@ -7335,12 +7355,14 @@ namespace mlirgen
         // a dictionary - an object JSON.parse made (#1782) - given as an interface of fields only (`const o: Order =
         // JSON.parse(text)`): an object of the interface's fields, each read from it by name and cast to its type
         // (#1804). A copy: what is written through the interface is not seen in the dictionary.
+        // So is an object literal boxed as it is (`ap.inner = { v: 5 }` of an interface field, #1818): its fields
+        // are read by name through its keys adapter.
         SmallVector<std::pair<std::string, mlir::Type>> dictionaryFields;
-        auto fromDictionary = compileOptions.memoryModel != MemoryModelOwn && !!getGenericClassInfoByFullName("ObjectDictionary");
+        auto fromFields = compileOptions.memoryModel != MemoryModelOwn;
         std::function<void(InterfaceInfo::TypePtr)> collectFields = [&](InterfaceInfo::TypePtr info) {
             if (!info || !info->methods.empty() || !info->accessors.empty() || !info->indexes.empty())
             {
-                fromDictionary = false;
+                fromFields = false;
                 return;
             }
 
@@ -7350,7 +7372,7 @@ namespace mlirgen
                 if (!id || !field.type || isa<mlir_ts::FunctionType, mlir_ts::HybridFunctionType, mlir_ts::BoundFunctionType>(field.type)
                     || llvm::any_of(dictionaryFields, [&](auto &known) { return known.first == id.getValue(); }))
                 {
-                    fromDictionary &= !!id && !!field.type;
+                    fromFields &= !!id && !!field.type;
                     continue;
                 }
 
@@ -7364,15 +7386,18 @@ namespace mlirgen
                 collectFields(std::get<1>(extent));
             }
         };
-        if (fromDictionary)
+        if (fromFields)
         {
             collectFields(interfaceInfo);
         }
 
+        fromFields &= !dictionaryFields.empty();
+        auto fromDictionary = fromFields && !!getGenericClassInfoByFullName("ObjectDictionary");
+
         // the class of a dictionary of any values, asked by `instanceof` as an implementer is (by its generic's name
         // the instance's global was not there to ask)
         mlir_ts::ClassType dictionaryClassType;
-        if (fromDictionary && !dictionaryFields.empty())
+        if (fromDictionary)
         {
             NodeFactory nf(NodeFactoryFlags::None);
             NodeArray<TypeNode> typeArguments;
@@ -7450,8 +7475,20 @@ namespace mlirgen
 
         ss << S("}\n");
 
-        // an object literal, boxed as it is: the box says only that it is one, not what fields it has, so
-        // no vtable can be found for it here, and its block read as the interface's pair called garbage
+        // an object literal, boxed as it is: no vtable can be found for it here, and its block read as the interface's
+        // pair called garbage. Of an interface of fields only, an object of them, each read from it by name (#1818)
+        if (fromFields)
+        {
+            ss << S("if (typeof a == 'object' || typeof a == 'tuple') {\nconst r: TYPE_IFACE_ALIAS = { ");
+            for (auto [index, field] : enumerate(dictionaryFields))
+            {
+                auto name = nameInGeneratedString(field.first);
+                ss << S("\"") << name << S("\": <TYPE_FIELD_ALIAS") << index << S(">b[\"") << name << S("\"], ");
+            }
+
+            ss << S("};\nreturn <TInterface>r;\n}\n");
+        }
+
         ss << S("if (typeof a == 'object' || typeof a == 'tuple') throw \"Can't cast from any: an object literal has no vtable for interface '")
            << nameInGeneratedString(interfaceInfo->fullName) << S("'\";\n");
         // null and undefined have a box of their own under the counting models, not the null pair
@@ -7493,6 +7530,10 @@ namespace mlirgen
         if (dictionaryClassType)
         {
             funcCallGenContext.typeAliasMap.insert_or_assign("TYPE_DICT_ALIAS", dictionaryClassType);
+        }
+
+        if (fromFields)
+        {
             funcCallGenContext.typeAliasMap.insert_or_assign("TYPE_IFACE_ALIAS", interfaceType);
             for (auto [index, field] : enumerate(dictionaryFields))
             {

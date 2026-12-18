@@ -6,7 +6,13 @@
   interface (`todos.push({ id: 2, title: "b" })`), whose fields are now of the interface's types too. A field not set is
   not there: `"done" in t`, `Object.keys(t)`, `for...in` and `JSON.stringify` leave it out. Differences from Node: an
   optional field that holds `undefined` is left out too, even one written as `{ done: undefined }`; a literal made as
-  another type first (`const m: I = made`, a `map` callback's result, #1819) still has no place.
+  another type first (`const m: I = made`) still has no place. A literal a `map` callback returns as an element of an
+  interface array (`const ps: P[] = a.map(x => ({ x }))`) has its places too (#1819).
+- `x == "abc"` of a `string | number | null | undefined` failed to compile, "excessively deep" (#1816); a boolean member
+  and a string compare as numbers there, as in JavaScript (`false == "0"`).
+- `ap.inner = { v: 5 }` through an `any`, of an interface of fields only, gives an object of those fields (a copy); it
+  threw "an object literal has no vtable" (#1818). An `any` holding undefined given as `string | undefined` (or any
+  `T | undefined`) is undefined; it was the text "undefined", a number's 0.
 - Everyday programs, compared with Node (3):
   - `const back: Order = JSON.parse(text)` of an interface of fields only gives an object of those fields, each read from the
     parsed object by name (a copy); it threw "no vtable for interface" (#1804). Not under -mm=own.

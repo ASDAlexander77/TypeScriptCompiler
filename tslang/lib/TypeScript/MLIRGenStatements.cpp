@@ -679,10 +679,15 @@ namespace mlirgen
 
             // expected to be what the function says it returns, as the return statement's value is (`(): [number, string] =>
             // [1, "x"]` was made an array, #1548). Not an object literal, which is cast to it once made: made as it, the
-            // parameters it holds are borrows -mm=own refuses (own_fallback_returned_record_loop.ts)
+            // parameters it holds are borrows -mm=own refuses (own_fallback_returned_record_loop.ts). Except one returned
+            // as an interface (`x => ({ x })` of a `map` given as a `P[]`), made as given to it: with a place for each
+            // optional field it leaves out (#1819)
             GenContext receiverTypeGenContext(genContext);
             if (auto exactReturnType = getExplicitReturnTypeOfCurrentFunction(genContext);
-                exactReturnType && stripParentheses(body.as<Expression>()) != SyntaxKind::ObjectLiteralExpression)
+                exactReturnType
+                && (stripParentheses(body.as<Expression>()) != SyntaxKind::ObjectLiteralExpression
+                    || (compileOptions.memoryModel != MemoryModelOwn
+                        && isa<mlir_ts::InterfaceType>(mth.stripOptionalType(exactReturnType)))))
             {
                 receiverTypeGenContext.clearReceiverTypes();
                 receiverTypeGenContext.receiverType = exactReturnType;

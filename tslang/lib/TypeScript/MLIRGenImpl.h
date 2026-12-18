@@ -16153,11 +16153,13 @@ class MLIRGenImpl
             CAST(value, location, valueType, value, genContext);
         }
 
-        // -mm=own, the optional of a union (`x?: number | string`, a dictionary's read): the helper narrowed
-        // the optional member by member, and a string member compared with a number made, for an empty one, a
-        // text beside the one converted - "a value is merged from several branches". The empty case is not
-        // equal to the value, so it is tested here, and the union it holds is compared as any union is.
-        if (unionIsOptional && compileOptions.memoryModel == MemoryModelOwn)
+        // The optional of a union (`x?: number | string`, a dictionary's read, `string | number | null | undefined`):
+        // the empty case is not equal to the value (null and undefined values were handled above), so it is tested
+        // here, and the union it holds is compared as any union is. Given to the helper, the optional compared
+        // member by member - under -mm=own a string member compared with a number made, for an empty one, a text
+        // beside the one converted ("a value is merged from several branches"); with null among the members, the
+        // comparison of the optional called the helper again, without end ("excessively deep", #1816).
+        if (unionIsOptional)
         {
             auto equalWhenEmpty = opCode == SyntaxKind::ExclamationEqualsEqualsToken || opCode == SyntaxKind::ExclamationEqualsToken;
             auto hasValue = builder.create<mlir_ts::HasValueOp>(location, getBooleanType(), unionValue);
@@ -16211,6 +16213,16 @@ class MLIRGenImpl
                 ss << S("{ if (l instanceof TYPE_INST_ALIAS") << classInstances.size() << S(") return l ")
                    << lookupOrDefault(Scanner::tokenStrings, opCode) << S(" r; }\n");
                 classInstances.push_back(member);
+            }
+            else if (!strict && ((typeOfName == "boolean" && isa<mlir_ts::StringType>(valueType))
+                                 || (typeOfName == "string" && isa<mlir_ts::BooleanType>(valueType))))
+            {
+                // `false == "abc"` (a boolean member and a string, #1816): both as numbers, as JavaScript's `==` does
+                auto asNumber = [](const wchar_t *side, bool isBoolean) {
+                    return isBoolean ? S("(") + std::wstring(side) + S(" ? 1 : 0)") : S("<number>") + std::wstring(side);
+                };
+                ss << S("return ") << asNumber(L"l", typeOfName == "boolean") << S(" ")
+                   << lookupOrDefault(Scanner::tokenStrings, opCode) << S(" ") << asNumber(L"r", typeOfName != "boolean") << S(";\n");
             }
             else
             {
