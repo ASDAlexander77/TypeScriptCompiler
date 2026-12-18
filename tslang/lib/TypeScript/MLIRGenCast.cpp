@@ -10243,6 +10243,30 @@ namespace mlirgen
             return;
         }
 
+        // an object literal's accessor (its `get_k` / `set_k` fields): one with no getter reads as undefined, one with no
+        // setter is not written - as JavaScript's. The adapter read the getter that was not there and did not compile, and
+        // the program with it (`x = this` in a setter, #1926)
+        llvm::StringSet<> writeOnly;
+        if (isa<mlir_ts::ObjectType>(type))
+        {
+            for (auto &key : values)
+            {
+                auto hasField = [&](StringRef fieldName) {
+                    return (bool)mth.getFieldTypeByFieldName(type, MLIRHelper::TupleFieldName(fieldName, builder.getContext()));
+                };
+                auto getter = hasField("get_" + key);
+                auto setter = hasField("set_" + key);
+                if (setter && !getter)
+                {
+                    writeOnly.insert(key);
+                }
+                else if (getter && !setter)
+                {
+                    readOnly.insert(key);
+                }
+            }
+        }
+
         auto hash = MLIRHelper::hashOfType(type);
         if (anyKeysAdaptersInProgress.contains(hash))
         {
@@ -10515,7 +10539,7 @@ namespace mlirgen
                     continue;
                 }
 
-                src += "return op == " + has + " ? <any>true : <any>" + read + ";\n}\n";
+                src += "return op == " + has + " ? <any>true : " + (writeOnly.contains(key) ? std::string("undefined") : "<any>" + read) + ";\n}\n";
             }
 
             for (auto &key : methods)
