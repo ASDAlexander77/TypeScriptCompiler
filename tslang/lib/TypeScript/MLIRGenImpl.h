@@ -16141,7 +16141,15 @@ class MLIRGenImpl
             return mlir::success();
         }
 
-        if (!unionIsOptional
+        // (but a boolean member and a string, or a string member and a boolean, compare as numbers with `==`: the
+        // union cast to the value's type compared `false` as "false" with "0", #1820)
+        auto valueLiteral = dyn_cast<mlir_ts::LiteralType>(valueType);
+        auto valueBase = valueLiteral ? valueLiteral.getElementType() : valueType;
+        auto numericLoose = !strict && llvm::any_of(unionType.getTypes(), [&](mlir::Type member) {
+            return (isa<mlir_ts::BooleanType>(member) && isa<mlir_ts::StringType>(valueBase))
+                   || (isa<mlir_ts::StringType>(member) && isa<mlir_ts::BooleanType>(valueBase));
+        });
+        if (!unionIsOptional && !numericLoose
             && llvm::all_of(unionType.getTypes(), [&](mlir::Type member) { return isComparableForEquality(location, member, valueType, strict); }))
         {
             return mlir::success();

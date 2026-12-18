@@ -9,7 +9,8 @@
   another type first (`const m: I = made`) still has no place. A literal a `map` callback returns as an element of an
   interface array (`const ps: P[] = a.map(x => ({ x }))`) has its places too (#1819).
 - `x == "abc"` of a `string | number | null | undefined` failed to compile, "excessively deep" (#1816); a boolean member
-  and a string compare as numbers there, as in JavaScript (`false == "0"`).
+  and a string compare as numbers there, as in JavaScript (`false == "0"`), and so do a boolean and a string anywhere
+  else: `b == "0"` of a `false` was false (#1820).
 - `ap.inner = { v: 5 }` through an `any`, of an interface of fields only, gives an object of those fields (a copy); it
   threw "an object literal has no vtable" (#1818). An `any` holding undefined given as `string | undefined` (or any
   `T | undefined`) is undefined; it was the text "undefined", a number's 0.

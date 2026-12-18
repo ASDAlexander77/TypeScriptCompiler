@@ -2084,6 +2084,27 @@ namespace mlirgen
             }
         }
 
+        // `b == "0"` of a boolean and a string: both as numbers, as JavaScript's `==` does (`false == "0"` is true, #1820).
+        // It was false.
+        if ((opCode == SyntaxKind::EqualsEqualsToken || opCode == SyntaxKind::ExclamationEqualsToken)
+            && leftExpressionValue && rightExpressionValue)
+        {
+            auto baseOf = [](mlir::Type t) {
+                auto literalType = dyn_cast<mlir_ts::LiteralType>(t);
+                return literalType ? literalType.getElementType() : t;
+            };
+            auto leftType = baseOf(leftExpressionValue.getType());
+            auto rightType = baseOf(rightExpressionValue.getType());
+            if ((isa<mlir_ts::BooleanType>(leftType) && isa<mlir_ts::StringType>(rightType))
+                || (isa<mlir_ts::StringType>(leftType) && isa<mlir_ts::BooleanType>(rightType)))
+            {
+                CAST_A(leftNumber, location, getNumberType(), leftExpressionValue, genContext);
+                CAST_A(rightNumber, location, getNumberType(), rightExpressionValue, genContext);
+                leftExpressionValue = leftNumber;
+                rightExpressionValue = rightNumber;
+            }
+        }
+
         // in every model but -mm=own an `object` is an `any` box (MLIRGenImpl::cast): compared as `any`, so by what the boxes
         // hold (`<object>c === c` is true; two boxes of one class object are the same object). Against null or
         // undefined it stays the pointer's test.

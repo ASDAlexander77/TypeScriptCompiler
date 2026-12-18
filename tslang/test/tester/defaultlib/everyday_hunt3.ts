@@ -206,6 +206,14 @@ function unionEquality() {
 }
 function looseEquals(b: boolean | string | null | undefined, s: string) { return b == s; }
 
+// `==` of a boolean and a string compares both as numbers (#1820)
+function booleanStringEquality() {
+    const b: boolean | string = false;
+    assert(b == "0" && !(b == "1") && !(b != "0"));
+    let t = true;
+    assert(t == "1" && "1" == t && !(t == "") && t != "x");
+}
+
 // an object literal written through any into a field of an interface of fields only (#1818); an any holding
 // undefined given as `T | undefined` is the empty one
 interface Point2 { v: number; w?: string }
@@ -237,6 +245,7 @@ async function main() {
     logicalAssignments();
     optionalPlaces();
     unionEquality();
+    booleanStringEquality();
     throughAny();
     mappedPlaces();
     flattened();
