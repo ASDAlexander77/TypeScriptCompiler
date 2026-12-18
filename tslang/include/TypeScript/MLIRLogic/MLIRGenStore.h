@@ -936,6 +936,9 @@ struct ClassInfo
     // declared in a block of the module's code (`for (let i...) { class C { f = i; } }`): its members are discovered
     // where they are generated, as a function of such a block is (InternalFlags::InModuleBlock)
     bool inModuleBlock = false;
+    // made by a class expression (`const P = class { ... }`): its value is an instance standing for the class, which
+    // is given as the class where a constructor is asked for (#1861)
+    bool isExpression = false;
     // `@cpp`: a binding to C++ objects (MSVC/Itanium single inheritance) made elsewhere. The
     // instance is the C++ object, its first word the C++ vtable, and the class's methods are that
     // vtable's slots from 0 in declaration order, a base class's first: no `.instanceOf`, `.new`,

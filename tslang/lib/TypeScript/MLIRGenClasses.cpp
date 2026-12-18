@@ -1764,6 +1764,8 @@ namespace mlirgen
             return mlir::success();
         }
 
+        newClassPtr->isExpression = true;
+
         for (auto &classMember : classDeclarationAST->members)
         {
             // TODO:
@@ -7328,6 +7330,14 @@ genContext);
         {
             classType = mlir::cast<mlir_ts::ClassType>(valueClassValueType.getClassType());
             classValue = value;
+        }
+        // the value of a class expression (`const P = class { ... }; make(P, 3)`): an instance standing for the class
+        // (mlirGen(ClassExpression)), given as its class (#1861)
+        else if (auto instanceType = dyn_cast<mlir_ts::ClassType>(value.getType());
+                 instanceType && getClassInfoByFullName(instanceType.getName().getValue())
+                 && getClassInfoByFullName(instanceType.getName().getValue())->isExpression)
+        {
+            classType = instanceType;
         }
         else
         {
