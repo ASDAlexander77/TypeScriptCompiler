@@ -8795,6 +8795,18 @@ namespace mlirgen
                         {
                             writeClassTests();
                         }
+                        else if (pair.getKey() == "null" && compileOptions.strictNullChecks
+                                 && !isa<mlir_ts::StringType, mlir_ts::AnyType, mlir_ts::UnknownType>(type)
+                                 && !MLIRTypeHelper::isNullAbsorbingType(type)
+                                 && !(isa<mlir_ts::UnionType>(type)
+                                      && llvm::any_of(mlir::cast<mlir_ts::UnionType>(type).getTypes(),
+                                                      [](mlir::Type member) { return isa<mlir_ts::NullType>(member); })))
+                        {
+                            // `<number>x` of an `x: number | null` (TypeScript's assertion): its number, and a null there is
+                            // no number - `return t` was the compile error "can't cast from 'null' to 'number'" (#1890: the
+                            // library's reduce over a `(number | null)[]` with a `number` accumulator)
+                            ss << S("throw \"Can't cast from union type\";\n");
+                        }
                         else if (isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType>(type) && pair.getKey() != "array"
                                  && pair.getKey() != "null" && pair.getKey() != "undefined" && pair.getKey() != "object")
                         {
