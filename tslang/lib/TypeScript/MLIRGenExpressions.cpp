@@ -3920,6 +3920,39 @@ namespace mlirgen
             return *ofAny;
         }
 
+        // `a.flat(2)` of an array: `a.flat().flat()`, each taking one level away, which is the type TypeScript gives it
+        // (`flat()` takes no depth, #1783); a depth written as a number literal only
+        if (auto callee = stripParentheses(callExpression->expression); callee == SyntaxKind::PropertyAccessExpression
+            && !callExpression->questionDotToken && callExpression->arguments.size() == 1
+            && callExpression->arguments[0] == SyntaxKind::NumericLiteral
+            && MLIRHelper::getName(callee.as<PropertyAccessExpression>()->name) == "flat"
+            && !callee.as<PropertyAccessExpression>()->questionDotToken)
+        {
+            auto object = callee.as<PropertyAccessExpression>()->expression;
+            auto objectType = evaluate(object, genContext);
+            auto depthText = convertWideToUTF8(callExpression->arguments[0].as<NumericLiteral>()->text);
+            int depth = 0;
+            if (objectType && isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType>(objectType)
+                && !StringRef(depthText).getAsInteger(10, depth) && depth >= 1 && depth <= 32)
+            {
+                NodeFactory nf(NodeFactoryFlags::None);
+                Expression flattened = object;
+                for (auto level = 0; level < depth; level++)
+                {
+                    auto access = nf.createPropertyAccessExpression(flattened, nf.createIdentifier(S("flat")));
+                    access->pos = callee->pos;
+                    access->_end = callee->_end;
+                    auto call = nf.createCallExpression(access, undefined, NodeArray<Expression>());
+                    call->pos = callExpression->pos;
+                    call->_end = callExpression->_end;
+                    call->parent = callExpression->parent;
+                    flattened = call;
+                }
+
+                return mlirGen(flattened, genContext);
+            }
+        }
+
         MLIRValueGuard<std::string> copyGuard(MLIRHelper::anonymousNameCopy);
         if (auto copyName = callCopyNames.find(static_cast<const void *>(callExpression.operator->())); copyName != callCopyNames.end())
         {
