@@ -9537,6 +9537,13 @@ namespace mlirgen
                         types->try_emplace(key, fieldType);
                     }
                 }
+
+                // `o?: T` (a literal given to an interface has a place for each optional field it leaves out, #1799):
+                // not there while it is not set - left out of `in`, `Object.keys` and `for...in`, as in JavaScript
+                if (optionals && isOptionalField(type, key))
+                {
+                    optionals->insert(key);
+                }
             }
 
             return true;

@@ -1,5 +1,12 @@
 # What's new
 
+- An object literal given to an interface has a place for each optional field it leaves out: `const t: Todo = { id: 1 }`
+  then `t.done ??= false` or `t.due = "mon"` writes the field, as in JavaScript. It threw "the object has no place for
+  the optional field" (#1798, #1799). So does a literal given as an argument, returned, or pushed into an array of the
+  interface (`todos.push({ id: 2, title: "b" })`), whose fields are now of the interface's types too. A field not set is
+  not there: `"done" in t`, `Object.keys(t)`, `for...in` and `JSON.stringify` leave it out. Differences from Node: an
+  optional field that holds `undefined` is left out too, even one written as `{ done: undefined }`; a literal made as
+  another type first (`const m: I = made`, a `map` callback's result, #1819) still has no place.
 - Everyday programs, compared with Node (3):
   - `const back: Order = JSON.parse(text)` of an interface of fields only gives an object of those fields, each read from the
     parsed object by name (a copy); it threw "no vtable for interface" (#1804). Not under -mm=own.

@@ -17,6 +17,56 @@ function logicalAssignments() {
     assert(c.tags.length == 1);
     c.tags ??= ["y"];
     assert(c.tags.length == 1 && c.tags[0] == "x");
+
+    // ...and one the literal left out (#1798)
+    const e: Config = {};
+    e.tags ??= [];
+    e.tags.push("z");
+    assert(e.tags.length == 1 && e.tags[0] == "z");
+}
+
+// A literal given to an interface has a place for each optional field it leaves out, written later; one not set
+// is not there for `in`, `Object.keys`, `for...in` and JSON (#1799)
+interface Todo { id: number; title: string; done?: boolean; due?: string }
+interface Inner { v?: number }
+interface Outer { name: string; inner?: Inner; list?: Inner[] }
+function keysOf(t: Todo) {
+    let r = "";
+    for (const k in t) r += k + ";";
+    return r;
+}
+function makeTodo(id: number): Todo { return { id, title: "t" + id }; }
+function optionalPlaces() {
+    const t: Todo = { id: 1, title: "a" };
+    assert(!("done" in t) && Object.keys(t).join(",") == "id,title" && keysOf(t) == "id;title;");
+    assert(JSON.stringify(t) == "{\"id\":1,\"title\":\"a\"}");
+    t.done ??= false;
+    t.due = "mon";
+    assert("done" in t && t.done === false && t.due == "mon");
+    assert(Object.keys(t).join(",") == "id,title,done,due" && keysOf(t) == "id;title;done;due;");
+    const a: any = t;
+    assert("due" in a && !("nope" in a));
+
+    // given to a parameter, returned, pushed into an array of the interface
+    const todos: Todo[] = [];
+    todos.push({ id: 2, title: "b" }, makeTodo(3));
+    for (const x of todos) x.done ??= true;
+    assert(todos[0].done === true && todos[1].done === true);
+
+    // a literal inside one, and one through any
+    const o: Outer = { name: "o" };
+    o.inner ??= {};
+    o.inner.v = 4;
+    o.list ??= [];
+    o.list.push({ v: 1 }, {});
+    assert(JSON.stringify(o) == "{\"name\":\"o\",\"inner\":{\"v\":4},\"list\":[{\"v\":1},{}]}");
+    assert(Object.keys(o.list[1]).length == 0);
+    const p: Outer = { name: "p" };
+    const ap: any = p;
+    assert(!("inner" in ap));
+    ap.name = "q";
+    p.inner = { v: 5 };
+    assert("inner" in ap && ap.name == "q" && p.inner.v == 5);
 }
 
 // a recursive call with an `Array.isArray`-narrowed unknown (#1802)
@@ -146,6 +196,7 @@ function implementedFields() {
 async function main() {
     filledArrays();
     logicalAssignments();
+    optionalPlaces();
     flattened();
     ownProperties();
     parsedInterfaces();

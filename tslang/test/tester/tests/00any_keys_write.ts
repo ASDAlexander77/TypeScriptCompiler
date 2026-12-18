@@ -91,11 +91,24 @@ function main() {
     y.n = 9;
     assert(i.n == 9 && i.o == "set" && "o" in y, "an interface");
 
-    // an object made without an optional field has no place for it
+    // a literal given to an interface has a place for each optional field it leaves out (#1799): not there
+    // until it is written
     const j: I = { n: 1 };
-    assert(throws(() => { j.o = "a"; }), "no place, typed");
-    const yj: any = j;
-    assert(throws(() => { yj.o = "a"; }), "no place, through any");
+    assert(!("o" in j), "a place, not set");
+    j.o = "a";
+    assert(j.o == "a" && "o" in j, "a place, typed");
+    const k: I = { n: 1 };
+    const yk: any = k;
+    assert(!("o" in yk), "a place, not set, through any");
+    yk.o = "b";
+    assert(k.o == "b" && "o" in yk, "a place, through any");
+
+    // an object made as another type, without the optional field, has no place for it
+    const made = { n: 1 };
+    const m: I = made;
+    assert(throws(() => { m.o = "a"; }), "no place, typed");
+    const ym: any = m;
+    assert(throws(() => { ym.o = "a"; }), "no place, through any");
 
     // an array: in range, or one past its end
     const arr = [1, 2, 3];
