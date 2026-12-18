@@ -10578,6 +10578,8 @@ class MLIRGenImpl
         return value;
     }
 
+    ValueOrLogicalResult mlirGenKeyChoiceIncrement(mlir::Location location, SyntaxKind opCode, Expression operand, bool prefix,
+                                                   const GenContext &genContext);
     ValueOrLogicalResult mlirGenAccessorIncrement(mlir::Location location, SyntaxKind opCode, mlir::Value accessorValue,
                                                   bool prefix, const GenContext &genContext);
 

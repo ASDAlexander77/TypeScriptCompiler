@@ -999,6 +999,36 @@ namespace mlirgen
         return prefix ? mlir::Value(newValue) : accessorValue;
     }
 
+    // `counts[k]++` of an object literal and a `k` of its keys (`"a" | "b"`): read through a choice of its fields, which is no
+    // place to store to - so `counts[k] += 1`, as an assignment of such a key is made; the value is the new one for a
+    // prefix operator, the old one for a postfix one (#1888: "'++'/'--' on a get/set accessor property is not supported")
+    ValueOrLogicalResult MLIRGenImpl::mlirGenKeyChoiceIncrement(mlir::Location location, SyntaxKind opCode, Expression operand,
+                                                                bool prefix, const GenContext &genContext)
+    {
+        NodeFactory nf(NodeFactoryFlags::None);
+        auto assignOp = opCode == SyntaxKind::PlusPlusToken ? SyntaxKind::PlusEqualsToken : SyntaxKind::MinusEqualsToken;
+        auto assignment = nf.createBinaryExpression(operand, nf.createToken(assignOp), nf.createNumericLiteral(S("1")));
+        assignment->pos = operand->pos;
+        assignment->_end = operand->_end;
+        auto result = mlirGen(assignment.as<Expression>(), genContext);
+        EXIT_IF_FAILED_OR_NO_VALUE(result)
+        auto newValue = V(result);
+        if (prefix)
+        {
+            return newValue;
+        }
+
+        mlir::Value one = builder.create<mlir_ts::ConstantOp>(location, builder.getI32Type(), builder.getI32IntegerAttr(1));
+        if (newValue.getType() != one.getType())
+        {
+            CAST(one, location, newValue.getType(), one, genContext);
+        }
+
+        auto back = opCode == SyntaxKind::PlusPlusToken ? SyntaxKind::MinusToken : SyntaxKind::PlusToken;
+        return V(builder.create<mlir_ts::ArithmeticBinaryOp>(location, newValue.getType(),
+                                                              builder.getI32IntegerAttr(static_cast<int32_t>(back)), newValue, one));
+    }
+
     // `++`/`--` on an `any` (`var x; x = 1; x++`): the number it holds plus or minus one, stored back boxed. The
     // value is a number, the new one for a prefix operator and the old one for a postfix one, as in TypeScript.
     ValueOrLogicalResult MLIRGenImpl::mlirGenAnyIncrement(mlir::Location location, SyntaxKind opCode, mlir::Value anyValue,
@@ -1141,6 +1171,11 @@ namespace mlirgen
                 return mlirGenAccessorIncrement(location, opCode, expressionValue, true, genContext);
             }
 
+            if (auto choice = expressionValue.getDefiningOp<mlir_ts::IfOp>(); choice && choice->hasAttr(CLASS_KEY_READ_ATTR_NAME))
+            {
+                return mlirGenKeyChoiceIncrement(location, opCode, expression, true, genContext);
+            }
+
             if (isa<mlir_ts::AnyType>(expressionValue.getType()))
             {
                 return mlirGenAnyIncrement(location, opCode, expressionValue, true, genContext);
@@ -1191,6 +1226,11 @@ namespace mlirgen
                 || isAccessorValue(expressionValue) && mth.isNumericType(mth.stripOptionalType(expressionValue.getType())))
             {
                 return mlirGenAccessorIncrement(location, opCode, expressionValue, false, genContext);
+            }
+
+            if (auto choice = expressionValue.getDefiningOp<mlir_ts::IfOp>(); choice && choice->hasAttr(CLASS_KEY_READ_ATTR_NAME))
+            {
+                return mlirGenKeyChoiceIncrement(location, opCode, expression, false, genContext);
             }
 
             if (isa<mlir_ts::AnyType>(expressionValue.getType()))
