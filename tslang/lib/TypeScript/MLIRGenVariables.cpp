@@ -2602,6 +2602,27 @@ namespace mlirgen
                                              genContext);
         }
 
+        // `const id = setInterval(() => { ... clearInterval(id); }, 5)`: the result of a function the call names, its type
+        // declared and not generic (#1824; "can't resolve name: id" before)
+        if (initializer == SyntaxKind::CallExpression)
+        {
+            auto callExpression = initializer.as<CallExpression>();
+            if (callExpression->expression != SyntaxKind::Identifier || callExpression->typeArguments.size() > 0
+                || !functionInInitializerReadsName(initializer, MLIRHelper::getName(item->name)))
+            {
+                return mlir::Type();
+            }
+
+            auto calleeType = evaluate(callExpression->expression, genContext);
+            auto funcType = dyn_cast_or_null<mlir_ts::FunctionType>(calleeType);
+            if (!funcType || funcType.getNumResults() != 1 || mth.isGenericType(funcType))
+            {
+                return mlir::Type();
+            }
+
+            return funcType.getResult(0);
+        }
+
         if (initializer != SyntaxKind::ArrowFunction && initializer != SyntaxKind::FunctionExpression)
         {
             return mlir::Type();
