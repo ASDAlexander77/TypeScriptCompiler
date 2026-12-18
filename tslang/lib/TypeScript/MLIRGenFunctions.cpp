@@ -301,6 +301,14 @@ namespace mlirgen
                 continue;
             }
 
+            // ...and on a static method (`static create(this: typeof Model, n: string)`): its `this` is the class, known by
+            // its type, which no argument gives (#1880: "Expected 2 arguments, but got 1")
+            if (namePtr == THIS_NAME && isStatic
+                && (kind == SyntaxKind::MethodDeclaration || kind == SyntaxKind::GetAccessor || kind == SyntaxKind::SetAccessor))
+            {
+                continue;
+            }
+
             // `this: void` says the function uses no `this`: no parameter at all ("'Void' can't be used as
             // parameter type")
             if (namePtr == THIS_NAME && arg->type && arg->type == SyntaxKind::VoidKeyword)
