@@ -1,5 +1,7 @@
 # What's new
 
+- A function with a generic tag (`` id`text` ``) and a call of an `any` (`f(x => x)` with `f: any`) failed to compile now and
+  then, with no message: the call's arguments were taken for the tag's strings.
 - The Visual Studio build customization ([docs/VisualStudio/CustomTool](VisualStudio/CustomTool/README.md)) has today's
   options (memory model, entry point, exports, tsconfig.json, ...), puts tslang's errors in the Error List with their
   place and `tslang(N)`, and links tslang's runtime into an executable or a DLL.
