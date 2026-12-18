@@ -1,5 +1,9 @@
 # What's new
 
+- A module compiled into an object of its own (`--emit=obj`, as a CMake build does) runs its top-level code after that of
+  the modules it imports, whichever order the objects are linked in, as the JIT and `--emit=exe` run them. Linked before
+  them, `const n = w.length` read an import's `w` not made yet: 0, or null. Optimized builds hid it where the values
+  folded into constants.
 - Everyday programs, compared with Node (2):
   - The elements of an array literal: `[{ age: 3 }, {}]` is an array of `{ age?: number }`, so `{}`'s `age` is undefined (it
     read null) and the first given for `{ age?: number }` keeps its 3 (#1774, #1776); `[{ u: 12.5 }, { u: 3 }]` is of one

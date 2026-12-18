@@ -30442,6 +30442,10 @@ class MLIRGenImpl
         std::vector<ImportedLibrary> libraries;
     };
     llvm::StringMap<ModuleImports> moduleImportsCache;
+    // (declared with the struct, in the same section: GCC refuses a struct declared and defined under two accesses)
+    ModuleImports &moduleImportsOf(mlir::Location location, const std::string &file);
+    int importDepthOf(mlir::Location location, const std::string &file, llvm::StringSet<> &onPath,
+                      llvm::StringMap<int> &depths);
     // The path an import names each file libraryHoldingModule reached by (includeFilePath): the file's parse there is
     // the one the import makes (parsedImports).
     llvm::StringMap<std::string> moduleImportPaths;

@@ -1006,6 +1006,9 @@
 // --emit=exe and dll (CompileOptions::constructorOrder): above those an object given or a library has, each import's
 // in turn, then the program's
 #define FIRST_IMPORT_CONSTRUCTOR_ORDER 50000
+// --emit=obj of a module that imports others: this, and its import depth above it (CompileOptions::importDepth), so it
+// runs after the modules it imports whichever order the objects are linked in; below the orders of --emit=exe
+#define IMPORTER_OBJECT_CONSTRUCTOR_ORDER 40000
 #define PROGRAM_CONSTRUCTOR_ORDER 60000
 
 #endif // DEFINES_H_

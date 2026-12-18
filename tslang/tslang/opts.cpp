@@ -58,6 +58,7 @@ CompileOptions prepareOptions()
 
     CompileOptions compileOptions;
     compileOptions.isJit = emitAction.getValue() == Action::RunJIT;
+    compileOptions.findImportDepth = emitAction.getValue() == Action::DumpObj || emitAction.getValue() == Action::DumpAssembly;
     compileOptions.memoryModel = memoryModelOpt.getValue();
     compileOptions.atomicRC = atomicRCOpt.getValue();
     compileOptions.ownFallback = ownFallbackOpt.getValue();

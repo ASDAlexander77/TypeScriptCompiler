@@ -1982,6 +1982,16 @@ namespace mlirgen
             compileOptions.generateDebugInfo = storeDebugInfo;
             if (mlir::succeeded(mlirCodeGenModule(module, includeFiles)))
             {
+                if (compileOptions.findImportDepth)
+                {
+                    auto mainPath = convertWideToUTF8(module->fileName);
+                    auto mainFile = canonicalFilePath(mainPath);
+                    moduleImportPaths.try_emplace(mainFile, mainPath);
+                    llvm::StringSet<> onPath;
+                    llvm::StringMap<int> depths;
+                    compileOptions.importDepth = importDepthOf(loc(module), mainFile, onPath, depths);
+                }
+
                 devirtualizeClosedMethods();
                 markFinalClasses();
                 markDebugStatements();
@@ -5449,6 +5459,128 @@ namespace mlirgen
         return fullPath;
     }
 
+    // What a source module's top-level imports name, read from its text once (moduleImportsCache). A file named by an
+    // import seen before (moduleImportPaths) is read by the parse that import makes.
+    MLIRGenImpl::ModuleImports &MLIRGenImpl::moduleImportsOf(mlir::Location location, const std::string &file)
+    {
+        auto &importPaths = moduleImportPaths;
+        auto cached = moduleImportsCache.find(file);
+        if (cached != moduleImportsCache.end())
+        {
+            return cached->second;
+        }
+
+        ModuleImports imports;
+        // A module the JIT cache declares: its manifest lists the modules and libraries it reaches, so its
+        // text is not parsed (all of it was, for every module of the program, on each recompile)
+        auto declared = compileOptions.moduleDeclarations.find(file);
+        if (declared != compileOptions.moduleDeclarations.end())
+        {
+            imports.sources = declared->second.imports;
+            for (auto &[library, dynamic] : declared->second.libraries)
+            {
+                imports.libraries.push_back({library, dynamic});
+            }
+        }
+        // a file that does not open is the import's to report
+        else if (sys::fs::exists(file) && !StringRef(file).ends_with(".d.ts"))
+        {
+            // The parse the import itself uses (parsedImports): read here first, it was parsed a second time
+            // when the module was imported, every module reached so, in every compile. Only read: one already
+            // parsed may be being generated (an import cycle), so it is not marked unprocessed. A file
+            // named by no import seen here (a module the JIT cache declares lists it) is parsed on its own,
+            // under its canonical path, as before. The file's own imports are named from its directory, as
+            // generating it names them (SourceFileScope), so each is the path its import will parse it by.
+            SourceFile source;
+            MLIRValueGuard<llvm::StringRef> fileNameGuard(mainSourceFileName);
+            auto importPath = importPaths.find(file);
+            auto namedFromOwnDirectory = importPath != importPaths.end();
+            if (namedFromOwnDirectory)
+            {
+                auto parsed = parsedImports.find(file);
+                source = parsed != parsedImports.end() ? parsed->second.first
+                                                       : loadImportFile(location, importPath->second, file).first;
+                // as SourceFileScope names it; after the parse, which looks for referenced files beside the
+                // main file too
+                if (source)
+                {
+                    mainSourceFileName = llvm::StringRef(convertWideToUTF8(source->fileName)).copy(stringAllocator);
+                }
+            }
+            else
+            {
+                source = loadIncludeFile(location, file).first;
+            }
+
+            if (source)
+            {
+                for (auto statement : source->statements)
+                {
+                    if (statement != SyntaxKind::ImportDeclaration)
+                    {
+                        continue;
+                    }
+
+                    auto importDeclaration = statement.as<ImportDeclaration>();
+                    if (importDeclaration->moduleSpecifier != SyntaxKind::StringLiteral)
+                    {
+                        continue;
+                    }
+
+                    auto specifier = convertWideToUTF8(importDeclaration->moduleSpecifier.as<ts::StringLiteral>()->text);
+                    auto libraryPath = importLibraryPath(specifier);
+                    if (sys::fs::exists(libraryPath))
+                    {
+                        imports.libraries.push_back({libraryPath, !MLIRHelper::hasDecorator(importDeclaration, "static")});
+                    }
+                    else
+                    {
+                        auto sourcePath = includeFilePath(specifier);
+                        auto canonical = canonicalFilePath(sourcePath);
+                        // (a path named from another file's directory is not the one its import parses by)
+                        if (namedFromOwnDirectory)
+                        {
+                            importPaths.try_emplace(canonical, sourcePath);
+                        }
+
+                        imports.sources.push_back(canonical);
+                    }
+                }
+            }
+        }
+
+        return moduleImportsCache.insert({file, std::move(imports)}).first->second;
+    }
+
+    // How deep the module's imports go: 0 with no import of a source module, else one more than the deepest of them. An
+    // object compiled on its own (--emit=obj) runs its top-level code by that (tslang.cpp, constructorOrder), so an
+    // importer's runs after that of the modules it imports, whichever order the objects are linked in. A module back in
+    // a cycle counts as none.
+    int MLIRGenImpl::importDepthOf(mlir::Location location, const std::string &file, llvm::StringSet<> &onPath,
+                                   llvm::StringMap<int> &depths)
+    {
+        if (auto known = depths.find(file); known != depths.end())
+        {
+            return known->second;
+        }
+
+        if (!onPath.insert(file).second)
+        {
+            return -1;
+        }
+
+        auto depth = 0;
+        auto sources = moduleImportsOf(location, file).sources;
+        for (auto &source : sources)
+        {
+            depth = std::max(depth, importDepthOf(location, source, onPath, depths) + 1);
+        }
+
+        onPath.erase(file);
+        depths[file] = depth;
+        return depth;
+    }
+
     std::optional<MLIRGenImpl::ImportedLibrary> MLIRGenImpl::libraryHoldingModule(mlir::Location location, StringRef fullPath,
                                                                                 ArrayRef<std::string> declSymbols)
     {
@@ -5498,92 +5630,7 @@ namespace mlirgen
                 continue;
             }
 
-            auto cached = moduleImportsCache.find(file);
-            if (cached == moduleImportsCache.end())
-            {
-                ModuleImports imports;
-                // A module the JIT cache declares: its manifest lists the modules and libraries it reaches, so its
-                // text is not parsed (all of it was, for every module of the program, on each recompile)
-                auto declared = compileOptions.moduleDeclarations.find(file);
-                if (declared != compileOptions.moduleDeclarations.end())
-                {
-                    imports.sources = declared->second.imports;
-                    for (auto &[library, dynamic] : declared->second.libraries)
-                    {
-                        imports.libraries.push_back({library, dynamic});
-                    }
-                }
-                // a file that does not open is the import's to report
-                else if (sys::fs::exists(file) && !StringRef(file).ends_with(".d.ts"))
-                {
-                    // The parse the import itself uses (parsedImports): read here first, it was parsed a second time
-                    // when the module was imported, every module reached so, in every compile. Only read: one already
-                    // parsed may be being generated (an import cycle), so it is not marked unprocessed. A file
-                    // named by no import seen here (a module the JIT cache declares lists it) is parsed on its own,
-                    // under its canonical path, as before. The file's own imports are named from its directory, as
-                    // generating it names them (SourceFileScope), so each is the path its import will parse it by.
-                    SourceFile source;
-                    MLIRValueGuard<llvm::StringRef> fileNameGuard(mainSourceFileName);
-                    auto importPath = importPaths.find(file);
-                    auto namedFromOwnDirectory = importPath != importPaths.end();
-                    if (namedFromOwnDirectory)
-                    {
-                        auto parsed = parsedImports.find(file);
-                        source = parsed != parsedImports.end() ? parsed->second.first
-                                                               : loadImportFile(location, importPath->second, file).first;
-                        // as SourceFileScope names it; after the parse, which looks for referenced files beside the
-                        // main file too
-                        if (source)
-                        {
-                            mainSourceFileName = llvm::StringRef(convertWideToUTF8(source->fileName)).copy(stringAllocator);
-                        }
-                    }
-                    else
-                    {
-                        source = loadIncludeFile(location, file).first;
-                    }
-
-                    if (source)
-                    {
-                        for (auto statement : source->statements)
-                        {
-                            if (statement != SyntaxKind::ImportDeclaration)
-                            {
-                                continue;
-                            }
-
-                            auto importDeclaration = statement.as<ImportDeclaration>();
-                            if (importDeclaration->moduleSpecifier != SyntaxKind::StringLiteral)
-                            {
-                                continue;
-                            }
-
-                            auto specifier = convertWideToUTF8(importDeclaration->moduleSpecifier.as<ts::StringLiteral>()->text);
-                            auto libraryPath = importLibraryPath(specifier);
-                            if (sys::fs::exists(libraryPath))
-                            {
-                                imports.libraries.push_back({libraryPath, !MLIRHelper::hasDecorator(importDeclaration, "static")});
-                            }
-                            else
-                            {
-                                auto sourcePath = includeFilePath(specifier);
-                                auto canonical = canonicalFilePath(sourcePath);
-                                // (a path named from another file's directory is not the one its import parses by)
-                                if (namedFromOwnDirectory)
-                                {
-                                    importPaths.try_emplace(canonical, sourcePath);
-                                }
-
-                                imports.sources.push_back(canonical);
-                            }
-                        }
-                    }
-                }
-
-                cached = moduleImportsCache.insert({file, std::move(imports)}).first;
-            }
-
-            auto &imports = cached->second;
+            auto &imports = moduleImportsOf(location, file);
             for (auto &library : imports.libraries)
             {
                 if (libraryHolds(library.path))

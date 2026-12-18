@@ -5689,6 +5689,18 @@ add_test(NAME test-compile-exe-imports
                  "-DOPT=${async_without_collector_opt}"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/exe-imports.cmake")
 
+# a module compiled into an object of its own runs its top-level code after the modules it imports, whichever order the
+# objects are linked in - see object-start-order.cmake
+add_test(NAME test-compile-object-start-order
+         COMMAND ${CMAKE_COMMAND}
+                 "-DTSLANG=$<TARGET_FILE:tslang>"
+                 "-DTESTS_DIR=${PROJECT_SOURCE_DIR}/test/tester/tests"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/object-start-order"
+                 "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
+                 "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                 "-DOPT=${async_without_collector_opt}"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/object-start-order.cmake")
+
 # #1339: --emit=exe leaves out of the vtables, and the executable, the methods no module of the program calls - see
 # unread-virtual-slots-exe.cmake
 add_test(NAME test-compile-exe-unread-virtual-slots
