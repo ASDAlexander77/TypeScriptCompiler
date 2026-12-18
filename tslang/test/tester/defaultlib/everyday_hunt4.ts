@@ -98,6 +98,8 @@ function mixedValues() {
     const v: number | number[] = [2, 3];
     const a: any = [1];
     assert(JSON.stringify(a.concat(v)) == "[1,2,3]", "concat of a union");
+    const nested: any[] = [1, [2, 3]];
+    assert(JSON.stringify(nested.reduce((acc, x) => acc.concat(x), [])) == "[1,2,3]", "concat of an any");
 }
 
 // timers run after main returns, in time order (#1824)
@@ -136,7 +138,7 @@ function main() {
     keyOrder();
     fromEntriesOfUnion();
     const m = new Money(330);
-    assert(+m == 330 && m * 2 == 660, "valueOf");
+    assert(+m == 330 && m * 2 == 660 && (m as any) > 300, "valueOf");
     repo();
     anyArray();
     mixedValues();

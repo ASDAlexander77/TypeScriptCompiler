@@ -6990,8 +6990,43 @@ namespace mlirgen
 
     ValueOrLogicalResult MLIRGenImpl::castPrimitiveTypeFromAny(mlir::Location location, mlir::Type type, mlir::Value value, const GenContext &genContext)
     {
+        // the classes of the program whose valueOf gives a number, so far: a number of an `any` holding one is its
+        // valueOf's (#1837). The helper is named by how many there are, so a later cast, which knows more of them,
+        // makes its own
+        SmallVector<mlir::Type> valueOfClasses;
+        if (mlir::isa<mlir_ts::NumberType>(type))
+        {
+            for (auto &classInfo : moduleClasses)
+            {
+                if (!classInfo || !classInfo->classType || !classInfo->hasRTTI || classInfo->isValue || classInfo->isCppVTable
+                    || classInfo->isDynamicImport || !fullNameGlobalsMap.count(concat(classInfo->fullName, RTTI_NAME)))
+                {
+                    continue;
+                }
+
+                auto methodIndex = classInfo->getMethodIndex("valueOf");
+                if (methodIndex < 0)
+                {
+                    continue;
+                }
+
+                auto &methodInfo = classInfo->methods[methodIndex];
+                if (methodInfo.isStatic || !methodInfo.funcType || methodInfo.funcType.getNumResults() != 1
+                    || !isa<mlir_ts::NumberType>(methodInfo.funcType.getResult(0)) || methodInfo.funcType.getNumInputs() != 1
+                    || llvm::is_contained(valueOfClasses, classInfo->classType))
+                {
+                    continue;
+                }
+
+                valueOfClasses.push_back(classInfo->classType);
+            }
+
+        }
+
         // info, we add "_" extra as scanner append "_" in front of "__";
-        auto funcName = ".unbox";
+        auto helperName = valueOfClasses.empty() ? std::string("unbox") : "unbox_vo" + std::to_string(valueOfClasses.size());
+        auto funcNameStr = "." + helperName;
+        auto funcName = StringRef(funcNameStr);
 
         // we need to remove current implementation as we have different implementation per union type
         removeGenericFunctionMap(funcName);
@@ -7001,7 +7036,7 @@ namespace mlirgen
 
         StringMap<boolean> typeOfs;
         SmallVector<mlir::Type> classInstances;
-        ss << S("function __unbox<T>(a: any) : T {\nconst b = a;\n");
+        ss << S("function __") << stows(helperName) << S("<T>(a: any) : T {\nconst b = a;\n");
         auto subType = type;
         auto hasUnsupportedType = false;
         mlir::TypeSwitch<mlir::Type>(subType)
@@ -7155,6 +7190,24 @@ namespace mlirgen
                 ss << "\nif (typeof a == 'undefined') return NaN;";
             }
 
+            // an object's number is its valueOf's (`(m as any) > 300` of a class with valueOf, #1837): asked of each
+            // class of the program whose valueOf gives a number (not through the `any`'s keys: reading them unboxes a
+            // number, which made this helper again)
+            if (mlir::isa<mlir_ts::NumberType>(type))
+            {
+                if (!valueOfClasses.empty())
+                {
+                    ss << "\nif (typeof a == 'class') {";
+                    for (auto [index, _] : enumerate(valueOfClasses))
+                    {
+                        ss << "\nif (a instanceof TYPE_VALUE_OF_ALIAS" << index << ") return (<TYPE_VALUE_OF_ALIAS" << index
+                           << ">a).valueOf();";
+                    }
+
+                    ss << "\n}";
+                }
+            }
+
             if (isInteger) {
                 ss << "\nif (typeof a == 'undefined') return 0;";
             }
@@ -7210,6 +7263,11 @@ namespace mlirgen
         for (auto [index, instanceOfType] : enumerate(classInstances))
         {
             funcCallGenContext.typeAliasMap.insert_or_assign("TYPE_INST_ALIAS" + std::to_string(index), instanceOfType);
+        }
+
+        for (auto [index, valueOfType] : enumerate(valueOfClasses))
+        {
+            funcCallGenContext.typeAliasMap.insert_or_assign("TYPE_VALUE_OF_ALIAS" + std::to_string(index), valueOfType);
         }
 
         // Any interface type will do to read an interface value back out of the box: they all
