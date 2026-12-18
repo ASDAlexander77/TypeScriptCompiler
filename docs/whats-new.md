@@ -11,6 +11,12 @@
   (#1863); `T | undefined` of an optional T is that optional: `Record<string, number | undefined>` read every value as
   undefined and a `Box<number | undefined>` ran out of memory (#1865); `throw last` of an `unknown` (#1866); the value
   of `yield*`, the delegate's return value, under gc and rc (#1868).
+- Array loop nests are fast again: a nest over arrays that do not overlap runs a copy that knows it. Since arrays are
+  references, the data of two arrays could be the same memory as far as the optimizer knew, so matmul's `c[i][j] +=
+  a[i][k] * b[k][j]` checked `c` against `b` around every row and wrote the row back on every `k`. Before the nest, the
+  first and last address each array's accesses reach are compared; when the arrays written overlap none of the others,
+  the copy runs, otherwise the nest as written (`matmul(a, a, a)` gives what it did). The loop around a growing write
+  `c[i] = ...` is versioned with it, once for the nest. nbench matmul (20x): 239 ms -> 166 ms, 11-19's speed (#1845).
 - A linked list of any length is freed: the release of an object whose class has a field of its own type walks down the
   chain in a loop. 20,000 nodes overflowed the stack under `-mm=own`, one call for each node (#1844).
 - Compile time of programs with many classes is linear again: the member tables looked each class's symbols up by
