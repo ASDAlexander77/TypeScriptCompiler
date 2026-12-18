@@ -4421,8 +4421,9 @@ if (WIN32)
              COMMAND ${CMAKE_COMMAND}
                      "-DTSLANG=$<TARGET_FILE:tslang>"
                      "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}/test/tester/tests"
-                     "-DEXPECT_RETURN_DRY_RUNS_MAX=12"
-                     "-DEXPECT_DISCOVERY_BODIES_MAX=10"
+                     # (+2 each since a generator with no type written has return() and throw() of its own, #1874)
+                     "-DEXPECT_RETURN_DRY_RUNS_MAX=14"
+                     "-DEXPECT_DISCOVERY_BODIES_MAX=12"
                      "-DEXPECT_LOOP_WRITE_WALKS_MAX=22"
                      "-DEXPECT_LOC_COMPUTED_MAX=280"
                      "-DEXPECT_LOC_CACHE_HITS_MIN=1500"
