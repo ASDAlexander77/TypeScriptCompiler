@@ -520,6 +520,24 @@ namespace mlirgen
             }
         }
 
+        // `T extends { length: number }` (an interface or a type literal of that field alone) of a string or an array:
+        // they have a length, as in TypeScript (#1789)
+        if (extendsResult != ExtendsResult::True
+            && (isa<mlir_ts::StringType, mlir_ts::ArrayType, mlir_ts::ConstArrayType>(type)
+                || (isa<mlir_ts::LiteralType>(type) && isa<mlir_ts::StringType>(mlir::cast<mlir_ts::LiteralType>(type).getElementType())))
+            && isa<mlir_ts::InterfaceType, mlir_ts::TupleType, mlir_ts::ObjectType>(constraintType))
+        {
+            llvm::SmallVector<mlir_ts::FieldInfo> fields;
+            if (mlir::succeeded(mth.getFields(constraintType, fields)) && !fields.empty()
+                && llvm::all_of(fields, [&](auto &field) {
+                       auto name = dyn_cast_or_null<mlir::StringAttr>(field.id);
+                       return name && name.getValue() == LENGTH_FIELD_NAME && mth.isNumericType(mth.stripOptionalType(field.type));
+                   }))
+            {
+                extendsResult = ExtendsResult::True;
+            }
+        }
+
         if (extendsResult != ExtendsResult::True)
         {
             // special case when we work with generic type(which are not specialized yet)
