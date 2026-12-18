@@ -10280,21 +10280,7 @@ class MLIRGenImpl
                             return builder.create<mlir_ts::ConstantOp>(
                                 location, constantOp.getType(), builder.getFloatAttr(floatAttr.getType(), floatAttr.getValue()));
                         })
-                        .Case<mlir::StringAttr>([&](auto strAttr) {
-#ifdef NUMBER_F64
-                            auto floatType = mlir::Float64Type::get(builder.getContext());
-#else
-                            auto floatType = mlir::Float32Type::get(builder.getContext());
-#endif                            
-                            APFloat fValue(APFloatBase::IEEEdouble());
-                            if (llvm::errorToBool(fValue.convertFromString(strAttr.getValue(), APFloat::rmNearestTiesToEven).takeError()))
-                            {
-                                fValue = APFloat::getNaN(fValue.getSemantics());
-                            }
-
-                            return V(builder.create<mlir_ts::ConstantOp>(
-                                location, floatType, builder.getFloatAttr(floatType, fValue)));
-                        })
+                        // (a string is read at run time, as JavaScript reads one: "0b101" is 5, "" is 0, #1854)
                         .Default([](auto) {
                             return mlir::Value();
                         });                        
@@ -10353,21 +10339,7 @@ class MLIRGenImpl
                             return builder.create<mlir_ts::ConstantOp>(
                                 location, constantOp.getType(), builder.getFloatAttr(floatAttr.getType(), -floatAttr.getValue()));
                         })
-                        .Case<mlir::StringAttr>([&](auto strAttr) {
-#ifdef NUMBER_F64
-                            auto floatType = mlir::Float64Type::get(builder.getContext());
-#else                            
-                            auto floatType = mlir::Float32Type::get(builder.getContext());
-#endif
-                            APFloat fValue(APFloatBase::IEEEdouble());                            
-                            if (llvm::errorToBool(fValue.convertFromString(strAttr.getValue(), APFloat::rmNearestTiesToEven).takeError()))
-                            {
-                                fValue = APFloat::getNaN(fValue.getSemantics());
-                            }
-
-                            return V(builder.create<mlir_ts::ConstantOp>(
-                                location, floatType, builder.getFloatAttr(floatType, -fValue)));
-                        })                        
+                        // (a string is read at run time, as JavaScript reads one: "0b101" is 5, "" is 0, #1854)
                         .Default([](auto) {
                             return mlir::Value();
                         });
