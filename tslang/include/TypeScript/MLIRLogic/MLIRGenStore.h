@@ -335,6 +335,10 @@ struct InterfaceInfo
     mlir_ts::InterfaceType interfaceType;
 
     mlir_ts::InterfaceType originInterfaceType;
+
+    // the type arguments of a specialization of a generic interface, in the order of its type parameters
+    // (`new MemRepo()` given to a `Repo<X>` takes X from them, #1839)
+    llvm::SmallVector<mlir::Type> typeArgs;
     
     llvm::SmallVector<InterfaceInfoWithOffset> extends;
 

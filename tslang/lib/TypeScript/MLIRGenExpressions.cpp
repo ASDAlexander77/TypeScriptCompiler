@@ -6631,6 +6631,76 @@ namespace mlirgen
                     genericClassType = classInfo->originClassType;
                 }
 
+                // `const r: Repo<X> = new MemRepo()` of a `class MemRepo<T> implements Repo<T>`: T is X, the receiver's
+                // argument where the class gives its own parameter to the interface (#1839; it was made for T's constraint,
+                // another layout)
+                auto receiverInterfaceType = dyn_cast<mlir_ts::InterfaceType>(mth.stripOptionalType(genContext.receiverType));
+                auto genericClassInfo = genericClassType ? getGenericClassInfoByFullName(genericClassType.getName().getValue())
+                                                         : GenericClassInfo::TypePtr();
+                auto receiverInterfaceInfo = receiverInterfaceType ? getInterfaceInfoByFullName(receiverInterfaceType.getName().getValue())
+                                                                   : InterfaceInfo::TypePtr();
+                if (genericClassInfo && genericClassInfo->classDeclaration && receiverInterfaceInfo
+                    && receiverInterfaceInfo->originInterfaceType && !receiverInterfaceInfo->typeArgs.empty())
+                {
+                    llvm::StringMap<mlir::Type> classArgs;
+                    for (auto &heritageClause : genericClassInfo->classDeclaration->heritageClauses)
+                    {
+                        if (heritageClause->token != SyntaxKind::ImplementsKeyword)
+                        {
+                            continue;
+                        }
+
+                        for (auto &implemented : heritageClause->types)
+                        {
+                            if (implemented->expression != SyntaxKind::Identifier
+                                || implemented->typeArguments.size() != receiverInterfaceInfo->typeArgs.size())
+                            {
+                                continue;
+                            }
+
+                            // (the generic interface by its name, as the class's declaration wrote it)
+                            auto implementedName = MLIRHelper::getName(implemented->expression.as<Identifier>());
+                            auto originName = receiverInterfaceInfo->originInterfaceType.getName().getValue();
+                            if (originName != implementedName && !originName.ends_with("." + implementedName))
+                            {
+                                continue;
+                            }
+
+                            for (auto [index, typeArgument] : llvm::enumerate(implemented->typeArguments))
+                            {
+                                if (typeArgument == SyntaxKind::TypeReference
+                                    && typeArgument.as<TypeReferenceNode>()->typeName == SyntaxKind::Identifier
+                                    && receiverInterfaceInfo->typeArgs[index])
+                                {
+                                    classArgs[MLIRHelper::getName(typeArgument.as<TypeReferenceNode>()->typeName.as<Identifier>())] =
+                                        receiverInterfaceInfo->typeArgs[index];
+                                }
+                            }
+                        }
+                    }
+
+                    auto allGiven = !genericClassInfo->typeParams.empty()
+                        && llvm::all_of(genericClassInfo->typeParams, [&](auto &typeParam) { return classArgs.count(typeParam->getName()); });
+                    if (allGiven)
+                    {
+                        NodeFactory nf(NodeFactoryFlags::None);
+                        GenContext argsGenContext(genContext);
+                        NodeArray<TypeNode> typeArgumentNodes;
+                        for (auto [index, typeParam] : llvm::enumerate(genericClassInfo->typeParams))
+                        {
+                            auto alias = ".NEW_RECEIVER_ARG" + std::to_string(index);
+                            argsGenContext.typeAliasMap.insert_or_assign(alias, classArgs[typeParam->getName()]);
+                            typeArgumentNodes.push_back(nf.createTypeReferenceNode(nf.createIdentifier(stows(alias)).as<Node>()));
+                        }
+
+                        auto specialized = mlirGen(typeExpression, typeArgumentNodes, argsGenContext);
+                        if (!specialized.failed() && V(specialized))
+                        {
+                            value = V(specialized);
+                        }
+                    }
+                }
+
                 auto receiverClassType = dyn_cast<mlir_ts::ClassType>(mth.stripOptionalType(genContext.receiverType));
                 if (genericClassType && receiverClassType && receiverClassType != classType)
                 {

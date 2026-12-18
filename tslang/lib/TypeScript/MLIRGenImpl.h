@@ -25694,6 +25694,13 @@ class MLIRGenImpl
         auto interfaceInfoType = getInterfaceInfoByFullName(fullSpecializedInterfaceName);
         assert(interfaceInfoType);
         interfaceInfoType->originInterfaceType = genericInterfacePtr->interfaceType;
+        interfaceInfoType->typeArgs.clear();
+        for (auto &typeParam : genericInterfacePtr->typeParams)
+        {
+            auto found = genContext.typeParamsWithArgs.find(typeParam->getName());
+            interfaceInfoType->typeArgs.push_back(found != genContext.typeParamsWithArgs.end() ? std::get<1>(found->getValue()) : mlir::Type());
+        }
+
         return interfaceInfoType->interfaceType;
     }
 

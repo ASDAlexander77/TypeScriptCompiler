@@ -2783,6 +2783,13 @@ namespace mlirgen
         }
 
         interfaceInfo->originInterfaceType = genericInterfaceInfo->interfaceType;
+        interfaceInfo->typeArgs.clear();
+        for (auto &typeParam : genericInterfaceInfo->typeParams)
+        {
+            auto found = deferred.typeParamsWithArgs.find(typeParam->getName());
+            interfaceInfo->typeArgs.push_back(found != deferred.typeParamsWithArgs.end() ? std::get<1>(found->getValue()) : mlir::Type());
+        }
+
         return interfaceInfo;
     }
 
