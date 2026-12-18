@@ -1929,6 +1929,30 @@ namespace mlirgen
 
     mlir::Type MLIRGenImpl::StringLiteralTypeFunc(mlir::Type type, std::function<std::string(StringRef)> f)
     {
+        // of a union, each member's (`Capitalize<"click" | "hover">` is `"Click" | "Hover"`, #1889: "generic type
+        // Capitalize can't be found"); of `string`, `string`, as in TypeScript
+        if (auto unionType = dyn_cast<mlir_ts::UnionType>(type))
+        {
+            SmallVector<mlir::Type> members;
+            for (auto member : unionType.getTypes())
+            {
+                auto mapped = StringLiteralTypeFunc(member, f);
+                if (!mapped)
+                {
+                    return mlir::Type();
+                }
+
+                members.push_back(mapped);
+            }
+
+            return getUnionType(members);
+        }
+
+        if (isa<mlir_ts::StringType>(type))
+        {
+            return type;
+        }
+
         if (auto literalType = dyn_cast<mlir_ts::LiteralType>(type))
         {
             if (isa<mlir_ts::StringType>(literalType.getElementType()))
