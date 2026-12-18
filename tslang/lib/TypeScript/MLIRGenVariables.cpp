@@ -300,7 +300,16 @@ namespace mlirgen
         }
         else
         {
-            getGlobalsMap().insert({variableDeclarationInfo.variableName, variableDeclaration});
+            // (a global of the name over a block's local the discovery left - `const b = a; ... for (const b of arr)`)
+            auto existing = getGlobalsMap().find(variableDeclarationInfo.variableName);
+            if (existing != getGlobalsMap().end() && existing->getValue()->getModuleBlockLocal())
+            {
+                getGlobalsMap().insert_or_assign(variableDeclarationInfo.variableName, variableDeclaration);
+            }
+            else
+            {
+                getGlobalsMap().insert({variableDeclarationInfo.variableName, variableDeclaration});
+            }
         }
 
         return mlir::success();
@@ -2151,7 +2160,9 @@ namespace mlirgen
             // one crashed.
             // (a module's `const` too: it is a global, which holds one function - called through it, the generic
             // function's call was left with its type parameters, "failed to legalize 'ts.CallInternal'", #1922)
-            auto moduleLevel = !genContext.funcOp || genContext.funcOp == genContext.rootStatementsFuncOp;
+            // (an alias only, `const alias = check`: a generic written there, `const f = <T>(x: T) => x`, is the generic itself)
+            auto moduleLevel = (!genContext.funcOp || genContext.funcOp == genContext.rootStatementsFuncOp)
+                && item->initializer && stripParentheses(item->initializer) == SyntaxKind::Identifier;
             if (auto initValue = std::get<1>(typeAndInit);
                 initValue && std::get<2>(typeAndInit) == TypeProvided::No
                 && ((varClass.type != VariableType::Const && varClass.type != VariableType::ConstRef) || moduleLevel)
@@ -4733,8 +4744,10 @@ namespace mlirgen
         if (getGlobalsMap().count(name))
         {
             auto value = getGlobalsMap().lookup(name);
-            // (a block's local of the module's code, out of its block: no name, #1924)
-            if (value->getModuleBlockLocal() && !genContext.moduleDiscovery)
+            // (a block's local of the module's code, read by the module's code out of its block: no name, #1924. A
+            // function or a class declared in the block reads it so, InModuleBlock)
+            if (value->getModuleBlockLocal() && !genContext.moduleDiscovery && genContext.funcOp
+                && genContext.funcOp == genContext.rootStatementsFuncOp)
             {
                 return mlir::Value();
             }
