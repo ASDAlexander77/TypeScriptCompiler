@@ -424,6 +424,17 @@ namespace mlirgen
 
                     // TODO: set type if not provided
                     isOptional = true;
+                    // `{ x = 2, y = 3 } = {}`, `[a = 1, b = 2] = []`: of the type the pattern gives, as TypeScript types
+                    // it - the empty default has no fields to read ("Can't resolve property 'x' of type {}", #1859)
+                    auto emptyDefault = (arg->name == SyntaxKind::ObjectBindingPattern && initializer == SyntaxKind::ObjectLiteralExpression
+                                         && initializer.as<ObjectLiteralExpression>()->properties.empty())
+                        || (arg->name == SyntaxKind::ArrayBindingPattern && initializer == SyntaxKind::ArrayLiteralExpression
+                            && initializer.as<ArrayLiteralExpression>()->elements.empty());
+                    if (mth.isNoneType(type) && emptyDefault)
+                    {
+                        type = mlirGenParameterObjectOrArrayBinding(arg->name, genContext);
+                    }
+
                     if (mth.isNoneType(type))
                     {
                         type = evalType;
