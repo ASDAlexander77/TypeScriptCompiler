@@ -20458,6 +20458,72 @@ class MLIRGenImpl
         bool inspectLater = false;
     };
 
+    // two shapes that differ only in a number field being an integer in one, a number in the other (`{ u: 3 }`, `{ u: 12.5 }`,
+    // `[1]` and `[2.5]` inside): the one shape with `number` there; else none
+    mlir::Type mergeNumericShapes(mlir::Type left, mlir::Type right)
+    {
+        if (left == right)
+        {
+            return left;
+        }
+
+        if (mth.isNumericType(left) && mth.isNumericType(right)
+            && (isa<mlir_ts::NumberType>(left) || isa<mlir_ts::NumberType>(right))
+            && !isa<mlir_ts::BigIntType>(left) && !isa<mlir_ts::BigIntType>(right))
+        {
+            return getNumberType();
+        }
+
+        if (auto leftArray = dyn_cast<mlir_ts::ArrayType>(left))
+        {
+            if (auto rightArray = dyn_cast<mlir_ts::ArrayType>(right))
+            {
+                auto element = mergeNumericShapes(leftArray.getElementType(), rightArray.getElementType());
+                return element ? mlir::Type(getArrayType(element)) : mlir::Type();
+            }
+
+            return mlir::Type();
+        }
+
+        if (auto leftObject = dyn_cast<mlir_ts::ObjectType>(left))
+        {
+            if (auto rightObject = dyn_cast<mlir_ts::ObjectType>(right))
+            {
+                auto storage = mergeNumericShapes(leftObject.getStorageType(), rightObject.getStorageType());
+                return storage && isa<mlir_ts::TupleType>(storage) ? mlir::Type(getObjectType(storage)) : mlir::Type();
+            }
+
+            return mlir::Type();
+        }
+
+        auto leftTuple = dyn_cast<mlir_ts::TupleType>(left);
+        auto rightTuple = dyn_cast<mlir_ts::TupleType>(right);
+        if (!leftTuple || !rightTuple || leftTuple.size() != rightTuple.size())
+        {
+            return mlir::Type();
+        }
+
+        SmallVector<mlir_ts::FieldInfo> fields;
+        for (auto [leftField, rightField] : llvm::zip(leftTuple.getFields(), rightTuple.getFields()))
+        {
+            if (leftField.id != rightField.id || leftField.isConditional != rightField.isConditional
+                || leftField.accessLevel != rightField.accessLevel)
+            {
+                return mlir::Type();
+            }
+
+            auto fieldType = mergeNumericShapes(leftField.type, rightField.type);
+            if (!fieldType)
+            {
+                return mlir::Type();
+            }
+
+            fields.push_back({leftField.id, fieldType, leftField.isConditional, leftField.accessLevel});
+        }
+
+        return getTupleType(fields);
+    }
+
     mlir::LogicalResult accumulateArrayItemType(mlir::Location location, mlir::Type type, struct ArrayInfo &arrayInfo,
                                                 bool keepLiteralType = false)
     {
@@ -20499,6 +20565,16 @@ class MLIRGenImpl
         {
             elementType = mth.wideStorageType(elementType);
             wideType = mth.wideStorageType(wideType);
+        }
+
+        // `[{ u: 12.5 }, { u: 3 }]`: one shape whose number fields are numbers, as `[12.5, 3]` is a number[] - not a union
+        // of two shapes, which no `{ u: number }[]` was given ("invalid cast", #1786)
+        if (elementType != wideType && !arrayInfo.recevierContext.receiverElementType)
+        {
+            if (auto sameShape = mergeNumericShapes(elementType, wideType))
+            {
+                elementType = wideType = sameShape;
+            }
         }
 
         if (elementType != wideType)
