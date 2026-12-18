@@ -3849,6 +3849,14 @@ namespace mlirgen
             {
                 if (auto iteratorValue = mlirGenCallThisMethod(location, exprValue, iteratorIdent, undefined, undefined, genContext))
                 {
+                    // one that returns nothing gives no iterator (as tsc's TS2488 has it; the compiler crashed, #1919)
+                    if (!iteratorValue.value || isa<mlir_ts::VoidType>(iteratorValue.value.getType()))
+                    {
+                        emitError(location) << TSLANG_CODE(20875) << "the value's [Symbol." << (forOfStatementAST->awaitModifier ? "asyncIterator" : "iterator")
+                                            << "]() returns nothing: it gives no iterator to loop over";
+                        return mlir::failure();
+                    }
+
                     exprValue = V(iteratorValue);
                 }
             }
