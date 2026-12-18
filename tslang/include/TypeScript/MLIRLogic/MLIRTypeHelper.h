@@ -3657,6 +3657,32 @@ class MLIRTypeHelper
         mlir::Type srcReturnType, mlir::Type extReturnType,
         llvm::StringMap<std::pair<ts::TypeParameterDOM::TypePtr,mlir::Type>> &typeParamsWithArgs, int skipSrcParams = 0)
     {
+        // `(...args: infer P) => any` (the library's Parameters<T>): P is the tuple of the parameters from there on, one
+        // or none too - `Parameters<(p: P) => R>` is `[P]`. Merged in one by one, a single parameter was P itself (#1883)
+        if (extIsVarArgs && !extParams.empty())
+        {
+            if (auto restInfer = dyn_cast<mlir_ts::InferType>(extParams.back()))
+            {
+                auto fixed = extParams.size() - 1;
+                auto srcCount = srcParams.size() - skipSrcParams;
+                auto result = extendsTypeFuncTypes(location, srcParams.take_front(skipSrcParams + std::min(fixed, srcCount)),
+                                                   extParams.drop_back(), false, srcReturnType, extReturnType,
+                                                   typeParamsWithArgs, skipSrcParams);
+                if (result != ExtendsResult::True)
+                {
+                    return result;
+                }
+
+                SmallVector<mlir_ts::FieldInfo> rest;
+                for (auto index = skipSrcParams + fixed; index < srcParams.size(); index++)
+                {
+                    rest.push_back({mlir::Attribute(), srcParams[index], false, mlir_ts::AccessLevel::Public});
+                }
+
+                return appendInferTypeToContext(location, getTupleType(rest), restInfer, typeParamsWithArgs);
+            }
+        }
+
         auto maxParams = std::max(srcParams.size() - skipSrcParams, extParams.size());
         for (auto index = 0; index < maxParams; index++)
         {

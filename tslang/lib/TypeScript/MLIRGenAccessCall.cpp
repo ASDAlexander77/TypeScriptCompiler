@@ -317,7 +317,7 @@ namespace mlirgen
             if (fieldIndex < 0)
             {
                 // a tuple's length is its number of elements, known here
-                if (name == LENGTH_FIELD_NAME && isTupleOfElements(tupleType))
+                if (name == LENGTH_FIELD_NAME && (isTupleOfElements(tupleType) || tupleType.size() == 0))
                 {
                     // ...but for its optional elements at the end, which count up to the last one there: `["a", 1]` of a
                     // `[string, number, string?]` is 2 long, as in JavaScript (#1882; it was 3)
