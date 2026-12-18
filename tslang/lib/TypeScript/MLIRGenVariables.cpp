@@ -3487,6 +3487,9 @@ namespace mlirgen
         llvm::StringSet<> forwardReferenced;
         if (body == SyntaxKind::Block)
         {
+            // (an arrow read so is the local function it stands for first, #1871)
+            forwardArrowsAsFunctions(body.as<ts::Block>()->statements);
+
             auto &statements = body.as<ts::Block>()->statements;
 
             // The names the statements before the one at hand use - anywhere, and inside a function - gathered once
