@@ -281,6 +281,54 @@ namespace mlirgen
         }
 
         auto formalParams = parametersContextAST->parameters;
+        // two parameters of one name (`function f(a, a)`): a SyntaxError of strict code, which tslang's is, as tsc's
+        // "Duplicate identifier" (#1906: the second was taken)
+        llvm::StringSet<> parameterNames;
+        for (auto arg : formalParams)
+        {
+            if (arg->name != SyntaxKind::Identifier)
+            {
+                continue;
+            }
+
+            auto name = MLIRHelper::getName(arg->name);
+            if (!name.empty() && !parameterNames.insert(name).second)
+            {
+                emitError(loc(arg)) << "duplicate parameter name '" << name << "'";
+                return {mlir::failure(), false, params};
+            }
+        }
+
+        // a "use strict" of a body whose parameters are not simple (a default value, a rest, a pattern): a SyntaxError in
+        // JavaScript, tsc's TS1346 (#1905)
+        if (auto kind = (SyntaxKind)parametersContextAST;
+            kind == SyntaxKind::FunctionDeclaration || kind == SyntaxKind::FunctionExpression || kind == SyntaxKind::ArrowFunction
+            || kind == SyntaxKind::MethodDeclaration || kind == SyntaxKind::Constructor)
+        {
+            auto nonSimple = llvm::any_of(formalParams, [](auto arg) {
+                return !!arg->initializer || !!arg->dotDotDotToken || arg->name != SyntaxKind::Identifier;
+            });
+            auto body = parametersContextAST.as<FunctionLikeDeclarationBase>()->body;
+            if (nonSimple && body && body == SyntaxKind::Block)
+            {
+                for (auto statement : body.as<ts::Block>()->statements)
+                {
+                    if (statement != SyntaxKind::ExpressionStatement
+                        || statement.as<ExpressionStatement>()->expression != SyntaxKind::StringLiteral)
+                    {
+                        break;
+                    }
+
+                    if (statement.as<ExpressionStatement>()->expression.as<ts::StringLiteral>()->text == S("use strict"))
+                    {
+                        emitError(loc(statement)) << "a function whose parameters have a default value, a rest or a pattern can't "
+                                                  << "have a \"use strict\" directive";
+                        return {mlir::failure(), false, params};
+                    }
+                }
+            }
+        }
+
         for (auto [index, arg] : enumerate(formalParams))
         {
             if (MLIRHelper::hasDecorator(arg, WEAK_DECORATOR))
