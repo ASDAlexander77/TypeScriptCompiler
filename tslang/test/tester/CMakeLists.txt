@@ -4749,6 +4749,7 @@ set(TSLANG_CORPUS
     00generator_next_untyped.ts
     00union_shape_members_cast.ts
     00indexed_access_callback.ts
+    00array_literal_shapes.ts
     00type_literal_accessors.ts
     00array_conversions.ts
     00with_statement.ts
@@ -6060,6 +6061,28 @@ foreach(any_methods_mm gc rc)
                          "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
                          -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
         set_tests_properties(test-${any_methods_mode}-${any_methods_mm}-defaultlib-any-methods PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    endforeach()
+endforeach()
+
+# Everyday programs compared with Node (#1775-#1791): with, ?.join, split as a tuple, Set of text, flat(n), String of
+# an abstract class's value. Not own, whose String of such a value reads no `any`.
+foreach(everyday_1792_mm gc rc)
+    foreach(everyday_1792_mode jit compile)
+        add_test(NAME test-${everyday_1792_mode}-${everyday_1792_mm}-defaultlib-everyday-1792
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DMODE=${everyday_1792_mode}"
+                         "-DMM=${everyday_1792_mm}"
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DTSLANG_BIN=${CMAKE_BINARY_DIR}/bin"
+                         "-DTEST=${CMAKE_CURRENT_SOURCE_DIR}/defaultlib/everyday_1792.ts"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/everyday-1792-${everyday_1792_mm}-${everyday_1792_mode}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DLLVM_LIB=${defaultlib_collector_llvm_lib}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         "-DOPT=${defaultlib_collector_opt}"
+                         "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
+        set_tests_properties(test-${everyday_1792_mode}-${everyday_1792_mm}-defaultlib-everyday-1792 PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
     endforeach()
 endforeach()
 
@@ -9288,6 +9311,8 @@ tslang_add_test(NAME test-compile-00-union-shape-members-cast COMMAND test-runne
 tslang_add_test(NAME test-jit-00-union-shape-members-cast COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00union_shape_members_cast.ts")
 tslang_add_test(NAME test-compile-00-indexed-access-callback COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00indexed_access_callback.ts")
 tslang_add_test(NAME test-jit-00-indexed-access-callback COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00indexed_access_callback.ts")
+tslang_add_test(NAME test-compile-00-array-literal-shapes COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_literal_shapes.ts")
+tslang_add_test(NAME test-jit-00-array-literal-shapes COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_literal_shapes.ts")
 tslang_add_test(NAME test-compile-00-type-literal-accessors COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00type_literal_accessors.ts")
 tslang_add_test(NAME test-compile-own-00-type-literal-accessors COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00type_literal_accessors.ts")
 tslang_add_test(NAME test-jit-00-type-literal-accessors COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00type_literal_accessors.ts")
