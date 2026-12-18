@@ -6702,6 +6702,22 @@ namespace mlirgen
             optionalChainObjects[key] = builder.create<mlir_ts::ValueOp>(location, optionalType.getElementType(), objectValue);
             optionalChainPresent.insert(key);
         }
+        // ...and so is a union of one type and null (`m?.join()` of a `string[] | null`: the method was taken as an
+        // optional of it, a library function not made for the array's element type, #1788)
+        else if (auto unionType = dyn_cast<mlir_ts::UnionType>(objectValue.getType()))
+        {
+            auto presentType = NonNullableTypes(unionType);
+            if (presentType && presentType != unionType && !isa<mlir_ts::UnionType>(presentType)
+                && !mth.isGenericType(presentType))
+            {
+                auto presentValue = cast(location, presentType, objectValue, genContext);
+                if (!presentValue.failed_or_no_value())
+                {
+                    optionalChainObjects[key] = V(presentValue);
+                    optionalChainPresent.insert(key);
+                }
+            }
+        }
 
         auto chainResult = mlirGen(chainAST, genContext);
         if (chainResult.failed())
