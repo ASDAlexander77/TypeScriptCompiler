@@ -4500,7 +4500,10 @@ class MLIRTypeHelper
             if (compileOptions.strictNullChecks && !disableStrickNullCheck && unionContext.isNullable
                 && !isa<mlir_ts::NullType>(resType))
             {
-                resType = mlir_ts::UnionType::get(context, {resType, getNullType()});
+                // (flattened: the type may be a union already, `[null, undefined, "abc", 1.5]`'s elements, and a
+                // union in a union is one nothing can be stored in, #1809)
+                mlir::SmallVector<mlir::Type> withNull{resType, getNullType()};
+                resType = normalizeUnionType(withNull);
             }
 
             if (unionContext.isUndefined)
@@ -4644,6 +4647,16 @@ class MLIRTypeHelper
                     flatten(member);
                 }
 
+                return;
+            }
+
+            // an optional of a union is its members and undefined (`[null, undefined, "abc", 1.5, false]`'s elements
+            // merged one by one: `boolean | (number | null | string)?`, a union in a union, which nothing - null not
+            // either - could be stored in, #1809)
+            if (auto optType = dyn_cast<mlir_ts::OptionalType>(type); optType && isa<mlir_ts::UnionType>(optType.getElementType()))
+            {
+                flattened.push_back(mlir_ts::UndefinedType::get(context));
+                flatten(optType.getElementType());
                 return;
             }
 

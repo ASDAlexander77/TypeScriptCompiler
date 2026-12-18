@@ -1,5 +1,22 @@
 # What's new
 
+- Everyday programs, compared with Node (3):
+  - `const back: Order = JSON.parse(text)` of an interface of fields only gives an object of those fields, each read from the
+    parsed object by name (a copy); it threw "no vtable for interface" (#1804). Not under -mm=own.
+  - A function's overloads: `pick("abc")` of `pick(x: string): string` and `pick(x: number): number` is a string, not the
+    implementation's `string | number` (#1811). `Promise.any` (#1813). `o.hasOwnProperty(k)` and
+    `Object.prototype.hasOwnProperty.call(o, k)` (#1803).
+  - `c.tags ??= []` of an optional field, then `c.tags.push(...)`, pushed to a copy (#1798); `c.retries ??= 3` of a field
+    missing from the literal the object was made of (#1799).
+  - `Array(9).fill(" ")` given as a `Cell[]` of a literal union (#1797); `Array.from({ length: n }, (_, j) => j === 0 ? 1 : 0)`
+    as a `number[]` (#1807); `[null, undefined, "abc", 1.5]` (#1809); `found?.join()` of a `[number, number] | null` and
+    of a `match()` result (#1808); `fmt(...args)` of a tuple shorter than the parameters (#1814).
+  - A recursive `flat(x)` of an `Array.isArray`-narrowed `unknown` crashed: an `any`'s array given as an `unknown[]` is
+    an array of boxes now (#1802). `(a as Record<string, unknown>)[k]` of an `unknown` (#1812).
+  - A generic class with `swap(): Pair<B, A>` and a generic method `map<C>()` redefined its `..rtti` (#1810); a field
+    `legs = 4` of a class implementing `legs?: number` is a number (#1815).
+  - With the default library of the next release: `parseInt("0x1F")` reads hex, `JSON.stringify(-0)` is `0` (#1801); an
+    undefined field is left out of `JSON.stringify` (#1805); integer-like keys of an object come first, ascending (#1806).
 - A module compiled into an object of its own (`--emit=obj`, as a CMake build does) runs its top-level code after that of
   the modules it imports, whichever order the objects are linked in, as the JIT and `--emit=exe` run them. Linked before
   them, `const n = w.length` read an import's `w` not made yet: 0, or null. Optimized builds hid it where the values

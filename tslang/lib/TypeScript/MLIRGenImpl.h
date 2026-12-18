@@ -17414,6 +17414,13 @@ class MLIRGenImpl
     void convertersAsCallbacks(CallExpression callExpression, const GenContext &genContext);
 
     ValueOrLogicalResult mlirGen(CallExpression callExpression, const GenContext &genContext);
+    mlir::Type overloadReturnTypeOfCall(CallExpression callExpression, const GenContext &genContext);
+
+    // the overload signatures of each top-level function of a source file (`function f(x: string): string;`
+    // before its implementation), by the file and the function's name (overloadReturnTypeOfCall)
+    std::map<const void *, llvm::StringMap<SmallVector<FunctionDeclaration, 2>>> overloadSignatures;
+    // the call whose result overloadReturnTypeOfCall narrows, generated once more with this set
+    const void *overloadResultCall = nullptr;
     void functionArgumentsTypeLiterals(mlir::Value funcResult, NodeArray<Expression> arguments,
                                        SmallVector<mlir::Type> &receivers, const GenContext &genContext);
 

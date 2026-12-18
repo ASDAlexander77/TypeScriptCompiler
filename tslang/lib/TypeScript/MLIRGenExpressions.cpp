@@ -2532,6 +2532,42 @@ namespace mlirgen
         GenContext noReceiverGenContext(genContext);
         noReceiverGenContext.clearReceiverTypes();
 
+        // `(a as Record<string, unknown>)[k]` of an `a` of type any or unknown: read by key from what the any holds,
+        // `(a as any)[k]`. An any holding an object is not the library's ObjectDictionary a Record is, and the cast
+        // threw "Can't cast from any type" (#1812)
+        {
+            auto object = stripParentheses(elementAccessExpression->expression);
+            Expression inner = undefined;
+            if (object == SyntaxKind::AsExpression)
+            {
+                inner = object.as<AsExpression>()->expression;
+            }
+            else if (object == SyntaxKind::TypeAssertionExpression)
+            {
+                inner = object.as<TypeAssertion>()->expression;
+            }
+
+            if (inner && !conditinalAccess)
+            {
+                auto innerType = evaluate(inner, noReceiverGenContext);
+                auto saidType = innerType && isa<mlir_ts::AnyType, mlir_ts::UnknownType>(innerType)
+                    ? evaluate(object, noReceiverGenContext) : mlir::Type();
+                auto classType = dyn_cast_or_null<mlir_ts::ClassType>(saidType);
+                if (classType && classType.getName().getValue().starts_with("ObjectDictionary"))
+                {
+                    NodeFactory nf(NodeFactoryFlags::None);
+                    auto asAny = nf.createAsExpression(inner, nf.createToken(SyntaxKind::AnyKeyword));
+                    asAny->pos = object->pos;
+                    asAny->_end = object->_end;
+                    auto access = nf.createElementAccessExpression(asAny, elementAccessExpression->argumentExpression);
+                    access->pos = elementAccessExpression->pos;
+                    access->_end = elementAccessExpression->_end;
+                    access->parent = elementAccessExpression->parent;
+                    return mlirGen(access.as<Expression>(), genContext);
+                }
+            }
+        }
+
         auto result = mlirGen(elementAccessExpression->expression.as<Expression>(), noReceiverGenContext);
         EXIT_IF_FAILED_OR_NO_VALUE(result)
         auto expression = V(result);
@@ -3658,7 +3694,7 @@ namespace mlirgen
 
         auto access = callee.as<PropertyAccessExpression>();
         if (access->expression != SyntaxKind::Identifier || MLIRHelper::getName(access->expression.as<Identifier>()) != "Promise"
-            || MLIRHelper::getName(access->name) != "allSettled" || symbolTable.lookup("Promise").first)
+            || !llvm::is_contained({"allSettled", "any"}, MLIRHelper::getName(access->name)) || symbolTable.lookup("Promise").first)
         {
             return undefined;
         }
@@ -3971,6 +4007,140 @@ namespace mlirgen
         return mlirGen(result, genContext);
     }
 
+    // The return type of the overload signature that a call of a top-level overloaded function matches: the first,
+    // in the order written, whose parameters take the arguments' types (TypeScript's choice). None where the callee
+    // is not such a function, a signature is generic, or none matches.
+    mlir::Type MLIRGenImpl::overloadReturnTypeOfCall(CallExpression callExpression, const GenContext &genContext)
+    {
+        auto callee = stripParentheses(callExpression->expression);
+        if (callee != SyntaxKind::Identifier || !sourceFile || callExpression->typeArguments.size() > 0)
+        {
+            return mlir::Type();
+        }
+
+        auto &byName = overloadSignatures[static_cast<const void *>(sourceFile.operator->())];
+        if (byName.empty())
+        {
+            // (a name no function has, so that the file is not scanned again)
+            byName[""];
+            SmallVector<FunctionDeclaration, 2> pending;
+            std::string pendingName;
+            for (auto statement : sourceFile->statements)
+            {
+                if (statement != SyntaxKind::FunctionDeclaration)
+                {
+                    pending.clear();
+                    continue;
+                }
+
+                auto function = statement.as<FunctionDeclaration>();
+                auto name = function->name ? MLIRHelper::getName(function->name) : std::string();
+                if (name != pendingName)
+                {
+                    pending.clear();
+                    pendingName = name;
+                }
+
+                if (!function->body)
+                {
+                    pending.push_back(function);
+                }
+                else
+                {
+                    if (!pending.empty() && !name.empty())
+                    {
+                        byName[name] = pending;
+                    }
+
+                    pending.clear();
+                }
+            }
+        }
+
+        auto name = MLIRHelper::getName(callee.as<Identifier>());
+        auto found = byName.find(name);
+        if (name.empty() || found == byName.end() || found->second.empty() || symbolTable.lookup(name).first)
+        {
+            return mlir::Type();
+        }
+
+        auto location = loc(callExpression);
+        SmallVector<mlir::Type> argumentTypes;
+        for (auto argument : callExpression->arguments)
+        {
+            if (argument == SyntaxKind::SpreadElement)
+            {
+                return mlir::Type();
+            }
+
+            auto argumentType = evaluate(argument, genContext);
+            if (!argumentType)
+            {
+                return mlir::Type();
+            }
+
+            argumentTypes.push_back(mth.wideStorageType(mth.stripLiteralType(argumentType)));
+        }
+
+        for (auto signature : found->second)
+        {
+            if (signature->typeParameters.size() > 0 || !signature->type)
+            {
+                return mlir::Type();
+            }
+
+            auto &parameters = signature->parameters;
+            auto rest = parameters.size() > 0 && !!parameters.back()->dotDotDotToken;
+            auto required = 0u;
+            for (auto parameter : parameters)
+            {
+                if (!parameter->questionToken && !parameter->initializer && !parameter->dotDotDotToken)
+                {
+                    required++;
+                }
+            }
+
+            if (argumentTypes.size() < required || (!rest && argumentTypes.size() > parameters.size()))
+            {
+                continue;
+            }
+
+            auto matches = true;
+            for (auto index = 0u; matches && index < argumentTypes.size(); index++)
+            {
+                auto parameter = parameters[std::min<size_t>(index, parameters.size() - 1)];
+                if (!parameter->type)
+                {
+                    continue;
+                }
+
+                auto parameterType = getType(parameter->type, genContext);
+                if (parameter->dotDotDotToken)
+                {
+                    if (auto arrayType = dyn_cast_or_null<mlir_ts::ArrayType>(parameterType))
+                    {
+                        parameterType = arrayType.getElementType();
+                    }
+                }
+
+                llvm::StringMap<std::pair<ts::TypeParameterDOM::TypePtr, mlir::Type>> typeParamsWithArgs;
+                // (an integer literal, s32, is taken by a number)
+                matches = parameterType && (argumentTypes[index] == parameterType ||
+                                            isa<mlir_ts::AnyType, mlir_ts::UnknownType>(parameterType) ||
+                                            (mth.isNumericType(argumentTypes[index]) && mth.isNumericType(parameterType)) ||
+                                            isTrue(mth.extendsType(location, argumentTypes[index], parameterType,
+                                                                   typeParamsWithArgs)));
+            }
+
+            if (matches)
+            {
+                return getType(signature->type, genContext);
+            }
+        }
+
+        return mlir::Type();
+    }
+
     ValueOrLogicalResult MLIRGenImpl::mlirGen(CallExpression callExpression, const GenContext &genContext)
     {
         auto location = loc(callExpression);
@@ -4046,6 +4216,32 @@ namespace mlirgen
                 return mlir::failure();
             }
 
+            // `Promise.any([...])`: the first fulfilled value of them, each settled as for allSettled (#1813); all
+            // rejected, an AggregateError's message
+            auto method = MLIRHelper::getName(callExpression->expression.as<PropertyAccessExpression>()->name);
+            if (method == "any")
+            {
+                removeGenericFunctionMap(".promise_any");
+                if (mlir::failed(parsePartialStatements(
+                        S("function __promise_any<T>(settled: { status: string, value?: T, reason?: any }[]): T {\n"
+                          "for (const s of settled) if (s.status == 'fulfilled') return s.value!;\n"
+                          "throw new Error('All promises were rejected');\n}\n"))))
+                {
+                    return mlir::failure();
+                }
+
+                NodeFactory nf(NodeFactoryFlags::None);
+                NodeArray<Expression> arguments;
+                arguments.push_back(settled);
+                auto callee = nf.createIdentifier(S(".promise_any"));
+                callee->pos = callExpression->pos;
+                callee->_end = callExpression->_end;
+                auto anyCall = nf.createCallExpression(callee, undefined, arguments);
+                anyCall->pos = callExpression->pos;
+                anyCall->_end = callExpression->_end;
+                return mlirGen(anyCall, genContext);
+            }
+
             return mlirGen(settled, genContext);
         }
 
@@ -4059,6 +4255,67 @@ namespace mlirgen
         if (auto asTypeOf = arrayIsArrayAsTypeOf(callExpression, genContext))
         {
             return mlirGen(asTypeOf, genContext);
+        }
+
+        // `o.hasOwnProperty(k)`, `Object.prototype.hasOwnProperty.call(o, k)`: `k in o` (#1803). Object's method, which
+        // an index signature's type (`Record<string, number>`) would read as an element; an object here has no
+        // prototype to inherit a key from. A class or an interface keeps its own member of the name.
+        {
+            auto callee = stripParentheses(callExpression->expression);
+            Expression object = undefined;
+            Expression key = undefined;
+            if (callee == SyntaxKind::PropertyAccessExpression && !callExpression->questionDotToken)
+            {
+                auto access = callee.as<PropertyAccessExpression>();
+                auto name = MLIRHelper::getName(access->name);
+                if (name == "hasOwnProperty" && callExpression->arguments.size() == 1 && !access->questionDotToken)
+                {
+                    object = access->expression;
+                    key = callExpression->arguments[0];
+                }
+                else if (name == "call" && callExpression->arguments.size() == 2
+                         && access->expression == SyntaxKind::PropertyAccessExpression)
+                {
+                    auto method = access->expression.as<PropertyAccessExpression>();
+                    auto prototype = method->expression;
+                    if (MLIRHelper::getName(method->name) == "hasOwnProperty" && prototype == SyntaxKind::PropertyAccessExpression
+                        && MLIRHelper::getName(prototype.as<PropertyAccessExpression>()->name) == "prototype"
+                        && prototype.as<PropertyAccessExpression>()->expression == SyntaxKind::Identifier
+                        && MLIRHelper::getName(prototype.as<PropertyAccessExpression>()->expression.as<Identifier>()) == "Object")
+                    {
+                        object = callExpression->arguments[0];
+                        key = callExpression->arguments[1];
+                    }
+                }
+            }
+
+            if (object && key)
+            {
+                auto objectType = evaluate(object, genContext);
+                // (`Record<string, number>` is the library's class ObjectDictionary, which has none)
+                auto ownMember = false;
+                if (auto classType = dyn_cast_or_null<mlir_ts::ClassType>(objectType))
+                {
+                    auto classInfo = getClassInfoByFullName(classType.getName().getValue());
+                    ownMember = !classInfo || classInfo->findMethod("hasOwnProperty");
+                }
+                else if (auto interfaceType = dyn_cast_or_null<mlir_ts::InterfaceType>(objectType))
+                {
+                    auto interfaceInfo = getInterfaceInfoByFullName(interfaceType.getName().getValue());
+                    ownMember = !interfaceInfo || interfaceInfo->findMethod("hasOwnProperty")
+                        || interfaceInfo->findField(MLIRHelper::TupleFieldName("hasOwnProperty", builder.getContext()));
+                }
+
+                if (objectType && !ownMember)
+                {
+                    NodeFactory nf(NodeFactoryFlags::None);
+                    auto inExpression = nf.createBinaryExpression(key, nf.createToken(SyntaxKind::InKeyword), object);
+                    inExpression->pos = callExpression->pos;
+                    inExpression->_end = callExpression->_end;
+                    inExpression->parent = callExpression->parent;
+                    return mlirGen(inExpression.as<Expression>(), genContext);
+                }
+            }
         }
 
         convertersAsCallbacks(callExpression, genContext);
@@ -4079,6 +4336,26 @@ namespace mlirgen
             newArray->pos = callExpression->pos;
             newArray->_end = callExpression->_end;
             return mlirGen(newArray, genContext);
+        }
+
+        // A call of an overloaded function: the implementation's result, of the type of the overload signature the
+        // arguments match (`pick("abc")` of `pick(x: string): string; pick(x: number): number; pick(x: string |
+        // number): string | number {...}` is a string, #1811)
+        if (overloadResultCall != static_cast<const void *>(callExpression.operator->()))
+        {
+            if (auto overloadType = overloadReturnTypeOfCall(callExpression, genContext))
+            {
+                MLIRValueGuard<const void *> overloadGuard(overloadResultCall);
+                overloadResultCall = static_cast<const void *>(callExpression.operator->());
+                auto result = mlirGen(callExpression, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(result)
+                if (V(result).getType() == overloadType)
+                {
+                    return result;
+                }
+
+                return cast(location, overloadType, V(result), genContext);
+            }
         }
 
         // of the default library, and of the function it calls (makeHeldObjectCalls)
@@ -4261,6 +4538,22 @@ namespace mlirgen
                 // (`fill(null)`, to be mapped or written later: of anything)
                 auto elementType = isa<mlir_ts::NullType, mlir_ts::UndefinedType>(filledWith)
                     ? mlir::Type(getAnyType()) : mth.wideStorageType(mth.stripLiteralType(filledWith));
+                // given to an array of a type the value is of (`const b: Cell[] = Array(9).fill(" ")` of a Cell
+                // `"X" | "O" | " "`): the array made is said to be of that type, as `Array(9)` is `any[]` in
+                // TypeScript (#1797)
+                mlir_ts::ArrayType assertedArrayType;
+                if (auto receiverArray = dyn_cast_or_null<mlir_ts::ArrayType>(
+                        genContext.receiverType ? mth.stripOptionalType(genContext.receiverType) : mlir::Type()))
+                {
+                    llvm::StringMap<std::pair<ts::TypeParameterDOM::TypePtr, mlir::Type>> typeParamsWithArgs;
+                    auto receiverElement = receiverArray.getElementType();
+                    if (receiverElement != elementType && !mth.isGenericType(receiverElement)
+                        && isTrue(mth.extendsType(location, filledWith, receiverElement, typeParamsWithArgs)))
+                    {
+                        assertedArrayType = receiverArray;
+                    }
+                }
+
                 filledGenContext.typeAliasMap.insert_or_assign(".FILL_T", elementType);
                 NodeArray<TypeNode> typeArguments;
                 typeArguments.push_back(nf.createTypeReferenceNode(nf.createIdentifier(S(".FILL_T")).as<Node>()));
@@ -4268,6 +4561,21 @@ namespace mlirgen
                 auto newArray = placed(nf.createNewExpression(placed(nf.createIdentifier(S("Array")), made), typeArguments, arguments), made);
                 auto access = placed(nf.createPropertyAccessExpression(newArray, nf.createIdentifier(S("fill"))), callExpr);
                 auto call = placed(nf.createCallExpression(access, callExpression->typeArguments, callExpression->arguments), callExpression);
+                if (assertedArrayType)
+                {
+                    filledGenContext.clearReceiverTypes();
+                    auto filled = mlirGen(call.as<Expression>(), filledGenContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(filled)
+                    if (V(filled).getType() == assertedArrayType)
+                    {
+                        return filled;
+                    }
+
+                    MLIRValueGuard<bool> assertionGuard(castIsAssertion);
+                    castIsAssertion = true;
+                    return cast(location, assertedArrayType, V(filled), genContext);
+                }
+
                 return mlirGen(call.as<Expression>(), filledGenContext);
             }
         }
@@ -6862,13 +7170,52 @@ namespace mlirgen
             auto presentType = NonNullableTypes(unionType);
             // (an array or a string only, whose methods are the library's functions: a class or an interface value is
             // read as it was, through its own place, which keeps it alive across the call under rc, #1252)
-            if (presentType && presentType != unionType && isa<mlir_ts::ArrayType, mlir_ts::StringType>(presentType)
+            // (and the library's RegExpMatchArray, which is a string[] for an array's methods: `s.match(re)?.join("|")`, #1808)
+            auto matchArray = isa_and_nonnull<mlir_ts::ClassType>(presentType)
+                && mlir::cast<mlir_ts::ClassType>(presentType).getName().getValue() == "RegExpMatchArray";
+            // (a tuple whose array method is called, `found?.join(",")` of a `[number, number] | null`: the array of its
+            // elements, as `found.join(",")` reads it, #1808)
+            // (the link the object is read by: found going down the chain, a parsed node's parent not being set)
+            Node link = undefined;
+            for (Node node = chainAST; node && !link;)
+            {
+                Node object = node == SyntaxKind::CallExpression ? node.as<CallExpression>()->expression.as<Node>()
+                              : node == SyntaxKind::PropertyAccessExpression ? node.as<PropertyAccessExpression>()->expression.as<Node>()
+                              : node == SyntaxKind::ElementAccessExpression ? node.as<ElementAccessExpression>()->expression.as<Node>()
+                              : node == SyntaxKind::NonNullExpression ? node.as<NonNullExpression>()->expression.as<Node>()
+                                                                       : Node();
+                if (object && object == questionDotObject.as<Node>())
+                {
+                    link = node;
+                }
+
+                node = object;
+            }
+
+            auto tupleAsArray = isa_and_nonnull<mlir_ts::TupleType>(presentType) && link
+                && link == SyntaxKind::PropertyAccessExpression
+                && isArrayReadMember(MLIRHelper::getName(link.as<PropertyAccessExpression>()->name))
+                && MLIRHelper::getName(link.as<PropertyAccessExpression>()->name) != LENGTH_FIELD_NAME;
+            if (presentType && presentType != unionType
+                && (isa<mlir_ts::ArrayType, mlir_ts::StringType>(presentType) || matchArray || tupleAsArray)
                 && !mth.isGenericType(presentType))
             {
-                auto presentValue = cast(location, presentType, objectValue, genContext);
-                if (!presentValue.failed_or_no_value())
+                // (a tuple read out of the union as it is: a cast tests the union's tag again)
+                mlir::Value present;
+                if (tupleAsArray)
                 {
-                    optionalChainObjects[key] = V(presentValue);
+                    present = builder.create<mlir_ts::GetValueFromUnionOp>(location, presentType, objectValue);
+                    present = mlirGenTupleAsArray(location, present, genContext);
+                }
+                else
+                {
+                    auto presentValue = cast(location, presentType, objectValue, genContext);
+                    present = presentValue.failed_or_no_value() ? mlir::Value() : V(presentValue);
+                }
+
+                if (present)
+                {
+                    optionalChainObjects[key] = present;
                     optionalChainPresent.insert(key);
                 }
             }
@@ -8189,6 +8536,94 @@ namespace mlirgen
                 literal->_end = objectLiteral->_end;
                 literal->parent = objectLiteral->parent;
                 return mlirGen(literal, genContext);
+            }
+        }
+
+        // Given to an interface (`const c: Config = { name: "" }` of a Config with `retries?: number`): a place, holding
+        // undefined, for each optional field of the interface the literal does not write, as JavaScript's object takes
+        // any field later - `c.retries ??= 3` threw, the object had no place for it (#1799). Only a literal of
+        // named fields: a spread may bring the field.
+        if (auto interfaceType = dyn_cast_or_null<mlir_ts::InterfaceType>(
+                genContext.receiverType ? mth.stripOptionalType(genContext.receiverType) : mlir::Type()))
+        {
+            auto interfaceInfo = getInterfaceInfoByFullName(interfaceType.getName().getValue());
+            llvm::StringSet<> written;
+            auto plain = !!interfaceInfo && !interfaceInfo->isValue;
+            for (auto property : objectLiteral->properties)
+            {
+                Node name = property == SyntaxKind::PropertyAssignment ? property.as<PropertyAssignment>()->name.as<Node>()
+                            : property == SyntaxKind::ShorthandPropertyAssignment ? property.as<ShorthandPropertyAssignment>()->name.as<Node>()
+                            : property == SyntaxKind::MethodDeclaration ? property.as<MethodDeclaration>()->name.as<Node>()
+                            : property == SyntaxKind::GetAccessor ? property.as<GetAccessorDeclaration>()->name.as<Node>()
+                            : property == SyntaxKind::SetAccessor ? property.as<SetAccessorDeclaration>()->name.as<Node>()
+                                                                   : Node();
+                if (!name || (name != SyntaxKind::Identifier && name != SyntaxKind::StringLiteral))
+                {
+                    plain = false;
+                    break;
+                }
+
+                written.insert(name == SyntaxKind::Identifier ? MLIRHelper::getName(name.as<Identifier>())
+                                                              : convertWideToUTF8(name.as<ts::StringLiteral>()->text));
+            }
+
+            SmallVector<std::pair<std::string, mlir::Type>> missing;
+            std::function<void(InterfaceInfo::TypePtr)> collect = [&](InterfaceInfo::TypePtr info) {
+                for (auto &field : info->fields)
+                {
+                    auto id = dyn_cast_or_null<mlir::StringAttr>(field.id);
+                    if (!field.isConditional || !id || written.contains(id.getValue()) || !field.type
+                        || isa<mlir_ts::FunctionType, mlir_ts::HybridFunctionType, mlir_ts::BoundFunctionType>(field.type))
+                    {
+                        continue;
+                    }
+
+                    written.insert(id.getValue());
+                    missing.push_back({id.getValue().str(), field.type});
+                }
+
+                for (auto &extent : info->extends)
+                {
+                    collect(std::get<1>(extent));
+                }
+            };
+
+            if (plain)
+            {
+                collect(interfaceInfo);
+            }
+
+            if (!missing.empty())
+            {
+                NodeFactory nf(NodeFactoryFlags::None);
+                GenContext placesGenContext(genContext);
+                NodeArray<ObjectLiteralElementLike> properties;
+                for (auto property : objectLiteral->properties)
+                {
+                    properties.push_back(property);
+                }
+
+                auto index = 0;
+                for (auto &[name, type] : missing)
+                {
+                    auto alias = ".OPTIONAL_FIELD_" + std::to_string(index++);
+                    auto fieldType = isa<mlir_ts::OptionalType>(type) ? type : mlir::Type(mlir_ts::OptionalType::get(type));
+                    placesGenContext.typeAliasMap.insert_or_assign(alias, fieldType);
+                    auto typeNode = nf.createTypeReferenceNode(nf.createIdentifier(stows(alias)).as<Node>());
+                    auto value = nf.createAsExpression(nf.createIdentifier(S("undefined")), typeNode);
+                    value->pos = objectLiteral->pos;
+                    value->_end = objectLiteral->_end;
+                    auto assignment = nf.createPropertyAssignment(nf.createIdentifier(stows(name)), value);
+                    assignment->pos = objectLiteral->pos;
+                    assignment->_end = objectLiteral->_end;
+                    properties.push_back(assignment);
+                }
+
+                auto literal = nf.createObjectLiteralExpression(properties, false);
+                literal->pos = objectLiteral->pos;
+                literal->_end = objectLiteral->_end;
+                literal->parent = objectLiteral->parent;
+                return mlirGen(literal, placesGenContext);
             }
         }
 

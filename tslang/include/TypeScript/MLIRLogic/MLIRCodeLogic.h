@@ -137,6 +137,15 @@ class MLIRCodeLogic
         {
             if (auto nestedRef = GetReferenceFromValue(location, valueOp.getIn()))
             {
+                // an interface's optional field (`c.tags!.push("x")` of `tags?: string[]`): its place is of the
+                // value already, which a load reads as optional by the slot's flag; an optional<T> stored has its
+                // value first, at the same address (#1798)
+                if (auto refType = dyn_cast<mlir_ts::RefType>(nestedRef.getType());
+                    refType && refType.getElementType() == valueOp.getType())
+                {
+                    return nestedRef;
+                }
+
                 return builder.create<mlir_ts::PropertyRefOp>(
                     location, 
                     mlir_ts::RefType::get(valueOp.getType()), 

@@ -2549,6 +2549,12 @@ foreach(mm gc rc none)
     tslang_add_test(NAME test-jit-${mm}-00-everyday-dynamic2 COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00everyday_dynamic2.ts")
 endforeach()
 
+# everyday programs compared with Node (3): fills, logical assignments, JSON.parse to an interface, overloads, Promise.any (#1797-#1815)
+foreach(mm gc rc none)
+    tslang_add_test(NAME test-compile-${mm}-00-everyday-hunt3 COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00everyday_hunt3.ts")
+    tslang_add_test(NAME test-jit-${mm}-00-everyday-hunt3 COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00everyday_hunt3.ts")
+endforeach()
+
 # everyday programs: unions asserted, defaults of options, recursive mapped types, enum keys, pick (#1597, #1598, #1600-#1602)
 foreach(mm gc rc none own)
     tslang_add_test(NAME test-compile-${mm}-00-everyday-types COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00everyday_types.ts")
