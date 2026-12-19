@@ -6312,6 +6312,28 @@ foreach(everyday_1871_mm gc rc)
     endforeach()
 endforeach()
 
+# JSON.parse given to an interface whose fields are arrays or objects of numbers, strings and booleans (#1939). Not own,
+# where an interface is not made of a dictionary's fields.
+foreach(json_nested_mm gc rc)
+    foreach(json_nested_mode jit compile)
+        add_test(NAME test-${json_nested_mode}-${json_nested_mm}-defaultlib-json-interface-nested-fields
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DMODE=${json_nested_mode}"
+                         "-DMM=${json_nested_mm}"
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DTSLANG_BIN=${CMAKE_BINARY_DIR}/bin"
+                         "-DTEST=${CMAKE_CURRENT_SOURCE_DIR}/defaultlib/json_interface_nested_fields.ts"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/json-nested-${json_nested_mm}-${json_nested_mode}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DLLVM_LIB=${defaultlib_collector_llvm_lib}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         "-DOPT=${defaultlib_collector_opt}"
+                         "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
+        set_tests_properties(test-${json_nested_mode}-${json_nested_mm}-defaultlib-json-interface-nested-fields PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    endforeach()
+endforeach()
+
 # Everyday programs (#1916-#1926): a pattern default that returns nothing, a short array default, a module's const
 # of a function with untyped parameters, private members through any, class expressions, accessors through any.
 # Not own, which has no any.
