@@ -1139,6 +1139,222 @@ class MLIRGenImpl
     // function it stands for, as a function declaration is found before its place (#1871: `odd` was read across the
     // isolated region of `even`, "'ts.Load' op using value defined outside the region"). Only a `const` of one arrow
     // with its parameters' and its result's types written, not async, a generator, reading `this`, `super` or `arguments`
+    // Properties a function held in a local `const` is given after it (`const f = () => ++f.count; f.count = 0;` in a
+    // function's body, #1937): each a hidden `let` declared before the const, with the value its first assignment gives
+    // (a literal), which `f.count` names wherever the block reads or writes it - in the function too, which captures it.
+    // (At the top level they are a namespace merged with the function: lowerExpandoAssignments.)
+    void lowerLocalExpandoProperties(NodeArray<Statement> &statements)
+    {
+        // (not under -mm=own: an arrow's capture of the `let` was a value of the body read in the arrow, "'ts.Load' op using
+        // value defined outside the region")
+        if (compileOptions.memoryModel == MemoryModelOwn)
+        {
+            return;
+        }
+
+        llvm::StringMap<size_t> functionConsts;
+        for (size_t index = 0; index < statements.size(); index++)
+        {
+            auto statement = statements[index];
+            if (statement != SyntaxKind::VariableStatement)
+            {
+                continue;
+            }
+
+            auto declarationList = statement.as<VariableStatement>()->declarationList;
+            if ((declarationList->flags & NodeFlags::Const) != NodeFlags::Const || declarationList->declarations.size() != 1)
+            {
+                continue;
+            }
+
+            auto declaration = declarationList->declarations.front();
+            if (declaration->name == SyntaxKind::Identifier && !declaration->type && declaration->initializer
+                && (declaration->initializer == SyntaxKind::ArrowFunction || declaration->initializer == SyntaxKind::FunctionExpression))
+            {
+                functionConsts[MLIRHelper::getName(declaration->name.as<Identifier>())] = index;
+            }
+        }
+
+        if (functionConsts.empty())
+        {
+            return;
+        }
+
+        auto isLiteral = [](Expression value) {
+            SyntaxKind kind = value;
+            if (kind == SyntaxKind::PrefixUnaryExpression)
+            {
+                auto unary = value.as<PrefixUnaryExpression>();
+                return unary->_operator == SyntaxKind::MinusToken && unary->operand == SyntaxKind::NumericLiteral;
+            }
+
+            return kind == SyntaxKind::NumericLiteral || kind == SyntaxKind::StringLiteral || kind == SyntaxKind::TrueKeyword
+                || kind == SyntaxKind::FalseKeyword;
+        };
+
+        // the properties, by `f.p`: the hidden name and the const they go before
+        llvm::StringMap<std::pair<std::string, size_t>> properties;
+        std::vector<std::pair<size_t, std::pair<std::string, Expression>>> declarations;
+        for (size_t index = 0; index < statements.size(); index++)
+        {
+            auto statement = statements[index];
+            if (statement != SyntaxKind::ExpressionStatement)
+            {
+                continue;
+            }
+
+            auto expression = statement.as<ExpressionStatement>()->expression;
+            if (expression != SyntaxKind::BinaryExpression || expression.as<BinaryExpression>()->operatorToken != SyntaxKind::EqualsToken
+                || expression.as<BinaryExpression>()->left != SyntaxKind::PropertyAccessExpression)
+            {
+                continue;
+            }
+
+            auto assignment = expression.as<BinaryExpression>();
+            auto access = assignment->left.as<PropertyAccessExpression>();
+            if (access->expression != SyntaxKind::Identifier || access->name != SyntaxKind::Identifier)
+            {
+                continue;
+            }
+
+            auto functionName = MLIRHelper::getName(access->expression.as<Identifier>());
+            auto functionConst = functionConsts.find(functionName);
+            if (functionConst == functionConsts.end() || functionConst->second > index)
+            {
+                continue;
+            }
+
+            auto key = functionName + "." + MLIRHelper::getName(access->name.as<Identifier>());
+            if (properties.count(key) || !isLiteral(assignment->right))
+            {
+                continue;
+            }
+
+            auto hiddenName = ".expando." + key;
+            properties[key] = {hiddenName, functionConst->second};
+            declarations.push_back({functionConst->second, {hiddenName, assignment->right}});
+        }
+
+        if (properties.empty())
+        {
+            return;
+        }
+
+        // every `f.p` of the block names its `let`
+        for (auto &statement : statements)
+        {
+            VisitorAST accesses([&](Node node) {
+                if (node != SyntaxKind::PropertyAccessExpression)
+                {
+                    return;
+                }
+
+                auto access = node.as<PropertyAccessExpression>();
+                if (access->expression != SyntaxKind::Identifier || access->name != SyntaxKind::Identifier)
+                {
+                    return;
+                }
+
+                auto property = properties.find(MLIRHelper::getName(access->expression.as<Identifier>()) + "."
+                                                + MLIRHelper::getName(access->name.as<Identifier>()));
+                if (property != properties.end())
+                {
+                    expandoAccessNames[expandoAccessKey(access)] = property->second.first;
+                }
+            });
+            accesses.visit(statement);
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+
+        // ...and one written to (`f.count = 1`, `f.count++`) is the `let` itself: an assignment takes its target apart
+        auto hiddenOf = [&](Expression target) -> Expression {
+            if (target != SyntaxKind::PropertyAccessExpression)
+            {
+                return Expression();
+            }
+
+            auto found = findExpandoAccess(target.as<PropertyAccessExpression>());
+            if (!found)
+            {
+                return Expression();
+            }
+
+            auto hidden = nf.createIdentifier(convertUTF8toWide(*found));
+            hidden->pos = target->pos;
+            hidden->_end = target->_end;
+            return hidden;
+        };
+        for (auto &statement : statements)
+        {
+            VisitorAST targets([&](Node node) {
+                if (node == SyntaxKind::BinaryExpression)
+                {
+                    if (auto hidden = hiddenOf(node.as<BinaryExpression>()->left))
+                    {
+                        node.as<BinaryExpression>()->left = hidden;
+                    }
+                }
+                else if (node == SyntaxKind::PrefixUnaryExpression)
+                {
+                    if (auto hidden = hiddenOf(node.as<PrefixUnaryExpression>()->operand))
+                    {
+                        node.as<PrefixUnaryExpression>()->operand = hidden;
+                    }
+                }
+                else if (node == SyntaxKind::PostfixUnaryExpression)
+                {
+                    if (auto hidden = hiddenOf(node.as<PostfixUnaryExpression>()->operand))
+                    {
+                        node.as<PostfixUnaryExpression>()->operand = hidden;
+                    }
+                }
+            });
+            targets.visit(statement);
+        }
+
+        // (from the last place, so the earlier ones stay where they are)
+        std::stable_sort(declarations.begin(), declarations.end(), [](auto &a, auto &b) { return a.first > b.first; });
+        for (auto &[index, declaration] : declarations)
+        {
+            NodeArray<VariableDeclaration> variables;
+            auto variable = nf.createVariableDeclaration(nf.createIdentifier(convertUTF8toWide(declaration.first)), undefined, undefined,
+                                                         declaration.second);
+            variables.push_back(variable);
+            auto variableStatement = nf.createVariableStatement(undefined, nf.createVariableDeclarationList(variables, NodeFlags::Let));
+            variableStatement->pos = statements[index]->pos;
+            variableStatement->_end = statements[index]->_end;
+            statements.insert(statements.begin() + index, variableStatement);
+        }
+    }
+
+    // `f.p` of a local function's property: the hidden `let` that holds it (lowerLocalExpandoProperties), by where the
+    // access is written - the wrapper of an AST node has no address of its own to go by - and checked by its names
+    std::map<std::pair<int64_t, int64_t>, std::string> expandoAccessNames;
+
+    static std::pair<int64_t, int64_t> expandoAccessKey(PropertyAccessExpression access)
+    {
+        return {(int64_t)access->pos.pos, (int64_t)access->_end};
+    }
+
+    std::optional<std::string> findExpandoAccess(PropertyAccessExpression access)
+    {
+        if (expandoAccessNames.empty() || access->expression != SyntaxKind::Identifier || access->name != SyntaxKind::Identifier)
+        {
+            return std::nullopt;
+        }
+
+        auto found = expandoAccessNames.find(expandoAccessKey(access));
+        if (found == expandoAccessNames.end()
+            || found->second != ".expando." + MLIRHelper::getName(access->expression.as<Identifier>()) + "."
+                                    + MLIRHelper::getName(access->name.as<Identifier>()))
+        {
+            return std::nullopt;
+        }
+
+        return found->second;
+    }
+
     void forwardArrowsAsFunctions(NodeArray<Statement> &statements)
     {
         // the arrows that could be declared so, by their statement's place; and the names of all `const` arrows

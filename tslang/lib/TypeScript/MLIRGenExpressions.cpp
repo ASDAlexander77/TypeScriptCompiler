@@ -2466,6 +2466,17 @@ namespace mlirgen
     {
         auto location = loc(propertyAccessExpression);
 
+        // a property a local function is given after it (`f.count` of `const f = () => ++f.count; f.count = 0`): the hidden
+        // `let` that holds it (lowerLocalExpandoProperties, #1937)
+        if (auto expando = findExpandoAccess(propertyAccessExpression))
+        {
+            NodeFactory nf(NodeFactoryFlags::None);
+            auto hidden = nf.createIdentifier(convertUTF8toWide(*expando));
+            hidden->pos = propertyAccessExpression->pos;
+            hidden->_end = propertyAccessExpression->_end;
+            return mlirGen(hidden.as<Expression>(), genContext);
+        }
+
         auto expression = propertyAccessExpression->expression.as<Expression>();
         if (auto global = globalThisMember(location, expression, MLIRHelper::getName(propertyAccessExpression->name), genContext))
         {

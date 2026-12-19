@@ -3575,6 +3575,8 @@ namespace mlirgen
 
         if (body == SyntaxKind::Block)
         {
+            // (the properties a local function is given after it, #1937)
+            lowerLocalExpandoProperties(body.as<ts::Block>()->statements);
             // (an arrow read so is the local function it stands for first, #1871)
             forwardArrowsAsFunctions(body.as<ts::Block>()->statements);
 
