@@ -1075,6 +1075,16 @@ namespace mlirgen
             GenContext valueGenContext(genContext);
             // ...and it is code of the class it is written in: `ps.forEach(p => this.ps.push(p))` (#1752)
             valueGenContext.thisClassType = functionGenericTypeInfo->thisClassType;
+            // ...and those of the generic function it is written in are as given there: `a.map((x) => [x, x] as [A, A])`
+            // in `pairUp<A>` (#1959: A was not known in it, and the result any[])
+            for (auto &outer : functionGenericTypeInfo->typeParamsWithArgs)
+            {
+                if (outer.getValue().second)
+                {
+                    valueGenContext.typeParamsWithArgs.insert_or_assign(outer.getKey(), outer.getValue());
+                }
+            }
+
             for (auto &typeParam : functionGenericTypeInfo->typeParams)
             {
                 valueGenContext.typeParamsWithArgs.erase(typeParam->getName());

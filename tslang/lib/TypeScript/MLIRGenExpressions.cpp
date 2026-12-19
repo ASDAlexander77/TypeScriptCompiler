@@ -2248,6 +2248,60 @@ namespace mlirgen
         {
             auto anyValue = leftIsAny ? leftExpressionValue : rightExpressionValue;
             auto otherValue = leftIsAny ? rightExpressionValue : leftExpressionValue;
+
+            // `o == 5` of an `any` holding an object or a class object: its valueOf's number, as JavaScript's `==` takes
+            // an object's primitive (#1902: it was false); not `===`, and anything else as before
+            auto otherType = mth.stripLiteralType(otherValue.getType());
+            if ((opCode == SyntaxKind::EqualsEqualsToken || opCode == SyntaxKind::ExclamationEqualsToken)
+                && !genContext.allowPartialResolve && isa<mlir_ts::NumberType, mlir::IntegerType, mlir::FloatType>(otherType))
+            {
+                // (-mm=own reads no object literal's valueOf through an `any`'s keys: a class object's only)
+                SmallVector<const char *> tags{"class"};
+                if (compileOptions.memoryModel != MemoryModelOwn)
+                {
+                    tags.push_back("object");
+                }
+
+                mlir::Value holdsObject;
+                for (auto tag : tags)
+                {
+                    auto typeOfValue = builder.create<mlir_ts::TypeOfAnyOp>(location, getStringType(), anyValue);
+                    auto tagValue = builder.create<mlir_ts::ConstantOp>(location, getStringType(), builder.getStringAttr(tag));
+                    mlir::Value same = builder.create<mlir_ts::StringCompareOp>(
+                        location, getBooleanType(), typeOfValue, tagValue, builder.getI32IntegerAttr((int)SyntaxKind::EqualsEqualsToken));
+                    holdsObject = holdsObject ? builder.create<mlir_ts::LogicalBinaryOp>(
+                                                           location, getBooleanType(),
+                                                           builder.getI32IntegerAttr((int)SyntaxKind::BarBarToken), holdsObject, same)
+                                                    .getResult()
+                                              : same;
+                }
+
+                auto ifOp = builder.create<mlir_ts::IfOp>(location, mlir::TypeRange{getBooleanType()}, holdsObject, true);
+
+                builder.setInsertionPointToStart(&ifOp.getThenRegion().front());
+                CAST_A(primitive, location, getNumberType(), anyValue, genContext);
+                CAST_A(otherNumber, location, getNumberType(), otherValue, genContext);
+                auto byValueOf = binaryOpLogic(location, opCode, primitive, otherNumber, genContext);
+                if (!byValueOf)
+                {
+                    return mlir::failure();
+                }
+
+                builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{byValueOf});
+
+                builder.setInsertionPointToStart(&ifOp.getElseRegion().front());
+                auto asAny = binaryOpLogic(location, opCode, anyValue, otherValue, genContext);
+                if (!asAny)
+                {
+                    return mlir::failure();
+                }
+
+                builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{asAny});
+
+                builder.setInsertionPointAfter(ifOp);
+                return V(ifOp.getResults().front());
+            }
+
             auto compared = binaryOpLogic(location, opCode, anyValue, otherValue, genContext);
             if (!compared)
             {
@@ -4469,15 +4523,21 @@ namespace mlirgen
             }
 
             // `Promise.any([...])`: the first fulfilled value of them, each settled as for allSettled (#1813); all
-            // rejected, an AggregateError's message
+            // rejected, an AggregateError of their reasons, in order (#1942: an Error, with no `errors`)
             auto method = MLIRHelper::getName(callExpression->expression.as<PropertyAccessExpression>()->name);
             if (method == "any")
             {
                 removeGenericFunctionMap(".promise_any");
+                // (-mm=own can't copy an `any` holding an object into the errors: there, as before, an Error)
                 if (mlir::failed(parsePartialStatements(
-                        S("function __promise_any<T>(settled: { status: string, value?: T, reason?: any }[]): T {\n"
-                          "for (const s of settled) if (s.status == 'fulfilled') return s.value!;\n"
-                          "throw new Error('All promises were rejected');\n}\n"))))
+                        compileOptions.memoryModel == MemoryModelOwn
+                            ? S("function __promise_any<T>(settled: { status: string, value?: T, reason?: any }[]): T {\n"
+                                "for (const s of settled) if (s.status == 'fulfilled') return s.value!;\n"
+                                "throw new Error('All promises were rejected');\n}\n")
+                            : S("function __promise_any<T>(settled: { status: string, value?: T, reason?: any }[]): T {\n"
+                                "const errors: any[] = [];\n"
+                                "for (const s of settled) { if (s.status == 'fulfilled') return s.value!; errors.push(s.reason); }\n"
+                                "throw new AggregateError(errors, 'All promises were rejected');\n}\n"))))
                 {
                     return mlir::failure();
                 }
@@ -9261,6 +9321,71 @@ namespace mlirgen
                         return V(builder.create<mlir_ts::UndefOp>(location, tupleType));
                     }
                 }
+            }
+        }
+
+        // an arrow given to a method's field (`{ describe: () => c.describe() }` for `{ describe(): string }`, #1962): a
+        // method, as it is called with the object first, where an arrow's closure has its captures (it read garbage
+        // or crashed). Only one that reads no `this`, `arguments` or `super`, for which the two are the same
+        if (auto receiverTuple = dyn_cast_or_null<mlir_ts::TupleType>(oli.receiverType))
+        {
+            NodeFactory nf(NodeFactoryFlags::None);
+            for (auto &property : objectLiteral->properties)
+            {
+                if (property != SyntaxKind::PropertyAssignment || property.as<PropertyAssignment>()->initializer != SyntaxKind::ArrowFunction
+                    || property.as<PropertyAssignment>()->name != SyntaxKind::Identifier)
+                {
+                    continue;
+                }
+
+                auto assignment = property.as<PropertyAssignment>();
+                auto fieldIndex = receiverTuple.getIndex(TupleFieldName(assignment->name, genContext));
+                if (fieldIndex < 0)
+                {
+                    continue;
+                }
+
+                auto fieldFuncType = dyn_cast<mlir_ts::FunctionType>(receiverTuple.getFieldInfo(fieldIndex).type);
+                if (!fieldFuncType || fieldFuncType.getNumInputs() == 0 || !isa<mlir_ts::OpaqueType>(fieldFuncType.getInput(0)))
+                {
+                    continue;
+                }
+
+                auto arrow = assignment->initializer.as<ArrowFunction>();
+                auto lexical = false;
+                FilterVisitorSkipFuncsAST<Node> thisReads(SyntaxKind::ThisKeyword, [&](auto) { lexical = true; });
+                thisReads.visit(arrow->body);
+                FilterVisitorSkipFuncsAST<Node> superReads(SyntaxKind::SuperKeyword, [&](auto) { lexical = true; });
+                superReads.visit(arrow->body);
+                FilterVisitorSkipFuncsAST<Identifier> argumentsReads(SyntaxKind::Identifier, [&](auto identifier) {
+                    lexical |= MLIRHelper::getName(identifier) == "arguments";
+                });
+                argumentsReads.visit(arrow->body);
+                if (lexical || arrow->modifiers.size() > 0 || arrow->asteriskToken)
+                {
+                    continue;
+                }
+
+                ts::Block body;
+                if (arrow->body == SyntaxKind::Block)
+                {
+                    body = arrow->body.as<ts::Block>();
+                }
+                else
+                {
+                    NodeArray<Statement> statements;
+                    statements.push_back(nf.createReturnStatement(arrow->body.as<Expression>()));
+                    body = nf.createBlock(statements, false);
+                    body->pos = arrow->body->pos;
+                    body->_end = arrow->body->_end;
+                }
+
+                auto method = nf.createMethodDeclaration(undefined, undefined, assignment->name, undefined, undefined,
+                                                         arrow->parameters, arrow->type, body);
+                method->pos = assignment->pos;
+                method->_end = assignment->_end;
+                method->parent = objectLiteral;
+                property = method;
             }
         }
 
