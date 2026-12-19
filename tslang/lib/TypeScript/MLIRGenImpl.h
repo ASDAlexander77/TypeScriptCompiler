@@ -10148,6 +10148,58 @@ class MLIRGenImpl
         auto block = nf.createBlock(statements);
 
         auto initVars = nf.createVariableDeclarationList(declarations, NodeFlags::Let /*varDeclList->flags*/);
+
+        // A loop left before its iterator is done - by `break` or `return` - closes it: its `return()` is called, and a
+        // generator runs its `finally` blocks (#1875). `{ let .b = ..., .c = .b.next(); try { for (; !.c.done; ...) ... }
+        // finally { if (!.c.done) .b.return(.c.value); } }`. Only where the body can leave so and the iterator has a
+        // `return`; not in a body that yields or awaits, nor under -mm=own, whose return() is limited.
+        auto leavesEarly = false;
+        auto suspends = false;
+        if (compileOptions.memoryModel != MemoryModelOwn && !forOfStatementAST->awaitModifier)
+        {
+            FilterVisitorSkipFuncsAST<BreakStatement> breaks(SyntaxKind::BreakStatement, [&](auto) { leavesEarly = true; });
+            breaks.visit(forOfStatementAST->statement);
+            FilterVisitorSkipFuncsAST<ReturnStatement> returns(SyntaxKind::ReturnStatement, [&](auto) { leavesEarly = true; });
+            returns.visit(forOfStatementAST->statement);
+            // `continue outer` leaves it too, and so does a throw
+            FilterVisitorSkipFuncsAST<ContinueStatement> continues(SyntaxKind::ContinueStatement, [&](auto continueStatement) {
+                leavesEarly |= !!continueStatement->label;
+            });
+            continues.visit(forOfStatementAST->statement);
+            FilterVisitorSkipFuncsAST<ThrowStatement> throws(SyntaxKind::ThrowStatement, [&](auto) { leavesEarly = true; });
+            throws.visit(forOfStatementAST->statement);
+            FilterVisitorSkipFuncsAST<YieldExpression> yields(SyntaxKind::YieldExpression, [&](auto) { suspends = true; });
+            yields.visit(forOfStatementAST->statement);
+            FilterVisitorSkipFuncsAST<AwaitExpression> awaits(SyntaxKind::AwaitExpression, [&](auto) { suspends = true; });
+            awaits.visit(forOfStatementAST->statement);
+        }
+
+        if (leavesEarly && !suspends && declarations.size() == 2 && evaluateProperty(location, exprValue, "return", genContext))
+        {
+            NodeArray<Statement> outer;
+            outer.push_back(nf.createVariableStatement(undefined, initVars));
+
+            auto loop = nf.createForStatement(undefined, cond, incr, block);
+            NodeArray<Statement> tryStatements;
+            tryStatements.push_back(loop);
+
+            NodeArray<Expression> returnArgs;
+            returnArgs.push_back(nf.createPropertyAccessExpression(_c, _value));
+            auto close = nf.createExpressionStatement(
+                nf.createCallExpression(nf.createPropertyAccessExpression(_b, nf.createIdentifier(S("return"))), undefined, returnArgs));
+            NodeArray<Statement> finallyStatements;
+            finallyStatements.push_back(nf.createIfStatement(
+                nf.createPrefixUnaryExpression(nf.createToken(SyntaxKind::ExclamationToken), nf.createPropertyAccessExpression(_c, _done)),
+                close));
+
+            outer.push_back(nf.createTryStatement(nf.createBlock(tryStatements, true), undefined, nf.createBlock(finallyStatements, true)));
+            auto closingBlock = nf.createBlock(outer, true);
+
+            LLVM_DEBUG(printDebug(closingBlock););
+
+            return mlirGen(closingBlock.as<Statement>(), genContext);
+        }
+
         // final For statement
         auto forStatNode = nf.createForStatement(initVars, cond, incr, block);
         if (forOfStatementAST->awaitModifier)
