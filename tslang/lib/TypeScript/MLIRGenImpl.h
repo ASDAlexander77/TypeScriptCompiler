@@ -12007,6 +12007,16 @@ class MLIRGenImpl
                         return V(builder.create<mlir_ts::HasValueOp>(location, getBooleanType(), V(member)));
                     }
                 }
+
+                // ...and a key the interface does not have: the object it holds may (`"thank" in g` of a class object
+                // given to `g: Greeter`, the type guard to an interface that extends it), asked of it at run time as of an
+                // any (it was false, #1945)
+                if (!field && interfaceInfo && !mth.getFieldTypeByFieldName(interfaceType, keyAttr)
+                    && compileOptions.memoryModel != MemoryModelOwn)
+                {
+                    CAST_A(boxed, location, getAnyType(), rightExpressionValue, genContext);
+                    return mlirGenAnyKey(location, boxed, leftExpressionValue, ANY_KEYS_OP_HAS, genContext);
+                }
             }
 
             // (a class's accessor too)
