@@ -5168,6 +5168,14 @@ class MLIRGenImpl
                     || MLIRHelper::getName(typeName.template as<ts::Identifier>()) != "Function";
             }
 
+            // ...and `const f: any = function () {}`: the variable holds the function in a box, and is no function itself.
+            // Both were the symbol `f` (#1934)
+            if (isNamedByReceiver && item->type
+                && ((SyntaxKind)item->type == SyntaxKind::AnyKeyword || (SyntaxKind)item->type == SyntaxKind::UnknownKeyword))
+            {
+                isNamedByReceiver = false;
+            }
+
             // ...as is any function type the function is adapted to: one with other parameters, or with a rest parameter
             // (`const f: (...a: number[]) => number = (a, b) => a + b`, #1683)
             if (isNamedByReceiver && type && mth.isAnyFunctionType(type))
@@ -22595,6 +22603,9 @@ class MLIRGenImpl
         // number })`): typed `number` there, so the variable is that object, not a copy (#1316, USER RULING 2026-12-13
         // "type from first use"; collectFieldsNumberAtUse)
         llvm::StringSet<> widenFields;
+        // the accessors' fields, made before the members in order: `this` has them for a method written before one
+        // (`{ show() { return this.f; }, get f() { ... } }`, #1931) until the member's own turn adds it
+        SmallVector<mlir_ts::FieldInfo> aheadFields;
     };
 
     bool isClosureMember(const ObjectLiteralInfo &oli, size_t index)
@@ -23852,16 +23863,93 @@ class MLIRGenImpl
             return mlir::failure();
         }
 
-        if (auto objectStorageType = dyn_cast<mlir_ts::ObjectStorageType>(oli.objThis.getStorageType()))
+        setObjectThisFields(oli);
+        return mlir::success();
+    }
+
+    // `this` of the literal's members: its fields so far, and the accessors' made ahead of their turn
+    void setObjectThisFields(ObjectLiteralInfo &oli)
+    {
+        auto objectStorageType = dyn_cast<mlir_ts::ObjectStorageType>(oli.objThis.getStorageType());
+        if (!objectStorageType)
         {
-            objectStorageType.setFields(oli.fieldInfos);
+            return;
         }
 
-        return mlir::success();
+        SmallVector<mlir_ts::FieldInfo> fields(oli.fieldInfos);
+        for (auto &ahead : oli.aheadFields)
+        {
+            if (llvm::none_of(fields, [&](auto &field) { return field.id == ahead.id; }))
+            {
+                fields.push_back(ahead);
+            }
+        }
+
+        objectStorageType.setFields(fields);
+    }
+
+    // the accessors' prototypes, made in a copy of the literal's info for `this` only (#1931): a method written before an
+    // accessor reads it. One that can't be made yet (it reads a member after it) is left to its turn.
+    void makeObjectAccessorsAhead(ObjectLiteralInfo &oli, const GenContext &genContext)
+    {
+        auto seenMethod = false;
+        auto accessorAfterMethod = false;
+        for (auto &item : oli.objectLiteral->properties)
+        {
+            if (item == SyntaxKind::GetAccessor || item == SyntaxKind::SetAccessor)
+            {
+                accessorAfterMethod |= seenMethod;
+            }
+            else if (item == SyntaxKind::MethodDeclaration || item == SyntaxKind::PropertyAssignment)
+            {
+                seenMethod = true;
+            }
+        }
+
+        if (!accessorAfterMethod)
+        {
+            return;
+        }
+
+        auto scratch = oli;
+        for (auto &item : oli.objectLiteral->properties)
+        {
+            if (item != SyntaxKind::GetAccessor && item != SyntaxKind::SetAccessor)
+            {
+                continue;
+            }
+
+            auto funcLikeDecl = item.as<FunctionLikeDeclarationBase>();
+            auto nameAttr = dyn_cast_or_null<mlir::StringAttr>(TupleFieldName(funcLikeDecl->name, genContext));
+            if (!nameAttr)
+            {
+                continue;
+            }
+
+            auto fieldId = mlir::StringAttr::get(
+                builder.getContext(),
+                mlir::StringRef((item == SyntaxKind::GetAccessor ? "get_" : "set_") + nameAttr.getValue().str()).copy(stringAllocator));
+            auto before = scratch.fieldInfos.size();
+            mlir::ScopedDiagnosticHandler quiet(builder.getContext(), [](mlir::Diagnostic &) { return mlir::success(); });
+            if (mlir::failed(processObjectFunctionLikeProto(scratch, fieldId, funcLikeDecl, genContext)))
+            {
+                scratch.fieldInfos.resize(before);
+                continue;
+            }
+
+            for (auto index = before; index < scratch.fieldInfos.size(); index++)
+            {
+                oli.aheadFields.push_back(scratch.fieldInfos[index]);
+            }
+        }
+
+        setObjectThisFields(oli);
     }
 
     mlir::LogicalResult mlirGenObjectLiteralMethodPrototypes(ObjectLiteralInfo &oli, const GenContext &genContext)
     {
+        makeObjectAccessorsAhead(oli, genContext);
+
         auto propertyIndex = 0;
         for (auto &item : oli.objectLiteral->properties)
         {
