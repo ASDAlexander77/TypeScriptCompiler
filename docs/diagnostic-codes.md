@@ -345,7 +345,7 @@ In the text, `…` stands for the parts of the message made at compile time (nam
 | 20330 | error | constructor can't be found | MLIRGenCast.cpp |
 | 20331 | error | '…' cannot be seen as '…': its field '…' is @ | MLIRGenCast.cpp, MLIRGenClasses.cpp |
 | 20332 | error | '…' can't be given to a type literal, where its accessor '…' is a field its accessors would not be called through: declare the type as an interface, or give the class itself | MLIRGenCast.cpp |
-| 20333 | error | field … can't be found in class '…' | MLIRGenCast.cpp |
+| 20333 | error | '…' can't be given to a type literal whose method '…' is its method… under -mm=own… beside fields, or one with a rest parameter…: declare the type as an interface, or give the class itself | MLIRGenCast.cpp |
 | 20334 | error | field '…' can't be found …' in interface '…' | MLIRGenCast.cpp |
 | 20335 | error | type '…' is not assignable to type '…': a character of a string is s[0] | MLIRGenCast.cpp |
 | 20336 | error | an array can't be given for an object of any keys ('…'): declare it as an array, or give an object | MLIRGenCast.cpp |
@@ -887,3 +887,4 @@ In the text, `…` stands for the parts of the message made at compile time (nam
 | 20876 | error | a value spread into a call must be an array, a tuple or an iterable: this one has a length but no elements to read | MLIRGenAccessCall.cpp |
 | 20877 | error | the object's accessors of '…' are not of the type of the field of interface '…', … (an optional field can't be filled by accessors)… | MLIRTypeHelper.h |
 | 20878 | error | the object's accessors of '…' are not known here: a field of interface '…' can be filled by the accessors of an object literal of this module only | MLIRGenInterfaces.cpp |
+| 20879 | error | bind with arguments to give the function is not supported: write an arrow …that calls it with them | MLIRGenExpressions.cpp |

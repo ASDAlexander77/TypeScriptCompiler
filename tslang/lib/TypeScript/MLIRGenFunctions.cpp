@@ -1519,6 +1519,13 @@ namespace mlirgen
             returnsThisFuncNames.insert(fullName);
         }
 
+        if (!functionLikeDeclarationBaseAST->parameters.empty()
+            && functionLikeDeclarationBaseAST->parameters[0]->name == SyntaxKind::Identifier
+            && MLIRHelper::getName(functionLikeDeclarationBaseAST->parameters[0]->name.as<Identifier>()) == "this")
+        {
+            declaresThisFuncNames.insert(fullName);
+        }
+
         if (funcType)
         {
             auto it = getCaptureVarsMap().find(funcProto->getName());

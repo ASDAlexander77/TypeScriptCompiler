@@ -314,6 +314,8 @@ class MLIRGenImpl
     llvm::StringSet<> overloadedMethodNames;
     // the methods that return `this` (thisResultAsReceiverClass, #1969), by symbol name
     llvm::StringSet<> returnsThisFuncNames;
+    // the functions that declare `this` (`function g(this: T, a)`), by symbol name: `g.bind(o)` binds it (#1970)
+    llvm::StringSet<> declaresThisFuncNames;
 
     // One file's entry in importUnits.
     struct ImportUnit
@@ -18431,6 +18433,8 @@ class MLIRGenImpl
     void convertersAsCallbacks(CallExpression callExpression, const GenContext &genContext);
 
     ValueOrLogicalResult mlirGen(CallExpression callExpression, const GenContext &genContext);
+    std::optional<ValueOrLogicalResult> mlirGenFunctionBind(CallExpression callExpression, const GenContext &genContext);
+    bool declaresThisParameter(Expression callee, Node from);
     mlir::Type overloadReturnTypeOfCall(CallExpression callExpression, const GenContext &genContext);
 
     // the overload signatures of each top-level function of a source file (`function f(x: string): string;`
