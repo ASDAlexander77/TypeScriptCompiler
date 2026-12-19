@@ -7104,6 +7104,42 @@ namespace mlirgen
             return true;
         };
 
+        // A value given where the class is expected (`f(new A())` for `f(s: B)`) has all of its fields and its
+        // methods: a call on it is a call of the expected class's method, which ran on the other class's object -
+        // B's `has` on an A (#1928), or a library Set's on a set-like class, which crashed (#1916). Methods are
+        // compared by name: what one of them takes is the class's own business.
+        std::function<void(ClassInfo::TypePtr, llvm::StringSet<> &)> collectMethods =
+            [&](ClassInfo::TypePtr info, llvm::StringSet<> &methods) {
+                for (auto &base : info->baseClasses)
+                {
+                    collectMethods(base, methods);
+                }
+
+                for (auto &method : info->methods)
+                {
+                    if (method.isStatic || method.name.empty() || method.name[0] == '.' || method.name == CONSTRUCTOR_NAME)
+                    {
+                        continue;
+                    }
+
+                    methods.insert(method.name);
+                }
+            };
+
+        llvm::StringSet<> methods;
+        llvm::StringSet<> valueMethods;
+        collectMethods(classInfo, methods);
+        collectMethods(valueClassInfo, valueMethods);
+        for (auto &method : methods)
+        {
+            if (!valueMethods.contains(method.getKey()))
+            {
+                mismatch = "method '" + method.getKey().str() + "' is missing";
+                return true;
+            }
+        }
+
+        // the fields: one side's in the other, as an assertion takes them
         std::string reverseMismatch;
         return !fits(valueFields, fields, mismatch) && !fits(fields, valueFields, reverseMismatch);
     }
