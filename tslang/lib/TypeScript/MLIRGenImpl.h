@@ -12231,6 +12231,126 @@ class MLIRGenImpl
         return result;
     }
 
+    // `v instanceof c` for a `c` of type `any` or `unknown` (#1894). A class value in the box - its tag "function", its
+    // layout a class value's (TypeOfOpHelper::layoutIdOf) - holds the class's rtti, its fourth pointer: the address of
+    // its `..rtti` string. The object on the left is asked about it as `v instanceof C` asks: through its vtable's
+    // instanceOf, an interface's through its own vtable, and a value of any other type once it is boxed as `any`
+    // (a primitive is an instance of nothing, null and undefined neither).
+    ValueOrLogicalResult mlirGenInstanceOfAnyClass(mlir::Location location, mlir::Value leftValue, mlir::Value rightValue,
+                                                   const GenContext &genContext)
+    {
+        auto loaded = [&](mlir::Value value) -> mlir::Value {
+            if (auto refType = dyn_cast<mlir_ts::RefType>(value.getType()))
+            {
+                return builder.create<mlir_ts::LoadOp>(location, refType.getElementType(), value);
+            }
+
+            return value;
+        };
+
+        leftValue = loaded(leftValue);
+        rightValue = loaded(rightValue);
+        if (!isa<mlir_ts::AnyType>(rightValue.getType()))
+        {
+            rightValue = builder.create<mlir_ts::CastOp>(location, getAnyType(), rightValue);
+        }
+
+        auto falseValue = [&]() {
+            return ValueOrLogicalResult(builder.create<mlir_ts::ConstantOp>(location, getBooleanType(), builder.getBoolAttr(false)));
+        };
+
+        auto leftType = mth.wideStorageType(leftValue.getType());
+        auto leftIsClass = isa<mlir_ts::ClassType>(leftType) && !isCppVTableClass(leftType);
+        if (leftIsClass)
+        {
+            if (auto classInfo = getClassInfoByFullName(mlir::cast<mlir_ts::ClassType>(leftType).getName().getValue());
+                !classInfo || classInfo->isValue)
+            {
+                leftIsClass = false;
+            }
+        }
+
+        auto leftIsInterface = isa<mlir_ts::InterfaceType>(leftType);
+        if (!leftIsClass && !leftIsInterface)
+        {
+            if (isa<mlir_ts::ClassType>(leftType) || isa<mlir_ts::ValueType>(leftType))
+            {
+                return falseValue();
+            }
+
+            if (!isa<mlir_ts::AnyType>(leftValue.getType()))
+            {
+                auto boxed = cast(location, getAnyType(), leftValue, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(boxed)
+                leftValue = V(boxed);
+            }
+        }
+
+        MLIRCodeLogicHelper mclh(builder, location, compileOptions);
+
+        auto rttiOfRight = [&]() -> mlir::Value {
+            auto storageType = MLIRTypeHelper::getClassValueStorageType(builder.getContext());
+            auto storage = builder.create<mlir_ts::UnboxOp>(location, storageType, rightValue, mlir::UnitAttr());
+            auto rttiAddress = builder.create<mlir_ts::ExtractPropertyOp>(location, getOpaqueType(), storage,
+                                                                          builder.getDenseI64ArrayAttr({3}));
+            auto rttiRef = builder.create<mlir_ts::CastOp>(location, mlir_ts::RefType::get(getStringType()), rttiAddress);
+            return builder.create<mlir_ts::LoadOp>(location, getStringType(), rttiRef);
+        };
+
+        // the object (an instance, or what an interface holds) asked through the instanceOf of the vtable given
+        auto askObject = [&]() -> ValueOrLogicalResult {
+            if (leftIsInterface)
+            {
+                auto isSet = cast(location, getBooleanType(), leftValue, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(isSet)
+                return mclh.conditionalValue(
+                    V(isSet),
+                    [&]() {
+                        auto vtable = builder.create<mlir_ts::ExtractInterfaceVTableOp>(location, getOpaqueType(), leftValue);
+                        auto thisPtr = builder.create<mlir_ts::ExtractInterfaceThisOp>(location, getOpaqueType(), leftValue);
+                        auto instanceOfPtr = builder.create<mlir_ts::VTableOffsetRefOp>(location, getOpaqueType(), vtable,
+                                                                                        INTERFACE_VTABLE_INSTANCEOF_SLOT);
+                        return mlirGenCallInstanceOf(location, instanceOfPtr, thisPtr, rttiOfRight(), genContext);
+                    },
+                    [&](mlir::Type) { return falseValue(); });
+            }
+
+            auto askInstance = [&](mlir::Value instance) {
+                auto thisPtr = builder.create<mlir_ts::CastOp>(location, getOpaqueType(), instance);
+                auto vtable = builder.create<mlir_ts::VTableOffsetRefOp>(location, getOpaqueType(), thisPtr, 0 /*VTABLE index*/);
+                auto instanceOfPtr = builder.create<mlir_ts::VTableOffsetRefOp>(location, getOpaqueType(), vtable,
+                                                                                CLASS_VTABLE_INSTANCEOF_SLOT);
+                return mlirGenCallInstanceOf(location, instanceOfPtr, thisPtr, rttiOfRight(), genContext);
+            };
+
+            if (leftIsClass)
+            {
+                // a null object is an instance of nothing
+                auto isSet = cast(location, getBooleanType(), leftValue, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(isSet)
+                return mclh.conditionalValue(V(isSet), [&]() { return askInstance(leftValue); }, [&](mlir::Type) { return falseValue(); });
+            }
+
+            // an `any`: an instance of a class in it is asked, anything else is none
+            auto typeOfLeft = builder.create<mlir_ts::TypeOfAnyOp>(location, getStringType(), leftValue);
+            auto classTag = builder.create<mlir_ts::ConstantOp>(location, getStringType(), builder.getStringAttr("class"));
+            auto isInstance = builder.create<mlir_ts::StringCompareOp>(location, getBooleanType(), typeOfLeft, classTag,
+                                                                       builder.getI32IntegerAttr((int)SyntaxKind::EqualsEqualsToken));
+            return mclh.conditionalValue(
+                isInstance,
+                [&]() {
+                    auto instance = builder.create<mlir_ts::UnboxOp>(location, getOpaqueType(), leftValue, mlir::UnitAttr());
+                    return askInstance(instance);
+                },
+                [&](mlir::Type) { return falseValue(); });
+        };
+
+        auto typeOfRight = builder.create<mlir_ts::TypeOfAnyOp>(location, getStringType(), rightValue);
+        auto isClassValue = builder.create<mlir_ts::IsTypeTagOfOp>(
+            location, getBooleanType(), typeOfRight, mlir::TypeAttr::get(mlir_ts::ClassValueType::get(getAnyType())), mlir::UnitAttr());
+        return mclh.conditionalValue(isClassValue, [&]() { return askObject(); }, [&](mlir::Type) { return falseValue(); });
+    }
+
     ValueOrLogicalResult mlirGenInstanceOfLogic(BinaryExpression binaryExpressionAST, const GenContext &genContext)
     {
         auto location = loc(binaryExpressionAST);
@@ -12357,6 +12477,22 @@ class MLIRGenImpl
         {
             emitError(location) << TSLANG_CODE(20584) << "type of instanceOf can't be resolved.";
             return mlir::failure();
+        }
+
+        // `v instanceof c` with the class in an `any` (#1894: `isA(e, RangeError)` was true of every object - the types
+        // were compared, `any` and `any`): a class it holds names the class by its rtti, which the object is asked about
+        // at run time. Anything else in it is no class, and the answer is false.
+        {
+            auto rightValueType = resultRightValue.getType();
+            if (auto refType = dyn_cast<mlir_ts::RefType>(rightValueType))
+            {
+                rightValueType = refType.getElementType();
+            }
+
+            if (isa<mlir_ts::AnyType, mlir_ts::UnknownType>(rightValueType))
+            {
+                return mlirGenInstanceOfAnyClass(location, resultLeftValue, resultRightValue, genContext);
+            }
         }
 
         // a number, a string, a boolean or a bigint is no class to test against. A type of one

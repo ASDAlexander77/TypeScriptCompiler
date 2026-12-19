@@ -198,6 +198,12 @@ class TypeOfOpHelper
             os << "primitive ";
             type.print(os);
         }
+        // a class as a value, whichever class: its box's tag reads "function", as a function's does, and its four
+        // pointers are told from a function by this (`v instanceof c` for a `c: any`, #1894)
+        else if (isa<mlir_ts::ClassValueType>(type))
+        {
+            os << "class value";
+        }
         else
         {
             return 0;
