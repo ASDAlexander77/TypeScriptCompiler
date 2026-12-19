@@ -1010,10 +1010,8 @@ namespace mlirgen
 
         // a named function expression held by a variable of its name (`namespace N { export let f = function f() {} }`,
         // `example.isFoo = function isFoo() {}`): the variable is the symbol `N.f` already ("redefinition of symbol
-        // named 'N.f'"). The function's symbol is one of its own; its name, by which it calls itself, stays. And an
-        // anonymous one, or an arrow, named after the variable it is given to: `const f: any = function () {}` at the
-        // top level, the variable a global `f` (#1934)
-        if (signatureDeclarationBaseAST == SyntaxKind::FunctionExpression || signatureDeclarationBaseAST == SyntaxKind::ArrowFunction)
+        // named 'N.f'"). The function's symbol is one of its own; its name, by which it calls itself, stays.
+        if (signatureDeclarationBaseAST == SyntaxKind::FunctionExpression && signatureDeclarationBaseAST->name)
         {
             if (auto *existing = theModule.lookupSymbol(fullName); existing && !isa<mlir_ts::FuncOp>(existing))
             {
