@@ -412,7 +412,12 @@ class MLIRPrinter
             })            
             .template Case<mlir::IntegerAttr>([&](auto a) {
                 SmallVector<char> Str;
-                a.getValue().toStringUnsigned(Str);
+                // signed unless its type says otherwise: `-1` was printed 4294967295 (#1972)
+                auto intType = dyn_cast<mlir::IntegerType>(a.getType());
+                if (intType && intType.isUnsigned())
+                    a.getValue().toStringUnsigned(Str);
+                else
+                    a.getValue().toStringSigned(Str);
                 StringRef strRef(Str.data(), Str.size());
                 out << strRef.str().c_str();
             })

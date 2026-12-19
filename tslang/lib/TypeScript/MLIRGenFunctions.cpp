@@ -508,6 +508,13 @@ namespace mlirgen
                     {
                         type = evalType;
 
+                        // `by = end > start ? 1 : -1`: of the type its literals are of, as one literal's is (a union of
+                        // the two took no other argument, #1972)
+                        if (isa<mlir_ts::UnionType>(type))
+                        {
+                            type = mth.mergeUnionType(location, type);
+                        }
+
                         // `(ctx, max = 3) => ...` given where the type says `max` is a number: a number, as TypeScript
                         // types it from there, not the integer its default is - which a 2.5 given for it would lose
                         // its fraction in (#1502)
