@@ -3063,7 +3063,9 @@ namespace mlirgen
             if (mth.isAnyFunctionType(valueType))
             {
                 auto interfaceInfo = getInterfaceInfoByFullName(interfaceType.getName().getValue());
-                auto onlyCallSignature = interfaceInfo && interfaceInfo->fields.empty() && interfaceInfo->accessors.empty()
+                // ...and with fields too (`interface Formatter { (v: number): string; prefix: string }`, a function that carries
+                // a field, #1885): the object has them after `.call`, each as it is when absent until the program sets it
+                auto onlyCallSignature = interfaceInfo && interfaceInfo->accessors.empty()
                     && interfaceInfo->indexes.empty() && !interfaceInfo->hasNew && interfaceInfo->extends.empty()
                     && interfaceInfo->methods.size() == 1 && interfaceInfo->methods.front().name == CALL_FIELD_NAME
                     && interfaceInfo->methods.front().funcType && !interfaceInfo->methods.front().genericSignature;
@@ -3083,6 +3085,11 @@ namespace mlirgen
                     onlyCallSignature = false;
                 }
 
+                if (onlyCallSignature && llvm::any_of(interfaceInfo->fields, [](auto &field) { return !field.id || !field.type; }))
+                {
+                    onlyCallSignature = false;
+                }
+
                 if (onlyCallSignature)
                 {
                     auto callType = mlir_ts::HybridFunctionType::get(builder.getContext(), methodType.getInputs().drop_front(),
@@ -3091,8 +3098,20 @@ namespace mlirgen
                     EXIT_IF_FAILED_OR_NO_VALUE(callValue)
                     SmallVector<mlir_ts::FieldInfo> callFields{{MLIRHelper::TupleFieldName(CALL_FIELD_NAME, builder.getContext()),
                                                                 callType, false, mlir_ts::AccessLevel::Public}};
-                    auto callObject = builder.create<mlir_ts::CreateTupleOp>(location, getTupleType(callFields),
-                                                                             mlir::ValueRange{V(callValue)});
+                    SmallVector<mlir::Value> callFieldValues{V(callValue)};
+                    for (auto &field : interfaceInfo->fields)
+                    {
+                        auto fieldValue = absentFieldValue(location, field.type, genContext);
+                        if (!fieldValue)
+                        {
+                            fieldValue = builder.create<mlir_ts::DefaultOp>(location, field.type);
+                        }
+
+                        callFields.push_back({field.id, field.type, false, mlir_ts::AccessLevel::Public});
+                        callFieldValues.push_back(fieldValue);
+                    }
+
+                    auto callObject = builder.create<mlir_ts::CreateTupleOp>(location, getTupleType(callFields), callFieldValues);
                     return cast(location, interfaceType, callObject, genContext);
                 }
             }
