@@ -1918,6 +1918,8 @@ tslang_add_test(NAME test-jit-own-00-object-literal-method-before-accessor COMMA
 tslang_add_test(NAME test-jit-00-callable-interface-fields COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00callable_interface_fields.ts")
 tslang_add_test(NAME test-jit-00-local-expando-properties COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00local_expando_properties.ts")
 tslang_add_test(NAME test-jit-00-object-assign-function COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_assign_function.ts")
+tslang_add_test(NAME test-jit-own-00-local-expando-properties COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00local_expando_properties.ts")
+tslang_add_test(NAME test-jit-own-00-object-assign-function COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_assign_function.ts")
 tslang_add_test(NAME test-jit-00-objects-boxed-infra COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_boxed_infra.ts")
 tslang_add_test(NAME test-jit-00-objects-ref-semantics COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_ref_semantics.ts")
 tslang_add_test(NAME test-jit-00-prefix-postfix COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00prefix_postfix.ts")

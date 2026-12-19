@@ -1145,13 +1145,6 @@ class MLIRGenImpl
     // (At the top level they are a namespace merged with the function: lowerExpandoAssignments.)
     void lowerLocalExpandoProperties(NodeArray<Statement> &statements)
     {
-        // (not under -mm=own: an arrow's capture of the `let` was a value of the body read in the arrow, "'ts.Load' op using
-        // value defined outside the region")
-        if (compileOptions.memoryModel == MemoryModelOwn)
-        {
-            return;
-        }
-
         llvm::StringMap<size_t> functionConsts;
         for (size_t index = 0; index < statements.size(); index++)
         {
@@ -1195,6 +1188,8 @@ class MLIRGenImpl
         // the properties, by `f.p`: the hidden name and the const they go before
         llvm::StringMap<std::pair<std::string, size_t>> properties;
         std::vector<std::pair<size_t, std::pair<std::string, Expression>>> declarations;
+        // the statements giving the first values, by the const they follow
+        std::map<size_t, std::set<size_t>> firstAssignments;
         for (size_t index = 0; index < statements.size(); index++)
         {
             auto statement = statements[index];
@@ -1233,6 +1228,7 @@ class MLIRGenImpl
             auto hiddenName = ".expando." + key;
             properties[key] = {hiddenName, functionConst->second};
             declarations.push_back({functionConst->second, {hiddenName, assignment->right}});
+            firstAssignments[functionConst->second].insert(index);
         }
 
         if (properties.empty())
@@ -1311,6 +1307,22 @@ class MLIRGenImpl
                 }
             });
             targets.visit(statement);
+        }
+
+        // a first value given right after the const (`const f = ...; f.count = 0;`) is the `let`'s own: that statement goes
+        // (under -mm=own, a write after the function was made is a use of what it captured, refused if it escapes)
+        std::set<size_t> given;
+        for (auto &[constIndex, assignments] : firstAssignments)
+        {
+            for (auto next = constIndex + 1; assignments.count(next); next++)
+            {
+                given.insert(next);
+            }
+        }
+
+        for (auto index = given.rbegin(); index != given.rend(); ++index)
+        {
+            statements.erase(statements.begin() + *index);
         }
 
         // (from the last place, so the earlier ones stay where they are)
