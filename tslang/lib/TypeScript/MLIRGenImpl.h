@@ -5168,6 +5168,14 @@ class MLIRGenImpl
                     || MLIRHelper::getName(typeName.template as<ts::Identifier>()) != "Function";
             }
 
+            // ...and `const f: any = function () {}`: the variable holds the function in a box, and is no function itself.
+            // Both were the symbol `f` (#1934)
+            if (isNamedByReceiver && item->type
+                && ((SyntaxKind)item->type == SyntaxKind::AnyKeyword || (SyntaxKind)item->type == SyntaxKind::UnknownKeyword))
+            {
+                isNamedByReceiver = false;
+            }
+
             // ...as is any function type the function is adapted to: one with other parameters, or with a rest parameter
             // (`const f: (...a: number[]) => number = (a, b) => a + b`, #1683)
             if (isNamedByReceiver && type && mth.isAnyFunctionType(type))
