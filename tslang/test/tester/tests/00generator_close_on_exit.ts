@@ -59,7 +59,7 @@ function main() {
     // a loop that runs to the end calls no return()
     log = "";
     function* two() { try { yield 1; yield 2; } finally { log += "f"; } }
-    let sum = 0;
+    let sum: number = 0;
     for (const v of two()) sum += v;
     assert(sum == 3 && log == "f", "to the end: " + log);
 
