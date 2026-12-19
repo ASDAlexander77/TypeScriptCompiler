@@ -10410,7 +10410,9 @@ class MLIRGenImpl
             awaits.visit(forOfStatementAST->statement);
         }
 
-        if (leavesEarly && !suspends && declarations.size() == 2 && evaluateProperty(location, exprValue, "return", genContext))
+        auto returnType = leavesEarly && !suspends && declarations.size() == 2
+            ? evaluateProperty(location, exprValue, "return", genContext) : mlir::Type();
+        if (returnType)
         {
             NodeArray<Statement> outer;
             outer.push_back(nf.createVariableStatement(undefined, initVars));
@@ -10419,8 +10421,20 @@ class MLIRGenImpl
             NodeArray<Statement> tryStatements;
             tryStatements.push_back(loop);
 
+            // (the value only to a `return` that takes one, a generator's: JavaScript calls it with none, and a hand-written
+            // `return: () => ...` took no argument, "Expected 0 arguments", #1952)
             NodeArray<Expression> returnArgs;
-            returnArgs.push_back(nf.createPropertyAccessExpression(_c, _value));
+            // (a member bound to its object, or a method taking it as an opaque `this`, has that first)
+            auto returnFuncType = mth.stripOptionalType(returnType);
+            auto returnParams = mth.getParamsFromFuncRef(returnFuncType);
+            auto returnParamsCount = returnParams.size()
+                - (!returnParams.empty()
+                           && (isa<mlir_ts::BoundFunctionType>(returnFuncType) || isa<mlir_ts::OpaqueType>(returnParams.front()))
+                       ? 1 : 0);
+            if (!mth.isAnyFunctionType(returnFuncType) || returnParamsCount > 0)
+            {
+                returnArgs.push_back(nf.createPropertyAccessExpression(_c, _value));
+            }
             auto close = nf.createExpressionStatement(
                 nf.createCallExpression(nf.createPropertyAccessExpression(_b, nf.createIdentifier(S("return"))), undefined, returnArgs));
             NodeArray<Statement> finallyStatements;
