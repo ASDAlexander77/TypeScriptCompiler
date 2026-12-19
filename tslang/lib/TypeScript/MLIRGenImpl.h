@@ -7482,10 +7482,28 @@ class MLIRGenImpl
         };
         auto delegateIdent = [&]() { return placed(nf.createIdentifier(stows(".yd" + site))); };
         auto resultIdent = [&]() { return placed(nf.createIdentifier(stows(".yr" + site))); };
-        auto nextCall = [&]() {
+        // what this generator's next() is given is handed on to the delegate's, when both take one (#1953)
+        auto sentIdent = [&]() { return placed(nf.createIdentifier(stows(".yv" + site))); };
+        auto forwards = false;
+        if (compileOptions.memoryModel != MemoryModelOwn && resolveIdentifier(loc(yieldExpressionAST), GENERATOR_SENT_NAME, genContext))
+        {
+            auto delegateNext = mth.stripOptionalType(evaluateProperty(yieldExpressionAST->expression, ITERATOR_NEXT, genContext));
+            auto nextParams = mth.getParamsFromFuncRef(delegateNext);
+            forwards = nextParams.size()
+                - (!nextParams.empty() && (isa<mlir_ts::BoundFunctionType>(delegateNext) || isa<mlir_ts::OpaqueType>(nextParams.front()))
+                       ? 1 : 0) > 0;
+        }
+
+        auto nextCall = [&](bool withSent = false) {
+            NodeArray<Expression> nextArgs;
+            if (withSent && forwards)
+            {
+                nextArgs.push_back(sentIdent());
+            }
+
             return placed(nf.createCallExpression(
                 placed(nf.createPropertyAccessExpression(delegateIdent(), nf.createIdentifier(S(ITERATOR_NEXT)))), undefined,
-                NodeArray<Expression>()));
+                nextArgs));
         };
         auto resultField = [&](const char *name) {
             return placed(nf.createPropertyAccessExpression(resultIdent(), nf.createIdentifier(stows(name))));
@@ -7500,9 +7518,16 @@ class MLIRGenImpl
         yieldStep->internalFlags |= yieldExpressionAST->internalFlags & InternalFlags::GeneratorResumable;
 
         NodeArray<Statement> loopStatements;
-        loopStatements.push_back(placed(nf.createExpressionStatement(yieldStep)));
+        if (forwards)
+        {
+            loopStatements.push_back(declare(sentIdent(), yieldStep, NodeFlags::Const));
+        }
+        else
+        {
+            loopStatements.push_back(placed(nf.createExpressionStatement(yieldStep)));
+        }
         loopStatements.push_back(placed(nf.createExpressionStatement(
-            placed(nf.createBinaryExpression(resultIdent(), nf.createToken(SyntaxKind::EqualsToken), nextCall())))));
+            placed(nf.createBinaryExpression(resultIdent(), nf.createToken(SyntaxKind::EqualsToken), nextCall(true))))));
 
         NodeArray<Statement> statements;
         statements.push_back(declare(delegateIdent(), yieldExpressionAST->expression, NodeFlags::Const));
@@ -7878,6 +7903,66 @@ class MLIRGenImpl
                 for (auto statement : statements)
                 {
                     if (mlir::failed(mlirGen(statement, delegateGenContext)))
+                    {
+                        return mlir::failure();
+                    }
+                }
+
+                return mlir::success();
+            }
+        }
+
+        // a generator whose next() takes a value, delegating to one whose next() takes one too (`yield* inner()` of
+        // `function* inner() { const x: string = yield "i1"; }`): each value given to this one's next() is handed on to
+        // the delegate's (#1953, "Expected 0 arguments"):
+        //   { const .yd = <delegate>; let .yc = .yd.next(); while (!.yc.done) { const .yv = yield .yc.value; .yc = .yd.next(.yv); } }
+        if (compileOptions.memoryModel != MemoryModelOwn && resolveIdentifier(loc(yieldExpressionAST), GENERATOR_SENT_NAME, genContext))
+        {
+            auto delegateNext = evaluateProperty(yieldExpressionAST->expression, ITERATOR_NEXT, genContext);
+            auto nextParams = delegateNext ? mth.getParamsFromFuncRef(mth.stripOptionalType(delegateNext)) : mlir::ArrayRef<mlir::Type>();
+            auto nextParamsCount = nextParams.size()
+                - (!nextParams.empty()
+                           && (isa<mlir_ts::BoundFunctionType>(mth.stripOptionalType(delegateNext)) || isa<mlir_ts::OpaqueType>(nextParams.front()))
+                       ? 1 : 0);
+            if (delegateNext && nextParamsCount > 0)
+            {
+                std::stringstream site;
+                site << yieldExpressionAST->pos.pos;
+                auto delegateIdent = nf.createIdentifier(stows(".yd" + site.str()));
+                auto resultIdent = nf.createIdentifier(stows(".yc" + site.str()));
+                auto sentIdent = nf.createIdentifier(stows(".yv" + site.str()));
+                auto declare = [&](Identifier name, Expression initializer, NodeFlags flags) {
+                    NodeArray<VariableDeclaration> declarations;
+                    declarations.push_back(nf.createVariableDeclaration(name, undefined, undefined, initializer));
+                    return nf.createVariableStatement(undefined, nf.createVariableDeclarationList(declarations, flags));
+                };
+                auto nextCall = [&](bool withSent) {
+                    NodeArray<Expression> nextArgs;
+                    if (withSent)
+                    {
+                        nextArgs.push_back(sentIdent);
+                    }
+
+                    return nf.createCallExpression(nf.createPropertyAccessExpression(delegateIdent, nf.createIdentifier(S(ITERATOR_NEXT))),
+                                                   undefined, nextArgs);
+                };
+
+                _yield_expr->expression = nf.createPropertyAccessExpression(resultIdent, nf.createIdentifier(S("value")));
+                NodeArray<Statement> loopStatements;
+                loopStatements.push_back(declare(sentIdent, _yield_expr, NodeFlags::Const));
+                loopStatements.push_back(nf.createExpressionStatement(
+                    nf.createBinaryExpression(resultIdent, nf.createToken(SyntaxKind::EqualsToken), nextCall(true))));
+
+                NodeArray<Statement> statements;
+                statements.push_back(declare(delegateIdent, yieldExpressionAST->expression, NodeFlags::Const));
+                statements.push_back(declare(resultIdent, nextCall(false), NodeFlags::Let));
+                statements.push_back(nf.createWhileStatement(
+                    nf.createPrefixUnaryExpression(nf.createToken(SyntaxKind::ExclamationToken),
+                                                   nf.createPropertyAccessExpression(resultIdent, nf.createIdentifier(S("done")))),
+                    nf.createBlock(loopStatements, false)));
+                for (auto statement : statements)
+                {
+                    if (mlir::failed(mlirGen(statement, genContext)))
                     {
                         return mlir::failure();
                     }
