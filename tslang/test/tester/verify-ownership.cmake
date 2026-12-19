@@ -52,6 +52,7 @@ set(not_compilable_alone
     00class_keyof_write_intersection_error.ts
     # an error by design: an unrelated class lacking a method (test-compile-class-missing-method-error)
     00class_missing_method_error.ts
+    00class_to_type_literal_error.ts
     # an error by design: __storeInside of an element that owns memory (test-compile-rc-element-inside-owning-error)
     00element_inside_owning_error.ts
     # an error by design: an inline_asm flag that is not volatile, intel or alignStack (test-compile-inline-asm-flags-error)

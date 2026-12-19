@@ -415,6 +415,9 @@ set_tests_properties(test-compile-class-keyof-write-intersection-error PROPERTIE
 # an object of a class is no object of an unrelated class it lacks a method of (#1928)
 add_test(NAME test-compile-class-missing-method-error COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_missing_method_error.ts")
 set_tests_properties(test-compile-class-missing-method-error PROPERTIES PASS_REGULAR_EXPRESSION "method 'other' is missing" FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+# a class object given to a type literal with its method beside a field: refused, saying why (#1954)
+add_test(NAME test-compile-class-to-type-literal-error COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_to_type_literal_error.ts")
+set_tests_properties(test-compile-class-to-type-literal-error PROPERTIES PASS_REGULAR_EXPRESSION "is its method beside fields" FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
 # a var over a let of its block, duplicate parameters, "use strict" with non-simple parameters: errors (#1904, #1906, #1905)
 add_test(NAME test-compile-var-over-let-error COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00var_over_let_error.ts")
 set_tests_properties(test-compile-var-over-let-error PROPERTIES PASS_REGULAR_EXPRESSION "is declared by let, const or class in this block already" FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
@@ -719,6 +722,11 @@ tslang_add_test(NAME test-compile-00-object-literal-method-before-accessor COMMA
 tslang_add_test(NAME test-compile-00-callable-interface-fields COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00callable_interface_fields.ts")
 tslang_add_test(NAME test-compile-00-local-expando-properties COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00local_expando_properties.ts")
 tslang_add_test(NAME test-compile-00-object-assign-function COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_assign_function.ts")
+tslang_add_test(NAME test-compile-00-object-assign-function-self COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_assign_function_self.ts")
+tslang_add_test(NAME test-compile-00-any-object-valueof COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_object_valueof.ts")
+tslang_add_test(NAME test-compile-00-class-to-type-literal-methods COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_to_type_literal_methods.ts")
+tslang_add_test(NAME test-compile-00-arrow-in-method-field COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00arrow_in_method_field.ts")
+tslang_add_test(NAME test-compile-00-union-of-arrays-to-array COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00union_of_arrays_to_array.ts")
 tslang_add_test(NAME test-compile-00-for-of-close-iterator-object COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00for_of_close_iterator_object.ts")
 tslang_add_test(NAME test-compile-00-generic-rest-spread-array COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_rest_spread_array.ts")
 tslang_add_test(NAME test-compile-00-in-interface-runtime-key COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00in_interface_runtime_key.ts")
@@ -1923,8 +1931,16 @@ tslang_add_test(NAME test-jit-own-00-object-literal-method-before-accessor COMMA
 tslang_add_test(NAME test-jit-00-callable-interface-fields COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00callable_interface_fields.ts")
 tslang_add_test(NAME test-jit-00-local-expando-properties COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00local_expando_properties.ts")
 tslang_add_test(NAME test-jit-00-object-assign-function COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_assign_function.ts")
+tslang_add_test(NAME test-jit-00-object-assign-function-self COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_assign_function_self.ts")
+tslang_add_test(NAME test-jit-00-any-object-valueof COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_object_valueof.ts")
+tslang_add_test(NAME test-jit-00-class-to-type-literal-methods COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_to_type_literal_methods.ts")
+tslang_add_test(NAME test-jit-00-arrow-in-method-field COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00arrow_in_method_field.ts")
+tslang_add_test(NAME test-jit-00-union-of-arrays-to-array COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00union_of_arrays_to_array.ts")
+tslang_add_test(NAME test-jit-own-00-arrow-in-method-field COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00arrow_in_method_field.ts")
 tslang_add_test(NAME test-jit-own-00-local-expando-properties COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00local_expando_properties.ts")
 tslang_add_test(NAME test-jit-own-00-object-assign-function COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_assign_function.ts")
+tslang_add_test(NAME test-jit-own-00-object-assign-function-self COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_assign_function_self.ts")
+tslang_add_test(NAME test-jit-own-00-any-object-valueof COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_object_valueof.ts")
 tslang_add_test(NAME test-jit-00-for-of-close-iterator-object COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00for_of_close_iterator_object.ts")
 tslang_add_test(NAME test-jit-00-generic-rest-spread-array COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_rest_spread_array.ts")
 tslang_add_test(NAME test-jit-00-in-interface-runtime-key COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00in_interface_runtime_key.ts")
@@ -5244,6 +5260,11 @@ set(TSLANG_CORPUS
     00callable_interface_fields.ts
     00local_expando_properties.ts
     00object_assign_function.ts
+    00object_assign_function_self.ts
+    00any_object_valueof.ts
+    00class_to_type_literal_methods.ts
+    00arrow_in_method_field.ts
+    00union_of_arrays_to_array.ts
     00for_of_close_iterator_object.ts
     00generic_rest_spread_array.ts
     00in_interface_runtime_key.ts
@@ -6334,6 +6355,69 @@ foreach(json_nested_mm gc rc)
                          "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
                          -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
         set_tests_properties(test-${json_nested_mode}-${json_nested_mm}-defaultlib-json-interface-nested-fields PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    endforeach()
+endforeach()
+
+# An untyped callback in a generic function naming its type parameters (#1959).
+foreach(outer_tp_mm gc rc own)
+    foreach(outer_tp_mode jit compile)
+        add_test(NAME test-${outer_tp_mode}-${outer_tp_mm}-defaultlib-generic-callback-outer-type-param
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DMODE=${outer_tp_mode}"
+                         "-DMM=${outer_tp_mm}"
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DTSLANG_BIN=${CMAKE_BINARY_DIR}/bin"
+                         "-DTEST=${CMAKE_CURRENT_SOURCE_DIR}/defaultlib/generic_callback_outer_type_param.ts"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/outer-tp-${outer_tp_mm}-${outer_tp_mode}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DLLVM_LIB=${defaultlib_collector_llvm_lib}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         "-DOPT=${defaultlib_collector_opt}"
+                         "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
+        set_tests_properties(test-${outer_tp_mode}-${outer_tp_mm}-defaultlib-generic-callback-outer-type-param PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    endforeach()
+endforeach()
+
+# Promise.any of promises all rejected: an AggregateError of their reasons (#1942). Not own.
+foreach(any_aggr_mm gc rc)
+    foreach(any_aggr_mode jit compile)
+        add_test(NAME test-${any_aggr_mode}-${any_aggr_mm}-defaultlib-promise-any-aggregate-error
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DMODE=${any_aggr_mode}"
+                         "-DMM=${any_aggr_mm}"
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DTSLANG_BIN=${CMAKE_BINARY_DIR}/bin"
+                         "-DTEST=${CMAKE_CURRENT_SOURCE_DIR}/defaultlib/promise_any_aggregate_error.ts"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/any-aggr-${any_aggr_mm}-${any_aggr_mode}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DLLVM_LIB=${defaultlib_collector_llvm_lib}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         "-DOPT=${defaultlib_collector_opt}"
+                         "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
+        set_tests_properties(test-${any_aggr_mode}-${any_aggr_mm}-defaultlib-promise-any-aggregate-error PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    endforeach()
+endforeach()
+
+# An assert in an async catch after an await, compiled ahead of time (#1963).
+foreach(async_catch_mm gc rc own)
+    foreach(async_catch_mode jit compile)
+        add_test(NAME test-${async_catch_mode}-${async_catch_mm}-defaultlib-async-catch-assert
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DMODE=${async_catch_mode}"
+                         "-DMM=${async_catch_mm}"
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DTSLANG_BIN=${CMAKE_BINARY_DIR}/bin"
+                         "-DTEST=${CMAKE_CURRENT_SOURCE_DIR}/defaultlib/async_catch_assert.ts"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/async-catch-${async_catch_mm}-${async_catch_mode}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DLLVM_LIB=${defaultlib_collector_llvm_lib}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         "-DOPT=${defaultlib_collector_opt}"
+                         "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
+        set_tests_properties(test-${async_catch_mode}-${async_catch_mm}-defaultlib-async-catch-assert PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
     endforeach()
 endforeach()
 

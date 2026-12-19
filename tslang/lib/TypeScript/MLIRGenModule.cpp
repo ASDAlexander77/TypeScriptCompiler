@@ -572,6 +572,8 @@ namespace mlirgen
     // (mlirGenPropertyAccessExpressionLogic). They were "access expression is not applicable to () => void" (TSLANG 191).
     static void lowerExpandoAssignments(SourceFile sourceFile)
     {
+        MLIRGenImpl::lowerSelfReadingObjectAssign(sourceFile->statements);
+
         // the functions of the file's top level, and whether each is exported
         llvm::StringMap<bool> functions;
         // the string constants of the top level (`const strMem = "strMemName"`), for `foo[strMem] = ...`

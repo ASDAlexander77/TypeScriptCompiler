@@ -2,6 +2,9 @@
 
 #include "llvm/IR/PatternMatch.h"
 #include "llvm/IR/InstIterator.h"
+#include "llvm/IR/Dominators.h"
+#include "llvm/Transforms/Utils/Cloning.h"
+#include "llvm/Transforms/Utils/ValueMapper.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/Module.h"
 
@@ -114,9 +117,86 @@ struct Win32ExceptionPassCode
         return name == "__cxa_end_catch" || name == "_CxxThrowException";
     }
 
+    // A block that ends the program (`unreachable`, after an assert's `puts` and `abort`) entered from inside a catch and
+    // from outside it: MLIR merges identical blocks, so one assert failure block served an assert in the catch and others
+    // elsewhere. Its calls can't be in the catch's funclet and outside it at once, and given the catch's bundle they
+    // failed the verifier ("Instruction does not dominate all uses!", #1963). Each predecessor is given its own copy,
+    // placed after it; nothing follows such a block, so a copy is the same code.
+    static bool splitSharedEndBlocks(Function &F)
+    {
+        if (llvm::none_of(F, [](BasicBlock &BB) { return BB.isLandingPad(); }))
+        {
+            return false;
+        }
+
+        llvm::SmallVector<BasicBlock *> shared;
+        for (auto &BB : F)
+        {
+            if (isa<UnreachableInst>(BB.getTerminator())
+                && BB.hasNPredecessorsOrMore(2) && !BB.isEHPad() && !isa<PHINode>(BB.front()))
+            {
+                shared.push_back(&BB);
+            }
+        }
+
+        for (auto *BB : shared)
+        {
+            llvm::SmallVector<BasicBlock *> preds(llvm::predecessors(BB));
+            // (a predecessor listed twice, a switch's two cases, branches to one copy)
+            llvm::SmallPtrSet<BasicBlock *, 4> seen;
+            auto first = true;
+            for (auto *pred : preds)
+            {
+                if (!seen.insert(pred).second)
+                {
+                    continue;
+                }
+
+                // the first branch to it keeps the block itself
+                if (first && !isa<InvokeInst>(pred->getTerminator()))
+                {
+                    first = false;
+                    continue;
+                }
+
+                // an invoke's normal edge - a throw's, which is never taken - goes to a block of its own that ends the
+                // program, with no calls to be bundled
+                if (auto *II = dyn_cast<InvokeInst>(pred->getTerminator()))
+                {
+                    if (II->getNormalDest() == BB)
+                    {
+                        auto *end = BasicBlock::Create(F.getContext(), "", &F);
+                        end->moveAfter(pred);
+                        new UnreachableInst(F.getContext(), end);
+                        II->setNormalDest(end);
+                    }
+
+                    continue;
+                }
+
+                if (!isa<BranchInst, SwitchInst>(pred->getTerminator()))
+                {
+                    continue;
+                }
+
+                ValueToValueMapTy map;
+                auto *copy = CloneBasicBlock(BB, map, "", &F);
+                copy->moveAfter(pred);
+                for (auto &I : *copy)
+                {
+                    RemapInstruction(&I, map, RF_IgnoreMissingLocals | RF_NoModuleLevelChanges);
+                }
+
+                pred->getTerminator()->replaceSuccessorWith(BB, copy);
+            }
+        }
+
+        return !shared.empty();
+    }
+
     bool runOnFunction(Function &F)
     {
-        auto MadeChange = false;
+        auto MadeChange = splitSharedEndBlocks(F);
 
         llvm::SmallVector<CatchRegion> catchRegionsWorkSet;
 
@@ -143,6 +223,11 @@ struct Win32ExceptionPassCode
 
             catchRegion = openRegions.empty() ? nullptr : &catchRegionsWorkSet[openRegions.back()];
         };
+
+        // a call the pad does not dominate is not in its funclet, though it comes after the pad in the function's order:
+        // an async function's code after an `await` in the try, resumed on its own path (#1963: an assert in the catch
+        // was given the catch's bundle, "Instruction does not dominate all uses!")
+        DominatorTree dominators(F);
 
         for (auto &I : instructions(F))
         {
@@ -364,6 +449,11 @@ struct Win32ExceptionPassCode
 
             if (auto *CB = dyn_cast<CallBase>(&I))
             {
+                if (catchRegion->padBlock && !dominators.dominates(catchRegion->padBlock, CB->getParent()))
+                {
+                    continue;
+                }
+
                 catchRegion->calls.push_back(CB);
                 continue;
             }
