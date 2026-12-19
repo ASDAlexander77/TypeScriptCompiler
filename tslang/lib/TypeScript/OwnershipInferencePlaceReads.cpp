@@ -2576,8 +2576,11 @@ namespace own_inference
                                   // (`k.add(k.first())`, `k.run(k.arr[0])`): counted across the call, as a named
                                   // one is (TSLANG 240)
                                   // (not `this` lent back, `k.self()`: that is `k` itself, no value of its own)
+                                  // ...and a function value so read (`g(5, fs[0])` of a `g` that calls it: reduce over
+                                  // an array of functions, #1978), as `const f = fs[0]; g(5, f)` already was
                                   (use.op == drop && rootOf(read->getResult(0)) == read->getResult(0) &&
-                                   mlir::isa<mlir_ts::ClassType, mlir_ts::ArrayType>(read->getResult(0).getType()))))
+                                   mlir::isa<mlir_ts::ClassType, mlir_ts::ArrayType, mlir_ts::HybridFunctionType>(
+                                       read->getResult(0).getType()))))
                         {
                             fn.letsUsedAfterCalls.insert(read);
                             noteSilentCountEvent(read, use.op, drop);
