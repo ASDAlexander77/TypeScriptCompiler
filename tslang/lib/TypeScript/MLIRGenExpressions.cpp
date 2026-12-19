@@ -9318,6 +9318,71 @@ namespace mlirgen
             }
         }
 
+        // an arrow given to a method's field (`{ describe: () => c.describe() }` for `{ describe(): string }`, #1962): a
+        // method, as it is called with the object first, where an arrow's closure has its captures (it read garbage
+        // or crashed). Only one that reads no `this`, `arguments` or `super`, for which the two are the same
+        if (auto receiverTuple = dyn_cast_or_null<mlir_ts::TupleType>(oli.receiverType))
+        {
+            NodeFactory nf(NodeFactoryFlags::None);
+            for (auto &property : objectLiteral->properties)
+            {
+                if (property != SyntaxKind::PropertyAssignment || property.as<PropertyAssignment>()->initializer != SyntaxKind::ArrowFunction
+                    || property.as<PropertyAssignment>()->name != SyntaxKind::Identifier)
+                {
+                    continue;
+                }
+
+                auto assignment = property.as<PropertyAssignment>();
+                auto fieldIndex = receiverTuple.getIndex(TupleFieldName(assignment->name, genContext));
+                if (fieldIndex < 0)
+                {
+                    continue;
+                }
+
+                auto fieldFuncType = dyn_cast<mlir_ts::FunctionType>(receiverTuple.getFieldInfo(fieldIndex).type);
+                if (!fieldFuncType || fieldFuncType.getNumInputs() == 0 || !isa<mlir_ts::OpaqueType>(fieldFuncType.getInput(0)))
+                {
+                    continue;
+                }
+
+                auto arrow = assignment->initializer.as<ArrowFunction>();
+                auto lexical = false;
+                FilterVisitorSkipFuncsAST<Node> thisReads(SyntaxKind::ThisKeyword, [&](auto) { lexical = true; });
+                thisReads.visit(arrow->body);
+                FilterVisitorSkipFuncsAST<Node> superReads(SyntaxKind::SuperKeyword, [&](auto) { lexical = true; });
+                superReads.visit(arrow->body);
+                FilterVisitorSkipFuncsAST<Identifier> argumentsReads(SyntaxKind::Identifier, [&](auto identifier) {
+                    lexical |= MLIRHelper::getName(identifier) == "arguments";
+                });
+                argumentsReads.visit(arrow->body);
+                if (lexical || arrow->modifiers.size() > 0 || arrow->asteriskToken)
+                {
+                    continue;
+                }
+
+                ts::Block body;
+                if (arrow->body == SyntaxKind::Block)
+                {
+                    body = arrow->body.as<ts::Block>();
+                }
+                else
+                {
+                    NodeArray<Statement> statements;
+                    statements.push_back(nf.createReturnStatement(arrow->body.as<Expression>()));
+                    body = nf.createBlock(statements, false);
+                    body->pos = arrow->body->pos;
+                    body->_end = arrow->body->_end;
+                }
+
+                auto method = nf.createMethodDeclaration(undefined, undefined, assignment->name, undefined, undefined,
+                                                         arrow->parameters, arrow->type, body);
+                method->pos = assignment->pos;
+                method->_end = assignment->_end;
+                method->parent = objectLiteral;
+                property = method;
+            }
+        }
+
         // Object This Type
         auto name = MLIRHelper::getAnonymousName(loc_check(objectLiteral), ".obj", getFullNamespaceName());
         auto objectNameSymbol = mlir::FlatSymbolRefAttr::get(builder.getContext(), name);
