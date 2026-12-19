@@ -156,6 +156,15 @@ function entries() {
     const pairs: [string, number][] = [["x", 1], ["y", 2], ["x", 3]];
     const fromPairs = Object.fromEntries(pairs);
     assert(joined(Object.keys(fromPairs)) == "x,y" && fromPairs["x"] == 3);
+
+    // pairs of a string and a length (`index`): a dictionary of `string | number` (#1946: of `string | index`, which
+    // could not be read back out of an any). (Not under -mm=own, which refuses a dictionary of a union with a string.)
+    if (__MEMORY_MODEL__ != "own") {
+        const words = ["alpha", "beta"];
+        const lengths = Object.fromEntries(words.map((w) => [w, w.length]));
+        const length: string | number = lengths["beta"];
+        assert(length == 4);
+    }
 }
 
 function closing() {

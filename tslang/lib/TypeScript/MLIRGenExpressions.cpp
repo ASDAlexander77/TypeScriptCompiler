@@ -3358,6 +3358,22 @@ namespace mlirgen
             // read the s32 1 as a number's bits, 5e-324 (#1836)
             auto strippedValueType = mth.stripLiteralType(valueType);
             auto dictionaryValueType = isa<mlir_ts::UnionType>(strippedValueType) ? strippedValueType : mth.wideStorageType(strippedValueType);
+            // ...but a union of pairs of arrays with an `index` in it (`[w, w.length]`, `string | index`): its members
+            // widened, each pair's value converted to it by __array_pairs - a dictionary of `index`es could not be read
+            // back out of an `any` ("'ts.Cast' op type '!ts.any' can't be stored in '!ts.union<!ts.string, index>'", #1946)
+            mlir::Type pairElementType;
+            if (auto unionType = dyn_cast<mlir_ts::UnionType>(strippedValueType); unionType && pairsAreArrays
+                && llvm::any_of(unionType.getTypes(), [](mlir::Type member) { return isa<mlir::IndexType>(member); }))
+            {
+                SmallVector<mlir::Type> members;
+                for (auto member : unionType.getTypes())
+                {
+                    members.push_back(isa<mlir::IndexType>(member) ? getNumberType() : member);
+                }
+
+                pairElementType = strippedValueType;
+                dictionaryValueType = getUnionType(members);
+            }
 
             GenContext entriesGenContext(genContext);
             if (entriesReceiverType)
@@ -3373,7 +3389,35 @@ namespace mlirgen
                 CAST(entriesValue, location, entriesReceiverType, entriesValue, genContext);
             }
 
-            if (pairsAreArrays)
+            if (pairsAreArrays && pairElementType)
+            {
+                // (each value converted on its own: an array of a union cast whole is read as the other's layout, #1836)
+                auto pairsOf = helperFunction(".array_pairs_as", "function __array_pairs_as<T, U>(items: U[][]): [string, T][] {\n"
+                                                                 "const out: [string, T][] = [];\n"
+                                                                 "for (let i = 0; i < items.length; i++) {\n"
+                                                                 "const item = items[i];\n"
+                                                                 "const value: T = <T>item[1];\n"
+                                                                 "out.push([`${item[0]}`, value]);\n"
+                                                                 "}\n"
+                                                                 "return out;\n}\n");
+                if (!pairsOf)
+                {
+                    return mlir::failure();
+                }
+
+                CAST(entriesValue, location, getArrayType(getArrayType(pairElementType)), entriesValue, genContext);
+                GenContext pairsGenContext(genContext);
+                pairsGenContext.typeAliasMap.insert({".PAIRS_T", dictionaryValueType});
+                pairsGenContext.typeAliasMap.insert({".PAIRS_U", pairElementType});
+                NodeArray<TypeNode> pairsTypeArguments;
+                pairsTypeArguments.push_back(nf.createTypeReferenceNode(nf.createIdentifier(S(".PAIRS_T")).as<Node>()));
+                pairsTypeArguments.push_back(nf.createTypeReferenceNode(nf.createIdentifier(S(".PAIRS_U")).as<Node>()));
+                SmallVector<mlir::Value, 4> pairOperands{entriesValue};
+                auto pairsResult = mlirGenCallExpression(location, pairsOf, pairsTypeArguments, pairOperands, pairsGenContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(pairsResult)
+                entriesValue = V(pairsResult);
+            }
+            else if (pairsAreArrays)
             {
                 auto pairsOf = helperFunction(".array_pairs", "function __array_pairs<T>(items: T[][]): [string, T][] {\n"
                                                               "const out: [string, T][] = [];\n"
