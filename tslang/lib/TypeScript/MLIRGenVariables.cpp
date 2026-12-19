@@ -757,6 +757,21 @@ namespace mlirgen
             return value;
         };
 
+        // An element read as an `any` (of `any[]`, or `any[] | string[]` - an untyped `[]` beside a typed array, `{ tags: [] }`)
+        // is undefined past the end, or where it holds undefined: the default is taken there. It was left undefined (#1982)
+        auto anyOrDefault = [&](mlir::Value elementValue) -> ValueOrLogicalResult {
+            auto typeOfValue = builder.create<mlir_ts::TypeOfAnyOp>(location, getStringType(), elementValue);
+            auto undefinedText = builder.create<mlir_ts::ConstantOp>(location, getStringType(), builder.getStringAttr("undefined"));
+            mlir::Value isUndefined = builder.create<mlir_ts::StringCompareOp>(
+                location, getBooleanType(), typeOfValue, undefinedText, builder.getI32IntegerAttr((int)SyntaxKind::EqualsEqualsToken));
+            return conditionalValue(location, isUndefined,
+                [&]() -> ValueOrLogicalResult {
+                    auto value = makeDefault(getAnyType());
+                    return value ? ValueOrLogicalResult(value) : ValueOrLogicalResult(mlir::failure());
+                },
+                [&](mlir::Type) -> ValueOrLogicalResult { return ValueOrLogicalResult(elementValue); });
+        };
+
         // (its `...rest` is not read so: an array of no one type)
         if (isa<mlir_ts::UnionType>(type) && !isDotDotDot && !isIterator && !isArrayLike)
         {
@@ -767,6 +782,11 @@ namespace mlirgen
                 {
                     return optionalValueOrDefault(location, mlir::cast<mlir_ts::OptionalType>(V((*element)).getType()).getElementType(),
                                                   V((*element)), defaultValue, genContext);
+                }
+
+                if (defaultValue && isa<mlir_ts::AnyType>(V((*element)).getType()))
+                {
+                    return anyOrDefault(V((*element)));
                 }
 
                 return *element;
@@ -1109,6 +1129,11 @@ namespace mlirgen
             if (isa<mlir_ts::UndefinedType>(subInit.getType()))
             {
                 return makeDefault(mlir::Type());
+            }
+
+            if (isa<mlir_ts::AnyType>(subInit.getType()))
+            {
+                return anyOrDefault(subInit);
             }
 
             if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(subInit.getType()))

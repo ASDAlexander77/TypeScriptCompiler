@@ -733,6 +733,7 @@ tslang_add_test(NAME test-compile-00-class-method-overloads COMMAND test-runner 
 tslang_add_test(NAME test-compile-00-method-returns-this-subclass COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00method_returns_this_subclass.ts")
 tslang_add_test(NAME test-compile-00-param-default-conditional-literals COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00param_default_conditional_literals.ts")
 tslang_add_test(NAME test-compile-00-tuple-spread-into-tuple COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00tuple_spread_into_tuple.ts")
+tslang_add_test(NAME test-compile-00-pattern-default-any-element COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00pattern_default_any_element.ts")
 tslang_add_test(NAME test-compile-00-union-of-arrays-to-array COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00union_of_arrays_to_array.ts")
 tslang_add_test(NAME test-compile-00-for-of-close-iterator-object COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00for_of_close_iterator_object.ts")
 tslang_add_test(NAME test-compile-00-generic-rest-spread-array COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_rest_spread_array.ts")
@@ -1952,6 +1953,8 @@ tslang_add_test(NAME test-jit-00-param-default-conditional-literals COMMAND test
 tslang_add_test(NAME test-jit-own-00-param-default-conditional-literals COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00param_default_conditional_literals.ts")
 tslang_add_test(NAME test-jit-00-tuple-spread-into-tuple COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00tuple_spread_into_tuple.ts")
 tslang_add_test(NAME test-jit-own-00-tuple-spread-into-tuple COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00tuple_spread_into_tuple.ts")
+tslang_add_test(NAME test-jit-00-pattern-default-any-element COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00pattern_default_any_element.ts")
+tslang_add_test(NAME test-jit-own-00-pattern-default-any-element COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00pattern_default_any_element.ts")
 tslang_add_test(NAME test-jit-own-00-local-expando-properties COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00local_expando_properties.ts")
 tslang_add_test(NAME test-jit-own-00-object-assign-function COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_assign_function.ts")
 tslang_add_test(NAME test-jit-own-00-object-assign-function-self COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_assign_function_self.ts")
@@ -5283,6 +5286,7 @@ set(TSLANG_CORPUS
     00method_returns_this_subclass.ts
     00param_default_conditional_literals.ts
     00tuple_spread_into_tuple.ts
+    00pattern_default_any_element.ts
     00union_of_arrays_to_array.ts
     00for_of_close_iterator_object.ts
     00generic_rest_spread_array.ts
