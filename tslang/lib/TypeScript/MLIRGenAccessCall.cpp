@@ -12448,38 +12448,15 @@ function __gpu_sort_T(__a: T[]) {
         return 0;
     }
 
-    // `new C(...)` of a class with constructor overloads (mlirGenClassConstructorOverloadNames): the
-    // name of the one the arguments fit best, by their types before they are generated - an argument
-    // is generated for its parameter's type (an array literal for T[]), so the parameters have to be
-    // known first. A tie goes to the overload declared first, as `new C()` of two whose parameters
-    // all have defaults does; an empty name, with an error, when none fits. CONSTRUCTOR_NAME for a
-    // class with one constructor, or when an argument's type can't be known here.
-    std::string MLIRGenImpl::resolveConstructorOverload(mlir::Location location, ClassInfo::TypePtr classInfo,
-                                                        NodeArray<Expression> arguments, const GenContext &genContext)
+    // Of overloads (a class's constructors, a method's: resolveConstructorOverload, resolveMethodOverload), the index of
+    // the one the arguments fit best, by their types before they are generated - an argument is generated for its
+    // parameter's type (an array literal for T[]), so the parameters have to be known first. A tie goes to the overload
+    // declared first; -1 when none fits; `unknown` when an argument's type can't be known here (a function, a spread).
+    // withThis: input 0 of each is `this`.
+    int MLIRGenImpl::pickOverloadByArguments(mlir::Location location, ArrayRef<mlir_ts::FunctionType> funcTypes, bool withThis,
+                                             NodeArray<Expression> arguments, bool &unknown, const GenContext &genContext)
     {
-        SmallVector<int> candidates;
-        for (auto [index, method] : llvm::enumerate(classInfo->methods))
-        {
-            if (!method.isStatic && cppOverloadedName(method.name) == CONSTRUCTOR_NAME)
-            {
-                candidates.push_back(static_cast<int>(index));
-            }
-        }
-
-        if (candidates.size() < 2)
-        {
-            return CONSTRUCTOR_NAME;
-        }
-
-        // the declaration order: `constructor`, `constructor#1`, ...
-        auto overloadIndex = [&](int methodIndex) {
-            auto suffix = StringRef(classInfo->methods[methodIndex].name).split(CPP_OVERLOAD_SEPARATOR).second;
-            auto value = 0;
-            return suffix.getAsInteger(10, value) ? 0 : value;
-        };
-
-        llvm::sort(candidates, [&](int left, int right) { return overloadIndex(left) < overloadIndex(right); });
-
+        unknown = false;
         // a function argument is typed by its parameter, and a spread has no count: neither tells
         SmallVector<mlir::Type> argumentTypes;
         for (auto argument : arguments)
@@ -12487,13 +12464,15 @@ function __gpu_sort_T(__a: T[]) {
             if (argument == SyntaxKind::SpreadElement || argument == SyntaxKind::ArrowFunction
                 || argument == SyntaxKind::FunctionExpression)
             {
-                return CONSTRUCTOR_NAME;
+                unknown = true;
+                return -1;
             }
 
             auto type = evaluate(argument, genContext);
             if (!type)
             {
-                return CONSTRUCTOR_NAME;
+                unknown = true;
+                return -1;
             }
 
             argumentTypes.push_back(type);
@@ -12527,12 +12506,9 @@ function __gpu_sort_T(__a: T[]) {
 
         auto bestScore = -1;
         auto best = -1;
-        for (auto candidate : candidates)
+        for (auto [candidate, funcType] : llvm::enumerate(funcTypes))
         {
-            auto &method = classInfo->methods[candidate];
-            auto funcType = method.declaredFuncType ? method.declaredFuncType : method.funcType;
-            // input 0 is `this`
-            auto params = funcType.getInputs().drop_front();
+            auto params = withThis ? funcType.getInputs().drop_front() : funcType.getInputs();
             auto isVarArg = funcType.isVarArg() && !params.empty();
             auto fixedParams = isVarArg ? params.drop_back() : params;
             if (!isVarArg && argumentTypes.size() > params.size())
@@ -12576,16 +12552,70 @@ function __gpu_sort_T(__a: T[]) {
             if (fits && score > bestScore)
             {
                 bestScore = score;
-                best = candidate;
+                best = static_cast<int>(candidate);
             }
         }
 
+        return best;
+    }
+
+    // `new C(...)` of a class with constructor overloads (mlirGenClassConstructorOverloadNames): the
+    // name of the one the arguments fit best (pickOverloadByArguments). An empty name, with an error,
+    // when none fits. CONSTRUCTOR_NAME for a class with one constructor, or when an argument's type
+    // can't be known here.
+    std::string MLIRGenImpl::resolveConstructorOverload(mlir::Location location, ClassInfo::TypePtr classInfo,
+                                                        NodeArray<Expression> arguments, const GenContext &genContext)
+    {
+        SmallVector<int> candidates;
+        for (auto [index, method] : llvm::enumerate(classInfo->methods))
+        {
+            if (!method.isStatic && cppOverloadedName(method.name) == CONSTRUCTOR_NAME)
+            {
+                candidates.push_back(static_cast<int>(index));
+            }
+        }
+
+        if (candidates.size() < 2)
+        {
+            return CONSTRUCTOR_NAME;
+        }
+
+        // the declaration order: `constructor`, `constructor#1`, ...
+        auto overloadIndex = [&](int methodIndex) {
+            auto suffix = StringRef(classInfo->methods[methodIndex].name).split(CPP_OVERLOAD_SEPARATOR).second;
+            auto value = 0;
+            return suffix.getAsInteger(10, value) ? 0 : value;
+        };
+
+        llvm::sort(candidates, [&](int left, int right) { return overloadIndex(left) < overloadIndex(right); });
+
+        SmallVector<mlir_ts::FunctionType> funcTypes;
+        for (auto candidate : candidates)
+        {
+            auto &method = classInfo->methods[candidate];
+            funcTypes.push_back(method.declaredFuncType ? method.declaredFuncType : method.funcType);
+        }
+
+        auto unknown = false;
+        auto picked = pickOverloadByArguments(location, funcTypes, true, arguments, unknown, genContext);
+        if (unknown)
+        {
+            return CONSTRUCTOR_NAME;
+        }
+
+        auto best = picked < 0 ? -1 : candidates[picked];
         if (best < 0)
         {
             // a partial resolve may not know the arguments' types yet: the full one reports it
             if (genContext.allowPartialResolve)
             {
                 return CONSTRUCTOR_NAME;
+            }
+
+            SmallVector<mlir::Type> argumentTypes;
+            for (auto argument : arguments)
+            {
+                argumentTypes.push_back(evaluate(argument, genContext));
             }
 
             auto diagnostic = emitError(location) << TSLANG_CODE(20300);
@@ -12618,6 +12648,162 @@ function __gpu_sort_T(__a: T[]) {
         }
 
         return classInfo->methods[best].name;
+    }
+
+    // `o.m(...)` of a method a class implements more than once (mlirGenClassMethodOverloadNames): the call of the overload
+    // the arguments fit best (pickOverloadByArguments), `o.m#N(...)`, from the class of `o` and its bases - an override
+    // hides the overload it overrides. `C.m(...)` of the class's name is a static method's. undefined when the call is
+    // left as it is (one overload, an argument whose type can't be known here); `failed`, with an error, when none fits.
+    Expression MLIRGenImpl::resolveMethodOverload(CallExpression callExpression, bool &failed, const GenContext &genContext)
+    {
+        failed = false;
+        if (overloadedMethodNames.empty())
+        {
+            return undefined;
+        }
+
+        auto callee = stripParentheses(callExpression->expression);
+        if (callee != SyntaxKind::PropertyAccessExpression || callee.as<PropertyAccessExpression>()->name != SyntaxKind::Identifier)
+        {
+            return undefined;
+        }
+
+        auto access = callee.as<PropertyAccessExpression>();
+        auto name = MLIRHelper::getName(access->name);
+        if (!overloadedMethodNames.contains(name))
+        {
+            return undefined;
+        }
+
+        auto object = access->expression;
+        auto objectType = evaluate(object, genContext);
+        if (objectType)
+        {
+            objectType = mth.stripOptionalType(objectType);
+        }
+
+        auto classType = objectType ? dyn_cast<mlir_ts::ClassType>(objectType) : mlir_ts::ClassType();
+        if (!classType)
+        {
+            return undefined;
+        }
+
+        auto location = loc(callExpression);
+        auto classInfo = getClassInfoByFullName(classType.getName().getValue());
+        if (!classInfo)
+        {
+            return undefined;
+        }
+
+        auto isStatic = object == SyntaxKind::Identifier && MLIRHelper::getName(object.as<Identifier>()) == classInfo->name;
+
+        struct Candidate
+        {
+            ClassInfo::TypePtr owner;
+            int methodIndex;
+        };
+
+        SmallVector<Candidate> candidates;
+        llvm::StringSet<> names;
+        std::function<void(ClassInfo::TypePtr)> collect = [&](ClassInfo::TypePtr owner) {
+            for (auto [index, method] : llvm::enumerate(owner->methods))
+            {
+                if (method.isStatic != isStatic || !method.funcType || cppOverloadedName(method.name) != name
+                    || !names.insert(method.name).second)
+                {
+                    continue;
+                }
+
+                candidates.push_back({owner, static_cast<int>(index)});
+            }
+
+            for (auto &base : owner->baseClasses)
+            {
+                collect(base);
+            }
+        };
+        collect(classInfo);
+
+        if (candidates.size() < 2)
+        {
+            return undefined;
+        }
+
+        // an instance method's input 0 is `this`; a static method has none
+        SmallVector<mlir_ts::FunctionType> funcTypes;
+        for (auto &candidate : candidates)
+        {
+            funcTypes.push_back(candidate.owner->methods[candidate.methodIndex].funcType);
+        }
+
+        auto unknown = false;
+        auto picked = pickOverloadByArguments(location, funcTypes, !isStatic, callExpression->arguments, unknown, genContext);
+        if (unknown)
+        {
+            return undefined;
+        }
+
+        if (picked < 0)
+        {
+            // a partial resolve may not know the arguments' types yet: the full one reports it
+            if (genContext.allowPartialResolve)
+            {
+                return undefined;
+            }
+
+            auto diagnostic = emitError(location) << TSLANG_CODE(20301);
+            diagnostic << "no overload of '" << name << "' takes these arguments (";
+            for (auto [index, argument] : llvm::enumerate(callExpression->arguments))
+            {
+                auto type = evaluate(argument, genContext);
+                if (auto literalType = type ? dyn_cast<mlir_ts::LiteralType>(type) : mlir_ts::LiteralType())
+                {
+                    type = literalType.getElementType();
+                }
+
+                diagnostic << (index ? ", " : "") << (type ? to_print(type) : std::string("?"));
+            }
+
+            diagnostic << "); it has:";
+            for (auto funcType : funcTypes)
+            {
+                diagnostic << "\n  " << name << "(";
+                for (auto [index, param] : llvm::enumerate(isStatic ? funcType.getInputs() : funcType.getInputs().drop_front()))
+                {
+                    diagnostic << (index ? ", " : "") << to_print(param);
+                }
+
+                diagnostic << ")";
+            }
+
+            failed = true;
+            return undefined;
+        }
+
+        auto &chosen = candidates[picked].owner->methods[candidates[picked].methodIndex];
+        if (chosen.name == name)
+        {
+            return undefined;
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        auto memberName = nf.createIdentifier(stows(chosen.name));
+        memberName->pos = access->name->pos;
+        memberName->_end = access->name->_end;
+        PropertyAccessExpression newAccess = access->questionDotToken
+                             ? PropertyAccessExpression(nf.createPropertyAccessChain(object, access->questionDotToken, memberName))
+                             : nf.createPropertyAccessExpression(object, memberName);
+        newAccess->pos = access->pos;
+        newAccess->_end = access->_end;
+        newAccess->parent = access->parent;
+        CallExpression newCall = callExpression->questionDotToken
+                           ? (CallExpression)nf.createCallChain(newAccess, callExpression->questionDotToken, callExpression->typeArguments,
+                                                callExpression->arguments)
+                           : nf.createCallExpression(newAccess, callExpression->typeArguments, callExpression->arguments);
+        newCall->pos = callExpression->pos;
+        newCall->_end = callExpression->_end;
+        newCall->parent = callExpression->parent;
+        return newCall;
     }
 
     // A call of a C++ overloaded method of a @cpp class (mlirGenClassCppOverloadNames): the member

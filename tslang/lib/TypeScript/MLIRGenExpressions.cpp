@@ -4472,6 +4472,20 @@ namespace mlirgen
             return *ofAny;
         }
 
+        // `o.m(...)` of a method the class implements more than once: the overload the arguments pick (resolveMethodOverload)
+        {
+            auto failed = false;
+            if (auto resolved = resolveMethodOverload(callExpression, failed, genContext))
+            {
+                return mlirGen(resolved, genContext);
+            }
+
+            if (failed)
+            {
+                return mlir::failure();
+            }
+        }
+
         // `a.flat(2)` of an array: `a.flat().flat()`, each taking one level away, which is the type TypeScript gives it
         // (`flat()` takes no depth, #1783); a depth written as a number literal only
         if (auto callee = stripParentheses(callExpression->expression); callee == SyntaxKind::PropertyAccessExpression

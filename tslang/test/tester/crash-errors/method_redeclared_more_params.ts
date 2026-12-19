@@ -1,7 +1,6 @@
-class C {
-    static f() {
-    }
+// (two methods of a class of one name are overloads, 00class_method_overloads.ts: two functions are not)
+function f() {
+}
 
-    static f(s: string) {
-    }
+function f(s: string) {
 }
