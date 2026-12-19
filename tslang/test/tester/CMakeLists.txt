@@ -6400,6 +6400,27 @@ foreach(any_aggr_mm gc rc)
     endforeach()
 endforeach()
 
+# An assert in an async catch after an await, compiled ahead of time (#1963).
+foreach(async_catch_mm gc rc own)
+    foreach(async_catch_mode jit compile)
+        add_test(NAME test-${async_catch_mode}-${async_catch_mm}-defaultlib-async-catch-assert
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DMODE=${async_catch_mode}"
+                         "-DMM=${async_catch_mm}"
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DTSLANG_BIN=${CMAKE_BINARY_DIR}/bin"
+                         "-DTEST=${CMAKE_CURRENT_SOURCE_DIR}/defaultlib/async_catch_assert.ts"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/async-catch-${async_catch_mm}-${async_catch_mode}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DLLVM_LIB=${defaultlib_collector_llvm_lib}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         "-DOPT=${defaultlib_collector_opt}"
+                         "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
+        set_tests_properties(test-${async_catch_mode}-${async_catch_mm}-defaultlib-async-catch-assert PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    endforeach()
+endforeach()
+
 # Everyday programs (#1916-#1926): a pattern default that returns nothing, a short array default, a module's const
 # of a function with untyped parameters, private members through any, class expressions, accessors through any.
 # Not own, which has no any.
