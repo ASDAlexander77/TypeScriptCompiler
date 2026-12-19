@@ -2999,6 +2999,14 @@ namespace mlirgen
             {
                 addGeneratorFinishMethods(nf, functionLikeDeclarationBaseAST, generatorObjectProperties);
             }
+            else
+            {
+                // a try statement or a yield* has something to run on the way out - a finally, the inner generator's
+                // return() - so return() and throw() resume it at its yield, as a typed generator's do, with the value
+                // an `any` (#1874, and a for...of left early calls return(), #1875)
+                addGeneratorResumeMethods(nf, functionLikeDeclarationBaseAST, nf.createToken(SyntaxKind::AnyKeyword).as<TypeNode>(),
+                                          generatorObjectProperties);
+            }
         }
 
         auto generatorObject = nf.createObjectLiteralExpression(generatorObjectProperties, false);

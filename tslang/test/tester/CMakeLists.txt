@@ -412,6 +412,9 @@ tslang_add_test(NAME test-compile-own-00-class-keyof-keys COMMAND test-runner -m
 # a write through a union of field names needs a value every named field can hold
 add_test(NAME test-compile-class-keyof-write-intersection-error COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_keyof_write_intersection_error.ts")
 set_tests_properties(test-compile-class-keyof-write-intersection-error PROPERTIES PASS_REGULAR_EXPRESSION "not assignable" FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+# an object of a class is no object of an unrelated class it lacks a method of (#1928)
+add_test(NAME test-compile-class-missing-method-error COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_missing_method_error.ts")
+set_tests_properties(test-compile-class-missing-method-error PROPERTIES PASS_REGULAR_EXPRESSION "method 'other' is missing" FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
 # a var over a let of its block, duplicate parameters, "use strict" with non-simple parameters: errors (#1904, #1906, #1905)
 add_test(NAME test-compile-var-over-let-error COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00var_over_let_error.ts")
 set_tests_properties(test-compile-var-over-let-error PROPERTIES PASS_REGULAR_EXPRESSION "is declared by let, const or class in this block already" FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
@@ -709,6 +712,8 @@ tslang_add_test(NAME test-compile-00-object-accessor-interface-field COMMAND tes
 tslang_add_test(NAME test-compile-00-object-literal-this-accessor COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_literal_this_accessor.ts")
 tslang_add_test(NAME test-compile-00-param-default-no-value COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00param_default_no_value.ts")
 tslang_add_test(NAME test-compile-00-conditional-infer-iterable COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00conditional_infer_iterable.ts")
+tslang_add_test(NAME test-compile-00-generator-close-on-exit COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00generator_close_on_exit.ts")
+tslang_add_test(NAME test-compile-00-instanceof-any-class COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00instanceof_any_class.ts")
 tslang_add_test(NAME test-compile-00-objects-boxed-infra COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_boxed_infra.ts")
 tslang_add_test(NAME test-compile-00-objects-ref-semantics COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_ref_semantics.ts")
 tslang_add_test(NAME test-compile-00-prefix-postfix COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00prefix_postfix.ts")
@@ -1898,6 +1903,9 @@ tslang_add_test(NAME test-jit-own-00-object-literal-this-accessor COMMAND test-r
 tslang_add_test(NAME test-jit-00-param-default-no-value COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00param_default_no_value.ts")
 tslang_add_test(NAME test-jit-00-conditional-infer-iterable COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00conditional_infer_iterable.ts")
 tslang_add_test(NAME test-jit-own-00-conditional-infer-iterable COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00conditional_infer_iterable.ts")
+tslang_add_test(NAME test-jit-00-generator-close-on-exit COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00generator_close_on_exit.ts")
+tslang_add_test(NAME test-jit-00-instanceof-any-class COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00instanceof_any_class.ts")
+tslang_add_test(NAME test-jit-own-00-instanceof-any-class COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00instanceof_any_class.ts")
 tslang_add_test(NAME test-jit-00-objects-boxed-infra COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_boxed_infra.ts")
 tslang_add_test(NAME test-jit-00-objects-ref-semantics COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_ref_semantics.ts")
 tslang_add_test(NAME test-jit-00-prefix-postfix COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00prefix_postfix.ts")
@@ -5203,6 +5211,8 @@ set(TSLANG_CORPUS
     00object_literal_this_accessor.ts
     00param_default_no_value.ts
     00conditional_infer_iterable.ts
+    00generator_close_on_exit.ts
+    00instanceof_any_class.ts
     00object_annotated_method_extends_interface_multilevel.ts
     00object_annotated_method_extends_interface.ts
     00object_annotated_method_interleaved.ts
