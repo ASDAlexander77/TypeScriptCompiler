@@ -1340,6 +1340,17 @@ class MLIRGenImpl
         }
     }
 
+    // an array spread as a generic rest parameter itself (processOperandSpreadElement), which the call's inference takes
+    // as the parameter's array, not one of its elements (#1948): marked on the op that makes it - a value made later at
+    // the same place, after this one was erased, is not taken for it
+    static constexpr const char *SPREAD_REST_ATTR = "tslang.spread_rest";
+
+    bool isSpreadRestOperand(mlir::Value value)
+    {
+        auto definingOp = value.getDefiningOp();
+        return definingOp && definingOp->hasAttr(SPREAD_REST_ATTR);
+    }
+
     // `f.p` of a local function's property: the hidden `let` that holds it (lowerLocalExpandoProperties), by where the
     // access is written - the wrapper of an AST node has no address of its own to go by - and checked by its names
     std::map<std::pair<int64_t, int64_t>, std::string> expandoAccessNames;
@@ -19029,6 +19040,7 @@ class MLIRGenImpl
                         varArgType = mlir::Type();
                         hasVarArgs = false;
                         noCastNeeded = true;
+                        genericVarArg = true;
                     }
                 }
                 else
@@ -19133,6 +19145,11 @@ class MLIRGenImpl
         int currentParameter;
         bool noReceiverTypesForGenericCall;
         bool noCastNeeded;
+        // a rest parameter of a generic type, which the call takes as a plain one: its type is known only once the
+        // call is made (detectVarArgTypeInfo)
+        bool genericVarArg = false;
+        // the argument being taken is the call's last
+        bool lastArgument = false;
         MLIRTypeHelper &mth;
     };
 
@@ -19680,6 +19697,7 @@ class MLIRGenImpl
             }            
 
             auto index = static_cast<size_t>(std::distance(arguments.begin(), it));
+            operandsProcessingInfo.lastArgument = std::next(it) == arguments.end();
             if (mlir::failed(mlirGenOperand(*it, operandsProcessingInfo, genContext,
                                             index < argumentReceivers.size() ? argumentReceivers[index] : mlir::Type(),
                                             index < constraintReceivers.size() ? constraintReceivers[index] : mlir::Type())))
@@ -19752,6 +19770,15 @@ class MLIRGenImpl
                     && value.getType() == getArrayType(varArgType))
                 {
                     // nothing todo 
+                    break;
+                }
+
+                // an array spread as the rest parameter itself (`([] as number[]).concat(...parts)` of s32[][] parts):
+                // converted to the parameter's array type, not to its element's (#1948)
+                if (i == lastArgIndex && lastArgIndex == operands.size() - 1 && isSpreadRestOperand(value)
+                    && isa<mlir_ts::ArrayType>(value.getType()))
+                {
+                    CAST(operands[i], location, getArrayType(varArgType), value, genContext);
                     break;
                 }
             }

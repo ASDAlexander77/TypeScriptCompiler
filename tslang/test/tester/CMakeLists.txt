@@ -719,6 +719,10 @@ tslang_add_test(NAME test-compile-00-object-literal-method-before-accessor COMMA
 tslang_add_test(NAME test-compile-00-callable-interface-fields COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00callable_interface_fields.ts")
 tslang_add_test(NAME test-compile-00-local-expando-properties COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00local_expando_properties.ts")
 tslang_add_test(NAME test-compile-00-object-assign-function COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_assign_function.ts")
+tslang_add_test(NAME test-compile-00for-of-close-iterator-object COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00for_of_close_iterator_object.ts")
+tslang_add_test(NAME test-compile-00generic-rest-spread-array COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_rest_spread_array.ts")
+tslang_add_test(NAME test-compile-00in-interface-runtime-key COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00in_interface_runtime_key.ts")
+tslang_add_test(NAME test-compile-00class-index-signature-dot COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_index_signature_dot.ts")
 tslang_add_test(NAME test-compile-00-objects-boxed-infra COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_boxed_infra.ts")
 tslang_add_test(NAME test-compile-00-objects-ref-semantics COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_ref_semantics.ts")
 tslang_add_test(NAME test-compile-00-prefix-postfix COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00prefix_postfix.ts")
@@ -1920,6 +1924,12 @@ tslang_add_test(NAME test-jit-00-local-expando-properties COMMAND test-runner -j
 tslang_add_test(NAME test-jit-00-object-assign-function COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_assign_function.ts")
 tslang_add_test(NAME test-jit-own-00-local-expando-properties COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00local_expando_properties.ts")
 tslang_add_test(NAME test-jit-own-00-object-assign-function COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_assign_function.ts")
+tslang_add_test(NAME test-jit-00for-of-close-iterator-object COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00for_of_close_iterator_object.ts")
+tslang_add_test(NAME test-jit-00generic-rest-spread-array COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_rest_spread_array.ts")
+tslang_add_test(NAME test-jit-00in-interface-runtime-key COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00in_interface_runtime_key.ts")
+tslang_add_test(NAME test-jit-00class-index-signature-dot COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_index_signature_dot.ts")
+tslang_add_test(NAME test-jit-own-00generic-rest-spread-array COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_rest_spread_array.ts")
+tslang_add_test(NAME test-jit-own-00class-index-signature-dot COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_index_signature_dot.ts")
 tslang_add_test(NAME test-jit-00-objects-boxed-infra COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_boxed_infra.ts")
 tslang_add_test(NAME test-jit-00-objects-ref-semantics COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_ref_semantics.ts")
 tslang_add_test(NAME test-jit-00-prefix-postfix COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00prefix_postfix.ts")
@@ -5232,6 +5242,10 @@ set(TSLANG_CORPUS
     00callable_interface_fields.ts
     00local_expando_properties.ts
     00object_assign_function.ts
+    00for_of_close_iterator_object.ts
+    00generic_rest_spread_array.ts
+    00in_interface_runtime_key.ts
+    00class_index_signature_dot.ts
     00object_annotated_method_extends_interface_multilevel.ts
     00object_annotated_method_extends_interface.ts
     00object_annotated_method_interleaved.ts

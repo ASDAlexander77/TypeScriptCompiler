@@ -1770,6 +1770,13 @@ namespace mlirgen
                         }
 
                         mlir::Type arrayType = getArrayType(arrayInfo.accumulatedArrayElementType);
+                        // an array spread as the rest parameter itself (`a.concat(...parts)`, processOperandSpreadElement):
+                        // its type is the parameter's, not one of its elements' (#1948)
+                        if (callOpsCount - paramIndex == 1
+                            && isSpreadRestOperand(genericTypeGenContext.callOperands[paramIndex]))
+                        {
+                            arrayType = genericTypeGenContext.callOperands[paramIndex].getType();
+                        }
 
                         StringMap<mlir::Type> inferredTypes;
                         inferType(location, paramType, arrayType, inferredTypes, genericTypeGenContext);

@@ -13289,6 +13289,17 @@ function __gpu_sort_T(__a: T[]) {
     {
         auto count = operandsProcessingInfo.restCount();
 
+        // an array spread as the last argument into a generic rest parameter (`a.concat(...parts)` of
+        // `concat<T>(this: T[], ...other: T[][])`): the array is the rest parameter. Taken as a plain parameter, only the
+        // array's first element was passed (#1948)
+        if (operandsProcessingInfo.genericVarArg && operandsProcessingInfo.lastArgument && count == 1
+            && isa<mlir_ts::ArrayType>(source.getType()) && source.getDefiningOp())
+        {
+            source.getDefiningOp()->setAttr(SPREAD_REST_ATTR, builder.getUnitAttr());
+            operandsProcessingInfo.addOperandAndMoveToNextParameter(source);
+            return mlir::success();
+        }
+
         // a tuple spread into a rest parameter typed as a tuple (`fn(...t)` of `fn(...args: [string, number])`): the
         // tuple itself is the parameter (TSLANG 133)
         if (operandsProcessingInfo.hasType && count == 1 && operandsProcessingInfo.lastArgIndex >= 0 &&
