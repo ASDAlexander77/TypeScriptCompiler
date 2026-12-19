@@ -1963,6 +1963,22 @@ class MLIRTypeHelper
         return true;
     }
 
+    // the indexes of the object's `get_<name>` and `set_<name>` (its accessors of `name`), -1 for one it has not; both -1
+    // when it has a field of the name
+    std::pair<int, int> objectAccessorsForField(mlir_ts::TupleType tupleStorageType, mlir::Attribute id)
+    {
+        auto name = dyn_cast_if_present<mlir::StringAttr>(id);
+        if (!name || tupleStorageType.getIndex(id) >= 0)
+        {
+            return {-1, -1};
+        }
+
+        auto context = tupleStorageType.getContext();
+        auto getIndex = tupleStorageType.getIndex(MLIRHelper::TupleFieldName(("get_" + name.getValue()).str(), context));
+        auto setIndex = tupleStorageType.getIndex(MLIRHelper::TupleFieldName(("set_" + name.getValue()).str(), context));
+        return {getIndex, setIndex};
+    }
+
     mlir::LogicalResult canCastTupleToInterface(mlir::Location location, mlir_ts::TupleType tupleStorageType,
                                                 InterfaceInfo::TypePtr newInterfacePtr, bool suppressErrors = false)
     {
@@ -2070,6 +2086,36 @@ class MLIRTypeHelper
                     }
 
                     return {foundField, mlir::success()};
+                }
+
+                // a field the object fills with accessors (`get f() { ... }` for `f: number`, #1884): its slot names a
+                // cell of them (objectAccessorsForField, mlirGenObjectVirtualTableDefinitionForInterface)
+                if (auto accessors = objectAccessorsForField(tupleStorageType, id); accessors.first >= 0 || accessors.second >= 0)
+                {
+                    auto getType = accessors.first >= 0
+                        ? dyn_cast<mlir_ts::FunctionType>(tupleStorageType.getFieldInfo(accessors.first).type) : mlir_ts::FunctionType();
+                    auto setType = accessors.second >= 0
+                        ? dyn_cast<mlir_ts::FunctionType>(tupleStorageType.getFieldInfo(accessors.second).type) : mlir_ts::FunctionType();
+                    auto matches = !isConditional && !isa<mlir_ts::FunctionType>(fieldType)
+                        && (accessors.first < 0 || (getType && getType.getNumResults() == 1
+                                                     && stripLiteralType(getType.getResult(0)) == stripLiteralType(fieldType)))
+                        && (accessors.second < 0 || (setType && setType.getNumInputs() > 0
+                                                      && stripLiteralType(setType.getInputs().back()) == stripLiteralType(fieldType)));
+                    if (matches)
+                    {
+                        return {mlir_ts::FieldInfo{id, fieldType, false, mlir_ts::AccessLevel::Public}, mlir::success()};
+                    }
+
+                    if (!suppressErrors)
+                    {
+                        emitError(location) << TSLANG_CODE(20877) << "the object's accessors of '" << id
+                                            << "' are not of the type of the field of interface '" << newInterfacePtr->fullName
+                                            << "', " << to_print(fieldType)
+                                            << (isConditional ? " (an optional field can't be filled by accessors)" : "");
+                        return {emptyFieldInfo, mlir::failure()};
+                    }
+
+                    return {emptyFieldInfo, mlir::success()};
                 }
 
                 LLVM_DEBUG(llvm::dbgs() << id << " field can't be found for interface '"

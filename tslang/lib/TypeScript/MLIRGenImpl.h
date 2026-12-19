@@ -23651,6 +23651,24 @@ class MLIRGenImpl
         return ids;
     }
 
+    // ...and the literal's `this` then has it: a method after it whose type comes from its body reads it (`get f() {...},
+    // show() { return this.f; }` found no 'f' of `{c:number}`, #1931)
+    mlir::LogicalResult processObjectFunctionLikeProtoSeen(ObjectLiteralInfo &oli, mlir::Attribute fieldId,
+                                                           FunctionLikeDeclarationBase funcLikeDecl, const GenContext &genContext)
+    {
+        if (mlir::failed(processObjectFunctionLikeProto(oli, fieldId, funcLikeDecl, genContext)))
+        {
+            return mlir::failure();
+        }
+
+        if (auto objectStorageType = dyn_cast<mlir_ts::ObjectStorageType>(oli.objThis.getStorageType()))
+        {
+            objectStorageType.setFields(oli.fieldInfos);
+        }
+
+        return mlir::success();
+    }
+
     mlir::LogicalResult mlirGenObjectLiteralMethodPrototypes(ObjectLiteralInfo &oli, const GenContext &genContext)
     {
         auto propertyIndex = 0;
@@ -23669,7 +23687,7 @@ class MLIRGenImpl
 
                 auto funcLikeDecl = propertyAssignment->initializer.as<FunctionLikeDeclarationBase>();
                 fieldId = TupleFieldName(propertyAssignment->name, genContext);
-                if (mlir::failed(processObjectFunctionLikeProto(oli, fieldId, funcLikeDecl, genContext))) {
+                if (mlir::failed(processObjectFunctionLikeProtoSeen(oli, fieldId, funcLikeDecl, genContext))) {
                     return mlir::failure();
                 }
             }
@@ -23684,7 +23702,7 @@ class MLIRGenImpl
 
                 auto funcLikeDecl = shorthandPropertyAssignment->initializer.as<FunctionLikeDeclarationBase>();
                 fieldId = TupleFieldName(shorthandPropertyAssignment->name, genContext);
-                if (mlir::failed(processObjectFunctionLikeProto(oli, fieldId, funcLikeDecl, genContext))) {
+                if (mlir::failed(processObjectFunctionLikeProtoSeen(oli, fieldId, funcLikeDecl, genContext))) {
                     return mlir::failure();
                 }
             }
@@ -23716,7 +23734,7 @@ class MLIRGenImpl
                     fieldId = mlir::StringAttr::get(builder.getContext(), mlir::StringRef(newField).copy(stringAllocator));
                 }
 
-                if (mlir::failed(processObjectFunctionLikeProto(oli, fieldId, funcLikeDecl, genContext))) {
+                if (mlir::failed(processObjectFunctionLikeProtoSeen(oli, fieldId, funcLikeDecl, genContext))) {
                     return mlir::failure();
                 }
             }
