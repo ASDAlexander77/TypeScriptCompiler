@@ -3451,6 +3451,32 @@ namespace mlirgen
             }
 
             auto targetType = evaluate(arguments.front(), genContext);
+
+            // `Object.assign((v: number) => "#" + v, { prefix: "p" })`, into a function: the object a callable interface is,
+            // `{ .call: f, prefix: "p" }` - the function to call, then the sources' fields (#1937)
+            if (targetType && mth.isAnyFunctionType(targetType) && arguments.size() > 1)
+            {
+                NodeArray<ObjectLiteralElementLike> properties;
+                // (in parentheses: an arrow written as a literal's property is its method, taking the literal as `this`)
+                auto callee = nf.createParenthesizedExpression(arguments.front());
+                callee->pos = arguments.front()->pos;
+                callee->_end = arguments.front()->_end;
+                auto call = nf.createPropertyAssignment(nf.createIdentifier(S(CALL_FIELD_NAME)), callee);
+                properties.push_back(call);
+                for (auto [index, argument] : llvm::enumerate(arguments))
+                {
+                    if (index > 0)
+                    {
+                        properties.push_back(nf.createSpreadAssignment(argument));
+                    }
+                }
+
+                auto literal = nf.createObjectLiteralExpression(properties, false);
+                literal->pos = arguments.front()->pos;
+                literal->_end = arguments.back()->_end;
+                return mlirGen(literal.as<Expression>(), genContext);
+            }
+
             if (targetType && !dictionaryClassInfoOf(targetType, genContext))
             {
                 auto assigned = mlirGenObjectAssignFields(location, arguments, targetType, genContext);
