@@ -1649,7 +1649,116 @@ namespace mlirgen
         ::llvm::ArrayRef<::mlir::typescript::FieldInfo> fields, const GenContext &genContext)
     {
         auto classInfo = getClassInfoByFullName(classType.getName().getValue());
-        assert(classInfo);            
+        assert(classInfo);
+
+        // a type literal's methods (`const d: { describe(): string } = new Sq()`, #1954): the class's own, called on the
+        // class object - a literal `{ describe(...) { return c.describe(...); } }` made by a helper. The method itself
+        // in the field would be called with the literal as its `this`. Not under -mm=own (the literal captures the
+        // object), nor for a method with a rest parameter, nor a literal with fields too: they would be copies while
+        // the methods see the object (`d.side = 4` not seen by `d.describe()`), which is refused below as before
+        if (compileOptions.memoryModel != MemoryModelOwn)
+        {
+            auto isName = [](StringRef name) {
+                return !name.empty() && (isalpha(name[0]) || name[0] == '_' || name[0] == '$')
+                       && llvm::all_of(name, [](char c) { return isalnum(c) || c == '_' || c == '$'; });
+            };
+
+            auto hasMethodField = false;
+            auto unsupported = false;
+            for (auto &fieldInfo : fields)
+            {
+                auto fieldName = dyn_cast<mlir::StringAttr>(fieldInfo.id);
+                auto foundField = false;
+                classInfo->findField(fieldInfo.id, foundField);
+                if (foundField)
+                {
+                    unsupported = true;
+                    continue;
+                }
+
+                auto methodIndex = fieldName ? classInfo->getMethodIndex(fieldName.getValue()) : -1;
+                if (methodIndex < 0)
+                {
+                    unsupported = true;
+                    continue;
+                }
+
+                auto &method = classInfo->methods[methodIndex];
+                unsupported |= method.isStatic || !method.funcType || method.funcType.isVarArg() || method.funcType.getNumInputs() == 0
+                               || method.funcType.getNumResults() > 1 || !isName(fieldName.getValue());
+                hasMethodField = true;
+            }
+
+            if (hasMethodField && !unsupported)
+            {
+                auto targetType = mlir_ts::TupleType::get(builder.getContext(), fields);
+                auto helperName = "cls2lit_" + std::to_string(MLIRHelper::hashOfType(targetType) ^ (MLIRHelper::hashOfType(classType) * 31));
+                auto funcNameStr = "." + helperName;
+                auto funcName = StringRef(funcNameStr).copy(stringAllocator);
+                removeGenericFunctionMap(funcName);
+
+                GenContext funcCallGenContext(genContext);
+                // (an object of it: a tuple copy would lose what the methods capture)
+                funcCallGenContext.typeAliasMap.insert_or_assign(".TYPE_ALIAS_T", mlir_ts::ObjectType::get(targetType));
+                funcCallGenContext.typeAliasMap.insert_or_assign("TYPE_CLS2LIT_CLASS", classType);
+
+                stringstream ss;
+                ss << S("function __") << stows(helperName) << S("<T, C>(c: C) : T {\nreturn {");
+                auto first = true;
+                for (auto [fieldIndex, fieldInfo] : enumerate(fields))
+                {
+                    auto name = mlir::cast<mlir::StringAttr>(fieldInfo.id).getValue();
+                    if (!first)
+                    {
+                        ss << S(", ");
+                    }
+
+                    first = false;
+                    auto &method = classInfo->methods[classInfo->getMethodIndex(name)];
+                    auto params = method.funcType.getInputs().drop_front();
+                    // (a method, not an arrow: an arrow in a method's field is called with the literal where its
+                    // captures are)
+                    ss << stows(name.str()) << S("(");
+                    for (auto [paramIndex, paramType] : enumerate(params))
+                    {
+                        auto alias = "TYPE_CLS2LIT_" + std::to_string(fieldIndex) + "_" + std::to_string(paramIndex);
+                        funcCallGenContext.typeAliasMap.insert_or_assign(alias, paramType);
+                        ss << (paramIndex ? S(", ") : S("")) << S("p") << paramIndex << S(": ") << stows(alias);
+                    }
+
+                    ss << S(") { return c.") << stows(name.str()) << S("(");
+                    for (auto paramIndex : llvm::seq<size_t>(0, params.size()))
+                    {
+                        ss << (paramIndex ? S(", ") : S("")) << S("p") << paramIndex;
+                    }
+
+                    ss << S("); }");
+                }
+
+                ss << S("};\n}\n");
+
+                MLIRLocationGuard vgLoc(overwriteLoc);
+                overwriteLoc = location;
+                if (mlir::failed(parsePartialStatements(ss.str())))
+                {
+                    return mlir::failure();
+                }
+
+                auto funcResult = resolveIdentifier(location, funcName, genContext);
+                if (!funcResult)
+                {
+                    return mlir::failure();
+                }
+
+                SmallVector<mlir::Value, 4> operands;
+                operands.push_back(value);
+                NodeFactory nf(NodeFactoryFlags::None);
+                return mlirGenCallExpression(location, funcResult,
+                                             {nf.createTypeReferenceNode(nf.createIdentifier(S(".TYPE_ALIAS_T")).as<Node>()),
+                                              nf.createTypeReferenceNode(nf.createIdentifier(S("TYPE_CLS2LIT_CLASS")).as<Node>())},
+                                             operands, funcCallGenContext);
+            }
+        }
 
         auto newCtorAttr = MLIRHelper::TupleFieldName(NEW_CTOR_METHOD_NAME, builder.getContext());
         SmallVector<mlir::Value> values;
@@ -1687,6 +1796,19 @@ namespace mlirgen
                                         << fieldName.getValue()
                                         << "' is a field its accessors would not be called through: declare the type as "
                                            "an interface, or give the class itself";
+                    return mlir::failure();
+                }
+
+                // a method of the class, where the helper above is not made (-mm=own, fields beside it, a rest parameter)
+                if (auto fieldName = dyn_cast<mlir::StringAttr>(fieldInfo.id);
+                    fieldName && classInfo->getMethodIndex(fieldName.getValue()) >= 0)
+                {
+                    emitError(location) << TSLANG_CODE(20333) << "'" << classInfo->name
+                                        << "' can't be given to a type literal whose method '" << fieldName.getValue()
+                                        << "' is its method"
+                                        << (compileOptions.memoryModel == MemoryModelOwn ? " under -mm=own"
+                                                                                         : " beside fields, or one with a rest parameter")
+                                        << ": declare the type as an interface, or give the class itself";
                     return mlir::failure();
                 }
 
@@ -3990,7 +4112,13 @@ namespace mlirgen
             };
             if (auto unionType = dyn_cast<mlir_ts::UnionType>(type))
             {
-                return llvm::all_of(unionType.getTypes(), isNumericLiteral);
+                // ...and a union of arrays of them (`(number[] | s32[])[]`, #1941): each element cast from the member it is
+                return llvm::all_of(unionType.getTypes(), isNumericLiteral)
+                       || llvm::all_of(unionType.getTypes(), [&](mlir::Type member) {
+                              return isa<mlir_ts::ArrayType>(member) && isNumericSource(member)
+                                     || isa<mlir_ts::ArrayType>(member)
+                                            && isa<mlir_ts::NumberType>(mlir::cast<mlir_ts::ArrayType>(member).getElementType());
+                          });
             }
 
             return isa<mlir::IntegerType>(type) || isa<mlir::FloatType>(type) || isNumericLiteral(type);
@@ -7205,7 +7333,10 @@ namespace mlirgen
         }
 
         // info, we add "_" extra as scanner append "_" in front of "__";
-        auto helperName = valueOfClasses.empty() ? std::string("unbox") : "unbox_vo" + std::to_string(valueOfClasses.size());
+        auto withObjectValueOf = mlir::isa<mlir_ts::NumberType>(type) && compileOptions.memoryModel != MemoryModelOwn
+                                 && unboxObjectValueOfDepth == 0;
+        auto helperName = (valueOfClasses.empty() ? std::string("unbox") : "unbox_vo" + std::to_string(valueOfClasses.size()))
+                          + (withObjectValueOf ? "_o" : "");
         auto funcNameStr = "." + helperName;
         auto funcName = StringRef(funcNameStr);
 
@@ -7388,6 +7519,20 @@ namespace mlirgen
                     ss << "\n}";
                 }
 
+                // an object literal's (`const o: any = { valueOf() { return 1; } }`, #1902): its valueOf, read through
+                // the `any`'s keys; what it gives is narrowed by `typeof`, not cast (a cast of an `any` to a number
+                // is this helper, made again while it is being made; one made inside it leaves this out:
+                // unboxObjectValueOfDepth)
+                if (withObjectValueOf)
+                {
+                    ss << "\nif (typeof a == 'object') { const vo = b.valueOf();";
+                    for (auto kind : {"number", "s32", "i32", "u32", "f64", "f32", "s64", "i64", "u64"})
+                    {
+                        ss << "\nif (typeof vo == '" << kind << "') return <number>vo;";
+                    }
+
+                    ss << "\n}";
+                }
             }
 
             if (isInteger) {
@@ -7463,7 +7608,8 @@ namespace mlirgen
         operands.push_back(value);
 
         NodeFactory nf(NodeFactoryFlags::None);
-        return mlirGenCallExpression(
+        unboxObjectValueOfDepth += withObjectValueOf ? 1 : 0;
+        auto result = mlirGenCallExpression(
             location,
             funcResult,
             {
@@ -7471,6 +7617,8 @@ namespace mlirgen
             },
             operands,
             funcCallGenContext);
+        unboxObjectValueOfDepth -= withObjectValueOf ? 1 : 0;
+        return result;
     }
 
     // the classes `any` to an interface asks about (castAnyToInterface): those with a vtable for it, and the module's
@@ -8675,6 +8823,22 @@ namespace mlirgen
                 && llvm::all_of(unionType.getTypes(), [](mlir::Type member) { return isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(member); }))
             {
                 return V(builder.create<mlir_ts::ConstantOp>(location, getBooleanType(), builder.getBoolAttr(true)));
+            }
+
+            // a union of arrays given as an array (`number[] | s32[]`, a row of `[[0.5, 0], [0, 2]]` by USER RULING
+            // 2026-12-01, given as `number[]`, #1941): the member the tag names, cast as an array of it is
+            if (isa<mlir_ts::ArrayType>(type)
+                && llvm::all_of(unionType.getTypes(), [](mlir::Type member) { return isa<mlir_ts::ArrayType>(member); })
+                && isUnionToldApartByTag(location, unionType, true))
+            {
+                return mlirGenOfUnionMember(location, type, value, [&](mlir::Value memberValue) -> ValueOrLogicalResult {
+                    if (memberValue.getType() == type)
+                    {
+                        return memberValue;
+                    }
+
+                    return cast(location, type, memberValue, genContext);
+                }, genContext);
             }
 
             // a dictionary among them made a string: the function made below would call the entry `toString` of it. And the J[]

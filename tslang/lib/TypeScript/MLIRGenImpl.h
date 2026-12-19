@@ -309,6 +309,10 @@ class MLIRGenImpl
     // the references mlirGenIncludeDeclarations is generating: a parse in use, not reused
     llvm::StringSet<> referencesInProgress;
 
+    // the method names a class implements more than once (mlirGenClassMethodOverloadNames): a call of one is resolved
+    // by its arguments (resolveMethodOverload)
+    llvm::StringSet<> overloadedMethodNames;
+
     // One file's entry in importUnits.
     struct ImportUnit
     {
@@ -1134,17 +1138,113 @@ class MLIRGenImpl
         return mlirGen(statement, genContext);
     }
 
+  public:
+    static void lowerSelfReadingObjectAssign(NodeArray<Statement> &statements)
+    {
+        // `const c = Object.assign(() => ++c.count, { count: 0 });`: a function that reads its own const, with literal
+        // properties, is `const c = () => ++c.count; c.count = 0;` - the const's type can't be known inside the
+        // function being made for it, the expando's can (#1937: "can't resolve name: c"); in a function's body
+        // (lowerLocalExpandoProperties) and at the top level (lowerExpandoAssignments)
+        for (size_t index = 0; index < statements.size(); index++)
+        {
+            auto statement = statements[index];
+            if (statement != SyntaxKind::VariableStatement)
+            {
+                continue;
+            }
+
+            auto declarationList = statement.as<VariableStatement>()->declarationList;
+            if ((declarationList->flags & NodeFlags::Const) != NodeFlags::Const || declarationList->declarations.size() != 1)
+            {
+                continue;
+            }
+
+            auto declaration = declarationList->declarations.front();
+            if (declaration->name != SyntaxKind::Identifier || declaration->type || !declaration->initializer
+                || declaration->initializer != SyntaxKind::CallExpression)
+            {
+                continue;
+            }
+
+            auto call = declaration->initializer.as<CallExpression>();
+            if (call->arguments.size() != 2 || call->expression != SyntaxKind::PropertyAccessExpression)
+            {
+                continue;
+            }
+
+            auto callee = call->expression.as<PropertyAccessExpression>();
+            if (callee->expression != SyntaxKind::Identifier || MLIRHelper::getName(callee->expression.as<Identifier>()) != "Object"
+                || callee->name != SyntaxKind::Identifier || MLIRHelper::getName(callee->name.as<Identifier>()) != "assign")
+            {
+                continue;
+            }
+
+            auto target = call->arguments[0];
+            auto sources = call->arguments[1];
+            if ((target != SyntaxKind::ArrowFunction && target != SyntaxKind::FunctionExpression)
+                || sources != SyntaxKind::ObjectLiteralExpression)
+            {
+                continue;
+            }
+
+            auto constName = MLIRHelper::getName(declaration->name.as<Identifier>());
+            auto readsItself = false;
+            FilterVisitorAST<Identifier> identifiers(SyntaxKind::Identifier, [&](auto identifier) {
+                readsItself |= MLIRHelper::getName(identifier) == constName;
+            });
+            identifiers.visit(target);
+            if (!readsItself)
+            {
+                continue;
+            }
+
+            auto allPlain = true;
+            for (auto property : sources.as<ObjectLiteralExpression>()->properties)
+            {
+                allPlain &= property == SyntaxKind::PropertyAssignment
+                            && property.as<PropertyAssignment>()->name == SyntaxKind::Identifier;
+            }
+
+            if (!allPlain)
+            {
+                continue;
+            }
+
+            NodeFactory nf(NodeFactoryFlags::None);
+            declaration->initializer = target;
+            auto at = index + 1;
+            for (auto property : sources.as<ObjectLiteralExpression>()->properties)
+            {
+                auto assignment = property.as<PropertyAssignment>();
+                auto left = nf.createPropertyAccessExpression(nf.createIdentifier(stows(constName)), assignment->name.as<Identifier>());
+                auto set = nf.createExpressionStatement(nf.createBinaryExpression(left, nf.createToken(SyntaxKind::EqualsToken), assignment->initializer));
+                for (Node node : {Node(left), Node(set)})
+                {
+                    node->pos = property->pos;
+                    node->_end = property->_end;
+                }
+
+                statements.insert(statements.begin() + at++, set);
+            }
+        }
+    }
+
+  private:
+
     // `const even = (k: number): boolean => ... odd(k - 1); const odd = (k: number): boolean => ... even(k - 1);` in a
     // function: an arrow read by a statement before it (here inside `even`, called only later) is declared as the local
     // function it stands for, as a function declaration is found before its place (#1871: `odd` was read across the
     // isolated region of `even`, "'ts.Load' op using value defined outside the region"). Only a `const` of one arrow
     // with its parameters' and its result's types written, not async, a generator, reading `this`, `super` or `arguments`
+
     // Properties a function held in a local `const` is given after it (`const f = () => ++f.count; f.count = 0;` in a
     // function's body, #1937): each a hidden `let` declared before the const, with the value its first assignment gives
     // (a literal), which `f.count` names wherever the block reads or writes it - in the function too, which captures it.
     // (At the top level they are a namespace merged with the function: lowerExpandoAssignments.)
     void lowerLocalExpandoProperties(NodeArray<Statement> &statements)
     {
+        lowerSelfReadingObjectAssign(statements);
+
         llvm::StringMap<size_t> functionConsts;
         for (size_t index = 0; index < statements.size(); index++)
         {
@@ -1354,6 +1454,9 @@ class MLIRGenImpl
     // `f.p` of a local function's property: the hidden `let` that holds it (lowerLocalExpandoProperties), by where the
     // access is written - the wrapper of an AST node has no address of its own to go by - and checked by its names
     std::map<std::pair<int64_t, int64_t>, std::string> expandoAccessNames;
+    // the any-to-number helpers being made that read an object literal's valueOf (castPrimitiveTypeFromAny): one
+    // made inside them leaves it out, else it would be made again inside itself (#1902)
+    int unboxObjectValueOfDepth = 0;
 
     static std::pair<int64_t, int64_t> expandoAccessKey(PropertyAccessExpression access)
     {
@@ -21201,8 +21304,15 @@ class MLIRGenImpl
         }
 
         void setReceiverTo(GenContext &noReceiverGenContext)
-        {        
+        {
             noReceiverGenContext.receiverType = (receiverElementType) ? receiverElementType : mlir::Type();
+            // an arrow given to an array of functions takes its result type as given to a variable of the type
+            // (`(() => D)[] = [() => new Sq()]`, #1954: "return type 'Sq' is not 'D'")
+            if (receiverElementType
+                && isa<mlir_ts::FunctionType, mlir_ts::HybridFunctionType, mlir_ts::BoundFunctionType>(receiverElementType))
+            {
+                noReceiverGenContext.receiverFuncType = receiverElementType;
+            }
         }
 
         mlir::Type isCastNeeded(mlir::Type type)
@@ -25221,6 +25331,14 @@ class MLIRGenImpl
                                       const GenContext &genContext);
 
     void mlirGenClassConstructorOverloadNames(ClassLikeDeclaration classDeclarationAST);
+
+    void mlirGenClassMethodOverloadNames(ClassLikeDeclaration classDeclarationAST, ClassInfo::TypePtr newClassPtr,
+                                         const GenContext &genContext);
+
+    int pickOverloadByArguments(mlir::Location location, ArrayRef<mlir_ts::FunctionType> funcTypes, bool withThis,
+                                NodeArray<Expression> arguments, bool &unknown, const GenContext &genContext);
+
+    Expression resolveMethodOverload(CallExpression callExpression, bool &failed, const GenContext &genContext);
 
     static StringRef cppOverloadedName(StringRef methodName);
     bool isOverloadSignatureOfImplementedMember(ClassLikeDeclaration classDeclarationAST, ClassElement classMember);
