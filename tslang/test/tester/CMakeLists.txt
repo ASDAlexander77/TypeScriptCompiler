@@ -6345,6 +6345,27 @@ foreach(json_nested_mm gc rc)
     endforeach()
 endforeach()
 
+# An untyped callback in a generic function naming its type parameters (#1959).
+foreach(outer_tp_mm gc rc own)
+    foreach(outer_tp_mode jit compile)
+        add_test(NAME test-${outer_tp_mode}-${outer_tp_mm}-defaultlib-generic-callback-outer-type-param
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DMODE=${outer_tp_mode}"
+                         "-DMM=${outer_tp_mm}"
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DTSLANG_BIN=${CMAKE_BINARY_DIR}/bin"
+                         "-DTEST=${CMAKE_CURRENT_SOURCE_DIR}/defaultlib/generic_callback_outer_type_param.ts"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/outer-tp-${outer_tp_mm}-${outer_tp_mode}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DLLVM_LIB=${defaultlib_collector_llvm_lib}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         "-DOPT=${defaultlib_collector_opt}"
+                         "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
+        set_tests_properties(test-${outer_tp_mode}-${outer_tp_mm}-defaultlib-generic-callback-outer-type-param PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    endforeach()
+endforeach()
+
 # Everyday programs (#1916-#1926): a pattern default that returns nothing, a short array default, a module's const
 # of a function with untyped parameters, private members through any, class expressions, accessors through any.
 # Not own, which has no any.
