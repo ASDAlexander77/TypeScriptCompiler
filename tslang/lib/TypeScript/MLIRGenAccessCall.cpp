@@ -1736,7 +1736,9 @@ namespace mlirgen
 
         // a name the class does not have, of a class with a string index signature (`b.y`, `this.x = 1` of
         // `class Bag { [key: string]: any }`): one of its entries, `b["y"]`, as TypeScript has it (#1950)
+        // (not of a dictionary, ObjectDictionary: a name it does not have is looked up elsewhere - an extension of it)
         if (!throughClass && !isSuperClass && !classInfo->indexes.empty() && classInfo->indexes.front().indexSignature
+            && !dictionaryClassInfoOf(classInfo->classType, genContext)
             && classInfo->indexes.front().indexSignature.getNumInputs() > 0
             && isa<mlir_ts::StringType>(classInfo->indexes.front().indexSignature.getInput(0)))
         {
