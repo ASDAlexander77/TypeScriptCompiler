@@ -3788,6 +3788,51 @@ class MLIRTypeHelper
 
     }
 
+    // the `value` of what `next` of an iterator gives (an interface, an object or a class with `next`); null when it has none
+    mlir::Type iteratorValueType(mlir::Type iteratorType)
+    {
+        auto nextType = getFieldTypeByFieldName(iteratorType, mlir::StringAttr::get(context, "next"));
+        auto nextFuncType = dyn_cast_or_null<mlir_ts::FunctionType>(nextType ? stripOptionalType(nextType) : mlir::Type());
+        if (!nextFuncType || nextFuncType.getNumResults() != 1)
+        {
+            return mlir::Type();
+        }
+
+        return getFieldTypeByFieldName(nextFuncType.getResult(0), mlir::StringAttr::get(context, "value"));
+    }
+
+    // what a `for...of` over a value of the type gives: an array's elements, a string's characters, the values of a
+    // class's iterator (`[Symbol.iterator]()`, a Set's, a Map's); null for any other type
+    mlir::Type iteratedElementType(mlir::Type type)
+    {
+        if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(type))
+        {
+            return arrayType.getElementType();
+        }
+
+        if (auto constArrayType = dyn_cast<mlir_ts::ConstArrayType>(type))
+        {
+            return constArrayType.getElementType();
+        }
+
+        if (isa<mlir_ts::StringType>(stripLiteralType(type)))
+        {
+            return mlir_ts::StringType::get(context);
+        }
+
+        if (auto classType = dyn_cast<mlir_ts::ClassType>(type))
+        {
+            auto classInfo = getClassInfoByFullName ? getClassInfoByFullName(classType.getName().getValue()) : ClassInfo::TypePtr();
+            auto *method = classInfo ? classInfo->findMethod(SYMBOL_ITERATOR) : nullptr;
+            if (method && method->funcType && method->funcType.getNumResults() == 1)
+            {
+                return iteratorValueType(method->funcType.getResult(0));
+            }
+        }
+
+        return mlir::Type();
+    }
+
     // the pairs extendsInterfaceByMembers is comparing: an interface may name itself (`interface N { next?: N }`)
     SmallVector<std::pair<mlir::Type, mlir::Type>> comparedWithInterfaces;
 
@@ -4136,6 +4181,21 @@ class MLIRTypeHelper
                             return ExtendsResult::False;
                         }
                     }
+                }
+            }
+        }
+
+        // (before the class's own: a Set names no Iterable)
+        // an array, a string or a class with an iterator (a Set, a Map) extends an iterator interface (the default
+        // library's `Iterable<T>`, an object with `next`) by its element, as it is given to one (castIterableToIterator):
+        // `C extends Iterable<infer E> ? E : never` of a `number[]` or a `Set<string>` was never (#1910)
+        if (auto ifaceType = dyn_cast<mlir_ts::InterfaceType>(extendType))
+        {
+            if (auto wantedElement = iteratorValueType(ifaceType))
+            {
+                if (auto givenElement = iteratedElementType(srcType))
+                {
+                    return extendsType(location, givenElement, wantedElement, typeParamsWithArgs, useTupleWhenMergeTypes);
                 }
             }
         }
