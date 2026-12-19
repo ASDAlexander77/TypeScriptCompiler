@@ -1264,6 +1264,29 @@ export function createHost(options = {})
         parse_date: (p) => { const t = Date.parse(readStr(p)); return isNaN(t) ? -1n : BigInt(t); },
 
         // regex (regex.cpp)
+        // 0 of a pattern the engine takes, else the library's code of why not (regexpProblem in its lib.ts): asked of
+        // JavaScript's own RegExp, with its "u" mode for a property escape, whose name only that mode checks
+        regexp_check: (expr, flags) =>
+        {
+            const source = readLatin1(expr);
+            try
+            {
+                new RegExp(source, jsFlags(readStr(flags)) + (/\\[pP]\{/.test(source) ? "u" : ""));
+                return 0;
+            }
+            catch (e)
+            {
+                const message = String(e?.message ?? e);
+                const codes = [[/property name/i, 100], [/unterminated character class/i, 5], [/unterminated group|unmatched/i, 6],
+                    [/nothing to repeat/i, 11], [/out of order in \{\}/i, 8], [/incomplete quantifier/i, 7],
+                    [/range out of order/i, 9], [/escape/i, 3], [/back ?reference/i, 4], [/too large/i, 10]];
+                for (const [pattern, code] of codes) if (pattern.test(message)) return code;
+                return 12;
+            }
+        },
+        // String.prototype.normalize (TypeScriptCompiler#1979): form 0 NFC, 1 NFD, 2 NFKC, 3 NFKD; a new text, freed by
+        // regexp_free_string
+        string_normalize: (s, form) => P(mallocBytesZ(utf8Encoder.encode(readStr(s).normalize(["NFC", "NFD", "NFKC", "NFKD"][form] ?? "NFC")))),
         regexp_test: (expr, flags, s, position) =>
         {
             try
