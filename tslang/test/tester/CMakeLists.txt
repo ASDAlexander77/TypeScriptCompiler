@@ -6379,6 +6379,27 @@ foreach(outer_tp_mm gc rc own)
     endforeach()
 endforeach()
 
+# Promise.any of promises all rejected: an AggregateError of their reasons (#1942). Not own.
+foreach(any_aggr_mm gc rc)
+    foreach(any_aggr_mode jit compile)
+        add_test(NAME test-${any_aggr_mode}-${any_aggr_mm}-defaultlib-promise-any-aggregate-error
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DMODE=${any_aggr_mode}"
+                         "-DMM=${any_aggr_mm}"
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DTSLANG_BIN=${CMAKE_BINARY_DIR}/bin"
+                         "-DTEST=${CMAKE_CURRENT_SOURCE_DIR}/defaultlib/promise_any_aggregate_error.ts"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/any-aggr-${any_aggr_mm}-${any_aggr_mode}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DLLVM_LIB=${defaultlib_collector_llvm_lib}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         "-DOPT=${defaultlib_collector_opt}"
+                         "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
+        set_tests_properties(test-${any_aggr_mode}-${any_aggr_mm}-defaultlib-promise-any-aggregate-error PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    endforeach()
+endforeach()
+
 # Everyday programs (#1916-#1926): a pattern default that returns nothing, a short array default, a module's const
 # of a function with untyped parameters, private members through any, class expressions, accessors through any.
 # Not own, which has no any.

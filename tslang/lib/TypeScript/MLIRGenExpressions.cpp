@@ -4523,15 +4523,21 @@ namespace mlirgen
             }
 
             // `Promise.any([...])`: the first fulfilled value of them, each settled as for allSettled (#1813); all
-            // rejected, an AggregateError's message
+            // rejected, an AggregateError of their reasons, in order (#1942: an Error, with no `errors`)
             auto method = MLIRHelper::getName(callExpression->expression.as<PropertyAccessExpression>()->name);
             if (method == "any")
             {
                 removeGenericFunctionMap(".promise_any");
+                // (-mm=own can't copy an `any` holding an object into the errors: there, as before, an Error)
                 if (mlir::failed(parsePartialStatements(
-                        S("function __promise_any<T>(settled: { status: string, value?: T, reason?: any }[]): T {\n"
-                          "for (const s of settled) if (s.status == 'fulfilled') return s.value!;\n"
-                          "throw new Error('All promises were rejected');\n}\n"))))
+                        compileOptions.memoryModel == MemoryModelOwn
+                            ? S("function __promise_any<T>(settled: { status: string, value?: T, reason?: any }[]): T {\n"
+                                "for (const s of settled) if (s.status == 'fulfilled') return s.value!;\n"
+                                "throw new Error('All promises were rejected');\n}\n")
+                            : S("function __promise_any<T>(settled: { status: string, value?: T, reason?: any }[]): T {\n"
+                                "const errors: any[] = [];\n"
+                                "for (const s of settled) { if (s.status == 'fulfilled') return s.value!; errors.push(s.reason); }\n"
+                                "throw new AggregateError(errors, 'All promises were rejected');\n}\n"))))
                 {
                     return mlir::failure();
                 }
