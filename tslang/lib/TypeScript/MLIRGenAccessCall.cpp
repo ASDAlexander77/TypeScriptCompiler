@@ -1734,6 +1734,19 @@ namespace mlirgen
             return mlir::Value();
         }
 
+        // a name the class does not have, of a class with a string index signature (`b.y`, `this.x = 1` of
+        // `class Bag { [key: string]: any }`): one of its entries, `b["y"]`, as TypeScript has it (#1950)
+        if (!throughClass && !isSuperClass && !classInfo->indexes.empty() && classInfo->indexes.front().indexSignature
+            && classInfo->indexes.front().indexSignature.getNumInputs() > 0
+            && isa<mlir_ts::StringType>(classInfo->indexes.front().indexSignature.getInput(0)))
+        {
+            auto key = V(mlirGenStringValue(location, name.str()));
+            if (auto entry = ClassIndexAccess(classInfo, location, thisValue, key, isSuperClass, accessingFromLevel, genContext))
+            {
+                return entry;
+            }
+        }
+
         emitError(location) << TSLANG_CODE(20110) << "can't resolve property/field/base '" << name << "' of class '" << classInfo->fullName
                             << "'\n";
 
