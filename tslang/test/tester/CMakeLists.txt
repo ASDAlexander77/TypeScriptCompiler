@@ -415,6 +415,9 @@ set_tests_properties(test-compile-class-keyof-write-intersection-error PROPERTIE
 # an object of a class is no object of an unrelated class it lacks a method of (#1928)
 add_test(NAME test-compile-class-missing-method-error COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_missing_method_error.ts")
 set_tests_properties(test-compile-class-missing-method-error PROPERTIES PASS_REGULAR_EXPRESSION "method 'other' is missing" FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+# a class object given to a type literal with its method beside a field: refused, saying why (#1954)
+add_test(NAME test-compile-class-to-type-literal-error COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_to_type_literal_error.ts")
+set_tests_properties(test-compile-class-to-type-literal-error PROPERTIES PASS_REGULAR_EXPRESSION "is its method beside fields" FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
 # a var over a let of its block, duplicate parameters, "use strict" with non-simple parameters: errors (#1904, #1906, #1905)
 add_test(NAME test-compile-var-over-let-error COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00var_over_let_error.ts")
 set_tests_properties(test-compile-var-over-let-error PROPERTIES PASS_REGULAR_EXPRESSION "is declared by let, const or class in this block already" FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
@@ -721,6 +724,7 @@ tslang_add_test(NAME test-compile-00-local-expando-properties COMMAND test-runne
 tslang_add_test(NAME test-compile-00-object-assign-function COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_assign_function.ts")
 tslang_add_test(NAME test-compile-00-object-assign-function-self COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_assign_function_self.ts")
 tslang_add_test(NAME test-compile-00-any-object-valueof COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_object_valueof.ts")
+tslang_add_test(NAME test-compile-00-class-to-type-literal-methods COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_to_type_literal_methods.ts")
 tslang_add_test(NAME test-compile-00-for-of-close-iterator-object COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00for_of_close_iterator_object.ts")
 tslang_add_test(NAME test-compile-00-generic-rest-spread-array COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_rest_spread_array.ts")
 tslang_add_test(NAME test-compile-00-in-interface-runtime-key COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00in_interface_runtime_key.ts")
@@ -1927,6 +1931,7 @@ tslang_add_test(NAME test-jit-00-local-expando-properties COMMAND test-runner -j
 tslang_add_test(NAME test-jit-00-object-assign-function COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_assign_function.ts")
 tslang_add_test(NAME test-jit-00-object-assign-function-self COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_assign_function_self.ts")
 tslang_add_test(NAME test-jit-00-any-object-valueof COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_object_valueof.ts")
+tslang_add_test(NAME test-jit-00-class-to-type-literal-methods COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_to_type_literal_methods.ts")
 tslang_add_test(NAME test-jit-own-00-local-expando-properties COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00local_expando_properties.ts")
 tslang_add_test(NAME test-jit-own-00-object-assign-function COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_assign_function.ts")
 tslang_add_test(NAME test-jit-own-00-object-assign-function-self COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_assign_function_self.ts")
@@ -5252,6 +5257,7 @@ set(TSLANG_CORPUS
     00object_assign_function.ts
     00object_assign_function_self.ts
     00any_object_valueof.ts
+    00class_to_type_literal_methods.ts
     00for_of_close_iterator_object.ts
     00generic_rest_spread_array.ts
     00in_interface_runtime_key.ts

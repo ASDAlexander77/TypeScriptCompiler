@@ -21300,8 +21300,15 @@ class MLIRGenImpl
         }
 
         void setReceiverTo(GenContext &noReceiverGenContext)
-        {        
+        {
             noReceiverGenContext.receiverType = (receiverElementType) ? receiverElementType : mlir::Type();
+            // an arrow given to an array of functions takes its result type as given to a variable of the type
+            // (`(() => D)[] = [() => new Sq()]`, #1954: "return type 'Sq' is not 'D'")
+            if (receiverElementType
+                && isa<mlir_ts::FunctionType, mlir_ts::HybridFunctionType, mlir_ts::BoundFunctionType>(receiverElementType))
+            {
+                noReceiverGenContext.receiverFuncType = receiverElementType;
+            }
         }
 
         mlir::Type isCastNeeded(mlir::Type type)
