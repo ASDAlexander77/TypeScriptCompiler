@@ -309,6 +309,10 @@ class MLIRGenImpl
     // the references mlirGenIncludeDeclarations is generating: a parse in use, not reused
     llvm::StringSet<> referencesInProgress;
 
+    // the method names a class implements more than once (mlirGenClassMethodOverloadNames): a call of one is resolved
+    // by its arguments (resolveMethodOverload)
+    llvm::StringSet<> overloadedMethodNames;
+
     // One file's entry in importUnits.
     struct ImportUnit
     {
@@ -25327,6 +25331,14 @@ class MLIRGenImpl
                                       const GenContext &genContext);
 
     void mlirGenClassConstructorOverloadNames(ClassLikeDeclaration classDeclarationAST);
+
+    void mlirGenClassMethodOverloadNames(ClassLikeDeclaration classDeclarationAST, ClassInfo::TypePtr newClassPtr,
+                                         const GenContext &genContext);
+
+    int pickOverloadByArguments(mlir::Location location, ArrayRef<mlir_ts::FunctionType> funcTypes, bool withThis,
+                                NodeArray<Expression> arguments, bool &unknown, const GenContext &genContext);
+
+    Expression resolveMethodOverload(CallExpression callExpression, bool &failed, const GenContext &genContext);
 
     static StringRef cppOverloadedName(StringRef methodName);
     bool isOverloadSignatureOfImplementedMember(ClassLikeDeclaration classDeclarationAST, ClassElement classMember);

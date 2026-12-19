@@ -578,6 +578,7 @@ namespace mlirgen
         }
 
         mlirGenClassConstructorOverloadNames(classDeclarationAST);
+        mlirGenClassMethodOverloadNames(classDeclarationAST, newClassPtr, classGenContext);
         mlirGenDeclaredMethodOverloads(classDeclarationAST, newClassPtr);
 
         if (mlir::failed(mlirGenClassCppVTableCheck(location, classDeclarationAST, newClassPtr, classGenContext)))
@@ -992,6 +993,195 @@ namespace mlirgen
             renamed->pos = constructorDeclaration->pos;
             renamed->_end = constructorDeclaration->_end;
             constructorDeclaration->name = renamed;
+        }
+    }
+
+    // Method overloads, as constructor overloads are: a class may implement one method name several times, each a function
+    // of its own (`add(n: number): number { ... }  add(s: string): string { ... }`). The first keeps the name; any other is
+    // `add#1`, `add#2`, ... as C++ overloads are, and a call picks one by its arguments (resolveMethodOverload). A method
+    // of a derived class whose parameters are those of a base class's overload takes that overload's name, which is how
+    // it overrides it; one with other parameters is an overload of its own, `add#N`, when the base class has overloads of
+    // the name (with one, a method of the name overrides it, as before). Static methods the same, among the class's
+    // static methods. Run again on the same declaration (a specialization of a generic class, an import), it leaves the
+    // names as they are.
+    void MLIRGenImpl::mlirGenClassMethodOverloadNames(ClassLikeDeclaration classDeclarationAST, ClassInfo::TypePtr newClassPtr,
+                                                      const GenContext &genContext)
+    {
+        if (newClassPtr->isCppVTable)
+        {
+            return;
+        }
+
+        struct Overload
+        {
+            std::string name;
+            mlir_ts::FunctionType funcType;
+        };
+
+        // the base classes' methods by the name before `#`, the most derived first; an override hides what it overrides
+        std::map<std::pair<bool, std::string>, SmallVector<Overload>> baseMethods;
+        llvm::StringSet<> seenNames;
+        std::function<void(ClassInfo::TypePtr)> collect = [&](ClassInfo::TypePtr classInfo) {
+            for (auto &base : classInfo->baseClasses)
+            {
+                for (auto &method : base->methods)
+                {
+                    if (!method.funcType || method.name == CONSTRUCTOR_NAME
+                        || cppOverloadedName(method.name) == CONSTRUCTOR_NAME)
+                    {
+                        continue;
+                    }
+
+                    auto key = (method.isStatic ? "static " : "") + method.name;
+                    if (!seenNames.insert(key).second)
+                    {
+                        continue;
+                    }
+
+                    baseMethods[{method.isStatic, cppOverloadedName(method.name).str()}].push_back({method.name, method.funcType});
+                }
+
+                collect(base);
+            }
+        };
+        collect(newClassPtr);
+
+        // the class's own methods with a body, by staticness and name, in their order
+        std::map<std::pair<bool, std::string>, SmallVector<MethodDeclaration>> groups;
+        for (auto &classMember : classDeclarationAST->members)
+        {
+            if (classMember != SyntaxKind::MethodDeclaration || !classMember.as<MethodDeclaration>()->body
+                || classMember.as<MethodDeclaration>()->name != SyntaxKind::Identifier)
+            {
+                continue;
+            }
+
+            auto methodDeclaration = classMember.as<MethodDeclaration>();
+            groups[{hasModifier(classMember, SyntaxKind::StaticKeyword),
+                    cppOverloadedName(MLIRHelper::getName(methodDeclaration->name)).str()}]
+                .push_back(methodDeclaration);
+        }
+
+        // the parameters' types, as written; none when one has no type written
+        auto parameterTypes = [&](MethodDeclaration methodDeclaration, SmallVector<mlir::Type> &types) {
+            for (auto parameter : methodDeclaration->parameters)
+            {
+                if (!parameter->type || parameter->dotDotDotToken)
+                {
+                    return false;
+                }
+
+                auto type = getType(parameter->type, genContext);
+                if (!type)
+                {
+                    return false;
+                }
+
+                types.push_back(mth.stripOptionalType(type));
+            }
+
+            return true;
+        };
+
+        auto sameParameters = [&](ArrayRef<mlir::Type> types, mlir_ts::FunctionType funcType) {
+            // input 0 is `this` of an instance method
+            auto inputs = funcType.getInputs();
+            if (!inputs.empty() && isa<mlir_ts::OpaqueType, mlir_ts::ClassType>(inputs.front()) && inputs.size() == types.size() + 1)
+            {
+                inputs = inputs.drop_front();
+            }
+
+            if (inputs.size() != types.size())
+            {
+                return false;
+            }
+
+            for (auto [type, input] : llvm::zip(types, inputs))
+            {
+                if (type != mth.stripOptionalType(input))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        };
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        auto rename = [&](MethodDeclaration methodDeclaration, StringRef newName) {
+            auto renamed = nf.createIdentifier(stows(newName.str()));
+            renamed->pos = methodDeclaration->name->pos;
+            renamed->_end = methodDeclaration->name->_end;
+            methodDeclaration->name = renamed;
+        };
+
+        for (auto &[key, methods] : groups)
+        {
+            auto &[isStatic, name] = key;
+
+            // named already (run again)
+            if (llvm::any_of(methods, [](MethodDeclaration methodDeclaration) {
+                    return MLIRHelper::getName(methodDeclaration->name).find(CPP_OVERLOAD_SEPARATOR) != std::string::npos;
+                }))
+            {
+                continue;
+            }
+
+            auto baseIt = baseMethods.find(key);
+            auto baseOverloads = baseIt != baseMethods.end() ? baseIt->second : SmallVector<Overload>();
+            if (methods.size() < 2 && baseOverloads.size() < 2)
+            {
+                continue;
+            }
+
+            llvm::StringSet<> taken;
+            for (auto &overload : baseOverloads)
+            {
+                taken.insert(overload.name);
+            }
+
+            llvm::StringSet<> ownNames;
+            for (auto methodDeclaration : methods)
+            {
+                // overriding a base class's overload of the same parameters: its name
+                SmallVector<mlir::Type> types;
+                if (parameterTypes(methodDeclaration, types))
+                {
+                    auto overridden = llvm::find_if(baseOverloads, [&](Overload &overload) {
+                        return !ownNames.contains(overload.name) && sameParameters(types, overload.funcType);
+                    });
+                    if (overridden != baseOverloads.end())
+                    {
+                        if (overridden->name != name)
+                        {
+                            rename(methodDeclaration, overridden->name);
+                        }
+
+                        ownNames.insert(overridden->name);
+                        continue;
+                    }
+                }
+
+                // the first of the class's own, where no base class has the name, keeps it
+                if (!taken.contains(name) && !ownNames.contains(name))
+                {
+                    ownNames.insert(name);
+                    continue;
+                }
+
+                for (auto index = 1;; index++)
+                {
+                    auto candidate = name + CPP_OVERLOAD_SEPARATOR + std::to_string(index);
+                    if (!taken.contains(candidate) && !ownNames.contains(candidate))
+                    {
+                        rename(methodDeclaration, candidate);
+                        ownNames.insert(candidate);
+                        break;
+                    }
+                }
+            }
+
+            overloadedMethodNames.insert(name);
         }
     }
 

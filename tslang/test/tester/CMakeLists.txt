@@ -418,6 +418,9 @@ set_tests_properties(test-compile-class-missing-method-error PROPERTIES PASS_REG
 # a class object given to a type literal with its method beside a field: refused, saying why (#1954)
 add_test(NAME test-compile-class-to-type-literal-error COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_to_type_literal_error.ts")
 set_tests_properties(test-compile-class-to-type-literal-error PROPERTIES PASS_REGULAR_EXPRESSION "is its method beside fields" FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+# a call no overload of a method takes: refused, naming the overloads
+add_test(NAME test-compile-class-method-overloads-error COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_method_overloads_error.ts")
+set_tests_properties(test-compile-class-method-overloads-error PROPERTIES PASS_REGULAR_EXPRESSION "no overload of .add. takes these arguments" FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
 # a var over a let of its block, duplicate parameters, "use strict" with non-simple parameters: errors (#1904, #1906, #1905)
 add_test(NAME test-compile-var-over-let-error COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00var_over_let_error.ts")
 set_tests_properties(test-compile-var-over-let-error PROPERTIES PASS_REGULAR_EXPRESSION "is declared by let, const or class in this block already" FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
@@ -726,6 +729,7 @@ tslang_add_test(NAME test-compile-00-object-assign-function-self COMMAND test-ru
 tslang_add_test(NAME test-compile-00-any-object-valueof COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_object_valueof.ts")
 tslang_add_test(NAME test-compile-00-class-to-type-literal-methods COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_to_type_literal_methods.ts")
 tslang_add_test(NAME test-compile-00-arrow-in-method-field COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00arrow_in_method_field.ts")
+tslang_add_test(NAME test-compile-00-class-method-overloads COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_method_overloads.ts")
 tslang_add_test(NAME test-compile-00-union-of-arrays-to-array COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00union_of_arrays_to_array.ts")
 tslang_add_test(NAME test-compile-00-for-of-close-iterator-object COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00for_of_close_iterator_object.ts")
 tslang_add_test(NAME test-compile-00-generic-rest-spread-array COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_rest_spread_array.ts")
@@ -1937,6 +1941,8 @@ tslang_add_test(NAME test-jit-00-class-to-type-literal-methods COMMAND test-runn
 tslang_add_test(NAME test-jit-00-arrow-in-method-field COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00arrow_in_method_field.ts")
 tslang_add_test(NAME test-jit-00-union-of-arrays-to-array COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00union_of_arrays_to_array.ts")
 tslang_add_test(NAME test-jit-own-00-arrow-in-method-field COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00arrow_in_method_field.ts")
+tslang_add_test(NAME test-jit-00-class-method-overloads COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_method_overloads.ts")
+tslang_add_test(NAME test-jit-own-00-class-method-overloads COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_method_overloads.ts")
 tslang_add_test(NAME test-jit-own-00-local-expando-properties COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00local_expando_properties.ts")
 tslang_add_test(NAME test-jit-own-00-object-assign-function COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_assign_function.ts")
 tslang_add_test(NAME test-jit-own-00-object-assign-function-self COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_assign_function_self.ts")
@@ -5264,6 +5270,7 @@ set(TSLANG_CORPUS
     00any_object_valueof.ts
     00class_to_type_literal_methods.ts
     00arrow_in_method_field.ts
+    00class_method_overloads.ts
     00union_of_arrays_to_array.ts
     00for_of_close_iterator_object.ts
     00generic_rest_spread_array.ts
@@ -7038,7 +7045,7 @@ set(crash_error_cases
     "template_literal_unresolved.ts|template_literal_unresolved\\.ts:1:14: error: can't find type by name: Missing"
     "record_unresolved.ts|record_unresolved\\.ts:1:23: error: can't find type by name: Missing"
     "overload_more_params.ts|overload_more_params\\.ts:2:14: error: function 'bar' has more parameters than another declaration of the same name"
-    "method_redeclared_more_params.ts|method_redeclared_more_params\\.ts:5:14: error: function 'C\\.f' has more parameters than another declaration of the same name"
+    "method_redeclared_more_params.ts|method_redeclared_more_params\\.ts:5:12: error: function 'f' has more parameters than another declaration of the same name"
     # a failed module-level statement left the builder before an op it erased; the retry inserted through it
     "interface_not_implemented_module_level.ts|interface_not_implemented_module_level\\.ts:7:1: error: can't find method 'prop' for interface 'A' in class 'C'"
     "recursive_conditional_type.ts|recursive_conditional_type\\.ts:1:25: error: type alias 'InfiniteArray' circularly references itself"
