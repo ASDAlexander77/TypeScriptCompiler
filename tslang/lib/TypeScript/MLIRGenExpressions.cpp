@@ -2248,6 +2248,60 @@ namespace mlirgen
         {
             auto anyValue = leftIsAny ? leftExpressionValue : rightExpressionValue;
             auto otherValue = leftIsAny ? rightExpressionValue : leftExpressionValue;
+
+            // `o == 5` of an `any` holding an object or a class object: its valueOf's number, as JavaScript's `==` takes
+            // an object's primitive (#1902: it was false); not `===`, and anything else as before
+            auto otherType = mth.stripLiteralType(otherValue.getType());
+            if ((opCode == SyntaxKind::EqualsEqualsToken || opCode == SyntaxKind::ExclamationEqualsToken)
+                && !genContext.allowPartialResolve && isa<mlir_ts::NumberType, mlir::IntegerType, mlir::FloatType>(otherType))
+            {
+                // (-mm=own reads no object literal's valueOf through an `any`'s keys: a class object's only)
+                SmallVector<const char *> tags{"class"};
+                if (compileOptions.memoryModel != MemoryModelOwn)
+                {
+                    tags.push_back("object");
+                }
+
+                mlir::Value holdsObject;
+                for (auto tag : tags)
+                {
+                    auto typeOfValue = builder.create<mlir_ts::TypeOfAnyOp>(location, getStringType(), anyValue);
+                    auto tagValue = builder.create<mlir_ts::ConstantOp>(location, getStringType(), builder.getStringAttr(tag));
+                    mlir::Value same = builder.create<mlir_ts::StringCompareOp>(
+                        location, getBooleanType(), typeOfValue, tagValue, builder.getI32IntegerAttr((int)SyntaxKind::EqualsEqualsToken));
+                    holdsObject = holdsObject ? builder.create<mlir_ts::LogicalBinaryOp>(
+                                                           location, getBooleanType(),
+                                                           builder.getI32IntegerAttr((int)SyntaxKind::BarBarToken), holdsObject, same)
+                                                    .getResult()
+                                              : same;
+                }
+
+                auto ifOp = builder.create<mlir_ts::IfOp>(location, mlir::TypeRange{getBooleanType()}, holdsObject, true);
+
+                builder.setInsertionPointToStart(&ifOp.getThenRegion().front());
+                CAST_A(primitive, location, getNumberType(), anyValue, genContext);
+                CAST_A(otherNumber, location, getNumberType(), otherValue, genContext);
+                auto byValueOf = binaryOpLogic(location, opCode, primitive, otherNumber, genContext);
+                if (!byValueOf)
+                {
+                    return mlir::failure();
+                }
+
+                builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{byValueOf});
+
+                builder.setInsertionPointToStart(&ifOp.getElseRegion().front());
+                auto asAny = binaryOpLogic(location, opCode, anyValue, otherValue, genContext);
+                if (!asAny)
+                {
+                    return mlir::failure();
+                }
+
+                builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{asAny});
+
+                builder.setInsertionPointAfter(ifOp);
+                return V(ifOp.getResults().front());
+            }
+
             auto compared = binaryOpLogic(location, opCode, anyValue, otherValue, genContext);
             if (!compared)
             {

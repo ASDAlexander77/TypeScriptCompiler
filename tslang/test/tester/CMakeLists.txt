@@ -720,6 +720,7 @@ tslang_add_test(NAME test-compile-00-callable-interface-fields COMMAND test-runn
 tslang_add_test(NAME test-compile-00-local-expando-properties COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00local_expando_properties.ts")
 tslang_add_test(NAME test-compile-00-object-assign-function COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_assign_function.ts")
 tslang_add_test(NAME test-compile-00-object-assign-function-self COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_assign_function_self.ts")
+tslang_add_test(NAME test-compile-00-any-object-valueof COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_object_valueof.ts")
 tslang_add_test(NAME test-compile-00-for-of-close-iterator-object COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00for_of_close_iterator_object.ts")
 tslang_add_test(NAME test-compile-00-generic-rest-spread-array COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_rest_spread_array.ts")
 tslang_add_test(NAME test-compile-00-in-interface-runtime-key COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00in_interface_runtime_key.ts")
@@ -1925,9 +1926,11 @@ tslang_add_test(NAME test-jit-00-callable-interface-fields COMMAND test-runner -
 tslang_add_test(NAME test-jit-00-local-expando-properties COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00local_expando_properties.ts")
 tslang_add_test(NAME test-jit-00-object-assign-function COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_assign_function.ts")
 tslang_add_test(NAME test-jit-00-object-assign-function-self COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_assign_function_self.ts")
+tslang_add_test(NAME test-jit-00-any-object-valueof COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_object_valueof.ts")
 tslang_add_test(NAME test-jit-own-00-local-expando-properties COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00local_expando_properties.ts")
 tslang_add_test(NAME test-jit-own-00-object-assign-function COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_assign_function.ts")
 tslang_add_test(NAME test-jit-own-00-object-assign-function-self COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_assign_function_self.ts")
+tslang_add_test(NAME test-jit-own-00-any-object-valueof COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_object_valueof.ts")
 tslang_add_test(NAME test-jit-00-for-of-close-iterator-object COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00for_of_close_iterator_object.ts")
 tslang_add_test(NAME test-jit-00-generic-rest-spread-array COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_rest_spread_array.ts")
 tslang_add_test(NAME test-jit-00-in-interface-runtime-key COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00in_interface_runtime_key.ts")
@@ -5248,6 +5251,7 @@ set(TSLANG_CORPUS
     00local_expando_properties.ts
     00object_assign_function.ts
     00object_assign_function_self.ts
+    00any_object_valueof.ts
     00for_of_close_iterator_object.ts
     00generic_rest_spread_array.ts
     00in_interface_runtime_key.ts

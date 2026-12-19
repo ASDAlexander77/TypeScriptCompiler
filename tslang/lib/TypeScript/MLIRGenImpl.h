@@ -1450,6 +1450,9 @@ class MLIRGenImpl
     // `f.p` of a local function's property: the hidden `let` that holds it (lowerLocalExpandoProperties), by where the
     // access is written - the wrapper of an AST node has no address of its own to go by - and checked by its names
     std::map<std::pair<int64_t, int64_t>, std::string> expandoAccessNames;
+    // the any-to-number helpers being made that read an object literal's valueOf (castPrimitiveTypeFromAny): one
+    // made inside them leaves it out, else it would be made again inside itself (#1902)
+    int unboxObjectValueOfDepth = 0;
 
     static std::pair<int64_t, int64_t> expandoAccessKey(PropertyAccessExpression access)
     {

@@ -7205,7 +7205,10 @@ namespace mlirgen
         }
 
         // info, we add "_" extra as scanner append "_" in front of "__";
-        auto helperName = valueOfClasses.empty() ? std::string("unbox") : "unbox_vo" + std::to_string(valueOfClasses.size());
+        auto withObjectValueOf = mlir::isa<mlir_ts::NumberType>(type) && compileOptions.memoryModel != MemoryModelOwn
+                                 && unboxObjectValueOfDepth == 0;
+        auto helperName = (valueOfClasses.empty() ? std::string("unbox") : "unbox_vo" + std::to_string(valueOfClasses.size()))
+                          + (withObjectValueOf ? "_o" : "");
         auto funcNameStr = "." + helperName;
         auto funcName = StringRef(funcNameStr);
 
@@ -7388,6 +7391,20 @@ namespace mlirgen
                     ss << "\n}";
                 }
 
+                // an object literal's (`const o: any = { valueOf() { return 1; } }`, #1902): its valueOf, read through
+                // the `any`'s keys; what it gives is narrowed by `typeof`, not cast (a cast of an `any` to a number
+                // is this helper, made again while it is being made; one made inside it leaves this out:
+                // unboxObjectValueOfDepth)
+                if (withObjectValueOf)
+                {
+                    ss << "\nif (typeof a == 'object') { const vo = b.valueOf();";
+                    for (auto kind : {"number", "s32", "i32", "u32", "f64", "f32", "s64", "i64", "u64"})
+                    {
+                        ss << "\nif (typeof vo == '" << kind << "') return <number>vo;";
+                    }
+
+                    ss << "\n}";
+                }
             }
 
             if (isInteger) {
@@ -7463,7 +7480,8 @@ namespace mlirgen
         operands.push_back(value);
 
         NodeFactory nf(NodeFactoryFlags::None);
-        return mlirGenCallExpression(
+        unboxObjectValueOfDepth += withObjectValueOf ? 1 : 0;
+        auto result = mlirGenCallExpression(
             location,
             funcResult,
             {
@@ -7471,6 +7489,8 @@ namespace mlirgen
             },
             operands,
             funcCallGenContext);
+        unboxObjectValueOfDepth -= withObjectValueOf ? 1 : 0;
+        return result;
     }
 
     // the classes `any` to an interface asks about (castAnyToInterface): those with a vtable for it, and the module's
