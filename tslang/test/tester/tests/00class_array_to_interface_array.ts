@@ -18,8 +18,11 @@ class Q extends P {
     }
 }
 
+// (joined here: the test runs without the default library, which has `join`)
 function names(xs: Named[]) {
-    return xs.map((x) => x.name()).join();
+    let r = "";
+    for (const x of xs) r += (r == "" ? "" : ",") + x.name();
+    return r;
 }
 
 function main() {

@@ -5,8 +5,19 @@ function describe(x: string | number | null | number[]) {
     return x == null ? "n" : typeof x == "number" ? "#" + x : Array.isArray(x) ? "a" + x.length : "s";
 }
 
+// (joined here: the test runs without the default library, which has `join`)
+function joined<I>(xs: I, sep = ",") {
+    let r = "";
+    let first = true;
+    for (const x of xs) {
+        r += (first ? "" : sep) + x;
+        first = false;
+    }
+    return r;
+}
+
 function main() {
-    assert([null, "hi", 3, [1, 2]].map(describe).join(" ") == "n s #3 a2", "every kind");
-    assert([1, [2]].map(describe).join(" ") == "#1 a1", "numbers and arrays of them");
+    assert(joined([null, "hi", 3, [1, 2]].map(describe), " ") == "n s #3 a2", "every kind");
+    assert(joined([1, [2]].map(describe), " ") == "#1 a1", "numbers and arrays of them");
     print("done.");
 }

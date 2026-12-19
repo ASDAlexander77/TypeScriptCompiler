@@ -5,12 +5,17 @@ type B<V> = [undefined] extends [V] ? string : number;
 type D<V> = [V] extends [NonNullable<V>] ? number : string;
 type E<V> = [V] extends [number | undefined] ? string : number;
 
+// true if V fits T (the default library's __fits: the test runs without it)
+function fits<V extends T, T>(t: V): t is V {
+    return true;
+}
+
 function probe<V>(): string {
     let r = "";
-    r += __fits<string, A<V>>("") ? "A" : "-";
-    r += __fits<string, B<V>>("") ? "B" : "-";
-    r += __fits<string, D<V>>("") ? "D" : "-";
-    r += __fits<string, E<V>>("") ? "E" : "-";
+    r += fits<string, A<V>>("") ? "A" : "-";
+    r += fits<string, B<V>>("") ? "B" : "-";
+    r += fits<string, D<V>>("") ? "D" : "-";
+    r += fits<string, E<V>>("") ? "E" : "-";
     return r;
 }
 
