@@ -441,6 +441,18 @@ namespace mlirgen
                 GenContext defaultGenContext(genContext);
                 defaultGenContext.evaluatingParameterDefault = true;
                 auto evalType = evaluate(initializer, defaultGenContext);
+                // a default of no value (`x: number = (() => { throw e; })()`, a call of a function returning nothing)
+                // with its type written: the parameter may still be left out (it was "Expected 1 arguments", #1911)
+                if ((!evalType || isa<mlir_ts::VoidType>(evalType)) && !mth.isNoneType(type))
+                {
+                    isOptional = true;
+                }
+
+                if (evalType && isa<mlir_ts::VoidType>(evalType))
+                {
+                    evalType = mlir::Type();
+                }
+
                 if (evalType)
                 {
                     evalType = mth.wideStorageType(evalType);

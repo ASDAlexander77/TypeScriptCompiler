@@ -707,6 +707,8 @@ tslang_add_test(NAME test-compile-00-objects-new COMMAND test-runner "${PROJECT_
 tslang_add_test(NAME test-compile-00-objects-accessor COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_accessor.ts")
 tslang_add_test(NAME test-compile-00-object-accessor-interface-field COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_accessor_interface_field.ts")
 tslang_add_test(NAME test-compile-00-object-literal-this-accessor COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_literal_this_accessor.ts")
+tslang_add_test(NAME test-compile-00-param-default-no-value COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00param_default_no_value.ts")
+tslang_add_test(NAME test-compile-00-conditional-infer-iterable COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00conditional_infer_iterable.ts")
 tslang_add_test(NAME test-compile-00-objects-boxed-infra COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_boxed_infra.ts")
 tslang_add_test(NAME test-compile-00-objects-ref-semantics COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_ref_semantics.ts")
 tslang_add_test(NAME test-compile-00-prefix-postfix COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00prefix_postfix.ts")
@@ -1893,6 +1895,9 @@ tslang_add_test(NAME test-jit-00-object-accessor-interface-field COMMAND test-ru
 tslang_add_test(NAME test-jit-own-00-object-accessor-interface-field COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_accessor_interface_field.ts")
 tslang_add_test(NAME test-jit-00-object-literal-this-accessor COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_literal_this_accessor.ts")
 tslang_add_test(NAME test-jit-own-00-object-literal-this-accessor COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_literal_this_accessor.ts")
+tslang_add_test(NAME test-jit-00-param-default-no-value COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00param_default_no_value.ts")
+tslang_add_test(NAME test-jit-00-conditional-infer-iterable COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00conditional_infer_iterable.ts")
+tslang_add_test(NAME test-jit-own-00-conditional-infer-iterable COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00conditional_infer_iterable.ts")
 tslang_add_test(NAME test-jit-00-objects-boxed-infra COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_boxed_infra.ts")
 tslang_add_test(NAME test-jit-00-objects-ref-semantics COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_ref_semantics.ts")
 tslang_add_test(NAME test-jit-00-prefix-postfix COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00prefix_postfix.ts")
@@ -5196,6 +5201,8 @@ set(TSLANG_CORPUS
     00object_accessor.ts
     00object_accessor_interface_field.ts
     00object_literal_this_accessor.ts
+    00param_default_no_value.ts
+    00conditional_infer_iterable.ts
     00object_annotated_method_extends_interface_multilevel.ts
     00object_annotated_method_extends_interface.ts
     00object_annotated_method_interleaved.ts
