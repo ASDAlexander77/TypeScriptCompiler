@@ -3969,6 +3969,20 @@ class MLIRTypeHelper
             return ExtendsResult::True;
         }
 
+        // `undefined extends V` of a V that may be undefined (`number | undefined`, held as an optional type): true; another
+        // type extends it if it extends its element, an optional one if its element does (#1989: it was false)
+        if (auto optionalExtendType = dyn_cast<mlir_ts::OptionalType>(extendType))
+        {
+            if (isa_and_nonnull<mlir_ts::UndefinedType>(srcType))
+            {
+                return ExtendsResult::True;
+            }
+
+            auto srcOptionalType = dyn_cast_or_null<mlir_ts::OptionalType>(srcType);
+            return extendsType(location, srcOptionalType ? srcOptionalType.getElementType() : srcType,
+                               optionalExtendType.getElementType(), typeParamsWithArgs, useTupleWhenMergeTypes);
+        }
+
         auto isOptional = false;
         if (auto optType = dyn_cast_or_null<mlir_ts::OptionalType>(srcType)) {
             isOptional = true;
