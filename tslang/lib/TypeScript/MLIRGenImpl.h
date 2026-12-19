@@ -312,6 +312,8 @@ class MLIRGenImpl
     // the method names a class implements more than once (mlirGenClassMethodOverloadNames): a call of one is resolved
     // by its arguments (resolveMethodOverload)
     llvm::StringSet<> overloadedMethodNames;
+    // the methods that return `this` (thisResultAsReceiverClass, #1969), by symbol name
+    llvm::StringSet<> returnsThisFuncNames;
 
     // One file's entry in importUnits.
     struct ImportUnit
@@ -6767,7 +6769,106 @@ class MLIRGenImpl
             }
         }
 
+        // ...and one with no type written that returns `this` only: a call of either through a subclass is of the subclass
+        // (thisResultAsReceiverClass, #1969)
+        if (mlir::succeeded(result) && isMethod && (returnsThisType || returnsOnlyThis(functionLikeDeclarationBaseAST))
+            && !hasAttr(RETURNS_THIS_ATTR_NAME))
+        {
+            attrs.push_back({builder.getStringAttr(RETURNS_THIS_ATTR_NAME), builder.getUnitAttr()});
+        }
+
         return result;
+    }
+
+    // A body with no result type written whose every `return` gives `this`, with one at least. A body with a function of
+    // its own is not looked into: a `return` there is not this one's (#1969)
+    bool returnsOnlyThis(FunctionLikeDeclarationBase functionLikeDeclarationBaseAST)
+    {
+        if (functionLikeDeclarationBaseAST->type || !functionLikeDeclarationBaseAST->body)
+        {
+            return false;
+        }
+
+        auto returnsThis = 0;
+        auto other = false;
+        VisitorAST visitor([&](Node node) {
+            SyntaxKind nodeKind = node;
+            switch (nodeKind)
+            {
+            case SyntaxKind::ReturnStatement: {
+                auto expression = node.as<ReturnStatement>()->expression;
+                if (expression && stripParentheses(expression) == SyntaxKind::ThisKeyword)
+                {
+                    returnsThis++;
+                }
+                else
+                {
+                    other = true;
+                }
+                break;
+            }
+            case SyntaxKind::ArrowFunction:
+            case SyntaxKind::FunctionExpression:
+            case SyntaxKind::FunctionDeclaration:
+            case SyntaxKind::MethodDeclaration:
+            case SyntaxKind::Constructor:
+            case SyntaxKind::GetAccessor:
+            case SyntaxKind::SetAccessor:
+            case SyntaxKind::ClassDeclaration:
+            case SyntaxKind::ClassExpression:
+                other = true;
+                break;
+            default:
+                break;
+            }
+        });
+        visitor.visit(functionLikeDeclarationBaseAST->body);
+        return returnsThis > 0 && !other;
+    }
+
+    // `d.add(s)` of a method of a base class that returns `this` (RETURNS_THIS_ATTR_NAME), called on an object of a
+    // subclass - `d` cast to the base class for the call: the result is that object, of its own class, so a chain goes on
+    // with the subclass's methods (#1969: "can't resolve property 'twice' of class 'Base'"). Any other result as it is.
+    mlir::Value thisResultAsReceiverClass(mlir::Location location, mlir::Value funcRefValue, mlir::Value result)
+    {
+        if (!result)
+        {
+            return result;
+        }
+
+        mlir::Value thisValue;
+        StringRef identifier;
+        if (auto virtualRef = funcRefValue.getDefiningOp<mlir_ts::ThisVirtualSymbolRefOp>())
+        {
+            thisValue = virtualRef.getThisVal();
+            identifier = virtualRef.getIdentifier();
+        }
+        else if (auto symbolRef = funcRefValue.getDefiningOp<mlir_ts::ThisSymbolRefOp>())
+        {
+            thisValue = symbolRef.getThisVal();
+            identifier = symbolRef.getIdentifier();
+        }
+
+        auto castOp = thisValue ? thisValue.getDefiningOp<mlir_ts::CastOp>() : mlir_ts::CastOp();
+        if (!castOp)
+        {
+            return result;
+        }
+
+        auto receiverType = dyn_cast<mlir_ts::ClassType>(castOp.getIn().getType());
+        if (!receiverType || !isa<mlir_ts::ClassType>(castOp.getType()) || result.getType() != castOp.getType()
+            || receiverType == castOp.getType())
+        {
+            return result;
+        }
+
+        auto funcOp = lookupModuleSymbol<mlir_ts::FuncOp>(identifier);
+        if (!returnsThisFuncNames.contains(identifier) && !(funcOp && funcOp->hasAttr(RETURNS_THIS_ATTR_NAME)))
+        {
+            return result;
+        }
+
+        return builder.create<mlir_ts::CastOp>(location, receiverType, result);
     }
 
     // Does `@owned` (OWNED_DECORATOR) cover this declaration - said on it, or on the class or any

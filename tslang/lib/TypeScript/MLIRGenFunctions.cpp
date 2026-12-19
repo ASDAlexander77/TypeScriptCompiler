@@ -1511,6 +1511,14 @@ namespace mlirgen
             return std::make_tuple(funcOp, funcProto, mlir::failure(), false);
         }
 
+        // known by its name from its first prototype on, before its type is: a method of a subclass whose result is a call
+        // of it is typed in a discovery pass, maybe before this one's FuncOp is made (#1969)
+        if ((functionLikeDeclarationBaseAST->type && functionLikeDeclarationBaseAST->type == SyntaxKind::ThisType)
+            || returnsOnlyThis(functionLikeDeclarationBaseAST))
+        {
+            returnsThisFuncNames.insert(fullName);
+        }
+
         if (funcType)
         {
             auto it = getCaptureVarsMap().find(funcProto->getName());
