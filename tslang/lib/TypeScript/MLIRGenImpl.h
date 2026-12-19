@@ -19955,6 +19955,9 @@ class MLIRGenImpl
             }
         }
 
+        arrayInfo.variableSizeSpread = llvm::any_of(values, [](const ArrayElement &element) {
+            return element.isSpread && element.isVariableSizeOfSpreadElement;
+        });
         arrayInfo.adjustArrayType(getAnyType());
 
         // the rest parameter is a `T[]` the callee may change, never the static `const_array` an
@@ -21423,6 +21426,16 @@ class MLIRGenImpl
                 : mlir::Type();
         }
 
+        // a spread of `count` known elements (a tuple, a constant array) fills as many fields: the element after it is
+        // given the field after them (`[...pair, 0]` of `[number, number, number]`, #1981)
+        void skipTupleFields(size_t count)
+        {
+            for (size_t i = 1; i < count; i++)
+            {
+                nextTupleField();
+            }
+        }
+
         void nextTupleField()
         {
             if (!receiverTupleType)
@@ -21446,7 +21459,7 @@ class MLIRGenImpl
         ArrayInfo() : recevierContext(), 
             dataType{TypeData::NotSet},
             isConst{true},
-            anySpreadElement{false},
+            anySpreadElement{false}, variableSizeSpread{false},
             applyCast{false},
             notAllItemsTheSameType{false},
             emptyArrayItems{false}
@@ -21504,7 +21517,7 @@ class MLIRGenImpl
         void adjustArrayType(mlir::Type defaultElementType)
         {
             // post processing values
-            if (anySpreadElement || dataType == TypeData::NotSet)
+            if ((anySpreadElement && (variableSizeSpread || !recevierContext.receiverTupleType)) || dataType == TypeData::NotSet)
             {
                 // this is array
                 dataType = TypeData::Array;
@@ -21560,6 +21573,9 @@ class MLIRGenImpl
         mlir::Type arrayElementType;
         bool isConst;
         bool anySpreadElement;
+        // a spread whose length is known at run time only (an array's): a literal with one is an array, even given to a
+        // tuple; one of tuples only is the tuple (`[...pair, 0]`, #1981)
+        bool variableSizeSpread;
         bool applyCast;
         bool notAllItemsTheSameType;
         // an element `[]` was skipped by accumulateArrayItemType
@@ -21848,6 +21864,7 @@ class MLIRGenImpl
             }
 
             accumulateArrayItemType(location, constArray.getElementType(), arrayInfo);
+            arrayInfo.recevierContext.skipTupleFields(arrayAttr.size());
 
             return mlir::success();
         }
@@ -21990,6 +22007,7 @@ class MLIRGenImpl
                 }
             }
 
+            arrayInfo.recevierContext.skipTupleFields(constTuple.size());
             return mlir::success();                
         }       
         
@@ -22001,6 +22019,7 @@ class MLIRGenImpl
                 accumulateArrayItemType(location, tupleItem.type, arrayInfo);
             }
 
+            arrayInfo.recevierContext.skipTupleFields(tupleType.size());
             return mlir::success();
         }
 
@@ -22368,7 +22387,12 @@ class MLIRGenImpl
             }
         }
 
-        if (mlir::failed(processTupleTailingOptionalValues(loc(arrayElements), arrayElements.size(), values, arrayInfo, genContext)))
+        arrayInfo.variableSizeSpread = llvm::any_of(values, [](const ArrayElement &element) {
+            return element.isSpread && element.isVariableSizeOfSpreadElement;
+        });
+
+        // (the fields given: a spread of a tuple gives each of its own)
+        if (mlir::failed(processTupleTailingOptionalValues(loc(arrayElements), arrayInfo.recevierContext.receiverTupleTypeIndex + 1, values, arrayInfo, genContext)))
         {
             return mlir::failure();
         }
@@ -22445,6 +22469,22 @@ class MLIRGenImpl
         for (auto val : values)
         {
             auto value = val.value;
+            // `[...pair, 0]` given to a tuple: the spread tuple's fields, each a field of this one (#1981)
+            if (auto spreadTuple = val.isSpread ? dyn_cast<mlir_ts::TupleType>(value.getType()) : mlir_ts::TupleType())
+            {
+                for (auto [index, field] : llvm::enumerate(spreadTuple.getFields()))
+                {
+                    auto indexVal = builder.create<mlir_ts::ConstantOp>(location, builder.getIntegerType(32),
+                                                                        builder.getI32IntegerAttr(index));
+                    auto result = mlirGenElementAccess(location, value, indexVal, false, genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(result);
+                    fieldInfos.push_back({mlir::Attribute(), V(result).getType(), false, mlir_ts::AccessLevel::Public});
+                    arrayValues.push_back(V(result));
+                }
+
+                continue;
+            }
+
             // a constant tuple literal inside (`[x, [2, [3, 4]]]`) holds its arrays as static
             // headers: it becomes a tuple of heap copies (#479)
             if (MLIRTypeHelper::isConstTupleHoldingArray(value.getType()))
