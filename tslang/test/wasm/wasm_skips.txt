@@ -57,4 +57,5 @@ process.ts emscripten-pthread   # (default library) fails linked by em++ with or
 00global_interface_initializer.ts own # asserts "a field read" (native own: the same assert)
 00to_string_forms_any.ts own    # an object in an `any` made a string throws under -mm=own by design (it reads no any by key); the file starts "// not own", which marks only default-library tests
 00let_without_initializer_owns.ts own # copies an `any` holding an object, which -mm=own refuses at run time by design (native own: the same assert)
+00in_interface_runtime_key.ts own # `"k" in` an interface value is asked at run time as of an any, which -mm=own does not do (native own: the same assert)
 00generator_yield_in_finally_values.ts own # a string or an object returned through a finally that yields, and a yield* of a Generator<T>, are errors under -mm=own yet (TSLANG 153)

@@ -2902,8 +2902,9 @@ namespace mlirgen
             auto yields = 0;
             auto unused = 0;
             SmallVector<TypeNode> givenTo;
+            // (a yield* too, not under -mm=own: what next() is given is handed on to its delegate, #1953)
             FilterVisitorSkipFuncsAST<YieldExpression> yieldsVisitor(SyntaxKind::YieldExpression, [&](auto yieldExpression) {
-                yields += yieldExpression->asteriskToken ? 0 : 1;
+                yields += yieldExpression->asteriskToken && compileOptions.memoryModel == MemoryModelOwn ? 0 : 1;
             });
             yieldsVisitor.visit(functionLikeDeclarationBaseAST->body);
             auto isYield = [](Node node) {

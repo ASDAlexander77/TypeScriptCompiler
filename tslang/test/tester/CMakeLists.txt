@@ -719,6 +719,11 @@ tslang_add_test(NAME test-compile-00-object-literal-method-before-accessor COMMA
 tslang_add_test(NAME test-compile-00-callable-interface-fields COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00callable_interface_fields.ts")
 tslang_add_test(NAME test-compile-00-local-expando-properties COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00local_expando_properties.ts")
 tslang_add_test(NAME test-compile-00-object-assign-function COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_assign_function.ts")
+tslang_add_test(NAME test-compile-00-for-of-close-iterator-object COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00for_of_close_iterator_object.ts")
+tslang_add_test(NAME test-compile-00-generic-rest-spread-array COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_rest_spread_array.ts")
+tslang_add_test(NAME test-compile-00-in-interface-runtime-key COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00in_interface_runtime_key.ts")
+tslang_add_test(NAME test-compile-00-class-index-signature-dot COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_index_signature_dot.ts")
+tslang_add_test(NAME test-compile-00-yield-star-forwards-next COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00yield_star_forwards_next.ts")
 tslang_add_test(NAME test-compile-00-objects-boxed-infra COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_boxed_infra.ts")
 tslang_add_test(NAME test-compile-00-objects-ref-semantics COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_ref_semantics.ts")
 tslang_add_test(NAME test-compile-00-prefix-postfix COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00prefix_postfix.ts")
@@ -1920,6 +1925,13 @@ tslang_add_test(NAME test-jit-00-local-expando-properties COMMAND test-runner -j
 tslang_add_test(NAME test-jit-00-object-assign-function COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_assign_function.ts")
 tslang_add_test(NAME test-jit-own-00-local-expando-properties COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00local_expando_properties.ts")
 tslang_add_test(NAME test-jit-own-00-object-assign-function COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_assign_function.ts")
+tslang_add_test(NAME test-jit-00-for-of-close-iterator-object COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00for_of_close_iterator_object.ts")
+tslang_add_test(NAME test-jit-00-generic-rest-spread-array COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_rest_spread_array.ts")
+tslang_add_test(NAME test-jit-00-in-interface-runtime-key COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00in_interface_runtime_key.ts")
+tslang_add_test(NAME test-jit-00-class-index-signature-dot COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_index_signature_dot.ts")
+tslang_add_test(NAME test-jit-00-yield-star-forwards-next COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00yield_star_forwards_next.ts")
+tslang_add_test(NAME test-jit-own-00-generic-rest-spread-array COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_rest_spread_array.ts")
+tslang_add_test(NAME test-jit-own-00-class-index-signature-dot COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_index_signature_dot.ts")
 tslang_add_test(NAME test-jit-00-objects-boxed-infra COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_boxed_infra.ts")
 tslang_add_test(NAME test-jit-00-objects-ref-semantics COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_ref_semantics.ts")
 tslang_add_test(NAME test-jit-00-prefix-postfix COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00prefix_postfix.ts")
@@ -5232,6 +5244,11 @@ set(TSLANG_CORPUS
     00callable_interface_fields.ts
     00local_expando_properties.ts
     00object_assign_function.ts
+    00for_of_close_iterator_object.ts
+    00generic_rest_spread_array.ts
+    00in_interface_runtime_key.ts
+    00class_index_signature_dot.ts
+    00yield_star_forwards_next.ts
     00object_annotated_method_extends_interface_multilevel.ts
     00object_annotated_method_extends_interface.ts
     00object_annotated_method_interleaved.ts
@@ -6295,6 +6312,28 @@ foreach(everyday_1871_mm gc rc)
                          "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
                          -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
         set_tests_properties(test-${everyday_1871_mode}-${everyday_1871_mm}-defaultlib-everyday-1871 PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    endforeach()
+endforeach()
+
+# JSON.parse given to an interface whose fields are arrays or objects of numbers, strings and booleans (#1939). Not own,
+# where an interface is not made of a dictionary's fields.
+foreach(json_nested_mm gc rc)
+    foreach(json_nested_mode jit compile)
+        add_test(NAME test-${json_nested_mode}-${json_nested_mm}-defaultlib-json-interface-nested-fields
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DMODE=${json_nested_mode}"
+                         "-DMM=${json_nested_mm}"
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DTSLANG_BIN=${CMAKE_BINARY_DIR}/bin"
+                         "-DTEST=${CMAKE_CURRENT_SOURCE_DIR}/defaultlib/json_interface_nested_fields.ts"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/json-nested-${json_nested_mm}-${json_nested_mode}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DLLVM_LIB=${defaultlib_collector_llvm_lib}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         "-DOPT=${defaultlib_collector_opt}"
+                         "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
+        set_tests_properties(test-${json_nested_mode}-${json_nested_mm}-defaultlib-json-interface-nested-fields PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
     endforeach()
 endforeach()
 

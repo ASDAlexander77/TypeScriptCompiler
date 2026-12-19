@@ -5377,7 +5377,11 @@ namespace mlirgen
                 && !isa<mlir_ts::AnyType, mlir_ts::UnknownType>(arrayType.getElementType()) && !castingAnyHoldingBoxes
                 // (not of a union or an array of elements - `flat`'s `(T | T[])[]` - a box is no such element to read)
                 && !isa<mlir_ts::UnionType, mlir_ts::ArrayType>(arrayType.getElementType())
-                && compileOptions.memoryModel != MemoryModelOwn && !isInHelperSource(location, genContext))
+                && compileOptions.memoryModel != MemoryModelOwn
+                // (in a helper too - `.unbox_interface`'s fields of a JSON.parse object, #1939 - of elements that make no
+                // helper of their own to be read)
+                && (!isInHelperSource(location, genContext)
+                    || isa<mlir_ts::StringType, mlir_ts::NumberType, mlir_ts::BooleanType>(arrayType.getElementType())))
             {
                 auto boxesType = getArrayType(getAnyType());
                 auto holdsBoxes = builder.create<mlir_ts::IsTupleOfLayoutOp>(location, getBooleanType(), value,
@@ -7757,6 +7761,39 @@ namespace mlirgen
             for (auto [index, field] : enumerate(dictionaryFields))
             {
                 auto name = nameInGeneratedString(field.first);
+                // a field of an object type of numbers, strings and booleans (`inner: { x: number }`): an object of them,
+                // each read from the dictionary JSON.parse made for it - cast whole, it was "the value is not an object of
+                // type '{x:number}'" (#1939)
+                auto primitiveName = [](mlir::Type type) -> std::string {
+                    return isa<mlir_ts::NumberType>(type) ? "number"
+                         : isa<mlir_ts::StringType>(type) ? "string"
+                         : isa<mlir_ts::BooleanType>(type) ? "boolean" : "";
+                };
+                // (an object type is a reference to a tuple, `!ts.object<!ts.tuple<...>>`)
+                auto fieldStorage = field.second;
+                if (auto referenceType = dyn_cast<mlir_ts::ObjectType>(fieldStorage))
+                {
+                    fieldStorage = mth.convertConstTupleTypeToTupleType(referenceType.getStorageType());
+                }
+
+                auto objectType = dyn_cast_or_null<mlir_ts::TupleType>(fieldStorage);
+                auto ofPrimitives = objectType && objectType.size() > 0 && llvm::all_of(objectType.getFields(), [&](auto &inner) {
+                    return isa_and_nonnull<mlir::StringAttr>(inner.id) && !primitiveName(inner.type).empty();
+                });
+                if (ofPrimitives)
+                {
+                    ss << S("\"") << name << S("\": { ");
+                    for (auto &inner : objectType.getFields())
+                    {
+                        auto innerName = nameInGeneratedString(mlir::cast<mlir::StringAttr>(inner.id).getValue().str());
+                        ss << S("\"") << innerName << S("\": <") << convertUTF8toWide(primitiveName(inner.type)) << S(">(<TYPE_DICT_ALIAS>d[\"")
+                           << name << S("\"])[\"") << innerName << S("\"], ");
+                    }
+
+                    ss << S("}, ");
+                    continue;
+                }
+
                 ss << S("\"") << name << S("\": <TYPE_FIELD_ALIAS") << index << S(">d[\"") << name << S("\"], ");
             }
 

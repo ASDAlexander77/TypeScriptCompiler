@@ -1734,6 +1734,21 @@ namespace mlirgen
             return mlir::Value();
         }
 
+        // a name the class does not have, of a class with a string index signature (`b.y`, `this.x = 1` of
+        // `class Bag { [key: string]: any }`): one of its entries, `b["y"]`, as TypeScript has it (#1950)
+        // (not of a dictionary, ObjectDictionary: a name it does not have is looked up elsewhere - an extension of it)
+        if (!throughClass && !isSuperClass && !classInfo->indexes.empty() && classInfo->indexes.front().indexSignature
+            && !dictionaryClassInfoOf(classInfo->classType, genContext)
+            && classInfo->indexes.front().indexSignature.getNumInputs() > 0
+            && isa<mlir_ts::StringType>(classInfo->indexes.front().indexSignature.getInput(0)))
+        {
+            auto key = V(mlirGenStringValue(location, name.str()));
+            if (auto entry = ClassIndexAccess(classInfo, location, thisValue, key, isSuperClass, accessingFromLevel, genContext))
+            {
+                return entry;
+            }
+        }
+
         emitError(location) << TSLANG_CODE(20110) << "can't resolve property/field/base '" << name << "' of class '" << classInfo->fullName
                             << "'\n";
 
@@ -13275,6 +13290,17 @@ function __gpu_sort_T(__a: T[]) {
     mlir::LogicalResult MLIRGenImpl::processOperandSpreadElement(mlir::Location location, mlir::Value source, OperandsProcessingInfo &operandsProcessingInfo, const GenContext &genContext)
     {
         auto count = operandsProcessingInfo.restCount();
+
+        // an array spread as the last argument into a generic rest parameter (`a.concat(...parts)` of
+        // `concat<T>(this: T[], ...other: T[][])`): the array is the rest parameter. Taken as a plain parameter, only the
+        // array's first element was passed (#1948)
+        if (operandsProcessingInfo.genericVarArg && operandsProcessingInfo.lastArgument && count == 1
+            && isa<mlir_ts::ArrayType>(source.getType()) && source.getDefiningOp())
+        {
+            source.getDefiningOp()->setAttr(SPREAD_REST_ATTR, builder.getUnitAttr());
+            operandsProcessingInfo.addOperandAndMoveToNextParameter(source);
+            return mlir::success();
+        }
 
         // a tuple spread into a rest parameter typed as a tuple (`fn(...t)` of `fn(...args: [string, number])`): the
         // tuple itself is the parameter (TSLANG 133)
