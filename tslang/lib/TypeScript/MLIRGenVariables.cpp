@@ -1481,6 +1481,18 @@ namespace mlirgen
                 EXIT_IF_FAILED_OR_NO_VALUE(result)
                 value = V(result);
             }
+            // `const { 0: first } = "hello"`: the character there, a string as `s[0]` is (#1966)
+            else if (isa<mlir_ts::StringType>(mth.stripLiteralType(type)))
+            {
+                auto indexValue = builder.create<mlir_ts::ConstantOp>(location, builder.getI32Type(), fieldName);
+                auto result = mlirGenElementAccess(location, init, indexValue, false, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(result)
+                value = V(result);
+                if (isa<mlir_ts::CharType>(value.getType()))
+                {
+                    CAST(value, location, getStringType(), value, genContext);
+                }
+            }
             // `let { 0: a } = { 0: 10 }` of a literal boxed as an object (object-literal references): its field named 0
             else if (auto objectType = dyn_cast<mlir_ts::ObjectType>(type); objectType
                      && isa<mlir_ts::TupleType>(objectType.getStorageType()))
