@@ -4213,8 +4213,20 @@ namespace mlirgen
             mlir::ArrayRef<mlir::Type> srcInputs, destInputs;
             mlir::TypeRange srcResults, destResults;
             auto dropResult = false;
-            return signatureOf(srcElementType, srcInputs, srcResults) && signatureOf(elementType, destInputs, destResults)
-                && adaptableSignature(srcInputs, srcResults, destInputs, destResults, dropResult);
+            if (!signatureOf(srcElementType, srcInputs, srcResults) || !signatureOf(elementType, destInputs, destResults))
+            {
+                return false;
+            }
+
+            // (and functions of the same signature given as closures, `[(x: number) => x + 1]` as `F[]` of a `type F =
+            // (x: number) => number`: each element made one, as a function given for a closure is)
+            if (isa<mlir_ts::FunctionType>(srcElementType) && isa<mlir_ts::HybridFunctionType>(elementType)
+                && srcInputs == destInputs && llvm::equal(srcResults, destResults))
+            {
+                return true;
+            }
+
+            return adaptableSignature(srcInputs, srcResults, destInputs, destResults, dropResult);
         };
 
         // ...and an array of tuples given as an array of an object type over them (object-literal references): each
