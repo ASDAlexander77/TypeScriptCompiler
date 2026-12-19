@@ -4235,9 +4235,10 @@ namespace mlirgen
                 return false;
             }
 
+            // (and class objects, `ps: P[]` given as `Named[]`, #1983: each the interface over the object)
             auto objectType = dyn_cast<mlir_ts::ObjectType>(srcElementType);
             return (objectType && isa<mlir_ts::TupleType>(objectType.getStorageType()))
-                || isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(srcElementType);
+                || isa<mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::ClassType>(srcElementType);
         };
 
         // `Object.keys(x) as (keyof typeof x)[]`: a key is a string, whatever its type says, and the array is the same one
