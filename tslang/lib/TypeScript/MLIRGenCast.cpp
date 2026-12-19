@@ -4112,7 +4112,13 @@ namespace mlirgen
             };
             if (auto unionType = dyn_cast<mlir_ts::UnionType>(type))
             {
-                return llvm::all_of(unionType.getTypes(), isNumericLiteral);
+                // ...and a union of arrays of them (`(number[] | s32[])[]`, #1941): each element cast from the member it is
+                return llvm::all_of(unionType.getTypes(), isNumericLiteral)
+                       || llvm::all_of(unionType.getTypes(), [&](mlir::Type member) {
+                              return isa<mlir_ts::ArrayType>(member) && isNumericSource(member)
+                                     || isa<mlir_ts::ArrayType>(member)
+                                            && isa<mlir_ts::NumberType>(mlir::cast<mlir_ts::ArrayType>(member).getElementType());
+                          });
             }
 
             return isa<mlir::IntegerType>(type) || isa<mlir::FloatType>(type) || isNumericLiteral(type);
@@ -8817,6 +8823,22 @@ namespace mlirgen
                 && llvm::all_of(unionType.getTypes(), [](mlir::Type member) { return isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(member); }))
             {
                 return V(builder.create<mlir_ts::ConstantOp>(location, getBooleanType(), builder.getBoolAttr(true)));
+            }
+
+            // a union of arrays given as an array (`number[] | s32[]`, a row of `[[0.5, 0], [0, 2]]` by USER RULING
+            // 2026-12-01, given as `number[]`, #1941): the member the tag names, cast as an array of it is
+            if (isa<mlir_ts::ArrayType>(type)
+                && llvm::all_of(unionType.getTypes(), [](mlir::Type member) { return isa<mlir_ts::ArrayType>(member); })
+                && isUnionToldApartByTag(location, unionType, true))
+            {
+                return mlirGenOfUnionMember(location, type, value, [&](mlir::Value memberValue) -> ValueOrLogicalResult {
+                    if (memberValue.getType() == type)
+                    {
+                        return memberValue;
+                    }
+
+                    return cast(location, type, memberValue, genContext);
+                }, genContext);
             }
 
             // a dictionary among them made a string: the function made below would call the entry `toString` of it. And the J[]
