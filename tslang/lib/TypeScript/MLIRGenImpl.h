@@ -7078,8 +7078,11 @@ class MLIRGenImpl
         if (defaultExpr)
         {
             auto result = mlirGen(defaultExpr, genContext);
-            EXIT_IF_FAILED_OR_NO_VALUE(result);
-            defaultValue = V(result);
+            EXIT_IF_FAILED(result);
+            // a default of no value (`x = (() => { throw e; })()`, a call of a function returning nothing): undefined,
+            // after the call ("can't resolve name: x" of the parameter, with nothing said, #1911)
+            defaultValue = result.value ? V(result)
+                                        : builder.create<mlir_ts::UndefOp>(location, getUndefinedType()).getResult();
         }
         else
         {

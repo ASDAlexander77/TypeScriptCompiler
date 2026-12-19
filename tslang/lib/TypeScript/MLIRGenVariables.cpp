@@ -1512,6 +1512,33 @@ namespace mlirgen
             }
         }
 
+        // a member of an `any` (`function f({ x = g() }: any = {})`): the default when it is undefined, as for any value
+        // (it was never taken: x was undefined, #1911)
+        if (objectBindingElement->initializer && !optionalFieldType && isa<mlir_ts::AnyType>(value.getType()))
+        {
+            auto typeOfValue = builder.create<mlir_ts::TypeOfAnyOp>(location, getStringType(), value);
+            auto undefinedName = builder.create<mlir_ts::ConstantOp>(location, getStringType(), builder.getStringAttr(UNDEFINED_NAME));
+            auto isUndefined = builder.create<mlir_ts::StringCompareOp>(location, getBooleanType(), typeOfValue, undefinedName,
+                                                                        builder.getI32IntegerAttr((int)SyntaxKind::EqualsEqualsToken));
+            auto anyValue = value;
+            auto res = conditionalValue(location, isUndefined,
+                [&]() -> ValueOrLogicalResult {
+                    auto result = mlirGen(objectBindingElement->initializer, genContext);
+                    EXIT_IF_FAILED(result)
+                    mlir::Value defaultValue = result.value ? V(result)
+                                                            : builder.create<mlir_ts::UndefOp>(location, getUndefinedType()).getResult();
+                    if (!isa<mlir_ts::AnyType>(defaultValue.getType()))
+                    {
+                        CAST(defaultValue, location, getAnyType(), defaultValue, genContext);
+                    }
+
+                    return defaultValue;
+                },
+                [&](mlir::Type) -> ValueOrLogicalResult { return anyValue; });
+            EXIT_IF_FAILED_OR_NO_VALUE(res)
+            return V(res);
+        }
+
         if (objectBindingElement->initializer && optionalFieldType)
         {
             auto subType = optionalFieldType.getElementType();
