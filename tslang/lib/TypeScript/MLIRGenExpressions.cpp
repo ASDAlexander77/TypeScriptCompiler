@@ -6808,6 +6808,20 @@ namespace mlirgen
             return mlirGenNewWeakRef(location, newExpression, genContext);
         }
 
+        // `new WeakMap()`, `new WeakSet()`: the library's are built on the collector's weak links, which only -mm=gc has. Said
+        // here, as for WeakRef's link (it was an error inside the library's code, #1973)
+        if (typeExpression == SyntaxKind::Identifier && !compileOptions.needsGCRuntime())
+        {
+            auto name = MLIRHelper::getName(typeExpression.as<Identifier>());
+            if (name == "WeakMap" || name == "WeakSet")
+            {
+                emitError(location) << TSLANG_CODE(20880) << "'" << name << "' holds its keys through the garbage collector's weak links, which -mm="
+                                    << memoryModelName(compileOptions.memoryModel) << " does not have; it needs -mm=gc (a Map "
+                                    << "keyed by the objects keeps them alive instead)";
+                return mlir::failure();
+            }
+        }
+
         // `new Set("banana")`: a string is iterable by its characters, so it is `new Set([..."banana"])`, a Set<string>;
         // the string was cast to an array, which nothing makes ("cast from type string to array type", #1780)
         if (typeExpression == SyntaxKind::Identifier && MLIRHelper::getName(typeExpression.as<Identifier>()) == "Set"

@@ -421,6 +421,9 @@ set_tests_properties(test-compile-class-to-type-literal-error PROPERTIES PASS_RE
 # a call no overload of a method takes: refused, naming the overloads
 add_test(NAME test-compile-class-method-overloads-error COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_method_overloads_error.ts")
 set_tests_properties(test-compile-class-method-overloads-error PROPERTIES PASS_REGULAR_EXPRESSION "no overload of .add. takes these arguments" FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+# WeakMap under a model with no collector: refused, saying it needs -mm=gc (#1973)
+add_test(NAME test-compile-rc-weakmap-needs-gc-error COMMAND test-runner -mm=rc "${PROJECT_SOURCE_DIR}/test/tester/tests/00weakmap_needs_gc_error.ts")
+set_tests_properties(test-compile-rc-weakmap-needs-gc-error PROPERTIES PASS_REGULAR_EXPRESSION "'WeakMap' holds its keys through the garbage collector's weak links, which -mm=rc does not have" FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
 # a var over a let of its block, duplicate parameters, "use strict" with non-simple parameters: errors (#1904, #1906, #1905)
 add_test(NAME test-compile-var-over-let-error COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00var_over_let_error.ts")
 set_tests_properties(test-compile-var-over-let-error PROPERTIES PASS_REGULAR_EXPRESSION "is declared by let, const or class in this block already" FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
