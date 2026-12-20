@@ -3008,11 +3008,8 @@ namespace mlirgen
                 auto callResult = mlirGenCallThisMethod(location, value, SYMBOL_TO_PRIMITIVE, undefined, {hint}, genContext);
                 EXIT_IF_FAILED(callResult);
                 auto callResultValue = V(callResult);
-                if (isa<mlir_ts::UnionType>(callResultValue.getType()))
-                {
-                    return V(builder.create<mlir_ts::GetValueFromUnionOp>(location, type, callResultValue));
-                }
-
+                // a union it gives (`string | number`) is cast by the member it holds: read as the hint's type it was
+                // a string's pointer read as a number (`+o` of a toPrimitive giving "5" was 1.09e-311, #2004)
                 auto castValue = cast(location, type, callResultValue, genContext);
                 EXIT_IF_FAILED_OR_NO_VALUE(castValue);
                 return castValue;
