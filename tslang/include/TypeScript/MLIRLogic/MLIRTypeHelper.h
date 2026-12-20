@@ -1568,7 +1568,14 @@ class MLIRTypeHelper
                    || llvm::is_contained(unionType.getTypes(), literalsBaseType(type))
                    || (isa<mlir::IntegerType>(type) && llvm::any_of(unionType.getTypes(), [](mlir::Type member) {
                           return isa<mlir_ts::NumberType>(member);
-                      }));
+                      }))
+                   // (and an array of integers where it takes an array of numbers - `[null, "a", 3, [1, 2]].map(d)` of
+                   // `d(x: string | number | null | number[])`: the cast copies it, #1971)
+                   || (isa<mlir_ts::ArrayType>(type) && isa<mlir::IntegerType>(cast<mlir_ts::ArrayType>(type).getElementType())
+                       && llvm::any_of(unionType.getTypes(), [](mlir::Type member) {
+                              auto arrayMember = dyn_cast<mlir_ts::ArrayType>(member);
+                              return arrayMember && isa<mlir_ts::NumberType>(arrayMember.getElementType());
+                          }));
         };
         auto valueUnion = dyn_cast<mlir_ts::UnionType>(valueType);
         return hasMember(valueType) || (valueUnion && llvm::all_of(valueUnion.getTypes(), hasMember));
@@ -3960,6 +3967,20 @@ class MLIRTypeHelper
         if (auto anyType = dyn_cast<mlir_ts::AnyType>(extendType))
         {
             return ExtendsResult::True;
+        }
+
+        // `undefined extends V` of a V that may be undefined (`number | undefined`, held as an optional type): true; another
+        // type extends it if it extends its element, an optional one if its element does (#1989: it was false)
+        if (auto optionalExtendType = dyn_cast<mlir_ts::OptionalType>(extendType))
+        {
+            if (isa_and_nonnull<mlir_ts::UndefinedType>(srcType))
+            {
+                return ExtendsResult::True;
+            }
+
+            auto srcOptionalType = dyn_cast_or_null<mlir_ts::OptionalType>(srcType);
+            return extendsType(location, srcOptionalType ? srcOptionalType.getElementType() : srcType,
+                               optionalExtendType.getElementType(), typeParamsWithArgs, useTupleWhenMergeTypes);
         }
 
         auto isOptional = false;

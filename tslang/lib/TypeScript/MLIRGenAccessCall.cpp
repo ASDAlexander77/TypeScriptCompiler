@@ -13280,6 +13280,10 @@ function __gpu_sort_T(__a: T[]) {
                 }
 
                 value = mlirGenCallFunction(location, calledFuncType, unboundFuncRefValue, thisValue, operands, genContext, callAttrs);
+                if (value.value)
+                {
+                    value = thisResultAsReceiverClass(location, funcRefValue, V(value));
+                }
 
                 // -mm=own: an iterator's `next()` or `throw()` called through an interface's function-typed field (a
                 // Generator's `next`, called by hand) gives a `{ value, done }` its caller owns - OwnershipSignaturePass

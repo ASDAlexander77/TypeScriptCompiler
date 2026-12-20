@@ -421,6 +421,9 @@ set_tests_properties(test-compile-class-to-type-literal-error PROPERTIES PASS_RE
 # a call no overload of a method takes: refused, naming the overloads
 add_test(NAME test-compile-class-method-overloads-error COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_method_overloads_error.ts")
 set_tests_properties(test-compile-class-method-overloads-error PROPERTIES PASS_REGULAR_EXPRESSION "no overload of .add. takes these arguments" FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+# WeakMap under a model with no collector: refused, saying it needs -mm=gc (#1973)
+add_test(NAME test-compile-rc-weakmap-needs-gc-error COMMAND test-runner -mm=rc "${PROJECT_SOURCE_DIR}/test/tester/tests/00weakmap_needs_gc_error.ts")
+set_tests_properties(test-compile-rc-weakmap-needs-gc-error PROPERTIES PASS_REGULAR_EXPRESSION "'WeakMap' holds its keys through the garbage collector's weak links, which -mm=rc does not have" FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
 # a var over a let of its block, duplicate parameters, "use strict" with non-simple parameters: errors (#1904, #1906, #1905)
 add_test(NAME test-compile-var-over-let-error COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00var_over_let_error.ts")
 set_tests_properties(test-compile-var-over-let-error PROPERTIES PASS_REGULAR_EXPRESSION "is declared by let, const or class in this block already" FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
@@ -730,6 +733,17 @@ tslang_add_test(NAME test-compile-00-any-object-valueof COMMAND test-runner "${P
 tslang_add_test(NAME test-compile-00-class-to-type-literal-methods COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_to_type_literal_methods.ts")
 tslang_add_test(NAME test-compile-00-arrow-in-method-field COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00arrow_in_method_field.ts")
 tslang_add_test(NAME test-compile-00-class-method-overloads COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_method_overloads.ts")
+tslang_add_test(NAME test-compile-00-method-returns-this-subclass COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00method_returns_this_subclass.ts")
+tslang_add_test(NAME test-compile-00-param-default-conditional-literals COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00param_default_conditional_literals.ts")
+tslang_add_test(NAME test-compile-00-tuple-spread-into-tuple COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00tuple_spread_into_tuple.ts")
+tslang_add_test(NAME test-compile-00-pattern-default-any-element COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00pattern_default_any_element.ts")
+tslang_add_test(NAME test-compile-00-class-array-to-interface-array COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_array_to_interface_array.ts")
+tslang_add_test(NAME test-compile-00-map-named-fn-mixed-literal COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00map_named_fn_mixed_literal.ts")
+tslang_add_test(NAME test-compile-00-function-bind-this COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00function_bind_this.ts")
+tslang_add_test(NAME test-compile-00-string-numeric-key-destructuring COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_numeric_key_destructuring.ts")
+tslang_add_test(NAME test-compile-00-conditional-type-undefined-extends COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00conditional_type_undefined_extends.ts")
+tslang_add_test(NAME test-compile-00-function-array-as-closure-array COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00function_array_as_closure_array.ts")
+tslang_add_test(NAME test-compile-00-own-function-element-to-callback COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00own_function_element_to_callback.ts")
 tslang_add_test(NAME test-compile-00-union-of-arrays-to-array COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00union_of_arrays_to_array.ts")
 tslang_add_test(NAME test-compile-00-for-of-close-iterator-object COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00for_of_close_iterator_object.ts")
 tslang_add_test(NAME test-compile-00-generic-rest-spread-array COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_rest_spread_array.ts")
@@ -1943,6 +1957,24 @@ tslang_add_test(NAME test-jit-00-union-of-arrays-to-array COMMAND test-runner -j
 tslang_add_test(NAME test-jit-own-00-arrow-in-method-field COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00arrow_in_method_field.ts")
 tslang_add_test(NAME test-jit-00-class-method-overloads COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_method_overloads.ts")
 tslang_add_test(NAME test-jit-own-00-class-method-overloads COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_method_overloads.ts")
+tslang_add_test(NAME test-jit-00-method-returns-this-subclass COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00method_returns_this_subclass.ts")
+tslang_add_test(NAME test-jit-own-00-method-returns-this-subclass COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00method_returns_this_subclass.ts")
+tslang_add_test(NAME test-jit-00-param-default-conditional-literals COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00param_default_conditional_literals.ts")
+tslang_add_test(NAME test-jit-own-00-param-default-conditional-literals COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00param_default_conditional_literals.ts")
+tslang_add_test(NAME test-jit-00-tuple-spread-into-tuple COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00tuple_spread_into_tuple.ts")
+tslang_add_test(NAME test-jit-own-00-tuple-spread-into-tuple COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00tuple_spread_into_tuple.ts")
+tslang_add_test(NAME test-jit-00-pattern-default-any-element COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00pattern_default_any_element.ts")
+tslang_add_test(NAME test-jit-own-00-pattern-default-any-element COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00pattern_default_any_element.ts")
+tslang_add_test(NAME test-jit-00-class-array-to-interface-array COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_array_to_interface_array.ts")
+tslang_add_test(NAME test-jit-00-map-named-fn-mixed-literal COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00map_named_fn_mixed_literal.ts")
+tslang_add_test(NAME test-jit-00-function-bind-this COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00function_bind_this.ts")
+tslang_add_test(NAME test-jit-00-string-numeric-key-destructuring COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_numeric_key_destructuring.ts")
+tslang_add_test(NAME test-jit-own-00-string-numeric-key-destructuring COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_numeric_key_destructuring.ts")
+tslang_add_test(NAME test-jit-00-conditional-type-undefined-extends COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00conditional_type_undefined_extends.ts")
+tslang_add_test(NAME test-jit-own-00-conditional-type-undefined-extends COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00conditional_type_undefined_extends.ts")
+tslang_add_test(NAME test-jit-00-function-array-as-closure-array COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00function_array_as_closure_array.ts")
+tslang_add_test(NAME test-jit-00-own-function-element-to-callback COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00own_function_element_to_callback.ts")
+tslang_add_test(NAME test-jit-own-00-own-function-element-to-callback COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00own_function_element_to_callback.ts")
 tslang_add_test(NAME test-jit-own-00-local-expando-properties COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00local_expando_properties.ts")
 tslang_add_test(NAME test-jit-own-00-object-assign-function COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_assign_function.ts")
 tslang_add_test(NAME test-jit-own-00-object-assign-function-self COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_assign_function_self.ts")
@@ -5271,6 +5303,17 @@ set(TSLANG_CORPUS
     00class_to_type_literal_methods.ts
     00arrow_in_method_field.ts
     00class_method_overloads.ts
+    00method_returns_this_subclass.ts
+    00param_default_conditional_literals.ts
+    00tuple_spread_into_tuple.ts
+    00pattern_default_any_element.ts
+    00class_array_to_interface_array.ts
+    00map_named_fn_mixed_literal.ts
+    00function_bind_this.ts
+    00string_numeric_key_destructuring.ts
+    00conditional_type_undefined_extends.ts
+    00function_array_as_closure_array.ts
+    00own_function_element_to_callback.ts
     00union_of_arrays_to_array.ts
     00for_of_close_iterator_object.ts
     00generic_rest_spread_array.ts

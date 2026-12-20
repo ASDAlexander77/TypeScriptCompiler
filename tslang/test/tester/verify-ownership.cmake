@@ -54,6 +54,8 @@ set(not_compilable_alone
     00class_missing_method_error.ts
     00class_to_type_literal_error.ts
     00class_method_overloads_error.ts
+    # an error by design: WeakMap needs -mm=gc (test-compile-rc-weakmap-needs-gc-error)
+    00weakmap_needs_gc_error.ts
     # an error by design: __storeInside of an element that owns memory (test-compile-rc-element-inside-owning-error)
     00element_inside_owning_error.ts
     # an error by design: an inline_asm flag that is not volatile, intel or alignStack (test-compile-inline-asm-flags-error)

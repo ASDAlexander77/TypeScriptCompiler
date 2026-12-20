@@ -632,6 +632,9 @@
 // after the call - a temporary - the result is that value, the caller's to own (own spec 78). A unit
 // attribute on the FuncOp, set by MLIRGen beside OWN_DECLARED_LENDS_ATTR_NAME naming `this`.
 #define OWN_DECLARED_RETURNS_THIS_ATTR_NAME "ts.own_declared_returns_this"
+// a method with no result type written whose every `return` gives `this`: a call of it on an object of a subclass is of
+// that subclass, as TypeScript's `this` type has it (#1969). Read by MLIRGen only
+#define RETURNS_THIS_ATTR_NAME "ts.returns_this"
 // Beside OWN_DECLARED_LENDS_ATTR_NAME: no `@lends` said it, the result type `this` did. For a function
 // no other module calls, -mm=own goes by its body and drops it (a declared `@lends` would want every
 // other fact declared too).

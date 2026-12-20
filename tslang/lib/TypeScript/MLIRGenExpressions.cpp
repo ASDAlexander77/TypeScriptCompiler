@@ -4447,6 +4447,124 @@ namespace mlirgen
         return mlir::Type();
     }
 
+    // Does `name`, as `callee` reads it, name a function that declares `this` (`function g(this: T, a)`)? A function
+    // expression written there, or a function declaration of the name in a scope around it (#1970)
+    bool MLIRGenImpl::declaresThisParameter(Expression callee, Node from)
+    {
+        auto hasThisFirst = [](NodeArray<ParameterDeclaration> parameters) {
+            return !parameters.empty() && parameters[0]->name == SyntaxKind::Identifier
+                   && MLIRHelper::getName(parameters[0]->name.as<Identifier>()) == "this";
+        };
+
+        auto expression = stripParentheses(callee);
+        if (expression == SyntaxKind::FunctionExpression)
+        {
+            return hasThisFirst(expression.as<FunctionExpression>()->parameters);
+        }
+
+        if (expression != SyntaxKind::Identifier)
+        {
+            return false;
+        }
+
+        std::string calleeName = MLIRHelper::getName(expression.as<Identifier>());
+        for (auto node = from; node; node = node->parent)
+        {
+            NodeArray<Statement> statements;
+            if (node == SyntaxKind::Block)
+            {
+                statements = node.as<ts::Block>()->statements;
+            }
+            else if (node == SyntaxKind::SourceFile)
+            {
+                statements = node.as<SourceFile>()->statements;
+            }
+            else
+            {
+                continue;
+            }
+
+            for (auto statement : statements)
+            {
+                if (statement == SyntaxKind::FunctionDeclaration)
+                {
+                    auto declaration = statement.as<FunctionDeclaration>();
+                    if (declaration->name && MLIRHelper::getName(declaration->name) == calleeName)
+                    {
+                        return hasThisFirst(declaration->parameters);
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
+    // `f.bind(obj)` of a function value (#1970): a function that declares `this` is bound to `obj`, as a method value is
+    // to its object - a call of it gives `obj` as its `this`; any other function ignores it, as JavaScript's does that
+    // reads no `this`, and is the function itself. `bind` with arguments to give as well is refused: an arrow says it.
+    // Not a `bind` of the value's own (an object or a class with one).
+    std::optional<ValueOrLogicalResult> MLIRGenImpl::mlirGenFunctionBind(CallExpression callExpression, const GenContext &genContext)
+    {
+        auto callee = stripParentheses(callExpression->expression);
+        if (callee != SyntaxKind::PropertyAccessExpression || callExpression->questionDotToken)
+        {
+            return std::nullopt;
+        }
+
+        auto access = callee.as<PropertyAccessExpression>();
+        if (MLIRHelper::getName(access->name) != "bind" || access->questionDotToken)
+        {
+            return std::nullopt;
+        }
+
+        auto functionType = dyn_cast_or_null<mlir_ts::FunctionType>(evaluate(access->expression, genContext));
+        if (!functionType)
+        {
+            return std::nullopt;
+        }
+
+        auto location = loc(callExpression);
+        if (callExpression->arguments.size() > 1)
+        {
+            emitError(location) << TSLANG_CODE(20879) << "bind with arguments to give the function is not supported: write an arrow "
+                                << "that calls it with them";
+            return ValueOrLogicalResult(mlir::failure());
+        }
+
+        auto function = mlirGen(access->expression, genContext);
+        EXIT_IF_FAILED_OR_NO_VALUE(function)
+        auto functionValue = V(function);
+
+        auto symbolRefOp = functionValue.getDefiningOp<mlir_ts::SymbolRefOp>();
+        auto bindsThis = (declaresThisParameter(access->expression, callExpression)
+                          || (symbolRefOp && declaresThisFuncNames.contains(symbolRefOp.getIdentifier())))
+                         && functionType.getNumInputs() > 0;
+        if (!bindsThis || callExpression->arguments.empty())
+        {
+            // (the object is still evaluated, as JavaScript evaluates it)
+            if (!callExpression->arguments.empty())
+            {
+                auto ignored = mlirGen(callExpression->arguments[0], genContext);
+                EXIT_IF_FAILED(ignored)
+            }
+
+            return ValueOrLogicalResult(functionValue);
+        }
+
+        auto object = mlirGen(callExpression->arguments[0], genContext);
+        EXIT_IF_FAILED_OR_NO_VALUE(object)
+        auto objectValue = V(object);
+        // (of the type the function's `this` says, as a call of it would give it)
+        CAST(objectValue, location, functionType.getInput(0), objectValue, genContext);
+        CAST_A(opaqueThisValue, location, getOpaqueType(), objectValue, genContext);
+        auto boundValue = builder.create<mlir_ts::CreateBoundFunctionOp>(location, getBoundFunctionType(functionType),
+                                                                          opaqueThisValue, functionValue);
+        // (under rc it counts the object, as a method bound to it does: the type to count it by)
+        boundValue->setAttr(BOUND_OBJECT_TYPE_ATTR_NAME, mlir::TypeAttr::get(objectValue.getType()));
+        return ValueOrLogicalResult(V(boundValue));
+    }
+
     ValueOrLogicalResult MLIRGenImpl::mlirGen(CallExpression callExpression, const GenContext &genContext)
     {
         auto location = loc(callExpression);
@@ -4642,6 +4760,12 @@ namespace mlirgen
                     return mlirGen(inExpression.as<Expression>(), genContext);
                 }
             }
+        }
+
+        // `f.bind(obj)` of a function value (#1970)
+        if (auto bound = mlirGenFunctionBind(callExpression, genContext))
+        {
+            return *bound;
         }
 
         convertersAsCallbacks(callExpression, genContext);
@@ -6682,6 +6806,20 @@ namespace mlirgen
         if (typeExpression == SyntaxKind::Identifier && MLIRHelper::getName(typeExpression.as<Identifier>()) == "WeakRef")
         {
             return mlirGenNewWeakRef(location, newExpression, genContext);
+        }
+
+        // `new WeakMap()`, `new WeakSet()`: the library's are built on the collector's weak links, which only -mm=gc has. Said
+        // here, as for WeakRef's link (it was an error inside the library's code, #1973)
+        if (typeExpression == SyntaxKind::Identifier && !compileOptions.needsGCRuntime())
+        {
+            auto name = MLIRHelper::getName(typeExpression.as<Identifier>());
+            if (name == "WeakMap" || name == "WeakSet")
+            {
+                emitError(location) << TSLANG_CODE(20880) << "'" << name << "' holds its keys through the garbage collector's weak links, which -mm="
+                                    << memoryModelName(compileOptions.memoryModel) << " does not have; it needs -mm=gc (a Map "
+                                    << "keyed by the objects keeps them alive instead)";
+                return mlir::failure();
+            }
         }
 
         // `new Set("banana")`: a string is iterable by its characters, so it is `new Set([..."banana"])`, a Set<string>;

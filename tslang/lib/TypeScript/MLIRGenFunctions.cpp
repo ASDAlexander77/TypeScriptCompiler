@@ -508,6 +508,13 @@ namespace mlirgen
                     {
                         type = evalType;
 
+                        // `by = end > start ? 1 : -1`: of the type its literals are of, as one literal's is (a union of
+                        // the two took no other argument, #1972)
+                        if (isa<mlir_ts::UnionType>(type))
+                        {
+                            type = mth.mergeUnionType(location, type);
+                        }
+
                         // `(ctx, max = 3) => ...` given where the type says `max` is a number: a number, as TypeScript
                         // types it from there, not the integer its default is - which a 2.5 given for it would lose
                         // its fraction in (#1502)
@@ -1502,6 +1509,21 @@ namespace mlirgen
                                                 attrs, funcProtoGenContext)))
         {
             return std::make_tuple(funcOp, funcProto, mlir::failure(), false);
+        }
+
+        // known by its name from its first prototype on, before its type is: a method of a subclass whose result is a call
+        // of it is typed in a discovery pass, maybe before this one's FuncOp is made (#1969)
+        if ((functionLikeDeclarationBaseAST->type && functionLikeDeclarationBaseAST->type == SyntaxKind::ThisType)
+            || returnsOnlyThis(functionLikeDeclarationBaseAST))
+        {
+            returnsThisFuncNames.insert(fullName);
+        }
+
+        if (!functionLikeDeclarationBaseAST->parameters.empty()
+            && functionLikeDeclarationBaseAST->parameters[0]->name == SyntaxKind::Identifier
+            && MLIRHelper::getName(functionLikeDeclarationBaseAST->parameters[0]->name.as<Identifier>()) == "this")
+        {
+            declaresThisFuncNames.insert(fullName);
         }
 
         if (funcType)

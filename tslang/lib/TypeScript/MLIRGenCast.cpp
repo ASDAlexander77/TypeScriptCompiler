@@ -4213,8 +4213,20 @@ namespace mlirgen
             mlir::ArrayRef<mlir::Type> srcInputs, destInputs;
             mlir::TypeRange srcResults, destResults;
             auto dropResult = false;
-            return signatureOf(srcElementType, srcInputs, srcResults) && signatureOf(elementType, destInputs, destResults)
-                && adaptableSignature(srcInputs, srcResults, destInputs, destResults, dropResult);
+            if (!signatureOf(srcElementType, srcInputs, srcResults) || !signatureOf(elementType, destInputs, destResults))
+            {
+                return false;
+            }
+
+            // (and functions of the same signature given as closures, `[(x: number) => x + 1]` as `F[]` of a `type F =
+            // (x: number) => number`: each element made one, as a function given for a closure is)
+            if (isa<mlir_ts::FunctionType>(srcElementType) && isa<mlir_ts::HybridFunctionType>(elementType)
+                && srcInputs == destInputs && llvm::equal(srcResults, destResults))
+            {
+                return true;
+            }
+
+            return adaptableSignature(srcInputs, srcResults, destInputs, destResults, dropResult);
         };
 
         // ...and an array of tuples given as an array of an object type over them (object-literal references): each
@@ -4235,9 +4247,10 @@ namespace mlirgen
                 return false;
             }
 
+            // (and class objects, `ps: P[]` given as `Named[]`, #1983: each the interface over the object)
             auto objectType = dyn_cast<mlir_ts::ObjectType>(srcElementType);
             return (objectType && isa<mlir_ts::TupleType>(objectType.getStorageType()))
-                || isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(srcElementType);
+                || isa<mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::ClassType>(srcElementType);
         };
 
         // `Object.keys(x) as (keyof typeof x)[]`: a key is a string, whatever its type says, and the array is the same one
