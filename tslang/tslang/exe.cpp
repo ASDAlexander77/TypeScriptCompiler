@@ -993,6 +993,7 @@ int linkBinary(const char *argv0, const LinkRequest &request, CompileOptions &co
     auto isTslangLibNeeded = true;
     auto useMimalloc = false;
     auto reportUncaught = false;
+    auto exportProgramPuts = false;
 
     auto os = TheTriple.getOS();
     auto arch = TheTriple.getArch();
@@ -1283,6 +1284,11 @@ int linkBinary(const char *argv0, const LinkRequest &request, CompileOptions &co
                          || (linuxExe && runtimeDefines(tslangLibPath, "__tslang_report_uncaught",
                                                         "libTypeScriptAsyncRuntime.a").value_or(false));
 
+        // an executable writes its libraries' print() (TypeScriptAsyncRuntime/ProgramOutput.cpp, #1997), with a
+        // runtime that has it
+        exportProgramPuts =
+            !shared && winX86OrX64 && runtimeDefines(tslangLibPath, "__tslang_library_puts").value_or(false);
+
         tslangLibPathOpt = getLibsPathOpt(tslangLibPath);
         if (!tslangLibPathOpt.empty())
         {
@@ -1429,6 +1435,14 @@ int linkBinary(const char *argv0, const LinkRequest &request, CompileOptions &co
         {
             args.push_back(arch == llvm::Triple::x86 ? "-Wl,-include:___tslang_heap_shared"
                                                      : "-Wl,-include:__tslang_heap_shared");
+        }
+
+        // An executable writes a library's print() with its own stdout, so their lines keep their order and none
+        // is left in a buffer of the library's (TypeScriptAsyncRuntime/ProgramOutput.cpp, #1997). Not with a
+        // runtime older than that, which has none to export: its libraries keep their own, as they did.
+        if (exportProgramPuts)
+        {
+            args.push_back("-Wl,-export:__tslang_puts");
         }
 
     }

@@ -2614,6 +2614,14 @@ class MLIRTypeHelper
             return typeLeft;
         }
 
+        // two tuples of the same fields (`c ? { done: false, value: n } : { done: true, value: 0 }`, an iterator's
+        // results, which stay tuples): one tuple whose fields are each the base of the two. Left a union, a field was
+        // read through the union's first member, `value` as an s32 of a number's bits (#1999)
+        if (auto mergedTuple = findBaseTupleType(typeLeft, typeRight))
+        {
+            return mergedTuple;
+        }
+
         found = false;
         if (defaultType)
         {
@@ -2621,6 +2629,52 @@ class MLIRTypeHelper
         }
 
         return typeLeft;
+    }
+
+    mlir::Type findBaseTupleType(mlir::Type typeLeft, mlir::Type typeRight)
+    {
+        auto fieldsOf = [](mlir::Type type) -> std::optional<mlir::ArrayRef<mlir_ts::FieldInfo>> {
+            if (auto tupleType = dyn_cast<mlir_ts::TupleType>(type))
+            {
+                return tupleType.getFields();
+            }
+
+            if (auto constTupleType = dyn_cast<mlir_ts::ConstTupleType>(type))
+            {
+                return constTupleType.getFields();
+            }
+
+            return std::nullopt;
+        };
+
+        auto leftFields = fieldsOf(typeLeft);
+        auto rightFields = fieldsOf(typeRight);
+        if (!leftFields || !rightFields || leftFields->size() != rightFields->size() || leftFields->empty())
+        {
+            return mlir::Type();
+        }
+
+        mlir::SmallVector<mlir_ts::FieldInfo> fields;
+        for (auto [left, right] : llvm::zip(*leftFields, *rightFields))
+        {
+            if (!left.id || left.id != right.id || left.isConditional != right.isConditional)
+            {
+                return mlir::Type();
+            }
+
+            auto fieldFound = false;
+            auto fieldType = findBaseType(left.type, right.type, fieldFound);
+            if (!fieldFound)
+            {
+                return mlir::Type();
+            }
+
+            auto field = left;
+            field.type = fieldType;
+            fields.push_back(field);
+        }
+
+        return mlir_ts::TupleType::get(typeLeft.getContext(), fields);
     }
 
     // TODO: review using canCast in detecting base Type. index, int, number

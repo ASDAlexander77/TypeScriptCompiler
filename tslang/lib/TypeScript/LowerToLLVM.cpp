@@ -213,7 +213,14 @@ class PrintOpLowering : public TsLlvmPattern<mlir_ts::PrintOp>
         // Get a symbol reference to the puts function, inserting it if necessary.
         // Note: declared as returning void (not the libc i32) to match the signature MLIR's
         // cf.assert-to-LLVM lowering expects when it reserves/looks up "puts" for its own use.
-        auto putsFuncOp = ch.getOrInsertFunction("puts", th.getFunctionType(th.getVoidType(), ptrType, false));
+        // A library on Windows writes with the program's stdout, not with the one of the CRT it carries, which
+        // left its lines behind the program's in an executable and lost them under the JIT (#1997,
+        // TypeScriptAsyncRuntime/ProgramOutput.cpp).
+        auto &compileOptions = tsLlvmContext->compileOptions;
+        auto putsName = compileOptions.isDLL && compileOptions.isWindows && !compileOptions.isWasm
+                            ? "__tslang_library_puts"
+                            : "puts";
+        auto putsFuncOp = ch.getOrInsertFunction(putsName, th.getFunctionType(th.getVoidType(), ptrType, false));
 
         auto strType = mlir_ts::StringType::get(rewriter.getContext());
 

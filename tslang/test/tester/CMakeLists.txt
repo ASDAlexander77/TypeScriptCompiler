@@ -742,6 +742,7 @@ tslang_add_test(NAME test-compile-00-map-named-fn-mixed-literal COMMAND test-run
 tslang_add_test(NAME test-compile-00-function-bind-this COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00function_bind_this.ts")
 tslang_add_test(NAME test-compile-00-string-numeric-key-destructuring COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_numeric_key_destructuring.ts")
 tslang_add_test(NAME test-compile-00-conditional-type-undefined-extends COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00conditional_type_undefined_extends.ts")
+tslang_add_test(NAME test-compile-00-iterator-result-conditional COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00iterator_result_conditional.ts")
 tslang_add_test(NAME test-compile-00-function-array-as-closure-array COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00function_array_as_closure_array.ts")
 tslang_add_test(NAME test-compile-00-own-function-element-to-callback COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00own_function_element_to_callback.ts")
 tslang_add_test(NAME test-compile-00-this-constructor-class-value COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00this_constructor_class_value.ts")
@@ -1973,6 +1974,8 @@ tslang_add_test(NAME test-jit-00-string-numeric-key-destructuring COMMAND test-r
 tslang_add_test(NAME test-jit-own-00-string-numeric-key-destructuring COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_numeric_key_destructuring.ts")
 tslang_add_test(NAME test-jit-00-conditional-type-undefined-extends COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00conditional_type_undefined_extends.ts")
 tslang_add_test(NAME test-jit-own-00-conditional-type-undefined-extends COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00conditional_type_undefined_extends.ts")
+tslang_add_test(NAME test-jit-00-iterator-result-conditional COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00iterator_result_conditional.ts")
+tslang_add_test(NAME test-jit-own-00-iterator-result-conditional COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00iterator_result_conditional.ts")
 tslang_add_test(NAME test-jit-00-function-array-as-closure-array COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00function_array_as_closure_array.ts")
 tslang_add_test(NAME test-jit-00-own-function-element-to-callback COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00own_function_element_to_callback.ts")
 tslang_add_test(NAME test-jit-own-00-own-function-element-to-callback COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00own_function_element_to_callback.ts")
@@ -5315,6 +5318,7 @@ set(TSLANG_CORPUS
     00function_bind_this.ts
     00string_numeric_key_destructuring.ts
     00conditional_type_undefined_extends.ts
+    00iterator_result_conditional.ts
     00function_array_as_closure_array.ts
     00own_function_element_to_callback.ts
     00this_constructor_class_value.ts
@@ -5948,6 +5952,19 @@ if (WIN32)
                      "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
                      "-DOPT=${gc_shared_auto_opt}"
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/mimalloc-heap.cmake")
+
+    # ...and a library's print() through the program's stdout, in order with its lines, as an executable and
+    # under the JIT (#1997) - see library-print-order.cmake
+    add_test(NAME test-compile-library-print-order
+             COMMAND ${CMAKE_COMMAND}
+                     "-DTSLANG=$<TARGET_FILE:tslang>"
+                     "-DTESTS_DIR=${PROJECT_SOURCE_DIR}/test/tester/tests"
+                     "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/library-print-order"
+                     "-DGC_LIB=${TEST_GC_LIBDIR}"
+                     "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
+                     "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                     "-DOPT=${gc_shared_auto_opt}"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/library-print-order.cmake")
 endif()
 foreach(heap_mm gc rc none own)
     tslang_add_test(NAME test-jit-${heap_mm}-00-mimalloc-heap COMMAND test-runner -jit -mm=${heap_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00mimalloc_heap.ts")
@@ -6495,6 +6512,28 @@ foreach(everyday_1916_mm gc rc)
                          "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
                          -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
         set_tests_properties(test-${everyday_1916_mode}-${everyday_1916_mm}-defaultlib-everyday-1916 PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    endforeach()
+endforeach()
+
+# A primitive given for its wrapper class (Boolean, Number, a union holding one) is a new object of the class (#1996).
+# Not own, which refuses the test's object of Symbol.toPrimitive on its own.
+foreach(wrapper_classes_mm gc rc)
+    foreach(wrapper_classes_mode jit compile)
+        add_test(NAME test-${wrapper_classes_mode}-${wrapper_classes_mm}-defaultlib-wrapper-classes-1996
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DMODE=${wrapper_classes_mode}"
+                         "-DMM=${wrapper_classes_mm}"
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DTSLANG_BIN=${CMAKE_BINARY_DIR}/bin"
+                         "-DTEST=${CMAKE_CURRENT_SOURCE_DIR}/defaultlib/wrapper_classes_1996.ts"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/wrapper-classes-1996-${wrapper_classes_mm}-${wrapper_classes_mode}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DLLVM_LIB=${defaultlib_collector_llvm_lib}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         "-DOPT=${defaultlib_collector_opt}"
+                         "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
+        set_tests_properties(test-${wrapper_classes_mode}-${wrapper_classes_mm}-defaultlib-wrapper-classes-1996 PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
     endforeach()
 endforeach()
 
@@ -7542,6 +7581,26 @@ add_test(NAME test-compile-constraint-warning-violation
 set_tests_properties(test-compile-constraint-warning-violation
                      PROPERTIES PASS_REGULAR_EXPRESSION "violation\\.ts:4:25: warning: Type s32 does not satisfy the constraint string\\."
                                 FAIL_REGULAR_EXPRESSION "Type 1 does not satisfy|Stack dump|Assertion failed")
+
+# `t[1] || "none"` of an optional tuple element compiles with no warning, and gives the element or the default (#1998).
+add_test(NAME test-compile-diagnostic-location-optional-element-or-default
+         COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=none
+                 "${PROJECT_SOURCE_DIR}/test/tester/diagnostic-location/optional_element_or_default.ts"
+                 -o "${CMAKE_CURRENT_BINARY_DIR}/diagnostic-location-optional-element-or-default.obj")
+set_tests_properties(test-compile-diagnostic-location-optional-element-or-default
+                     PROPERTIES FAIL_REGULAR_EXPRESSION "warning:|error:|Stack dump|Assertion failed")
+tslang_add_test(NAME test-jit-diagnostic-location-optional-element-or-default
+                COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/diagnostic-location/optional_element_or_default.ts")
+
+# `t[1] && "has"` of an optional tuple element compiles with no warning, and is undefined where it is absent (#2000).
+add_test(NAME test-compile-diagnostic-location-optional-element-and
+         COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=none
+                 "${PROJECT_SOURCE_DIR}/test/tester/diagnostic-location/optional_element_and.ts"
+                 -o "${CMAKE_CURRENT_BINARY_DIR}/diagnostic-location-optional-element-and.obj")
+set_tests_properties(test-compile-diagnostic-location-optional-element-and
+                     PROPERTIES FAIL_REGULAR_EXPRESSION "warning:|error:|Stack dump|Assertion failed")
+tslang_add_test(NAME test-jit-diagnostic-location-optional-element-and
+                COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/diagnostic-location/optional_element_and.ts")
 
 # A switch's case of another kind of primitive (a string for a number) is an error, as it can never
 # match: the switch's value was cast to the case's type instead.

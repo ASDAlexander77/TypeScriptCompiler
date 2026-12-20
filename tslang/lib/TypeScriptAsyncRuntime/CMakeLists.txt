@@ -6,6 +6,8 @@ add_mlir_library(TypeScriptAsyncRuntime
   DynamicRuntime.cpp
   UncaughtException.cpp
   StdioDefinitions.cpp
+  # print() in a library through the program's stdout (#1997)
+  ProgramOutput.cpp
   # f16 conversions, which MSVC's runtime does not have (compiler-rt/README.md)
   HalfTruncSingle.c
   HalfTruncDouble.c
