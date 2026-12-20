@@ -768,6 +768,9 @@ namespace own_inference
                       mlir_ts::ThisSymbolRefOp, mlir_ts::VirtualSymbolRefOp, mlir_ts::ThisVirtualSymbolRefOp,
                       mlir_ts::InterfaceSymbolRefOp, mlir_ts::GetThisOp, mlir_ts::GetMethodOp,
                       mlir_ts::ArithmeticBinaryOp, mlir_ts::LogicalBinaryOp, mlir_ts::StringConcatOp,
+                      // `+v`, `-v`, `~v`: a new number of the one read - of a union's member as well (`+o` of a
+                      // `Symbol.toPrimitive` giving `string | number` was "a value takes a second reference", #2001)
+                      mlir_ts::ArithmeticUnaryOp,
                       mlir_ts::StringResizeOp, mlir_ts::StringLengthOp, mlir_ts::StringCopyOp,
                       // the builtin parseFloat/parseInt read the text into a number: `parseFloat(texts[i])` was
                       // refused under -mm=own as storing a value that borrows texts[]
@@ -927,10 +930,12 @@ namespace own_inference
 
         // ...and so does a cast to `null` or `undefined`, which holds no block: `--di` records the
         // `r` that `if (r == null)` narrows as one
+        // A cast of what owns nothing to what owns nothing (`~v` casts a union's number to an i32 first, #2001) reads it too.
         if (auto castOp = mlir::dyn_cast<mlir_ts::CastOp>(user))
         {
             return mlir::isa<mlir_ts::BooleanType, mlir_ts::NullType, mlir_ts::UndefinedType>(castOp.getType()) ||
-                   castOp.getType().isInteger(1) || isBoundForCall(castOp);
+                   castOp.getType().isInteger(1) || isBoundForCall(castOp) ||
+                   (!ownsHeap(castOp.getIn()) && !ownsHeap(castOp.getResult()));
         }
 
         if (mlir::isa<mlir_ts::ExtractInterfaceThisOp>(user))
