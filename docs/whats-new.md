@@ -162,6 +162,18 @@
 - `process.argv()` under the JIT gives the script and its own arguments, as `main(argc, argv)` and an executable get them: it
   gave tslang's whole command line, so `tslang --opt chat.ts` took `--opt` for the first argument. It needs the default
   library of the same release (#1737).
+- **A language model on the NPU and the GPU**: [SmolLM2-135M](how/examples/npu-chat/README.md), a chat model of 135
+  million weights read from its Hugging Face files (`.safetensors` and `tokenizer.json`), runs in TypeScript alone on an
+  Intel NPU in `f16` (#1641) and on an NVIDIA, AMD or Intel GPU in `f32` (#1733). On a Core Ultra 9 285K and an RTX 5080 it
+  writes a token in 2.9 ms on the GPU, 17 ms on the NPU, 37 ms on the integrated GPU and 54 to 58 ms on one CPU thread.
+- NPU: arrays that stay in the NPU's memory between calls, `NpuArray` (`npuArray(w)`, `npuRead`, `npuFree`): a model's
+  weights are not copied at each call, which took a token of the chat model from 37-40 ms to 22-23 ms (#1660).
+  `npuWrite(d, a, at, from, count)` writes a part of one, as a model's keys and values grow by a token (#1724, #1725). A
+  group of calls repeated in a loop goes to its graph at once (#1666). Element-wise calls on arrays of 4096 elements or
+  more are laid out in rows of 512, which the NPU's compiler makes faster graphs of: `a[i] * b[i] + 1` of 1,000,000
+  elements takes 0.7 ms instead of 5.85 (#1729) ([npu.md](npu.md)).
+- GPU: `gpuWrite` writes a part of a `GpuArray`, and the arrays a `gpuBatch` holds are copied back first (#1726). A
+  `gpuMatMul` in a `for...of` loop gives no warning about the compiler's own names (#1732).
 - `{ neg: a => -a }` in a `Record<string, (...args: number[]) => number>` gives `a` a number: it was the whole array, and the
   result garbage. `(a, b) => a + b` and `(a, ...others) => ...` are taken for such a type everywhere (#1683).
 - `return { next: () => ({ value: c++, done: false }) }` from a function that returns an `Iterator<number>` compiles: the
@@ -407,6 +419,19 @@
 - An array made by `map` for a declared type is right: `const p: [string, number][] = keys.map((k): [string, number] => ...)`
   compiled and read garbage, as `new Map(keys.map(...))` did (#1568). A callback that does not say what it returns returns an
   element of the array asked for, `const r: [string, number][] = keys.map(k => [k, k.length])` (#1557).
+- NPU: [a small transformer](how/examples/npu-adder/README.md) that adds numbers, trained in TypeScript on the CPU and run
+  on the NPU as one graph of 6 `npuRun` calls (#1565). A batch of more than 1024 matrices that are both batches, as
+  attention's products are, is compiled for a part and run in parts: the adder's graph for 1000 sequences compiled in 6
+  seconds instead of 28 minutes (#1571). An input's reshapes, transposes and slices are made as it is copied in, and a graph
+  is cut where an operation of two arrays takes a view of something computed, since the NPU's driver compiles some of
+  those wrong (#1580, #1584, #1593); `test/npu` has a random checker of such graphs against the CPU (#1627).
+- NPU: `npuLaunch(kernel, n, ...args)` runs an element-wise `@kernel` on the NPU as one graph (#1464), as `gpuLaunch` runs
+  it on a GPU: its `if`s and `?:` become selects, and its locals and the functions it calls are inlined (#1498). It may
+  read its neighbours (`x[i - 1]`, a window of the input) and compare its index (#1472), read strides (`x[2 * i + 1]`) and
+  gathers (`x[idx[i]]`, `table[idx[i] * 4 + k]`, `col[start[i] + k]`; #1483, #1492, #1510, #1529, #1539), use its index as
+  a value (`i % w`, `Math.floor(i / w)`; #1520), and run loops whose bounds are known when it compiles or are a parameter
+  (#1485, #1535). Its `int`s stay exact, through `if`s and loops too (#1534). NPU calls written one after another run as one
+  graph, each result going to the next call without leaving the NPU (#1465) ([npu.md](npu.md)).
 - `let e = E.B` is of the type `E`, so it can index a `Record<E, T>` (#1566). A value of a string enum has a string's members,
   and `typeof` of a value of an enum is that of its number or string; it was empty.
 - `JSON.stringify` of an array of an object and other kinds, `[1, { d: "x" }]` (#1559); not of objects of different shapes yet.
@@ -481,6 +506,17 @@
   place reads another target (`[i, xs[i]]`), a hole, a default, a spread, or an owning value read through a target
   (`a.next`).
 
+- GPU under `-mm=rc` and `-mm=own`: launches, `gpuBatch`, `gpuMatMul`, `GpuArray` and the other GPU builtins work under
+  both, as under gc (#1387, #1389, #1426, #1433, #1449, #1456, #1459). Under rc a kernel may change which object a field
+  holds, and the copy back counts it (#1416, #1422), and a `GpuArray`'s GPU memory is given back with its last reference
+  (#1393). Under own a launch lends the kernel its arguments, and the copy back checks that each object still has one
+  owner. Own runs on Linux too (#1478), and on Intel's integrated GPUs and AMD's RX 7900 XTX (#1481) ([gpu.md](gpu.md)).
+- **The NPU**: `npuMatMul` multiplies `f16` matrices on an NPU, such as the Intel AI Boost in Core Ultra processors,
+  through Level Zero's graph extension, with no OpenVINO or other SDK (#1355). `npuRun` runs an arrow on it as one graph:
+  matrix products and batches of them, element-wise operations, 1-D, 2-D and 3-D convolutions and pooling, batch and layer
+  normalization, softmax and reductions over several axes, with several results (#1356, #1368, #1370), and comparisons,
+  `&&`, `||`, `!` and `?:` (#1464). It takes `Float16Array`s (#1376) and runs under `-mm=rc` (#1380) and `-mm=own` (#1426).
+  On a 285K, `f16` products of 4096³ run at 2.2 TFLOPS ([npu.md](npu.md)).
 - GPU: under `-mm=own`, `gpuMap`'s function and `gpuFold`'s value may return objects of a class (#1448), as under
   gc and rc: the CPU makes the objects, the new array (or the fold's value) owns them, and the kernels copy each
   value's fields into one. A combine that picks one of its two arguments with `?:` is refused, as in any own code:
@@ -631,6 +667,8 @@
 - `--fast-reductions` (off by default) lets a floating-point sum or product in a loop (`s += x[i] * y[i]`, `p *= a[i]`, `s -= a[i]`) be added in another order, so the loop is vectorized: the numeric benchmark's dot takes about 0.75x as long, as with `--fast-math`. Its result may differ in the last bits from the order the program wrote, between CPUs, and between `--emit=jit` and an executable. Nothing else changes: a product summed keeps its order, and no other floating-point code gets `--fast-math`'s contraction, reciprocals or approximate functions. Without it a sum keeps JavaScript's left-to-right order and stays scalar (GitHub #1144)
 - An object literal pushed into an array of its shape (`ps.push({ x: i, bump() { this.x += 10; } })` of a `{ x: number, bump(): void }[]`, `unshift` too) is made as that shape, as one assigned to an element is: made on its own, its `x` was the s32 of `i`, and its method read and wrote an s32 in the element's `number` (`bump()` made `1` into `1.0000000000000022`) (TSLANG 268)
 - A GPU program builds with `--emit=exe` and `--emit=obj` again (Windows, a tslang with the AMD backend): the Windows linker options of a program's entry were copied into the AMD kernels' object, whose writer stopped the compiler with "invalid llvm.linker.options" (TSLANG 271)
+- `gpuMatMul` multiplies matrices on the GPU, `float` or `number`, with `transposeA`, `transposeB` and `accumulate`, and no kernel to write: the products a network's forward and backward passes need (#1148). Its speed is in the entries above ([gpu.md](gpu.md#matrix-products-gpumatmul)).
+- **GPU kernels**: a function marked `@kernel` runs on the GPU, one thread per index, with `gpuLaunch(kernel, n, ...args)`, or by calling it when it is marked `@gpu`, on NVIDIA (CUDA), AMD (HIP) and Intel (Level Zero) GPUs, for executables and under the JIT. One program carries the code for every GPU and picks the driver when it runs (`TSLANG_GPU` chooses), and no GPU SDK is needed to compile or to run it (#1092, #1094, #1097). A kernel may take arrays of numbers, typed arrays, tuples, object types and class objects with overridden methods (#1103, #1108, #1111), make objects, call `instanceof`, `print`, the `Math` library and `Math.random` (#1113-#1115), use the program's variables, be an arrow (#1114), and call functions that call themselves (#1122). Grids of 2 and 3 dimensions, blocks with shared memory and barriers, warps and `Atomics` (#1096, #1097, #1100); `gpuReduce`, `gpuMin`, `gpuMax`, `gpuScan`, `gpuSort`, `gpuMap`, `gpuFilter` and `gpuFold`, with fused chains (#1096, #1113, #1116, #1122); `gpuBatch` and `GpuArray` keep arrays on the GPU between launches, which then do not wait (#1094, #1100, #1106, #1110, #1112, #1121). A read or write past an array's end stops the program with the kernel's name and the element (#1105, #1109). A ray tracer with a thread per pixel renders 512x512 in 1.4 ms on an RTX 5080 ([gpu.md](gpu.md)).
 - `--emit=jit --dump-object-file` writes the JIT's object: it crashed before compiling anything (TSLANG 272)
 - An element stored at a negative index (`a[-1] = v`, `a[k] += v` with `k < 0`) is a RangeError, under every memory model; with `--no-default-lib` it stops the program with "Invalid array index". It was stored below the array's elements: the heap block's count under rc and own, whatever came before the block under gc and none. JavaScript sets a property named "-1" there instead, which an array here has no place for (GitHub #1151)
 - An element written into an array slot that holds null (`m.length = 2; m[1][0] = 5`, also with a call on the right side) is stored: the program crashed, or the write was lost (GitHub #1152)
