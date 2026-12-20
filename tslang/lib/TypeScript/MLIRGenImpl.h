@@ -11298,7 +11298,10 @@ class MLIRGenImpl
                 resultTrue = leftExpressionValue;
                 if (auto optType = dyn_cast<mlir_ts::OptionalType>(resultTrue.getType()))
                 {
-                    resultTrue = builder.create<mlir_ts::CastOp>(location, optType.getElementType(), resultTrue);
+                    // `l` is true here, so it is there: its value, read as it is. A cast took the default where it was
+                    // undefined, and warned "casting from optional (undefined) value", with no place, of every
+                    // `t[1] || "none"` of an optional element (#1998)
+                    resultTrue = builder.create<mlir_ts::ValueOp>(location, optType.getElementType(), resultTrue);
                 }
 
                 // `l || r` takes `l` only when it is true: a `false` it may hold is not in the result (`false | F`

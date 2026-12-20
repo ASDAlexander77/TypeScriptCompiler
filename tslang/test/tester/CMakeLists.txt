@@ -7565,6 +7565,16 @@ set_tests_properties(test-compile-constraint-warning-violation
                      PROPERTIES PASS_REGULAR_EXPRESSION "violation\\.ts:4:25: warning: Type s32 does not satisfy the constraint string\\."
                                 FAIL_REGULAR_EXPRESSION "Type 1 does not satisfy|Stack dump|Assertion failed")
 
+# `t[1] || "none"` of an optional tuple element compiles with no warning, and gives the element or the default (#1998).
+add_test(NAME test-compile-diagnostic-location-optional-element-or-default
+         COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=none
+                 "${PROJECT_SOURCE_DIR}/test/tester/diagnostic-location/optional_element_or_default.ts"
+                 -o "${CMAKE_CURRENT_BINARY_DIR}/diagnostic-location-optional-element-or-default.obj")
+set_tests_properties(test-compile-diagnostic-location-optional-element-or-default
+                     PROPERTIES FAIL_REGULAR_EXPRESSION "warning:|error:|Stack dump|Assertion failed")
+tslang_add_test(NAME test-jit-diagnostic-location-optional-element-or-default
+                COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/diagnostic-location/optional_element_or_default.ts")
+
 # A switch's case of another kind of primitive (a string for a number) is an error, as it can never
 # match: the switch's value was cast to the case's type instead.
 add_test(NAME test-compile-diagnostic-location-switch-case-type
