@@ -149,7 +149,10 @@ namespace mlirgen
             {MLIRHelper::TupleFieldName("keys", builder.getContext()), getOpaqueType(), false, mlir_ts::AccessLevel::Public},
             {MLIRHelper::TupleFieldName("entries", builder.getContext()), getOpaqueType(), false, mlir_ts::AccessLevel::Public},
             {MLIRHelper::TupleFieldName("rtti", builder.getContext()), getStringType(), false, mlir_ts::AccessLevel::Public},
-            {MLIRHelper::TupleFieldName("name", builder.getContext()), getStringType(), false, mlir_ts::AccessLevel::Public}};
+            {MLIRHelper::TupleFieldName("name", builder.getContext()), getStringType(), false, mlir_ts::AccessLevel::Public},
+            // MEMBERS_HEADER_CLASS_VALUE (#1974)
+            {MLIRHelper::TupleFieldName("classValue", builder.getContext()), MLIRTypeHelper::getClassValueStorageType(builder.getContext()),
+             false, mlir_ts::AccessLevel::Public}};
         return mlir::cast<mlir_ts::TupleType>(getTupleType(headerFields));
     }
 
@@ -217,6 +220,35 @@ namespace mlirgen
         }
 
         return V(builder.create<mlir_ts::ActualClassTextOp>(location, getStringType(), value, builder.getI32IntegerAttr(field)));
+    }
+
+    ValueOrLogicalResult MLIRGenImpl::mlirGenActualClassValue(mlir::Location location, Expression object,
+                                                              const GenContext &genContext)
+    {
+        auto result = mlirGen(object, genContext);
+        EXIT_IF_FAILED_OR_NO_VALUE(result)
+        auto value = V(result);
+        auto classType = dyn_cast<mlir_ts::ClassType>(value.getType());
+        auto classInfo = classType ? getClassInfoByFullName(classType.getName().getValue()) : ClassInfo::TypePtr();
+        if (!classInfo)
+        {
+            if (!genContext.allowPartialResolve)
+            {
+                emitError(location) << TSLANG_CODE(20680) << "the class of '" << to_print(value.getType()) << "' is not declared";
+            }
+
+            return mlir::failure();
+        }
+
+        // no table to ask: a class no other extends (@value), a C++ one: the class itself (mlirGenClassValue says what
+        // can't be a value)
+        if (!classInfo->getHasVirtualTable() || classInfo->isCppVTable || classInfo->isValue)
+        {
+            return mlirGenClassValue(location, classType, genContext);
+        }
+
+        constructorValueClasses.insert(classInfo->fullName);
+        return V(builder.create<mlir_ts::ActualClassValueOp>(location, mlir_ts::ClassValueType::get(classType), value));
     }
 
     // `x.constructor === B`, `a.constructor !== b.constructor`: whether the actual classes are the same (#1691). None for any
@@ -623,9 +655,52 @@ namespace mlirgen
                 mlir::Value headerValue = builder.create<mlir_ts::UndefOp>(location, headerType);
                 auto wholeName = constructorNameOf(classInfo->fullName);
                 auto ownName = ownClassName(wholeName);
+                // the class as a value (MEMBERS_HEADER_CLASS_VALUE): of a class objects are made of; nulls for one
+                // none are (no table of theirs is asked for it)
+                auto classValueStorageType = MLIRTypeHelper::getClassValueStorageType(builder.getContext());
+                // (inserted one by one into an undef, as the header is: a constant of the module, not one made when
+                // it starts)
+                SmallVector<mlir::Value, 4> classValueParts{nullOpaque(), nullOpaque(), nullOpaque(), nullOpaque()};
+                std::function<bool(ClassInfo::TypePtr)> constructorRead = [&](ClassInfo::TypePtr info) {
+                    return constructorValueClasses.contains(info->fullName) ||
+                           llvm::any_of(info->baseClasses, [&](ClassInfo::TypePtr base) { return constructorRead(base); });
+                };
+                if (!expected && constructorRead(classInfo) && !classInfo->isAbstract && !classInfo->isStatic && !classInfo->isValue && !classInfo->isDynamicImport &&
+                    !(classInfo->isCppVTable && !classInfo->isCppVTableImplementation))
+                {
+                    auto made = mlirGenClassValue(location, classInfo->classType, tableGenContext);
+                    auto castOp = mlir::succeeded(made) && V(made) ? V(made).getDefiningOp<mlir_ts::CastOp>() : mlir_ts::CastOp();
+                    auto createTupleOp = castOp ? castOp.getIn().getDefiningOp<mlir_ts::CreateTupleOp>() : mlir_ts::CreateTupleOp();
+                    if (createTupleOp && createTupleOp->getNumOperands() == 4)
+                    {
+                        for (auto index = 0; index < 4; index++)
+                        {
+                            classValueParts[index] = createTupleOp->getOperand(index);
+                        }
+
+                        // (the tuple itself unused: left there, the initializer is no constant)
+                        if (castOp->use_empty())
+                        {
+                            castOp->erase();
+                        }
+
+                        if (createTupleOp->use_empty())
+                        {
+                            createTupleOp->erase();
+                        }
+                    }
+                }
+
+                mlir::Value classValue = builder.create<mlir_ts::UndefOp>(location, classValueStorageType);
+                for (auto [partIndex, part] : llvm::enumerate(classValueParts))
+                {
+                    classValue = builder.create<mlir_ts::InsertPropertyOp>(
+                        location, classValueStorageType, part, classValue, MLIRHelper::getStructIndex(builder, partIndex));
+                }
+
                 SmallVector<mlir::Value> values{i32((int)entries.size()), i32(0), keys, entriesValue,
                                                 V(mlirGenStringValue(location, wholeName, true)),
-                                                V(mlirGenStringValue(location, ownName, true))};
+                                                V(mlirGenStringValue(location, ownName, true)), classValue};
                 for (auto [fieldIndex, value] : llvm::enumerate(values))
                 {
                     headerValue = builder.create<mlir_ts::InsertPropertyOp>(
