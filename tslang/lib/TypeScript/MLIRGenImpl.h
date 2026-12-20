@@ -24200,7 +24200,29 @@ class MLIRGenImpl
                         builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{value});
 
                         builder.setInsertionPointToStart(&ifOp.getElseRegion().front());
-                        auto defaultValue = builder.create<mlir_ts::DefaultOp>(location, optType.getElementType());
+                        mlir::Value defaultValue;
+                        // `...(t && { t })` of an optional `t` is undefined where `t` is (#2000): a union holding a
+                        // member that is no object adds no field (addSpreadFieldsOfUnion), so the union of that
+                        // member's default. A default of the union itself has no tag to tell its member by.
+                        if (auto unionType = dyn_cast<mlir_ts::UnionType>(optType.getElementType()))
+                        {
+                            auto *noObject = llvm::find_if(unionType.getTypes(), [](mlir::Type member) {
+                                return !isa<mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::ObjectType,
+                                            mlir_ts::InterfaceType, mlir_ts::ClassType, mlir_ts::AnyType,
+                                            mlir_ts::UnknownType>(member);
+                            });
+                            if (noObject != unionType.getTypes().end())
+                            {
+                                auto memberDefault = builder.create<mlir_ts::DefaultOp>(location, *noObject);
+                                defaultValue = builder.create<mlir_ts::CastOp>(location, unionType, memberDefault);
+                            }
+                        }
+
+                        if (!defaultValue)
+                        {
+                            defaultValue = builder.create<mlir_ts::DefaultOp>(location, optType.getElementType());
+                        }
+
                         builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{defaultValue});
                     }
 
