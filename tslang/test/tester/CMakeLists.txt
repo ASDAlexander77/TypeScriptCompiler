@@ -5952,6 +5952,19 @@ if (WIN32)
                      "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
                      "-DOPT=${gc_shared_auto_opt}"
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/mimalloc-heap.cmake")
+
+    # ...and a library's print() through the program's stdout, in order with its lines, as an executable and
+    # under the JIT (#1997) - see library-print-order.cmake
+    add_test(NAME test-compile-library-print-order
+             COMMAND ${CMAKE_COMMAND}
+                     "-DTSLANG=$<TARGET_FILE:tslang>"
+                     "-DTESTS_DIR=${PROJECT_SOURCE_DIR}/test/tester/tests"
+                     "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/library-print-order"
+                     "-DGC_LIB=${TEST_GC_LIBDIR}"
+                     "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
+                     "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                     "-DOPT=${gc_shared_auto_opt}"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/library-print-order.cmake")
 endif()
 foreach(heap_mm gc rc none own)
     tslang_add_test(NAME test-jit-${heap_mm}-00-mimalloc-heap COMMAND test-runner -jit -mm=${heap_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00mimalloc_heap.ts")
