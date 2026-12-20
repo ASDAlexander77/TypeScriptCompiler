@@ -14,6 +14,10 @@ them on the fly via a built-in JIT — no Node.js or JavaScript runtime required
 
 **Targets:** Windows, Linux, Android (`arm64-v8a`, `armeabi-v7a`, `x86_64`), WebAssembly (`wasm32`, `wasm64`).
 
+**Accelerators:** the same TypeScript runs on **NVIDIA, AMD and Intel GPUs** and on the **Intel NPU** (AI Boost), with no
+SDK, CUDA or OpenVINO to install: a language model downloaded from Hugging Face writes a token in 2.9 ms on an RTX 5080,
+and matrix products reach 35 TFLOPS, in the range of cuBLAS. See [GPU and NPU](#gpu-kernels).
+
 ## Contents
 
 - [Quick start](#quick-start)
@@ -119,8 +123,26 @@ function main() {
 }
 ```
 
-The interface ray tracer above, one GPU thread per pixel (`rtbench_gpu.ts`), renders 512x512 in 1.9 ms on an RTX 5080. See
-[GPU kernels](docs/gpu.md) for `gpuMap`/`gpuReduce`/`gpuSort`, shared memory, atomics and more.
+What a kernel and the GPU library can do:
+
+- **Kernels in plain TypeScript:** classes with virtual methods, objects the kernel makes, recursion (inlined),
+  `Math` and `Math.random`, `console.log`, and arrows that use the program's variables.
+- **Grids, blocks and warps:** 2-D and 3-D launches, shared memory and barriers, per-thread arrays (`gpuLocal`),
+  warp shuffles and votes, `Atomics`.
+- **A library with no kernel to write:** `gpuMatMul`, `gpuReduce`/`gpuMin`/`gpuMax`, `gpuScan`, `gpuSort`, and
+  callbacks: `gpuMap`, `gpuFilter`, `gpuFold`, sorting by a compare.
+- **Data that stays on the GPU:** `GpuArray<T>` lives there across launches (`gpuWrite` updates a part of it),
+  `gpuBatch` keeps a function's arrays there, and launches can run without waiting.
+- `float`, `number`, `int` and `f16`, under `-mm=gc`, `-mm=rc` and `-mm=own`.
+
+| On an RTX 5080 | |
+| --- | --- |
+| `gpuMatMul`, `float` 4096³ | 31 to 35 TFLOPS (cuBLAS: 27 to 42) |
+| The interface ray tracer, one thread per pixel (`rtbench_gpu.ts`), 512x512 | 1.4 ms (the same code on the CPU: 256 ms) |
+| [SmolLM2-135M](docs/how/examples/npu-chat/README.md), a chat model from Hugging Face, in `f32` | 2.9 ms a token |
+
+On an RX 7900 XTX `gpuMatMul` does 18 to 20 TFLOPS, and it runs on Intel's integrated GPUs too. See
+[GPU kernels](docs/gpu.md) for all of it.
 
 ## NPU graphs
 
@@ -143,12 +165,34 @@ function main() {
 }
 ```
 
-An element-wise `@kernel` runs there too, as one graph, with `npuLaunch(kernel, n, ...args)`: its `if`s become
-selects, its locals are inlined, and it may read its neighbours (`x[i - 1]`) and compare its index.
+What runs on the NPU:
 
-On a Core Ultra 9 285K the NPU does `f16` 4096³ products at 2.2 TFLOPS, and 32 batched 128³ products in one graph
-in about 1 ms. See [NPU graphs](docs/npu.md) for every operation, `npuMatMul`, `npuLaunch`, and comparisons with the
-GPU.
+- **Graphs of operations** (`npuRun`): matrix products, batches of many matrices, convolutions, pooling,
+  normalizations, attention, reshapes, transposes, slices and element-wise math. Calls one after another become one graph.
+- **Element-wise kernels** (`npuLaunch`): an `@kernel` becomes one graph. Its `if`s become selects, and its loops and
+  the functions it calls are inlined. It may read its neighbours (`x[i - 1]`), use its index as a value
+  (`i % w`), and gather through index arrays (`x[idx[i] + k]`).
+- **Data that stays on the NPU:** `NpuArray` keeps a model's weights in the NPU's memory, and `npuWrite` updates a part.
+- **Whole models:** a [small transformer](docs/how/examples/npu-adder/README.md) trained in TypeScript and run on
+  the NPU, and [SmolLM2-135M](docs/how/examples/npu-chat/README.md), a language model downloaded from Hugging Face.
+
+The same chat model, written in TypeScript alone, on a Core Ultra 9 285K and an RTX 5080:
+
+```
+> chat smollm2 "What is the capital of France?" --npu --gpu
+The capital of France is Paris.
+```
+
+| | reads 49 tokens | writes a token |
+| --- | --- | --- |
+| RTX 5080 | 5 to 6 ms | 2.9 ms |
+| the 285K's NPU | 65 to 98 ms | 17 ms |
+| the 285K's integrated GPU | 438 ms | 37 ms |
+| the 285K's CPU, one thread | 2500 to 2700 ms | 54 to 58 ms |
+
+On the 285K the NPU does `f16` 4096³ products at 2.2 TFLOPS, 8 to 10 times the integrated GPU's `float` products,
+and 32 batched 128³ products in one graph in about 1 ms. See [NPU graphs](docs/npu.md) for every operation,
+`npuMatMul`, `npuLaunch`, and comparisons with the GPU.
 
 ## Documentation
 
