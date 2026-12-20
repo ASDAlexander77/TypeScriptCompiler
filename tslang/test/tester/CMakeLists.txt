@@ -743,6 +743,8 @@ tslang_add_test(NAME test-compile-00-function-bind-this COMMAND test-runner "${P
 tslang_add_test(NAME test-compile-00-string-numeric-key-destructuring COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_numeric_key_destructuring.ts")
 tslang_add_test(NAME test-compile-00-conditional-type-undefined-extends COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00conditional_type_undefined_extends.ts")
 tslang_add_test(NAME test-compile-00-iterator-result-conditional COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00iterator_result_conditional.ts")
+tslang_add_test(NAME test-compile-00-own-unary-of-union-member COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00own_unary_of_union_member.ts")
+tslang_add_test(NAME test-compile-00-to-primitive-union-result COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00to_primitive_union_result.ts")
 tslang_add_test(NAME test-compile-00-function-array-as-closure-array COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00function_array_as_closure_array.ts")
 tslang_add_test(NAME test-compile-00-own-function-element-to-callback COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00own_function_element_to_callback.ts")
 tslang_add_test(NAME test-compile-00-this-constructor-class-value COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00this_constructor_class_value.ts")
@@ -1976,6 +1978,10 @@ tslang_add_test(NAME test-jit-00-conditional-type-undefined-extends COMMAND test
 tslang_add_test(NAME test-jit-own-00-conditional-type-undefined-extends COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00conditional_type_undefined_extends.ts")
 tslang_add_test(NAME test-jit-00-iterator-result-conditional COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00iterator_result_conditional.ts")
 tslang_add_test(NAME test-jit-own-00-iterator-result-conditional COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00iterator_result_conditional.ts")
+tslang_add_test(NAME test-jit-00-own-unary-of-union-member COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00own_unary_of_union_member.ts")
+tslang_add_test(NAME test-jit-own-00-own-unary-of-union-member COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00own_unary_of_union_member.ts")
+tslang_add_test(NAME test-jit-00-to-primitive-union-result COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00to_primitive_union_result.ts")
+tslang_add_test(NAME test-jit-own-00-to-primitive-union-result COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00to_primitive_union_result.ts")
 tslang_add_test(NAME test-jit-00-function-array-as-closure-array COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00function_array_as_closure_array.ts")
 tslang_add_test(NAME test-jit-00-own-function-element-to-callback COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00own_function_element_to_callback.ts")
 tslang_add_test(NAME test-jit-own-00-own-function-element-to-callback COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00own_function_element_to_callback.ts")
@@ -5319,6 +5325,8 @@ set(TSLANG_CORPUS
     00string_numeric_key_destructuring.ts
     00conditional_type_undefined_extends.ts
     00iterator_result_conditional.ts
+    00own_unary_of_union_member.ts
+    00to_primitive_union_result.ts
     00function_array_as_closure_array.ts
     00own_function_element_to_callback.ts
     00this_constructor_class_value.ts
@@ -6516,8 +6524,8 @@ foreach(everyday_1916_mm gc rc)
 endforeach()
 
 # A primitive given for its wrapper class (Boolean, Number, a union holding one) is a new object of the class (#1996).
-# Not own, which refuses the test's object of Symbol.toPrimitive on its own.
-foreach(wrapper_classes_mm gc rc)
+# Under own too: `+o` of its Symbol.toPrimitive object was refused as a second reference (#2001).
+foreach(wrapper_classes_mm gc rc own)
     foreach(wrapper_classes_mode jit compile)
         add_test(NAME test-${wrapper_classes_mode}-${wrapper_classes_mm}-defaultlib-wrapper-classes-1996
                  COMMAND ${CMAKE_COMMAND}
