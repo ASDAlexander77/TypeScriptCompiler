@@ -9283,6 +9283,17 @@ if(WIN32)
     endforeach()
 endif()
 
+# -mm=own: a stable field of `this` lent to a call whose callee keeps the handle it is given - accepted by plain own, and
+# with --own-fallback=count too, which took any call to free all under a root a closure captures, the field as well (#2005)
+foreach(stable_field_fallback error count)
+    add_test(NAME test-own-fallback-${stable_field_fallback}-run-own_fallback_stable_field_kept_handle
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=${stable_field_fallback}
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_stable_field_kept_handle.ts")
+    set_tests_properties(test-own-fallback-${stable_field_fallback}-run-own_fallback_stable_field_kept_handle PROPERTIES
+                         PASS_REGULAR_EXPRESSION "done\\."
+                         FAIL_REGULAR_EXPRESSION "error:|assertion failed")
+endforeach()
+
 # -mm=own --own-fallback=count: an object a closure that escapes captures and that is still used after (an error under plain
 # own, user ruling 11-13) is counted, the closure's box keeping rc's count of it (own fallback closures design)
 add_test(NAME test-own-fallback-run-own_escaping_capture_used_after_error

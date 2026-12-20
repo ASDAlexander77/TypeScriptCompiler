@@ -1780,6 +1780,20 @@ namespace own_inference
                 return false;
             }
 
+            // stable fields - private ones nothing writes after construction (TSLANG 73), and `readonly` ones,
+            // which only their class's constructor writes - read off a parameter, `this` or a local this
+            // function owns, one after another (`o.mid.inner`): no call overwrites any of them, and each is
+            // released only with its object. The caller holds a parameter's object while this function runs;
+            // a local's ends where it is released, assigned or moved away (rootEnds), not inside a call that
+            // borrows it. Not a local a closure may assign through its cell.
+            // Before the closures below: a closure that runs may free what is under the root, but no stable field, nor
+            // the root itself (`job.step(this.world)` of a `step` that keeps its `Shared<World>`, which made `this` a
+            // root a closure captures: #2005)
+            if (read && !chain.anyPlace && readsStableFieldsOfHeldRoot(read, chain))
+            {
+                return false;
+            }
+
             // --own-fallback=count: a root a closure captures - a local this function made, which plain own moves into a
             // closure that escapes and never reads again, is counted and shared with it here. Any call may run the closure
             // (kept anywhere: `k12.run()` calling a `Shared` field), and it may free what is under the root: no summary of
@@ -1805,18 +1819,7 @@ namespace own_inference
                 return true;
             }
 
-            // stable fields - private ones nothing writes after construction (TSLANG 73), and `readonly` ones,
-            // which only their class's constructor writes - read off a parameter, `this` or a local this
-            // function owns, one after another (`o.mid.inner`): no call overwrites any of them, and each is
-            // released only with its object. The caller holds a parameter's object while this function runs;
-            // a local's ends where it is released, assigned or moved away (rootEnds), not inside a call that
-            // borrows it. Not a local a closure may assign through its cell.
-            if (read && !chain.anyPlace && readsStableFieldsOfHeldRoot(read, chain))
-            {
-                return false;
-            }
-
-            // ...nor a field of a generator's state, read off the state its method runs on
+            // nor a field of a generator's state, read off the state its method runs on
             if (read && !chain.anyPlace && readsRunningGeneratorState(read))
             {
                 return false;
