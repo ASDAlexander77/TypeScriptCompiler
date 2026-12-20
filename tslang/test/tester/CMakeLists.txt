@@ -6498,6 +6498,28 @@ foreach(everyday_1916_mm gc rc)
     endforeach()
 endforeach()
 
+# A primitive given for its wrapper class (Boolean, Number, a union holding one) is a new object of the class (#1996).
+# Not own, which refuses the test's object of Symbol.toPrimitive on its own.
+foreach(wrapper_classes_mm gc rc)
+    foreach(wrapper_classes_mode jit compile)
+        add_test(NAME test-${wrapper_classes_mode}-${wrapper_classes_mm}-defaultlib-wrapper-classes-1996
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DMODE=${wrapper_classes_mode}"
+                         "-DMM=${wrapper_classes_mm}"
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DTSLANG_BIN=${CMAKE_BINARY_DIR}/bin"
+                         "-DTEST=${CMAKE_CURRENT_SOURCE_DIR}/defaultlib/wrapper_classes_1996.ts"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/wrapper-classes-1996-${wrapper_classes_mm}-${wrapper_classes_mode}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DLLVM_LIB=${defaultlib_collector_llvm_lib}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         "-DOPT=${defaultlib_collector_opt}"
+                         "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
+        set_tests_properties(test-${wrapper_classes_mode}-${wrapper_classes_mm}-defaultlib-wrapper-classes-1996 PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    endforeach()
+endforeach()
+
 # USER RULINGS 2026-12-18 (#1773, #1777, #1781, #1782, #1787): JSON.parse an any, methods that change an array on an
 # any, Object.freeze, strings by characters, a base method widened. Not own, which reads no `any` by key.
 foreach(everyday_rulings_mm gc rc)

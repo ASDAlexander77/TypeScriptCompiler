@@ -1911,6 +1911,15 @@ namespace mlirgen
             }
         }
 
+        // a primitive given for its wrapper class (`const n: Number = 1.5`, `function f(): Boolean { return true; }`, or a
+        // union holding the class but not the primitive, `string | Boolean`): a new object of the class holding it, as
+        // `new Number(1.5)` makes. It was the primitive's bits taken for the object's address (an invalid cast of an f64
+        // or an i1 to a pointer), which crashed, or failed the module's verification in a union (#1996)
+        if (auto boxed = boxPrimitiveInWrapperClass(location, type, value, genContext))
+        {
+            return boxed;
+        }
+
         // a match where a `string[]` is expected (#1706)
         if (isMatchObjectOrNull(valueType))
         {

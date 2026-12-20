@@ -27818,6 +27818,95 @@ class MLIRGenImpl
     // as it may prevent cmpiling code
     ValueOrLogicalResult cast(mlir::Location location, mlir::Type type, mlir::Value value, const GenContext &genContext, bool disableStrictNullCheck = false);
 
+    // a primitive given for its wrapper class (Number, Boolean, String, BigInt), or for a union holding that class and not
+    // the primitive: `new Number(x)`, cast to `type`. A null value when that is not the case (#1996)
+    mlir::Value boxPrimitiveInWrapperClass(mlir::Location location, mlir::Type type, mlir::Value value, const GenContext &genContext)
+    {
+        auto primitiveType = mth.stripLiteralType(value.getType());
+        StringRef wrapperName;
+        mlir::Type argumentType;
+        if (isa<mlir_ts::BooleanType>(primitiveType))
+        {
+            wrapperName = "Boolean";
+            argumentType = getBooleanType();
+        }
+        else if (isa<mlir_ts::NumberType, mlir::IntegerType, mlir::FloatType>(primitiveType))
+        {
+            wrapperName = "Number";
+            argumentType = getNumberType();
+        }
+        else if (isa<mlir_ts::StringType>(primitiveType))
+        {
+            wrapperName = "String";
+            argumentType = getStringType();
+        }
+        else if (isa<mlir_ts::BigIntType>(primitiveType))
+        {
+            wrapperName = "BigInt";
+            argumentType = getBigIntType();
+        }
+        else
+        {
+            return mlir::Value();
+        }
+
+        auto isWrapper = [&](mlir::Type member) {
+            auto classType = dyn_cast<mlir_ts::ClassType>(member);
+            return classType && classType.getName().getValue() == wrapperName;
+        };
+
+        mlir_ts::ClassType wrapperType;
+        if (isWrapper(type))
+        {
+            wrapperType = mlir::cast<mlir_ts::ClassType>(type);
+        }
+        else if (auto unionType = dyn_cast<mlir_ts::UnionType>(type))
+        {
+            // a union that takes the primitive itself (`boolean | Boolean`) keeps it as it is
+            if (llvm::any_of(unionType.getTypes(), [&](mlir::Type member) {
+                    return mth.stripLiteralType(member) == primitiveType || isa<mlir_ts::AnyType, mlir_ts::UnknownType>(member);
+                }))
+            {
+                return mlir::Value();
+            }
+
+            for (auto member : unionType.getTypes())
+            {
+                if (isWrapper(member))
+                {
+                    wrapperType = mlir::cast<mlir_ts::ClassType>(member);
+                    break;
+                }
+            }
+        }
+
+        if (!wrapperType)
+        {
+            return mlir::Value();
+        }
+
+        auto argument = cast(location, argumentType, value, genContext);
+        if (argument.failed_or_no_value())
+        {
+            return mlir::Value();
+        }
+
+        SmallVector<mlir::Value, 4> operands{V(argument)};
+        auto boxed = NewClassInstance(location, wrapperType, operands, genContext);
+        if (boxed.failed_or_no_value())
+        {
+            return mlir::Value();
+        }
+
+        if (V(boxed).getType() == type)
+        {
+            return V(boxed);
+        }
+
+        auto result = cast(location, type, V(boxed), genContext);
+        return result.failed_or_no_value() ? mlir::Value() : V(result);
+    }
+
     // cast() stages; each returns a value/failure when the case is handled or std::nullopt to continue the cast pipeline
 
     mlir::LogicalResult verifyCastPreconditions(mlir::Location location, mlir::Type type, mlir::Type valueType, bool disableStrictNullCheck);
