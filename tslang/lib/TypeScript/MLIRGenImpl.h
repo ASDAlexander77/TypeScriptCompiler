@@ -20461,6 +20461,11 @@ class MLIRGenImpl
 
     // `x.constructor` (#1974): the actual class of the object, a value of the type of x's class (ts.ActualClassValue)
     ValueOrLogicalResult mlirGenActualClassValue(mlir::Location location, Expression object, const GenContext &genContext);
+
+    // the classes whose objects' `.constructor` is read here (mlirGenActualClassValue): only they and their subclasses
+    // have their class value in their member table's header. A class value takes its constructor's address, and under
+    // -mm=own a constructor so taken can't make its callers give up what it keeps (TSLANG 20782)
+    llvm::StringSet<> constructorValueClasses;
     std::optional<ValueOrLogicalResult> constructorCompare(BinaryExpression binaryExpressionAST, const GenContext &genContext);
 
     // `c[k]` with `k` a union of the class's member names (MLIRGenMemberTable.cpp)

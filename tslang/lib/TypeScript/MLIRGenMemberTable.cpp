@@ -247,6 +247,7 @@ namespace mlirgen
             return mlirGenClassValue(location, classType, genContext);
         }
 
+        constructorValueClasses.insert(classInfo->fullName);
         return V(builder.create<mlir_ts::ActualClassValueOp>(location, mlir_ts::ClassValueType::get(classType), value));
     }
 
@@ -657,21 +658,44 @@ namespace mlirgen
                 // the class as a value (MEMBERS_HEADER_CLASS_VALUE): of a class objects are made of; nulls for one
                 // none are (no table of theirs is asked for it)
                 auto classValueStorageType = MLIRTypeHelper::getClassValueStorageType(builder.getContext());
-                mlir::Value classValue;
-                if (!expected && !classInfo->isAbstract && !classInfo->isStatic && !classInfo->isValue && !classInfo->isDynamicImport &&
+                // (inserted one by one into an undef, as the header is: a constant of the module, not one made when
+                // it starts)
+                SmallVector<mlir::Value, 4> classValueParts{nullOpaque(), nullOpaque(), nullOpaque(), nullOpaque()};
+                std::function<bool(ClassInfo::TypePtr)> constructorRead = [&](ClassInfo::TypePtr info) {
+                    return constructorValueClasses.contains(info->fullName) ||
+                           llvm::any_of(info->baseClasses, [&](ClassInfo::TypePtr base) { return constructorRead(base); });
+                };
+                if (!expected && constructorRead(classInfo) && !classInfo->isAbstract && !classInfo->isStatic && !classInfo->isValue && !classInfo->isDynamicImport &&
                     !(classInfo->isCppVTable && !classInfo->isCppVTableImplementation))
                 {
                     auto made = mlirGenClassValue(location, classInfo->classType, tableGenContext);
-                    if (mlir::succeeded(made) && V(made))
+                    auto castOp = mlir::succeeded(made) && V(made) ? V(made).getDefiningOp<mlir_ts::CastOp>() : mlir_ts::CastOp();
+                    auto createTupleOp = castOp ? castOp.getIn().getDefiningOp<mlir_ts::CreateTupleOp>() : mlir_ts::CreateTupleOp();
+                    if (createTupleOp && createTupleOp->getNumOperands() == 4)
                     {
-                        classValue = builder.create<mlir_ts::CastOp>(location, classValueStorageType, V(made));
+                        for (auto index = 0; index < 4; index++)
+                        {
+                            classValueParts[index] = createTupleOp->getOperand(index);
+                        }
+
+                        // (the tuple itself unused: left there, the initializer is no constant)
+                        if (castOp->use_empty())
+                        {
+                            castOp->erase();
+                        }
+
+                        if (createTupleOp->use_empty())
+                        {
+                            createTupleOp->erase();
+                        }
                     }
                 }
 
-                if (!classValue)
+                mlir::Value classValue = builder.create<mlir_ts::UndefOp>(location, classValueStorageType);
+                for (auto [partIndex, part] : llvm::enumerate(classValueParts))
                 {
-                    classValue = builder.create<mlir_ts::CreateTupleOp>(
-                        location, classValueStorageType, mlir::ValueRange{nullOpaque(), nullOpaque(), nullOpaque(), nullOpaque()});
+                    classValue = builder.create<mlir_ts::InsertPropertyOp>(
+                        location, classValueStorageType, part, classValue, MLIRHelper::getStructIndex(builder, partIndex));
                 }
 
                 SmallVector<mlir::Value> values{i32((int)entries.size()), i32(0), keys, entriesValue,
