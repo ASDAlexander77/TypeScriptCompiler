@@ -20458,6 +20458,9 @@ class MLIRGenImpl
     static std::string ownClassName(StringRef wholeName);
     Expression objectOfConstructor(Expression expression, const GenContext &genContext);
     ValueOrLogicalResult mlirGenActualClassText(mlir::Location location, Expression object, int field, const GenContext &genContext);
+
+    // `x.constructor` (#1974): the actual class of the object, a value of the type of x's class (ts.ActualClassValue)
+    ValueOrLogicalResult mlirGenActualClassValue(mlir::Location location, Expression object, const GenContext &genContext);
     std::optional<ValueOrLogicalResult> constructorCompare(BinaryExpression binaryExpressionAST, const GenContext &genContext);
 
     // `c[k]` with `k` a union of the class's member names (MLIRGenMemberTable.cpp)

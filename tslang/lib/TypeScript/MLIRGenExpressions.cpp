@@ -2559,6 +2559,12 @@ namespace mlirgen
             }
         }
 
+        // `this.constructor`, `x.constructor`: the actual class, as a value of x's class's type (#1974)
+        if (auto object = objectOfConstructor(propertyAccessExpression, genContext))
+        {
+            return mlirGenActualClassValue(location, object, genContext);
+        }
+
         // the type the access, or the call of it, is expected to be is not the object's: `const p: [A, B][] = ["a"].map(f)`
         // made the literal `["a"]` a [A, B][], and read garbage (#1568). Kept where the object has no type of its own:
         // `[].concat(xs)`, `new Map().set(k, v)`

@@ -566,6 +566,18 @@ def TypeScript_ActualClassTextOp : TypeScript_Op<"ActualClassText", [Pure]> {
   let results = (outs TypeScript_String:$res);
 }
 
+def TypeScript_ActualClassValueOp : TypeScript_Op<"ActualClassValue", [Pure]> {
+  let summary = "the actual class of an object, as a class value";
+  let description = [{
+    What the class $object is an instance of is, as a value of its type (a ClassValueType): the class value at
+    MEMBERS_HEADER_CLASS_VALUE of its member table's header. `this.constructor` (#1974): a static read through it is
+    the actual class's.
+  }];
+
+  let arguments = (ins AnyType:$object);
+  let results = (outs AnyType:$res);
+}
+
 def TypeScript_InterfaceObjectBoxOp : TypeScript_Op<"InterfaceObjectBox"> {
   let summary = "the object an interface value holds, boxed as the type it was made of";
   let description = [{

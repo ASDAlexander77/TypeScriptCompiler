@@ -744,6 +744,7 @@ tslang_add_test(NAME test-compile-00-string-numeric-key-destructuring COMMAND te
 tslang_add_test(NAME test-compile-00-conditional-type-undefined-extends COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00conditional_type_undefined_extends.ts")
 tslang_add_test(NAME test-compile-00-function-array-as-closure-array COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00function_array_as_closure_array.ts")
 tslang_add_test(NAME test-compile-00-own-function-element-to-callback COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00own_function_element_to_callback.ts")
+tslang_add_test(NAME test-compile-00-this-constructor-class-value COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00this_constructor_class_value.ts")
 tslang_add_test(NAME test-compile-00-union-of-arrays-to-array COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00union_of_arrays_to_array.ts")
 tslang_add_test(NAME test-compile-00-for-of-close-iterator-object COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00for_of_close_iterator_object.ts")
 tslang_add_test(NAME test-compile-00-generic-rest-spread-array COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_rest_spread_array.ts")
@@ -1975,6 +1976,8 @@ tslang_add_test(NAME test-jit-own-00-conditional-type-undefined-extends COMMAND 
 tslang_add_test(NAME test-jit-00-function-array-as-closure-array COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00function_array_as_closure_array.ts")
 tslang_add_test(NAME test-jit-00-own-function-element-to-callback COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00own_function_element_to_callback.ts")
 tslang_add_test(NAME test-jit-own-00-own-function-element-to-callback COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00own_function_element_to_callback.ts")
+tslang_add_test(NAME test-jit-00-this-constructor-class-value COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00this_constructor_class_value.ts")
+tslang_add_test(NAME test-jit-own-00-this-constructor-class-value COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00this_constructor_class_value.ts")
 tslang_add_test(NAME test-jit-own-00-local-expando-properties COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00local_expando_properties.ts")
 tslang_add_test(NAME test-jit-own-00-object-assign-function COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_assign_function.ts")
 tslang_add_test(NAME test-jit-own-00-object-assign-function-self COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_assign_function_self.ts")
@@ -5314,6 +5317,7 @@ set(TSLANG_CORPUS
     00conditional_type_undefined_extends.ts
     00function_array_as_closure_array.ts
     00own_function_element_to_callback.ts
+    00this_constructor_class_value.ts
     00union_of_arrays_to_array.ts
     00for_of_close_iterator_object.ts
     00generic_rest_spread_array.ts
