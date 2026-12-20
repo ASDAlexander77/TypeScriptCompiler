@@ -11356,9 +11356,13 @@ class MLIRGenImpl
                 {
                     // a function is never falsy: an optional one is false only when it is not there, so
                     // `compare && compare(a, b)` is `undefined | number`, as in TypeScript
-                    resultFalse = mth.isAnyFunctionType(optType.getElementType())
-                                      ? builder.create<mlir_ts::UndefOp>(location, getUndefinedType()).getResult()
-                                      : builder.create<mlir_ts::CastOp>(location, optType.getElementType(), resultFalse).getResult();
+                    // Anything else is false absent or as a falsy value of its own (`""`, `0`): `l` as it is, so
+                    // `t[1] && "has"` of an absent element is undefined. A cast to the element took its default
+                    // (`null`, typeof "string") and warned "casting from optional (undefined) value" (#2000)
+                    if (mth.isAnyFunctionType(optType.getElementType()))
+                    {
+                        resultFalse = builder.create<mlir_ts::UndefOp>(location, getUndefinedType());
+                    }
                 }
             }
             else

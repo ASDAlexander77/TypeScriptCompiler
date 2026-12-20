@@ -7592,6 +7592,16 @@ set_tests_properties(test-compile-diagnostic-location-optional-element-or-defaul
 tslang_add_test(NAME test-jit-diagnostic-location-optional-element-or-default
                 COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/diagnostic-location/optional_element_or_default.ts")
 
+# `t[1] && "has"` of an optional tuple element compiles with no warning, and is undefined where it is absent (#2000).
+add_test(NAME test-compile-diagnostic-location-optional-element-and
+         COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=none
+                 "${PROJECT_SOURCE_DIR}/test/tester/diagnostic-location/optional_element_and.ts"
+                 -o "${CMAKE_CURRENT_BINARY_DIR}/diagnostic-location-optional-element-and.obj")
+set_tests_properties(test-compile-diagnostic-location-optional-element-and
+                     PROPERTIES FAIL_REGULAR_EXPRESSION "warning:|error:|Stack dump|Assertion failed")
+tslang_add_test(NAME test-jit-diagnostic-location-optional-element-and
+                COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/diagnostic-location/optional_element_and.ts")
+
 # A switch's case of another kind of primitive (a string for a number) is an error, as it can never
 # match: the switch's value was cast to the case's type instead.
 add_test(NAME test-compile-diagnostic-location-switch-case-type
