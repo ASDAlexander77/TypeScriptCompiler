@@ -64,15 +64,17 @@ Start a new project:
 tslang --new Test1
 ```
 
-creates a Visual Studio Code project, and
+creates a Visual Studio Code project with a `tsconfig.json`, which also holds tslang's options (`"tslang": { "mm": "rc" }`),
+so `tslang` with no arguments in that folder runs it. `tslang --emit=check hello.ts` reports a build's errors and warnings
+without building, and the [VS Code extension](editors/vscode/README.md) shows them while you type.
 
 ```bat
 tslang --cmake Test1
 ```
 
-a CMake project for mixed C++/TypeScript (see [What's new](docs/whats-new.md) for building it).
+creates a CMake project for mixed C++/TypeScript (see [What's new](docs/whats-new.md) for building it).
 
-More in [Running and compiling programs](docs/running.md): a larger example, the JIT cache,
+More in [Running and compiling programs](docs/running.md): a larger example, the project file, the JIT cache,
 debugging JIT code with GDB, and the environment variables the linker uses.
 
 ## Memory models
@@ -133,7 +135,7 @@ What a kernel and the GPU library can do:
   callbacks: `gpuMap`, `gpuFilter`, `gpuFold`, sorting by a compare.
 - **Data that stays on the GPU:** `GpuArray<T>` lives there across launches (`gpuWrite` updates a part of it),
   `gpuBatch` keeps a function's arrays there, and launches can run without waiting.
-- `float`, `number`, `int` and `f16`, under `-mm=gc`, `-mm=rc` and `-mm=own`.
+- `float`, `number`, `int` and `f16`, under `-mm=gc` and `-mm=rc`, and under `-mm=own` with a few limits.
 
 | On an RTX 5080 | |
 | --- | --- |
@@ -208,8 +210,10 @@ and 32 batched 128³ products in one graph in about 1 ms. See [NPU graphs](docs/
 | C and C++ bindings with `tsbindgen` | [docs/tsbindgen.md](docs/tsbindgen.md) |
 | Calling C++ classes (`@cpp`) | [docs/cpp-classes.md](docs/cpp-classes.md) |
 | JSX in `.tsx` files: elements as calls of your own factory | [docs/jsx.md](docs/jsx.md) |
-| GPU kernels (`@kernel`, `gpuLaunch`) on NVIDIA, AMD and Intel GPUs | [docs/gpu.md](docs/gpu.md) |
-| NPU graphs: matrix products, convolutions, pooling, attention and element-wise math (`npuMatMul`, `npuRun`; Intel AI Boost through Level Zero) | [docs/npu.md](docs/npu.md) |
+| GPU kernels (`@kernel`, `gpuLaunch`), matrix products (`gpuMatMul`) and arrays kept on the GPU (`GpuArray`) on NVIDIA, AMD and Intel GPUs | [docs/gpu.md](docs/gpu.md) |
+| NPU graphs: matrix products, convolutions, pooling, attention and element-wise math (`npuMatMul`, `npuRun`), element-wise kernels (`npuLaunch`) and arrays kept on the NPU (`NpuArray`); Intel AI Boost through Level Zero | [docs/npu.md](docs/npu.md) |
+| Models in TypeScript: a [language model from Hugging Face](docs/how/examples/npu-chat/README.md) on the NPU and the GPU, a [transformer trained and run on the NPU](docs/how/examples/npu-adder/README.md) | [docs/how/examples](docs/how/examples) |
+| Errors and warnings in VS Code while you type | [editors/vscode](editors/vscode/README.md) |
 | `.ts` files in a Visual Studio C++ project (build customization) | [docs/VisualStudio/CustomTool](docs/VisualStudio/CustomTool/README.md) |
 | Building the compiler from source | [docs/building.md](docs/building.md) |
 | The numbers of tslang's errors and warnings, `tslang(N)` | [docs/diagnostic-codes.md](docs/diagnostic-codes.md) |
