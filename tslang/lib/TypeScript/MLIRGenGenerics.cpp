@@ -2622,7 +2622,7 @@ namespace mlirgen
                                                              GenericClassInfo::TypePtr genericClassInfo,
                                                              const GenContext &genericTypeGenContext)
     {
-        if (!llvm::is_contained(classInstantiationsInProgress, genericClassInfo.get()))
+        if (!predeclaringCachedImports && !llvm::is_contained(classInstantiationsInProgress, genericClassInfo.get()))
         {
             return mlir_ts::ClassType();
         }
@@ -2665,8 +2665,11 @@ namespace mlirgen
         }
 
         auto namePtr = StringRef(name).copy(stringAllocator);
+        // (one deferred while the cached imports are predeclared is made by whichever pass looks it up first: the
+        // discovery pass's module is another)
         deferredClassSpecializations.insert_or_assign(
-            namePtr, DeferredClassSpecialization{genericClassInfo, typeArguments, location, theModule.getOperation()});
+            namePtr, DeferredClassSpecialization{genericClassInfo, typeArguments, location,
+                                                 predeclaringCachedImports ? nullptr : theModule.getOperation()});
 
         LLVM_DEBUG(llvm::dbgs() << "\n!! deferred specialized class: " << namePtr << "\n";);
 
@@ -2685,7 +2688,8 @@ namespace mlirgen
         auto deferred = found->second;
         deferredClassSpecializations.erase(found);
         // (of a module that is gone: a discovery pass's; or of a generic one of which failed already)
-        if (deferred.module != theModule.getOperation() || failedGenericClasses.contains(deferred.genericClassInfo->fullName))
+        if ((deferred.module && deferred.module != theModule.getOperation())
+            || failedGenericClasses.contains(deferred.genericClassInfo->fullName))
         {
             return ClassInfo::TypePtr();
         }

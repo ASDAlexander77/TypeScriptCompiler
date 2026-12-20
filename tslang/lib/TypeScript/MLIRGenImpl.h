@@ -32325,6 +32325,13 @@ class MLIRGenImpl
     // the generics one of which failed so: theirs are deferred still, but not made in full again - the program has
     // its error, and made eagerly or again, each pass walked down the chain once more
     llvm::StringSet<> failedGenericClasses;
+    // The JIT cache's cached imports are declared before the discovery pass, for real (predeclareCachedImports). A
+    // generic class instantiated there - `ObjectDictionary<string>`, a getter's result in lib.d.ts (`get groups()`) - is
+    // its type alone, made in full when first looked up (deferClassSpecialization), by either pass: its methods call
+    // functions declared further down the file (`charCodeAt`), which no discovery pass has declared yet. Made in full
+    // there, its members failed, and the next use made it again: "redefinition of symbol named
+    // 'ObjectDictionary<!ts.string>.get'" (#2006).
+    bool predeclaringCachedImports = false;
 
     mlir_ts::ClassType deferClassSpecialization(mlir::Location location, GenericClassInfo::TypePtr genericClassInfo,
                                                 const GenContext &genericTypeGenContext);

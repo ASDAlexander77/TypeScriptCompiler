@@ -11047,6 +11047,14 @@ add_test(NAME test-jit-finished-decls
                  "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/finished-decls"
                  "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/finished-decls"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/finished-decls.cmake")
+# A generic's instance named by a file referenced by a module declared before discovery: its type alone there, made in
+# full when first looked up (#2006, predeclare-generic.cmake).
+add_test(NAME test-jit-predeclare-generic
+         COMMAND ${CMAKE_COMMAND}
+                 "-DTSLANG=$<TARGET_FILE:tslang>"
+                 "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/predeclare-generic"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/predeclare-generic"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/predeclare-generic.cmake")
 # The JIT cache's compiles share their parses: each file parsed once in a cold run (parse-pool.cmake).
 add_test(NAME test-parse-pool
          COMMAND ${CMAKE_COMMAND}

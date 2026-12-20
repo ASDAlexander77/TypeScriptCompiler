@@ -3293,6 +3293,10 @@ namespace mlirgen
             postponedMessages.emplace_back(new mlir::Diagnostic(std::move(diag)));
         });
 
+        // the generic classes instantiated here: their types alone (predeclaringCachedImports)
+        MLIRValueGuard<bool> predeclaringGuard(predeclaringCachedImports);
+        predeclaringCachedImports = true;
+
         // what the real pass declares them in: its stage, and its exports put back (mlirCodeGenModule starts its own)
         MLIRValueGuard<Stages> stageGuard(stage);
         stage = Stages::SourceGeneration;
