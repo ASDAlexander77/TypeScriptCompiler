@@ -13,6 +13,7 @@ fetch.ts                        # (default library) fetch(): the host has no net
 json.ts none                    # (default library) builds a 100000-character string a character at a time: -mm=none frees none of the ~5 GB, more than a wasm memory holds
 00weak_field.ts rc              # @weak fields are an error under rc by design (own spec 93), as WeakRef is
 regexp_property_escapes.ts wasm32,wasm64 # (default library) \p{...}: the host matches with JavaScript's RegExp over the text's bytes, which has no property escapes for UTF-8
+regexp_property_escapes.ts emscripten,emscripten-pthread # (default library) libc++ frees a \p{...} pattern's states recursively: the expanded classes overflow the 1 MB stack of a debug link (TypeScriptCompiler#1986)
 
 # Emscripten (--triple=emscripten): a standalone program, one thread, stdio only. Linked by em++ -pthread
 # (--triple=emscripten-pthread) it has threads and Node's file system
