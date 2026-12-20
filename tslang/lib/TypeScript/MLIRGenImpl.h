@@ -477,6 +477,13 @@ class MLIRGenImpl
     // so its address is never another node's (cheap dry runs 1b).
     llvm::DenseMap<const void *, std::pair<Node, std::shared_ptr<LoopWritesOfNode>>> loopWritesCache;
 
+    // `new Array(n).fill(v)`: the `new Array(n)` that the call being generated fills, and the array type its value gives
+    // it - made a plain array of that type, as `const a: T[] = new Array(n)` is (USER RULING #1980). Set only while that
+    // call is generated: a generic's instances may fill with values of other types. Known by its place in the source:
+    // the node generated is not always the one the call holds (a copy of it)
+    std::pair<int, int> filledNewArrayPlace = {-1, -1};
+    mlir::Type filledNewArrayType;
+
     // ...and, the same way, the other walks of a function's AST each pass repeats: whether a declaration holds what a dry
     // run of it would discover first (discoveryTeachesNothing), and the names a body assigns (assignedNamesOf)
     llvm::DenseMap<const void *, std::pair<Node, bool>> holdsNestedCache;
@@ -18433,6 +18440,8 @@ class MLIRGenImpl
     void convertersAsCallbacks(CallExpression callExpression, const GenContext &genContext);
 
     ValueOrLogicalResult mlirGen(CallExpression callExpression, const GenContext &genContext);
+    // mlirGen(CallExpression) after its `new Array(n).fill(v)` hint (#1980)
+    ValueOrLogicalResult mlirGenCallExpressionBody(CallExpression callExpression, const GenContext &genContext);
     std::optional<ValueOrLogicalResult> mlirGenFunctionBind(CallExpression callExpression, const GenContext &genContext);
     bool declaresThisParameter(Expression callee, Node from);
     mlir::Type overloadReturnTypeOfCall(CallExpression callExpression, const GenContext &genContext);

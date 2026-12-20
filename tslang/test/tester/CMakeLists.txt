@@ -6537,8 +6537,9 @@ foreach(json_iface_mm gc rc)
     endforeach()
 endforeach()
 
-# Promise.allSettled of a promise that is rejected (#1555), JSON.stringify of objects of different shapes (#1569)
-foreach(settled_test all_settled json_shapes)
+# Promise.allSettled of a promise that is rejected (#1555), JSON.stringify of objects of different shapes (#1569), new Array
+# as a plain array (#1980)
+foreach(settled_test all_settled json_shapes new_array_plain)
 foreach(settled_mm gc rc own)
     foreach(settled_mode jit compile)
         add_test(NAME test-${settled_mode}-${settled_mm}-defaultlib-${settled_test}

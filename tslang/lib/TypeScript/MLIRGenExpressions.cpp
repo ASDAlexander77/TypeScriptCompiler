@@ -4567,6 +4567,80 @@ namespace mlirgen
 
     ValueOrLogicalResult MLIRGenImpl::mlirGen(CallExpression callExpression, const GenContext &genContext)
     {
+        auto callExpr = callExpression->expression.as<Expression>();
+
+        // `new Array(n).fill(v)`, `new Array<T>(n).fill(v)`: a plain array of v's type, or T (USER RULING #1980; it was the
+        // default library's Array class,
+        // whose fill hands back its inner array: under -mm=own a borrow, not to be returned)
+        if (callExpr == SyntaxKind::PropertyAccessExpression && callExpression->arguments.size() >= 1
+            && callExpression->arguments.front() != SyntaxKind::SpreadElement)
+        {
+            auto access = callExpr.as<PropertyAccessExpression>();
+            auto object = stripParentheses(access->expression);
+            if (MLIRHelper::getName(access->name) == "fill" && object == SyntaxKind::NewExpression)
+            {
+                auto newExpression = object.as<NewExpression>();
+                if (newExpression->expression == SyntaxKind::Identifier
+                    && MLIRHelper::getName(newExpression->expression.as<Identifier>()) == "Array"
+                    && newExpression->typeArguments.size() <= 1 && newExpression->arguments.size() == 1
+                    && newExpression->arguments.front() != SyntaxKind::SpreadElement && !symbolTable.lookup("Array").first)
+                {
+                    // (of the type written, `new Array<string>(n).fill(".")`)
+                    auto typeWritten = newExpression->typeArguments.size() == 1;
+                    auto argumentType = evaluate(callExpression->arguments.front(), genContext);
+                    argumentType = argumentType ? mth.wideStorageType(mth.stripLiteralType(argumentType)) : argumentType;
+                    auto valueType = typeWritten ? getType(newExpression->typeArguments.front(), genContext) : argumentType;
+                    auto filled = callExpression;
+                    if (valueType && isa<mlir::IntegerType>(valueType) && !typeWritten)
+                    {
+                        valueType = getNumberType();
+                    }
+
+                    if (valueType)
+                    {
+                        // (a number literal is an integer here; JavaScript's array of it is of numbers: the value is given
+                        // as a number, `new Array(n).fill(<number>0)`, or fill's T is the integer's and the array cast to it)
+                        if (argumentType && isa<mlir::IntegerType>(argumentType) && isa<mlir_ts::NumberType>(valueType))
+                        {
+                            NodeFactory nf(NodeFactoryFlags::None);
+                            NodeArray<Expression> arguments;
+                            for (auto argument : callExpression->arguments)
+                            {
+                                arguments.push_back(argument);
+                            }
+
+                            auto asNumber = nf.createTypeAssertion(nf.createToken(SyntaxKind::NumberKeyword).as<TypeNode>(), arguments.front());
+                            asNumber->pos = arguments.front()->pos;
+                            asNumber->_end = arguments.front()->_end;
+                            arguments[0] = asNumber;
+                            filled = nf.createCallExpression(callExpression->expression, callExpression->typeArguments, arguments);
+                            filled->pos = callExpression->pos;
+                            filled->_end = callExpression->_end;
+                            filled->parent = callExpression->parent;
+                        }
+                    }
+
+                    if (valueType && newExpression->pos >= 0 && !isa<mlir_ts::AnyType, mlir_ts::UnknownType, mlir_ts::NullType, mlir_ts::UndefinedType,
+                                          mlir_ts::NeverType, mlir_ts::VoidType>(valueType))
+                    {
+                        auto savedPlace = filledNewArrayPlace;
+                        auto savedType = filledNewArrayType;
+                        filledNewArrayPlace = {static_cast<int>(newExpression->pos), static_cast<int>(newExpression->_end)};
+                        filledNewArrayType = getArrayType(valueType);
+                        auto result = mlirGenCallExpressionBody(filled, genContext);
+                        filledNewArrayPlace = savedPlace;
+                        filledNewArrayType = savedType;
+                        return result;
+                    }
+                }
+            }
+        }
+
+        return mlirGenCallExpressionBody(callExpression, genContext);
+    }
+
+    ValueOrLogicalResult MLIRGenImpl::mlirGenCallExpressionBody(CallExpression callExpression, const GenContext &genContext)
+    {
         auto location = loc(callExpression);
 
         // `.holds_layout<T>(o)` (made by mlirGenMethodOfAny): whether the `any` o holds a value of the layout of T
@@ -4771,6 +4845,7 @@ namespace mlirgen
         convertersAsCallbacks(callExpression, genContext);
 
         auto callExpr = callExpression->expression.as<Expression>();
+
 
         // `Array(3)`, `Array<number>(3)`, `Array(1, 2)`: `new Array(...)`, as in JavaScript (it was the default
         // library's static class Array, of no length and no elements: "can't resolve property '.index' of class
@@ -6946,12 +7021,17 @@ namespace mlirgen
 
         // `const c: string[] = new Array(2)`: a length, and the elements of the type it is given to (they were the
         // length's own type: "invalid cast from s32[] to string[]")
+        // ...and `new Array(n).fill(v)`: of v's type (filledNewArrayType, #1980)
+        auto filledType = filledNewArrayPlace.first >= 0 &&
+                                  filledNewArrayPlace == std::make_pair(static_cast<int>(newExpression->pos), static_cast<int>(newExpression->_end))
+                              ? filledNewArrayType
+                              : mlir::Type();
         if (typeExpression == SyntaxKind::Identifier && MLIRHelper::getName(typeExpression.as<Identifier>()) == "Array" &&
-            newExpression->typeArguments.size() == 0 && newExpression->arguments.size() == 1 &&
+            (newExpression->typeArguments.size() == 0 || filledType) && newExpression->arguments.size() == 1 &&
             newExpression->arguments.front() != SyntaxKind::SpreadElement && !symbolTable.lookup("Array").first &&
-            genContext.receiverType)
+            (genContext.receiverType || filledType))
         {
-            if (auto receiverArray = dyn_cast<mlir_ts::ArrayType>(mth.stripOptionalType(genContext.receiverType)))
+            if (auto receiverArray = dyn_cast<mlir_ts::ArrayType>(filledType ? filledType : mth.stripOptionalType(genContext.receiverType)))
             {
                 auto lengthType = evaluate(newExpression->arguments.front(), genContext);
                 if (lengthType)
