@@ -1148,6 +1148,16 @@ namespace mlirgen
                     EXIT_IF_FAILED_OR_NO_VALUE(number)
                     numberValue = V(number);
                 }
+                // `+[5]`: the array's text read as a number, as Number([5]) does (`[]` is 0, `[1, 2]` NaN); a cast
+                // straight to a number gave the array's address (#2011)
+                else if (isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType>(expressionValue.getType()))
+                {
+                    mlir::Value text;
+                    {
+                        CAST(text, location, getStringType(), expressionValue, genContext);
+                    }
+                    CAST(numberValue, location, getNumberType(), text, genContext);
+                }
                 else if (expressionValue.getType() != getNumberType() && !expressionValue.getType().isIntOrIndexOrFloat())
                 {
                     CAST(numberValue, location, getNumberType(), expressionValue, genContext);
