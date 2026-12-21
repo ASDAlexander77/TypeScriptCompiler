@@ -3793,7 +3793,9 @@ namespace mlirgen
                     type = getOptionalType(type);
                 }
 
-                types.push_back({TupleFieldName(namedTupleMember->name, genContext), type, false, mlir_ts::AccessLevel::Public});
+                // `...nums: number[]`, the rest element: the array of the values after the others (#2018)
+                auto isRest = !!namedTupleMember->dotDotDotToken && isa<mlir_ts::ArrayType>(type);
+                types.push_back({TupleFieldName(namedTupleMember->name, genContext), type, false, mlir_ts::AccessLevel::Public, isRest});
                 arrayMode = false;
             }
             else if (typeItem == SyntaxKind::LiteralType)
@@ -3826,8 +3828,16 @@ namespace mlirgen
                 auto spreadType = mth.convertConstTupleTypeToTupleType(getType(typeItem.as<RestTypeNode>()->type, genContext));
                 for (auto &field : mlir::cast<mlir_ts::TupleType>(spreadType).getFields())
                 {
-                    types.push_back({mlir::Attribute(), field.type, false, mlir_ts::AccessLevel::Public});
+                    types.push_back({mlir::Attribute(), field.type, false, mlir_ts::AccessLevel::Public, field.isRest});
                 }
+            }
+            else if (typeItem == SyntaxKind::RestType && [&]() {
+                         return isa_and_nonnull<mlir_ts::ArrayType>(getType(typeItem.as<RestTypeNode>()->type, genContext));
+                     }())
+            {
+                // `...number[]`, the rest element: the array of the values after the others (#2018)
+                types.push_back({mlir::Attribute(), getType(typeItem.as<RestTypeNode>()->type, genContext), false,
+                                 mlir_ts::AccessLevel::Public, true});
             }
             else
             {

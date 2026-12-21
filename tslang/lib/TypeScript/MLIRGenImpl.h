@@ -3356,6 +3356,19 @@ class MLIRGenImpl
     {
         for (auto [position, tempFieldInfo] : enumerate(tempTuple.getFields()))
         {
+            // the rest element of `[T, ...T[]]` (#2018): its element is each element given from there on, unless they are
+            // given as a rest element too
+            if (tempFieldInfo.isRest && !(typeTuple.size() > 0 && typeTuple.getFieldInfo(typeTuple.size() - 1).isRest))
+            {
+                auto restElementType = mlir::cast<mlir_ts::ArrayType>(tempFieldInfo.type).getElementType();
+                for (auto index = position; index < typeTuple.size(); index++)
+                {
+                    inferType(location, restElementType, typeTuple.getFieldInfo(index).type, results, genContext);
+                }
+
+                return true;
+            }
+
             // a field of `[K, V]` has no name, and every unnamed field looked up by its (null) id
             // found the first: K and V both took the first element's type
             auto index = tempFieldInfo.id
@@ -18324,7 +18337,8 @@ class MLIRGenImpl
     bool isTupleOfElements(mlir::Type type)
     {
         auto tupleType = dyn_cast<mlir_ts::TupleType>(mth.convertConstTupleTypeToTupleType(type));
-        return tupleType && tupleType.size() > 0
+        // (not one ending in a rest element, whose elements from it on are an array's, #2018)
+        return tupleType && tupleType.size() > 0 && !tupleType.getFields().back().isRest
                && (llvm::none_of(tupleType.getFields(), [](auto &field) { return !!field.id; })
                    || namedTupleTypes.contains(tupleType));
     }
@@ -19043,6 +19057,38 @@ class MLIRGenImpl
                         {
                             CAST_A(castTuple, location, tupleType, varArgOperands.front(), genContext);
                             operands.push_back(castTuple);
+                        }
+                        // ending in a rest element (`...a: [name: string, ...nums: number[]]`): the elements before it,
+                        // then an array of the arguments after them (#2018: a fixed count of them was expected)
+                        else if (tupleType.size() > 0 && tupleType.getFieldInfo(tupleType.size() - 1).isRest)
+                        {
+                            auto fixedCount = tupleType.size() - 1;
+                            if (varArgOperands.size() < fixedCount)
+                            {
+                                emitError(location) << TSLANG_CODE(20608) << "expected at least " << fixedCount
+                                                    << " arguments for the rest parameter, but got " << varArgOperands.size();
+                                return mlir::failure();
+                            }
+
+                            SmallVector<mlir::Value> elements;
+                            for (auto index = 0U; index < fixedCount; index++)
+                            {
+                                CAST_A(castElement, location, tupleType.getFieldInfo(index).type, varArgOperands[index], genContext);
+                                elements.push_back(castElement);
+                            }
+
+                            auto restArrayType = mlir::cast<mlir_ts::ArrayType>(tupleType.getFieldInfo(fixedCount).type);
+                            SmallVector<mlir::Value> restOperands;
+                            for (auto index = fixedCount; index < varArgOperands.size(); index++)
+                            {
+                                CAST_A(castElement, location, restArrayType.getElementType(), varArgOperands[index], genContext);
+                                restOperands.push_back(castElement);
+                            }
+
+                            // (as the array of a rest parameter, below)
+                            mlirGenRetainCaptured(location, restOperands);
+                            elements.push_back(builder.create<mlir_ts::CreateArrayOp>(location, restArrayType, restOperands));
+                            operands.push_back(builder.create<mlir_ts::CreateTupleOp>(location, tupleType, elements));
                         }
                         else if (varArgOperands.size() != tupleType.size())
                         {
@@ -20070,12 +20116,21 @@ class MLIRGenImpl
                 }
 
                 auto element = i - lastArgIndex;
-                if (element >= varArgTuple.size())
+                // (from a rest element on, `[string, ...number[]]`, an element of its array, #2018)
+                auto restIndex = varArgTuple.size() > 0 && varArgTuple.getFields().back().isRest ? varArgTuple.size() - 1 : varArgTuple.size();
+                if (element >= restIndex)
                 {
-                    break;
-                }
+                    if (restIndex == varArgTuple.size())
+                    {
+                        break;
+                    }
 
-                argTypeDestFuncType = varArgTuple.getFieldInfo(element).type;
+                    argTypeDestFuncType = mlir::cast<mlir_ts::ArrayType>(varArgTuple.getFields().back().type).getElementType();
+                }
+                else
+                {
+                    argTypeDestFuncType = varArgTuple.getFieldInfo(element).type;
+                }
             }
             else if (isVarArg && i >= lastArgIndex)
             {
@@ -21729,7 +21784,7 @@ class MLIRGenImpl
                 }
 
                 matched++;
-                fields.push_back({field.id, fieldType, field.isConditional, field.accessLevel});
+                fields.push_back({field.id, fieldType, field.isConditional, field.accessLevel, field.isRest});
             }
 
             if (matched != (int)smallerFields.size())
@@ -21779,7 +21834,7 @@ class MLIRGenImpl
                 return mlir::Type();
             }
 
-            fields.push_back({leftField.id, fieldType, leftField.isConditional, leftField.accessLevel});
+            fields.push_back({leftField.id, fieldType, leftField.isConditional, leftField.accessLevel, leftField.isRest});
         }
 
         return getTupleType(fields);
@@ -22353,6 +22408,26 @@ class MLIRGenImpl
                 {
                     receiverType = ofLength;
                 }
+            }
+
+            // a tuple ending in a rest element (`[name: string, ...nums: number[]]`, #2018): the literal is made as the
+            // tuple of its elements (`["w", 1, 2]` a `[string, number, number]`), then cast to it (castTupleToTuple)
+            if (auto restTupleType = dyn_cast_or_null<mlir_ts::TupleType>(mth.stripOptionalType(receiverType));
+                restTupleType && restTupleType.size() > 0 && restTupleType.getFields().back().isRest
+                && llvm::none_of(arrayElements, [](auto element) { return element == SyntaxKind::SpreadElement; })
+                && arrayElements.size() >= restTupleType.size() - 1)
+            {
+                SmallVector<mlir_ts::FieldInfo> elementFields;
+                for (auto index = 0U; index < arrayElements.size(); index++)
+                {
+                    auto fixed = index < restTupleType.size() - 1;
+                    auto fieldType = fixed
+                        ? restTupleType.getFieldInfo(index).type
+                        : mlir::cast<mlir_ts::ArrayType>(restTupleType.getFields().back().type).getElementType();
+                    elementFields.push_back({mlir::Attribute(), fieldType, false, mlir_ts::AccessLevel::Public});
+                }
+
+                receiverType = getTupleType(elementFields);
             }
 
             // TODO: isGenericType is applied as hack here, find out the issue
@@ -32069,7 +32144,7 @@ class MLIRGenImpl
             }
 
             changed |= fieldType != field.type;
-            fields.push_back({field.id, fieldType, field.isConditional, field.accessLevel});
+            fields.push_back({field.id, fieldType, field.isConditional, field.accessLevel, field.isRest});
         }
 
         return changed ? getTupleType(fields) : type;

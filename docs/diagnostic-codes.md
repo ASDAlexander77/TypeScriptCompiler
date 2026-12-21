@@ -889,3 +889,4 @@ In the text, `…` stands for the parts of the message made at compile time (nam
 | 20878 | error | the object's accessors of '…' are not known here: a field of interface '…' can be filled by the accessors of an object literal of this module only | MLIRGenInterfaces.cpp |
 | 20879 | error | bind with arguments to give the function is not supported: write an arrow …that calls it with them | MLIRGenExpressions.cpp |
 | 20880 | error | '…' holds its keys through the garbage collector's weak links, which -mm=… does not have; it needs -mm=gc (a Map …keyed by the objects keeps them alive instead) | MLIRGenExpressions.cpp |
+| 20881 | error | a rest element of a tuple ending in one ('...r') can only start where that one does, at element …; element … of a tuple ending in a rest element is read by a rest element ('...r') at element … | MLIRGenVariables.cpp |

@@ -351,6 +351,35 @@ namespace mlirgen
         auto tupleAccess = [&](auto tupleType) -> mlir::Value {
             MLIRCodeLogic mcl(builder, compileOptions);
             auto [fieldIndex, fieldType, accessLevel] = mcl.TupleFieldTypeNoError(tupleType, cl.getAttribute());
+
+            // ending in a rest element (`[name: string, ...nums: number[]]`, #2018): its length is the elements before
+            // it and that array's; an element from it on is the array's, `t[1]` was the array itself
+            auto restIndex = tupleType.size() > 0 && tupleType.getFieldInfo(tupleType.size() - 1).isRest
+                ? (int)tupleType.size() - 1 : -1;
+            if (restIndex >= 0 && fieldIndex < 0 && name == LENGTH_FIELD_NAME && isa<mlir_ts::TupleType>(objectValue.getType()))
+            {
+                auto restField = tupleType.getFieldInfo(restIndex);
+                auto restArray = builder.create<mlir_ts::ExtractPropertyOp>(
+                    location, restField.type, objectValue, builder.getDenseI64ArrayAttr({(int64_t)restIndex}));
+                auto restLength = builder.create<mlir_ts::LengthOfOp>(location, builder.getIndexType(), restArray);
+                auto restLengthNumber = cast(location, getNumberType(), restLength, genContext);
+                if (restLengthNumber.failed_or_no_value())
+                {
+                    return mlir::Value();
+                }
+
+                auto fixedCount = builder.create<mlir_ts::ConstantOp>(location, getNumberType(), builder.getF64FloatAttr(restIndex));
+                return builder.create<mlir_ts::ArithmeticBinaryOp>(location, getNumberType(),
+                    builder.getI32IntegerAttr((int)SyntaxKind::PlusToken), fixedCount, V(restLengthNumber));
+            }
+
+            if (restIndex >= 0 && fieldIndex == restIndex && isa<mlir::IntegerAttr>(cl.getAttribute()))
+            {
+                emitError(location) << TSLANG_CODE(20881) << "element " << restIndex
+                                    << " of a tuple ending in a rest element is read by a rest element ('const [..., ...r] = t')";
+                return mlir::Value();
+            }
+
             if (fieldIndex < 0)
             {
                 // a tuple's length is its number of elements, known here
@@ -2219,6 +2248,47 @@ namespace mlirgen
             && !argumentExpression.getDefiningOp<mlir_ts::ConstantOp>())
         {
             argumentExpression = builder.create<mlir_ts::ConstantOp>(location, literalType, literalType.getValue());
+        }
+
+        // `t[i]` of a tuple ending in a rest element (`[name: string, ...nums: number[]]`, #2018): from it on, an element
+        // of its array, `t[2]` is `t.nums[1]` (it was the array itself). An index known at run time only is not taken
+        if (auto restTupleType = dyn_cast<mlir_ts::TupleType>(expression.getType());
+            restTupleType && restTupleType.size() > 0 && restTupleType.getFields().back().isRest)
+        {
+            auto restIndex = (int64_t)restTupleType.size() - 1;
+            std::optional<int64_t> index;
+            if (auto constOp = argumentExpression.getDefiningOp<mlir_ts::ConstantOp>())
+            {
+                if (auto intAttr = dyn_cast<mlir::IntegerAttr>(constOp.getValue()))
+                {
+                    index = intAttr.getValue().getSExtValue();
+                }
+                else if (auto floatAttr = dyn_cast<mlir::FloatAttr>(constOp.getValue());
+                         floatAttr && floatAttr.getValueAsDouble() == (double)(int64_t)floatAttr.getValueAsDouble())
+                {
+                    index = (int64_t)floatAttr.getValueAsDouble();
+                }
+                else if (isa<mlir::StringAttr>(constOp.getValue()))
+                {
+                    index = -1;
+                }
+            }
+
+            if (!index)
+            {
+                emitError(location) << TSLANG_CODE(20881) << "an element of a tuple ending in a rest element is read at a known "
+                                       "index only: take it apart, 'const [a, ...rest] = t', and read 'rest[i]'";
+                return mlir::failure();
+            }
+
+            if (*index >= restIndex)
+            {
+                auto restArray = builder.create<mlir_ts::ExtractPropertyOp>(
+                    location, restTupleType.getFields().back().type, expression, builder.getDenseI64ArrayAttr({restIndex}));
+                auto restPosition = builder.create<mlir_ts::ConstantOp>(location, getNumberType(),
+                                                                        builder.getF64FloatAttr((double)(*index - restIndex)));
+                return mlirGenElementAccess(location, restArray, restPosition, isConditionalAccess, genContext);
+            }
         }
 
         // collapse union type

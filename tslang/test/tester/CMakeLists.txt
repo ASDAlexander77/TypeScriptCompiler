@@ -880,6 +880,7 @@ tslang_add_test(NAME test-compile-00-generic-class-constructor-inference COMMAND
 tslang_add_test(NAME test-compile-00-00method-bind COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00method_bind.ts")
 tslang_add_test(NAME test-compile-00-00generic-call-signature-interface COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_call_signature_interface.ts")
 tslang_add_test(NAME test-compile-00-00print-spread COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00print_spread.ts")
+tslang_add_test(NAME test-compile-00-00tuple-rest-element COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00tuple_rest_element.ts")
 # A class inferred from its constructor's arguments is not also made with its defaults:
 # `new Pairs([["one", 1]])` made all of Pairs<any, any> beside Pairs<string, si32>.
 add_test(NAME test-generic-class-inference-no-default-specialization
@@ -2198,6 +2199,9 @@ tslang_add_test(NAME test-jit-00-class-accessor-untyped-setter COMMAND test-runn
 tslang_add_test(NAME test-jit-00-class-super COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_super.ts")
 tslang_add_test(NAME test-jit-00-class-implicit-constructor COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_implicit_constructor.ts")
 tslang_add_test(NAME test-jit-00-class-super-static COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_super_static.ts")
+tslang_add_test(NAME test-jit-00-00tuple-rest-element COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00tuple_rest_element.ts")
+tslang_add_test(NAME test-jit-own-00-00tuple-rest-element COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00tuple_rest_element.ts")
+tslang_add_test(NAME test-jit-rc-00-00tuple-rest-element COMMAND test-runner -jit -mm=rc "${PROJECT_SOURCE_DIR}/test/tester/tests/00tuple_rest_element.ts")
 tslang_add_test(NAME test-jit-00-00method-bind COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00method_bind.ts")
 tslang_add_test(NAME test-jit-00-00print-spread COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00print_spread.ts")
 tslang_add_test(NAME test-jit-own-00-00print-spread COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00print_spread.ts")
@@ -10075,6 +10079,7 @@ set_tests_properties(test-jit-own-shared-weak-field-stop
     00method_bind.ts
     00generic_call_signature_interface.ts
     00print_spread.ts
+    00tuple_rest_element.ts
 )after")
 add_test(NAME test-own-weak-field-stop
          COMMAND ${CMAKE_COMMAND}
@@ -13468,6 +13473,17 @@ add_test(NAME test-own-fallback-generator-closure-assigns-param-stays-error-mess
                  "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_generator_closure_assigns_param_stays_error.ts")
 set_tests_properties(test-own-fallback-generator-closure-assigns-param-stays-error-message
                      PROPERTIES PASS_REGULAR_EXPRESSION ":6:17: error: 'c' is a captured parameter and cannot be assigned")
+# a tuple ending in a rest element: `...r` from before it, and `t[i]` at an index known at run time only, are errors (#2018)
+add_test(NAME test-compile-00-tuple-rest-element-error
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib
+                 "${PROJECT_SOURCE_DIR}/test/tester/tests/00tuple_rest_element_error.ts")
+set_tests_properties(test-compile-00-tuple-rest-element-error
+                     PROPERTIES PASS_REGULAR_EXPRESSION ":4:36: error: a rest element of a tuple ending in one \\('\\.\\.\\.r'\\) can only start where that one does")
+add_test(NAME test-compile-00-tuple-rest-element-index-error
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib
+                 "${PROJECT_SOURCE_DIR}/test/tester/tests/00tuple_rest_element_index_error.ts")
+set_tests_properties(test-compile-00-tuple-rest-element-index-error
+                     PROPERTIES PASS_REGULAR_EXPRESSION ":4:41: error: an element of a tuple ending in a rest element is read at a known index only")
 # -mm=own: a generator with no type written has no throw(); the error says to write its type (#2020)
 add_test(NAME test-own-untyped-generator-return-throw-error
          COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=own

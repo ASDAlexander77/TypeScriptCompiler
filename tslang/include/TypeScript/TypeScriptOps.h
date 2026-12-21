@@ -39,19 +39,23 @@ struct FieldInfo
 {
     Attribute id;
     Type type;
-    bool isConditional;
-    AccessLevel accessLevel;
+    bool isConditional = false;
+    AccessLevel accessLevel = AccessLevel::Public;
+    // of a tuple's last field: it is the tuple's rest element (`[name: string, ...nums: number[]]`), an array of the
+    // values after the others (#2018); part of the type's identity
+    bool isRest = false;
 
     FieldInfo() = default;
     //FieldInfo(Attribute id, Type type) : id{id}, type{type}, isConditional{false}, accessLevel{AccessLevel::Public} {};
     //FieldInfo(Attribute id, Type type, bool isConditional) : id{id}, type{type}, isConditional{isConditional}, accessLevel{AccessLevel::Public} {};
-    FieldInfo(Attribute id, Type type, bool isConditional, AccessLevel accessLevel) : id{id}, type{type}, isConditional{isConditional}, accessLevel{accessLevel} {};
+    FieldInfo(Attribute id, Type type, bool isConditional, AccessLevel accessLevel, bool isRest = false)
+        : id{id}, type{type}, isConditional{isConditional}, accessLevel{accessLevel}, isRest{isRest} {};
 
     // Custom allocation called from generated constructor code
     FieldInfo allocateInto(TypeStorageAllocator &alloc) const
     {
         // return FieldInfo{alloc.copyInto(name), type};
-        return FieldInfo{id, type, isConditional, accessLevel};
+        return FieldInfo{id, type, isConditional, accessLevel, isRest};
     }
 };
 

@@ -5238,7 +5238,7 @@ class MLIRTypeHelper
                     return mergeType(location, existType, currentType, merged);
                 }
 
-                resultFields.push_back({existField.id, fieldType, existField.isConditional, existField.accessLevel});
+                resultFields.push_back({existField.id, fieldType, existField.isConditional, existField.accessLevel, existField.isRest});
             }
 
             merged = true;
