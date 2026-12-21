@@ -4351,9 +4351,55 @@ namespace mlirgen
             return isa<mlir_ts::AnyType>(srcElementType) && !isa<mlir_ts::AnyType, mlir_ts::UnknownType>(elementType);
         };
 
+        // ...and an array of objects whose numbers are integers given as an array of objects of numbers (`lines: [{ qty: 2 }]`
+        // in a literal whose other element has `lines: [] as { qty: number }[]`, #2054): each element is made the other
+        // object, as a `{ qty: s32 }` given as a `{ qty: number }` is - field by field, the same names in the same order,
+        // each the same type or a number widened (nested arrays and objects in turn)
+        std::function<bool(mlir::Type, mlir::Type)> widensFields = [&](mlir::Type srcType, mlir::Type destType) {
+            if (srcType == destType)
+            {
+                return true;
+            }
+
+            if (isNumericSource(srcType) && isNumericTarget(destType))
+            {
+                return true;
+            }
+
+            auto srcArray = dyn_cast<mlir_ts::ArrayType>(srcType);
+            auto destArray = dyn_cast<mlir_ts::ArrayType>(destType);
+            if (srcArray && destArray)
+            {
+                return widensFields(srcArray.getElementType(), destArray.getElementType());
+            }
+
+            auto srcObject = dyn_cast<mlir_ts::ObjectType>(srcType);
+            auto destObject = dyn_cast<mlir_ts::ObjectType>(destType);
+            auto srcTuple = srcObject ? dyn_cast<mlir_ts::TupleType>(srcObject.getStorageType()) : mlir_ts::TupleType();
+            auto destTuple = destObject ? dyn_cast<mlir_ts::TupleType>(destObject.getStorageType()) : mlir_ts::TupleType();
+            if (!srcTuple || !destTuple || srcTuple.getFields().size() != destTuple.getFields().size())
+            {
+                return false;
+            }
+
+            for (auto [srcField, destField] : llvm::zip(srcTuple.getFields(), destTuple.getFields()))
+            {
+                if (srcField.id != destField.id || !widensFields(srcField.type, destField.type))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        };
+        auto widensObjects = [&]() {
+            return isa<mlir_ts::ObjectType>(srcElementType) && isa<mlir_ts::ObjectType>(elementType)
+                && widensFields(srcElementType, elementType);
+        };
+
         if (srcElementType == elementType
             || !((isNumericSource(srcElementType) && isNumericTarget(elementType)) || boxesElements() || narrowsElements()
-                 || adaptsFunctions() || boxesTuples() || makesInterfaces() || unboxesElements()))
+                 || adaptsFunctions() || boxesTuples() || makesInterfaces() || unboxesElements() || widensObjects()))
         {
             return std::nullopt;
         }
