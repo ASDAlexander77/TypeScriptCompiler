@@ -173,7 +173,9 @@ namespace mlirgen
         {
             // its failure was dropped, and with it the error: `delete n` of a local compiled
             EXIT_IF_FAILED(mlirGen(expressionAST.as<DeleteExpression>(), genContext));
-            return mlir::success();
+            // ...and its value: true, as JavaScript's is for every property it deletes or that is not there; it had none,
+            // so `print(delete o.x)` lost the argument and `const r = delete o.x` made no `r` (#2013)
+            return V(builder.create<mlir_ts::ConstantOp>(loc(expressionAST), getBooleanType(), builder.getBoolAttr(true)));
         }
         else if (kind == SyntaxKind::ThisKeyword)
         {
