@@ -929,6 +929,25 @@ namespace mlirgen
 
         if (!value)
         {
+            // -mm=own: a generator with no type written has no return() and throw() (the value given to return() is
+            // lent, and the result would keep it, addGeneratorResumeMethods); one typed `Generator<T>` of a T that owns
+            // nothing has them. Said so where they are asked for (#2020)
+            std::string generatorNote;
+            if (compileOptions.memoryModel == MemoryModelOwn && (name == "return" || name == "throw"))
+            {
+                mlir::SmallVector<mlir_ts::FieldInfo> generatorFields;
+                if (auto objectType = dyn_cast<mlir_ts::ObjectType>(objectValue.getType());
+                    objectType && mlir::succeeded(mth.getFields(objectType, generatorFields))
+                    && llvm::any_of(generatorFields, [](auto &field) {
+                           auto fieldName = dyn_cast_or_null<mlir::StringAttr>(field.id);
+                           return fieldName && fieldName.getValue() == GENERATOR_STEP;
+                       }))
+                {
+                    generatorNote = ": under -mm=own a generator has return() and throw() only with its type written, "
+                                    "`function* g(): Generator<number>`, of values that own nothing";
+                }
+            }
+
             // During a speculative discovery/dummy run (e.g. inferring an enclosing
             // function's return type, which recurses into an object literal's method
             // bodies to guess ITS return type too), a sibling method's prototype may
@@ -949,7 +968,8 @@ namespace mlirgen
             {
                 if (!cl.isAccessDenied() && !accessDeniedAt(location))
                 {
-                    emitError(location) << TSLANG_CODE(20101) << "Can't resolve property '" << name << "' of type " << to_print(objectValue.getType());
+                    emitError(location) << TSLANG_CODE(20101) << "Can't resolve property '" << name << "' of type " << to_print(objectValue.getType())
+                                        << generatorNote;
                 }
 
                 return mlir::success();
@@ -957,7 +977,8 @@ namespace mlirgen
 
             if (!cl.isAccessDenied() && !accessDeniedAt(location) && errorsSaid(genContext) == errorsBefore)
             {
-                emitError(location) << TSLANG_CODE(20101) << "Can't resolve property '" << name << "' of type " << to_print(objectValue.getType());
+                emitError(location) << TSLANG_CODE(20101) << "Can't resolve property '" << name << "' of type " << to_print(objectValue.getType())
+                                    << generatorNote;
             }
 
             return mlir::failure();

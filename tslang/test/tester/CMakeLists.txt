@@ -13461,6 +13461,16 @@ add_test(NAME test-own-fallback-generator-closure-assigns-param-stays-error-mess
                  "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_generator_closure_assigns_param_stays_error.ts")
 set_tests_properties(test-own-fallback-generator-closure-assigns-param-stays-error-message
                      PROPERTIES PASS_REGULAR_EXPRESSION ":6:17: error: 'c' is a captured parameter and cannot be assigned")
+# -mm=own: a generator with no type written has no throw(); the error says to write its type (#2020)
+add_test(NAME test-own-untyped-generator-return-throw-error
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=own
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_untyped_generator_return_throw_error.ts")
+set_tests_properties(test-own-untyped-generator-return-throw-error PROPERTIES WILL_FAIL TRUE)
+add_test(NAME test-own-untyped-generator-return-throw-error-message
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=own
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_untyped_generator_return_throw_error.ts")
+set_tests_properties(test-own-untyped-generator-return-throw-error-message
+                     PROPERTIES PASS_REGULAR_EXPRESSION ":12:5: error: Can't resolve property 'throw' .*under -mm=own a generator has return\\(\\) and throw\\(\\) only with its type written")
 # -mm=own --own-fallback=count: a call that keeps a counted argument, given beside it a number read out of an object
 # literal whose method captures a parameter - the number holds nothing of the literal's box, so the count stays (#1360)
 foreach(literal_number_mm "-mm=rc" "-mm=own --own-fallback=count")
