@@ -6678,6 +6678,32 @@ foreach(hunt9_mm gc rc own)
 endforeach()
 endforeach()
 
+# hunt 10 (#2038-#2057): delete of an optional property (#2055)
+foreach(hunt10_test delete_optional_property)
+foreach(hunt10_mm gc rc own)
+    if(";${hunt10_test};" MATCHES ";(none);" AND hunt10_mm STREQUAL "own")
+        continue()
+    endif()
+    foreach(hunt10_mode jit compile)
+        add_test(NAME test-${hunt10_mode}-${hunt10_mm}-defaultlib-${hunt10_test}
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DMODE=${hunt10_mode}"
+                         "-DMM=${hunt10_mm}"
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DTSLANG_BIN=${CMAKE_BINARY_DIR}/bin"
+                         "-DTEST=${CMAKE_CURRENT_SOURCE_DIR}/defaultlib/${hunt10_test}.ts"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/${hunt10_test}-${hunt10_mm}-${hunt10_mode}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DLLVM_LIB=${defaultlib_collector_llvm_lib}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         "-DOPT=${defaultlib_collector_opt}"
+                         "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
+        set_tests_properties(test-${hunt10_mode}-${hunt10_mm}-defaultlib-${hunt10_test} PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    endforeach()
+endforeach()
+endforeach()
+
 # `Array(n)` without `new` is `new Array(n)`, and `new Array(n)` given to a `string[]` has its elements, against the
 # real default library (whose static class Array the call was). Skipped when that model's default library has not
 # been built.

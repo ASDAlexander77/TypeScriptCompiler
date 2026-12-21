@@ -7864,10 +7864,10 @@ namespace mlirgen
                 // check, so it fell through to here instead. There's also no way to actually
                 // "delete" a field from this compiler's fixed-layout value tuple regardless
                 // (unlike a real heap object) - fail cleanly rather than crash.
-                // an optional one (`delete users[0].email`, a member of an interface) is left `undefined`, as one not given is
-                // (one held by its address only: a number's place has no value that says it was deleted)
+                // an optional one (`delete users[0].email`, `delete cfg.port`, a member of an interface) is left `undefined`, as
+                // one not given is: its optional value says so, and `in`, JSON.stringify and Object.keys leave it out (#2055)
                 auto deletedType = dyn_cast<mlir_ts::OptionalType>(expr.getType());
-                if (deletedType && isa<mlir_ts::StringType, mlir_ts::ClassType, mlir_ts::ObjectType>(deletedType.getElementType())
+                if (deletedType
                     && (deleteExpression->expression == SyntaxKind::PropertyAccessExpression
                         || deleteExpression->expression == SyntaxKind::ElementAccessExpression))
                 {
