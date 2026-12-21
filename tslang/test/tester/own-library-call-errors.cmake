@@ -73,6 +73,18 @@ foreach(case "map_group_by:4:15: error: -mm=own: 'Map.groupBy' makes a 'Map' tha
     endif()
 endforeach()
 
+# A Map refused for what it holds (20541) has its error alone: not one more for each get/set of it, which went on as
+# one of `any`s ("element access of a value of type 'any'", "Can't resolve variable", #2078)
+execute_process(COMMAND "${TSLANG}" --emit=mlir -mm=own ${paths} "${SOURCE_DIR}/map_of_arrays_refused_once.ts" -o -
+    WORKING_DIRECTORY "${WORK_DIR}"
+    OUTPUT_VARIABLE out
+    ERROR_VARIABLE err
+    RESULT_VARIABLE status)
+if(status EQUAL 0 OR NOT "${err}" MATCHES "map_of_arrays_refused_once[.]ts:3:22: error: -mm=own: 'Map' cannot hold"
+   OR "${err}" MATCHES "tslang\\(20382\\)|tslang\\(20548\\)|Stack dump|Assertion failed")
+    message(FATAL_ERROR "map_of_arrays_refused_once.ts: expected the 20541 error alone, got exit ${status}\n${err}")
+endif()
+
 # ...and an error the ownership passes give, after the program is made (compiled to an object): new Array(n).fill(v) of an
 # object, which would sit in every slot (#2057; an object literal made a crash, "null operand found"); values() of a class
 # array held in a global, alone, without "a value that borrows 'it' is used here after" before it (#2065)

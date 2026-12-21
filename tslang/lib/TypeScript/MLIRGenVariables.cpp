@@ -423,6 +423,7 @@ namespace mlirgen
     {
         struct VariableDeclarationInfo variableDeclarationInfo(
             compileOptions, func, [this](StringRef name) { return getGlobalsFullNamespaceName(name); });
+        variableDeclarationInfo.classRefused = &anySharedElementsRefused;
 
         variableDeclarationInfo.detectFlags(isFullName, varClass, forceLocalVar, genContext);
         variableDeclarationInfo.setName(name);
@@ -4122,7 +4123,12 @@ namespace mlirgen
                 // the initializer's own error
                 auto result = mlirGen(item->initializer, genContext);
                 EXIT_IF_FAILED(result)
-                emitError(location) << TSLANG_CODE(20548) << "Can't resolve variable '" << name << "' type";
+                // (a value of a class refused for its type arguments, reported there, #2078)
+                if (!anySharedElementsRefused)
+                {
+                    emitError(location) << TSLANG_CODE(20548) << "Can't resolve variable '" << name << "' type";
+                }
+
                 return mlir::failure();
             }
 

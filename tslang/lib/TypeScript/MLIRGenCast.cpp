@@ -11369,6 +11369,11 @@ namespace mlirgen
     {
         if (compileOptions.memoryModel == MemoryModelOwn)
         {
+            if (anySharedElementsRefused)
+            {
+                return mlir::failure();
+            }
+
             emitError(location) << TSLANG_CODE(20382) << (op == ANY_KEYS_OP_HAS      ? "'k in x' of a value of type 'any'"
                                     : op == ANY_KEYS_OP_KEYS   ? "'for...in' or Object.keys of a value of type 'any'"
                                     : op == ANY_KEYS_OP_DELETE ? "'delete x[k]' of a value of type 'any'"

@@ -3564,6 +3564,9 @@ class MLIRGenImpl
             func = func_;
         }
 
+        // MLIRGenImpl::anySharedElementsRefused: no "Can't resolve variable" after a class refused for its type arguments
+        const bool *classRefused = nullptr;
+
         void setName(StringRef name_)
         {
             variableName = name_;
@@ -4073,7 +4076,8 @@ class MLIRGenImpl
             auto [type, init, typeProvided] = func(location, genContext);
             if (!type)
             {
-                if (!genContext.allowPartialResolve && errorsSaid(genContext) == errorsBefore)
+                // (or one of a class refused for its type arguments, reported there, #2078)
+                if (!genContext.allowPartialResolve && errorsSaid(genContext) == errorsBefore && !(classRefused && *classRefused))
                 {
                     emitError(location) << TSLANG_CODE(20548) << "Can't resolve variable '" << variableName << "' type";
                 }
@@ -32466,6 +32470,9 @@ class MLIRGenImpl
     // set when checkSharedElements refuses a type argument: a `new` whose inferred type arguments
     // were refused does not go on to the defaults (`any`), which would only be refused again
     bool sharedElementsRefused = false;
+    // ...ever, in this module: a class refused so stands for one of `any`s, whose every use -mm=own refuses again
+    // (20382, #2078); those errors are not reported, as they point away from the fix
+    bool anySharedElementsRefused = false;
     // the program's call of a generic library function being made (`Map.groupBy(...)`, #2025): a type argument
     // checkSharedElements refuses inside the library is reported there, once, rather than at the library's line
     std::optional<mlir::Location> libraryCallLocation;
