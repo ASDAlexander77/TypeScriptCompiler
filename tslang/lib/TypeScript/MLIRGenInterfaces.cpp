@@ -1279,6 +1279,32 @@ namespace mlirgen
     {
         auto name = getNameWithArguments(interfaceDeclarationAST, genContext);
         auto newInterfacePtr = mlirGenInterfaceInfo(name, declareInterface, genContext);
+        // an instantiation's arguments are its own type parameters': one made inside a generic function's call kept that
+        // function's too, a still generic `U` making `Iterable<number>` "generic" for good - `for (const x of it)` of
+        // `mapAll<T, U>(it: Iterable<T>, f: (x: T) => U)` given a generator was "'.b' is referencing generic type" (#2052)
+        if (newInterfacePtr && declareInterface && interfaceDeclarationAST->typeParameters.size() > 0)
+        {
+            llvm::StringSet<> own;
+            for (auto typeParameter : interfaceDeclarationAST->typeParameters)
+            {
+                own.insert(MLIRHelper::getName(typeParameter->name));
+            }
+
+            llvm::SmallVector<StringRef> others;
+            for (auto &typeParamWithArg : newInterfacePtr->typeParamsWithArgs)
+            {
+                if (!own.contains(typeParamWithArg.getKey()) && mth.isGenericType(std::get<1>(typeParamWithArg.getValue())))
+                {
+                    others.push_back(typeParamWithArg.getKey());
+                }
+            }
+
+            for (auto other : others)
+            {
+                newInterfacePtr->typeParamsWithArgs.erase(other);
+            }
+        }
+
         if (newInterfacePtr)
         {
             // `declare interface` too: the declaration is what an importer reads
