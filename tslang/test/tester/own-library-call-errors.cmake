@@ -52,7 +52,8 @@ foreach(case "map_group_by:4:15: error: -mm=own: 'Map.groupBy' makes a 'Map' tha
              "reduce_right_objects_no_initial:3:11: error: -mm=own: 'reduceRight' with no initial value"
              "object_keys_any:3:11: error: 'for...in' or Object.keys of a value of type 'any' is not supported under -mm=own"
              "json_stringify_any:3:11: error: -mm=own: 'JSON.stringify' of a value of type 'any' is not supported"
-             "json_stringify_any_array:3:11: error: -mm=own: 'JSON.stringify' of a value of type 'any\\[\\]' is not supported")
+             "json_stringify_any_array:3:11: error: -mm=own: 'JSON.stringify' of a value of type 'any\\[\\]' is not supported"
+             "json_stringify_any_field:3:11: error: -mm=own: 'JSON.stringify' of a value of type")
     string(FIND "${case}" ":" colon)
     string(SUBSTRING "${case}" 0 ${colon} file)
     math(EXPR colon "${colon} + 1")

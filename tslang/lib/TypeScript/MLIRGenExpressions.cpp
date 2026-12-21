@@ -4879,10 +4879,38 @@ namespace mlirgen
                 access->expression == SyntaxKind::Identifier && MLIRHelper::getName(access->expression.as<Identifier>()) == "JSON" &&
                 MLIRHelper::getName(access->name) == "stringify" && !isLocationInDefaultLib(loc(callExpression)))
             {
+                // (a field's too, `{ v: o }`; a type met again is not walked twice)
+                llvm::SmallPtrSet<mlir::Type, 8> seen;
                 std::function<bool(mlir::Type)> holdsAny = [&](mlir::Type type) -> bool {
-                    if (!type)
+                    if (!type || !seen.insert(type).second)
                     {
                         return false;
+                    }
+
+                    auto anyField = [&](ArrayRef<mlir_ts::FieldInfo> fields) {
+                        return llvm::any_of(fields, [&](const mlir_ts::FieldInfo &field) {
+                            return !isa<mlir_ts::FunctionType, mlir_ts::BoundFunctionType>(field.type) && holdsAny(field.type);
+                        });
+                    };
+
+                    if (auto tupleType = dyn_cast<mlir_ts::TupleType>(type))
+                    {
+                        return anyField(tupleType.getFields());
+                    }
+
+                    if (auto constTupleType = dyn_cast<mlir_ts::ConstTupleType>(type))
+                    {
+                        return anyField(constTupleType.getFields());
+                    }
+
+                    if (auto objectType = dyn_cast<mlir_ts::ObjectType>(type))
+                    {
+                        if (auto storageType = dyn_cast<mlir_ts::ObjectStorageType>(objectType.getStorageType()))
+                        {
+                            return anyField(storageType.getFields());
+                        }
+
+                        return holdsAny(objectType.getStorageType());
                     }
 
                     if (isa<mlir_ts::AnyType>(type))
