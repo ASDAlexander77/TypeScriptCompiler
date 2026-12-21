@@ -4846,8 +4846,22 @@ namespace mlirgen
                         // -mm=own: the array made, which fill gives back, is the value: what the call gave back is a
                         // borrow of it, and a parameter's default kept as a field (`d: number[] = new Array(3).fill(0)`)
                         // was "a parameter, kept here" (#2028); the new array is the value's own, as `new Array(3)` is
+                        // ...when it is the array this call fills: a call generated twice (an object literal given to the
+                        // generic fill) left the first generation's array, whose op was erased, and returning it made a
+                        // "null operand found" in place of the "second owner" error (#2057). Only compared, never read.
+                        auto fillsIt = [&](mlir::Operation *call) {
+                            return call && llvm::any_of(call->getOperands(), [&](mlir::Value operand) {
+                                if (operand == filledNewArray)
+                                {
+                                    return true;
+                                }
+
+                                auto castOp = operand.getDefiningOp<mlir_ts::CastOp>();
+                                return castOp && castOp.getIn() == filledNewArray;
+                            });
+                        };
                         if (compileOptions.memoryModel == MemoryModelOwn && !result.failed_or_no_value() && filledNewArray &&
-                            filledNewArray.getType() == V(result).getType())
+                            filledNewArray.getType() == V(result).getType() && fillsIt(V(result).getDefiningOp()))
                         {
                             return filledNewArray;
                         }

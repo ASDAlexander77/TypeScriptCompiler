@@ -62,3 +62,24 @@ foreach(case "map_group_by:4:15: error: -mm=own: 'Map.groupBy' makes a 'Map' tha
         message(FATAL_ERROR "${file}.ts: expected the error at the program's call, got exit ${status}\n${err}")
     endif()
 endforeach()
+
+# ...and an error the ownership passes give, after the program is made (compiled to an object): new Array(n).fill(v) of an
+# object, which would sit in every slot (#2057; an object literal made a crash, "null operand found")
+foreach(case "new_array_fill_object:3:15: error: 'fill' would give an element of type '{n:s32}' a second owner"
+             "new_array_fill_typed_object:3:15: error: 'fill' would give an element of type '{n:number}' a second owner"
+             "new_array_fill_class:3:15: error: 'fill' would give an element of type 'P' a second owner"
+             "new_array_fill_array:3:15: error: 'fill' would give an element of type 's32\\[\\]' a second owner")
+    string(FIND "${case}" ":" colon)
+    string(SUBSTRING "${case}" 0 ${colon} file)
+    math(EXPR colon "${colon} + 1")
+    string(SUBSTRING "${case}" ${colon} -1 expected)
+    execute_process(COMMAND "${TSLANG}" --emit=obj -mm=own ${paths} "${SOURCE_DIR}/${file}.ts" -o "${WORK_DIR}/${file}.obj"
+        WORKING_DIRECTORY "${WORK_DIR}"
+        OUTPUT_VARIABLE out
+        ERROR_VARIABLE err
+        RESULT_VARIABLE status)
+    if(status EQUAL 0 OR NOT "${err}" MATCHES "${file}[.]ts:${expected}"
+       OR "${err}" MATCHES "null operand|Stack dump|Assertion failed")
+        message(FATAL_ERROR "${file}.ts: expected the error at the program's call, got exit ${status}\n${err}")
+    endif()
+endforeach()
