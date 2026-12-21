@@ -20019,6 +20019,66 @@ class MLIRGenImpl
         return arrow.as<Expression>();
     }
 
+    // a generic function named as an argument, not a variable of that name: an arrow of its parameters that calls it,
+    // `(__generic0) => twice(__generic0)`. Null for anything else, and for one with a rest parameter
+    Expression genericFunctionAsCallback(Expression expression, const GenContext &genContext)
+    {
+        if (expression != SyntaxKind::Identifier)
+        {
+            return undefined;
+        }
+
+        auto name = MLIRHelper::getName(expression.as<Identifier>());
+        if (name.empty() || symbolTable.lookup(name).first)
+        {
+            return undefined;
+        }
+
+        // the nearest namespace that names it, this function's out to the root (resolveIdentifier)
+        GenericFunctionInfo::TypePtr genericFunction;
+        for (auto namespaceInfo = currentNamespace; namespaceInfo; namespaceInfo = namespaceInfo->parentNamespace)
+        {
+            if (namespaceInfo->genericFunctionMap.count(name))
+            {
+                genericFunction = namespaceInfo->genericFunctionMap.lookup(name);
+                break;
+            }
+
+            if (namespaceInfo->functionMap.count(name) || namespaceInfo->globalsMap.count(name))
+            {
+                break;
+            }
+        }
+
+        if (!genericFunction)
+        {
+            return undefined;
+        }
+
+        auto declaration = genericFunction->functionDeclaration;
+        if (!declaration || llvm::any_of(declaration->parameters, [](auto parameter) { return !!parameter->dotDotDotToken; }))
+        {
+            return undefined;
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        NodeArray<ParameterDeclaration> parameters;
+        NodeArray<Expression> callArguments;
+        for (size_t index = 0; index < declaration->parameters.size(); index++)
+        {
+            auto parameterName = convertUTF8toWide("__generic" + std::to_string(index));
+            parameters.push_back(nf.createParameterDeclaration(undefined, undefined, nf.createIdentifier(parameterName), undefined, undefined));
+            callArguments.push_back(nf.createIdentifier(parameterName));
+        }
+
+        auto arrow = nf.createArrowFunction(undefined, undefined, parameters, undefined,
+                                            nf.createToken(SyntaxKind::EqualsGreaterThanToken),
+                                            nf.createBlock({nf.createReturnStatement(nf.createCallExpression(expression, undefined, callArguments))}, false));
+        arrow->pos = expression->pos;
+        arrow->_end = expression->_end;
+        return arrow.as<Expression>();
+    }
+
     mlir::LogicalResult mlirGenOperand(Expression expression, OperandsProcessingInfo &operandsProcessingInfo, const GenContext &genContext,
                                        mlir::Type receiverType = mlir::Type(), mlir::Type constraintType = mlir::Type())
     {

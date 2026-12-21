@@ -4776,6 +4776,16 @@ namespace mlirgen
     {
         auto callExpr = callExpression->expression.as<Expression>();
 
+        // a generic function given by its name (`[1, 2].map(twice)`): `(a) => twice(a)`, made for what it is called with.
+        // Given as it is, it was no instance, and nothing told the call what it gives back (#2076)
+        for (auto &argument : callExpression->arguments)
+        {
+            if (auto wrapped = genericFunctionAsCallback(argument, genContext))
+            {
+                argument = wrapped;
+            }
+        }
+
         // `p.init()` of an optional method, no `?.` in it: JavaScript calls what is there and throws a TypeError where
         // nothing is (plainCallOfOptional). (Not `f(42)` of an optional function parameter or local: still called only
         // when it is there, which tests of the tsc suite rely on - logicalAssignment5_2)
