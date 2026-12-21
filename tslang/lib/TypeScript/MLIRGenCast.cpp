@@ -8543,11 +8543,17 @@ namespace mlirgen
     {
         // a box of a dictionary (what JSON.parse makes of an object, `JSON.parse(t) as { x: number }[]`'s elements): the
         // object made of its entries by the type's field names, each read as its field's type - as an interface is read
-        // from one (castAnyToInterface, #1804). It was read as the type's tuple and refused (#1886). Not under -mm=own,
-        // whose JSON.parse gives no any
+        // from one (castAnyToInterface, #1804). It was read as the type's tuple and refused (#1886). Under -mm=own only
+        // for fields of numbers, booleans and strings, each read out of its entry as a value: it threw "the value is not
+        // an object of type" for every JSON.parse object (#2061)
         auto storageTuple = dyn_cast<mlir_ts::TupleType>(objectType.getStorageType());
+        auto valueField = [&](const mlir_ts::FieldInfo &field) {
+            auto fieldType = mth.stripLiteralType(field.type);
+            return isa<mlir_ts::NumberType, mlir_ts::BooleanType, mlir_ts::StringType, mlir::IntegerType, mlir::FloatType>(fieldType);
+        };
         if (storageTuple && storageTuple.size() > 0 && !castingAnyNotDictionary && !genContext.allowPartialResolve
-            && compileOptions.memoryModel != MemoryModelOwn && !isInHelperSource(location, genContext)
+            && (compileOptions.memoryModel != MemoryModelOwn || llvm::all_of(storageTuple.getFields(), valueField))
+            && !isInHelperSource(location, genContext)
             && llvm::all_of(storageTuple.getFields(), [](auto &field) { return isa_and_nonnull<mlir::StringAttr>(field.id); })
             && getGenericClassInfoByFullName("ObjectDictionary"))
         {
