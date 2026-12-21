@@ -18535,6 +18535,7 @@ class MLIRGenImpl
     // mlirGen(CallExpression) after its `new Array(n).fill(v)` hint (#1980)
     ValueOrLogicalResult mlirGenCallExpressionBody(CallExpression callExpression, const GenContext &genContext);
     std::optional<ValueOrLogicalResult> mlirGenFunctionBind(CallExpression callExpression, const GenContext &genContext);
+    std::optional<ValueOrLogicalResult> mlirGenFunctionCallApply(CallExpression callExpression, const GenContext &genContext);
     bool declaresThisParameter(Expression callee, Node from);
     mlir::Type overloadReturnTypeOfCall(CallExpression callExpression, const GenContext &genContext);
 

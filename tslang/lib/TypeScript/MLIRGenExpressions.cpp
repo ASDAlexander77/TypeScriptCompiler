@@ -4659,6 +4659,116 @@ namespace mlirgen
         return ValueOrLogicalResult(V(boundValue));
     }
 
+    // `f.call(obj, a, b)` and `f.apply(obj, [a, b])` of a function value (#2047): the call `f(obj, a, b)` of a function that
+    // declares `this` (its first parameter, as `bind` gives it), `f(a, b)` of any other - `obj` still evaluated, as
+    // JavaScript evaluates it - and `f(obj, ...xs)` / `f(...xs)` for `apply`. Not a `call` or `apply` of the value's own (an
+    // object or a class with one), nor of a method value (`o.m.call(p)`, whose `this` is its object).
+    std::optional<ValueOrLogicalResult> MLIRGenImpl::mlirGenFunctionCallApply(CallExpression callExpression, const GenContext &genContext)
+    {
+        auto callee = stripParentheses(callExpression->expression);
+        if (callee != SyntaxKind::PropertyAccessExpression || callExpression->questionDotToken)
+        {
+            return std::nullopt;
+        }
+
+        auto access = callee.as<PropertyAccessExpression>();
+        auto name = MLIRHelper::getName(access->name);
+        if ((name != "call" && name != "apply") || access->questionDotToken)
+        {
+            return std::nullopt;
+        }
+
+        auto isApply = name == "apply";
+        auto &arguments = callExpression->arguments;
+        if (llvm::any_of(arguments, [](Expression argument) { return argument == SyntaxKind::SpreadElement; })
+            || (isApply && arguments.size() > 2))
+        {
+            return std::nullopt;
+        }
+
+        // (a closure's is a hybrid function: its captures go with it)
+        auto calleeType = evaluate(access->expression, genContext);
+        auto hybridType = dyn_cast_or_null<mlir_ts::HybridFunctionType>(calleeType);
+        auto functionType = hybridType ? mlir_ts::FunctionType::get(builder.getContext(), hybridType.getInputs(), hybridType.getResults(),
+                                                                    hybridType.isVarArg())
+                                       : dyn_cast_or_null<mlir_ts::FunctionType>(calleeType);
+        // ...and a closure that captures is a function bound to its captures, which takes the arguments it is given (not
+        // a method value: its `this` is its object, which `call` would change)
+        auto boundType = dyn_cast_or_null<mlir_ts::BoundFunctionType>(calleeType);
+        if (boundType && stripParentheses(access->expression) != SyntaxKind::PropertyAccessExpression)
+        {
+            functionType = mlir_ts::FunctionType::get(builder.getContext(), boundType.getInputs(), boundType.getResults(),
+                                                      boundType.isVarArg());
+        }
+
+        if (!functionType)
+        {
+            return std::nullopt;
+        }
+
+        auto bindsThis = !boundType && declaresThisParameter(access->expression, callExpression);
+        // (a function declared where the walk up from the call does not reach - `print(greet.call(o))` - is known by its
+        // name: its reference, which the call makes again, is a pure op left unused)
+        if (!bindsThis && !boundType && stripParentheses(access->expression) == SyntaxKind::Identifier)
+        {
+            mlir::OpBuilder::InsertionGuard guard(builder);
+            auto reference = mlirGen(access->expression, genContext);
+            if (!reference.failed_or_no_value())
+            {
+                if (auto symbolRefOp = V(reference).getDefiningOp<mlir_ts::SymbolRefOp>())
+                {
+                    bindsThis = declaresThisFuncNames.contains(symbolRefOp.getIdentifier());
+                }
+            }
+        }
+
+        bindsThis = bindsThis && functionType.getNumInputs() > 0;
+        NodeFactory nf(NodeFactoryFlags::None);
+        NodeArray<Expression> callArguments;
+        Expression thisArgument = arguments.empty() ? Expression() : arguments[0];
+        if (bindsThis)
+        {
+            callArguments.push_back(thisArgument ? thisArgument : nf.createIdentifier(S(UNDEFINED_NAME)).as<Expression>());
+        }
+
+        if (isApply)
+        {
+            // (the elements of an array literal given as they are: a spread of it is not counted as the parameters it fills)
+            auto list = arguments.size() == 2 ? stripParentheses(arguments[1]) : Expression();
+            if (list == SyntaxKind::ArrayLiteralExpression)
+            {
+                for (auto element : list.as<ArrayLiteralExpression>()->elements)
+                {
+                    callArguments.push_back(element);
+                }
+            }
+            else if (list)
+            {
+                callArguments.push_back(nf.createSpreadElement(arguments[1]));
+            }
+        }
+        else
+        {
+            for (auto index = size_t(1); index < arguments.size(); index++)
+            {
+                callArguments.push_back(arguments[index]);
+            }
+        }
+
+        Expression direct = nf.createCallExpression(access->expression, undefined, callArguments);
+        // (the object a function without `this` ignores is still evaluated, first: `(obj, f(a, b))`)
+        if (!bindsThis && thisArgument && thisArgument != SyntaxKind::NullKeyword
+            && !(thisArgument == SyntaxKind::Identifier && MLIRHelper::getName(thisArgument.as<Identifier>()) == UNDEFINED_NAME))
+        {
+            direct = nf.createBinaryExpression(thisArgument, nf.createToken(SyntaxKind::CommaToken), direct);
+        }
+
+        direct->pos = callExpression->pos;
+        direct->_end = callExpression->_end;
+        direct->parent = callExpression->parent;
+        return mlirGen(direct, genContext);
+    }
+
     ValueOrLogicalResult MLIRGenImpl::mlirGen(CallExpression callExpression, const GenContext &genContext)
     {
         auto callExpr = callExpression->expression.as<Expression>();
@@ -5015,6 +5125,12 @@ namespace mlirgen
         if (auto bound = mlirGenFunctionBind(callExpression, genContext))
         {
             return *bound;
+        }
+
+        // `f.call(obj, a, b)`, `f.apply(obj, [a, b])` of a function value (#2047)
+        if (auto called = mlirGenFunctionCallApply(callExpression, genContext))
+        {
+            return *called;
         }
 
         convertersAsCallbacks(callExpression, genContext);
