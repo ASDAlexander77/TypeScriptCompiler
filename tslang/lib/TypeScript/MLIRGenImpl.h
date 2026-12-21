@@ -493,6 +493,8 @@ class MLIRGenImpl
     // casting a value to its text for `+` or a template literal: a null in a union is "null" there (#2053), where a
     // string given null - `const s: string = x` of a union holding null - is refused in strict null mode
     bool inTextConversion = false;
+    // making castAnyToRetypedDictionary's helper (#2060): reading it made the same cast again
+    bool makingRetypedDictionary = false;
     mlir::Value freshReceiver;
 
     // ...and, the same way, the other walks of a function's AST each pass repeats: whether a declaration holds what a dry
@@ -28586,6 +28588,8 @@ class MLIRGenImpl
                                                     const GenContext &genContext);
     ValueOrLogicalResult castAnyToUnionOfTuples(mlir::Location location, mlir_ts::UnionType unionType, mlir::Value value,
                                                 const GenContext &genContext);
+    std::optional<ValueOrLogicalResult> castAnyToRetypedDictionary(mlir::Location location, mlir_ts::ClassType classType,
+                                                                   mlir::Value value, const GenContext &genContext);
     ValueOrLogicalResult anyHoldsInstanceOf(mlir::Location location, mlir_ts::ClassType classType, mlir::Value value,
                                             const GenContext &genContext);
     // a member of a union an `any` is read as, and the tags of the boxes it is read from

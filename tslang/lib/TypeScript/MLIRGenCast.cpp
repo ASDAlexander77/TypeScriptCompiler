@@ -5685,6 +5685,17 @@ namespace mlirgen
         // unboxing
         if (auto anyType = dyn_cast<mlir_ts::AnyType>(valueType))
         {
+            // `<Record<string, number>>JSON.parse(t)`: a box of the ObjectDictionary<any> JSON.parse makes, given as a
+            // dictionary of another value type, is a new one of its entries, each cast to that type. It was unboxed as
+            // the other class and threw "Can't cast from any type" (#2060)
+            if (auto classType = dyn_cast<mlir_ts::ClassType>(type); classType && !genContext.allowPartialResolve)
+            {
+                if (auto retyped = castAnyToRetypedDictionary(location, classType, value, genContext))
+                {
+                    return *retyped;
+                }
+            }
+
             if (isa<mlir_ts::NumberType>(type)
                 || isa<mlir_ts::BooleanType>(type)
                 || isa<mlir_ts::StringType>(type)
@@ -8772,6 +8783,119 @@ namespace mlirgen
 
     // Whether the box `value` holds an object of the class: every class's box says "class", and `instanceof` tells them
     // apart. False for a class's box holding no object. Made of a generated function, as castPrimitiveTypeFromAny's.
+    std::optional<ValueOrLogicalResult> MLIRGenImpl::castAnyToRetypedDictionary(mlir::Location location, mlir_ts::ClassType classType,
+                                                                               mlir::Value value, const GenContext &genContext)
+    {
+        // (not while its helper is read: reading it generated this cast again, and again)
+        if (isInHelperSource(location, genContext) || makingRetypedDictionary)
+        {
+            return std::nullopt;
+        }
+
+        MLIRValueGuard<bool> makingGuard(makingRetypedDictionary);
+        makingRetypedDictionary = true;
+
+        // its value type, by the name of the class's type parameter (instantiatedDictionaryType)
+        auto classInfo = dictionaryClassInfoOf(classType, genContext);
+        auto genericClassInfo = classInfo ? getGenericClassInfoByFullName(OBJECT_DICTIONARY_CLASS_NAME) : GenericClassInfo::TypePtr();
+        if (!genericClassInfo || genericClassInfo->typeParams.size() != 1)
+        {
+            return std::nullopt;
+        }
+
+        auto found = classInfo->typeParamsWithArgs.find(genericClassInfo->typeParams.front()->getName());
+        auto elementType = found != classInfo->typeParamsWithArgs.end() ? std::get<1>(found->getValue()) : mlir::Type();
+        if (!elementType || isa<mlir_ts::AnyType, mlir_ts::UnknownType>(elementType))
+        {
+            return std::nullopt;
+        }
+
+        // (not under -mm=own: the new dictionary is owned and the box's own one - a Record boxed as itself - a borrow
+        // of the box, which one result cannot be: "a value that borrows a call's result cannot be stored")
+        if (compileOptions.memoryModel == MemoryModelOwn)
+        {
+            return std::nullopt;
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        auto anyDictionaryType = dyn_cast_or_null<mlir_ts::ClassType>(getObjectDictionaryType(location, getAnyType(), genContext));
+        if (!anyDictionaryType || anyDictionaryType == classType)
+        {
+            return std::nullopt;
+        }
+
+        auto funcName = ".dictionary_retyped";
+        removeGenericFunctionMap(funcName);
+        
+        {
+            // (the dictionary types by aliases the call sets, as castAnyToInterface's: written out, `ObjectDictionary<T>`
+            // was resolved where the source was read, T unknown, and the compiler crashed)
+            auto src = S("function __dictionary_retyped<T>(box: any) {\n"
+                         "const source = <TYPE_DICT_ANY_ALIAS>box;\n"
+                         "const result = new TYPE_DICT_RESULT_ALIAS();\n"
+                         "for (const key in source) { const entry = source[key]; if (entry !== undefined) result[key] = <T>entry; }\n"
+                         "return result;\n}\n");
+            MLIRLocationGuard vgLoc(overwriteLoc);
+            overwriteLoc = location;
+            if (mlir::failed(parsePartialStatements(src)))
+            {
+                return ValueOrLogicalResult(mlir::failure());
+            }
+            
+        }
+
+        auto funcResult = resolveIdentifier(location, funcName, genContext);
+        if (!funcResult)
+        {
+            return ValueOrLogicalResult(mlir::failure());
+        }
+
+        auto holds = anyHoldsInstanceOf(location, anyDictionaryType, value, genContext);
+        if (!holds || !V(holds))
+        {
+            return ValueOrLogicalResult(mlir::failure());
+        }
+
+        auto ifOp = builder.create<mlir_ts::IfOp>(location, mlir::TypeRange{classType}, V(holds), true);
+        builder.setInsertionPointToStart(&ifOp.getThenRegion().front());
+        {
+            GenContext funcCallGenContext(genContext);
+            funcCallGenContext.typeAliasMap.insert_or_assign(".TYPE_ALIAS_T", elementType);
+            funcCallGenContext.typeAliasMap.insert_or_assign("TYPE_DICT_ANY_ALIAS", anyDictionaryType);
+            funcCallGenContext.typeAliasMap.insert_or_assign("TYPE_DICT_RESULT_ALIAS", classType);
+            SmallVector<mlir::Value, 4> operands{value};
+            auto made = mlirGenCallExpression(location, funcResult,
+                                              {nf.createTypeReferenceNode(nf.createIdentifier(S(".TYPE_ALIAS_T")).as<Node>())},
+                                              operands, funcCallGenContext);
+            if (!made || !V(made))
+            {
+                return ValueOrLogicalResult(mlir::failure());
+            }
+
+            mlir::Value madeValue = V(made);
+            if (madeValue.getType() != classType)
+            {
+                madeValue = builder.create<mlir_ts::CastOp>(location, classType, madeValue);
+            }
+
+            builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{madeValue});
+        }
+
+        builder.setInsertionPointToStart(&ifOp.getElseRegion().front());
+        {
+            auto same = castPrimitiveTypeFromAny(location, classType, value, genContext);
+            if (!same || !V(same))
+            {
+                return ValueOrLogicalResult(mlir::failure());
+            }
+
+            builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{V(same)});
+        }
+
+        builder.setInsertionPointAfter(ifOp);
+        return ValueOrLogicalResult(V(ifOp.getResults().front()));
+    }
+
     ValueOrLogicalResult MLIRGenImpl::anyHoldsInstanceOf(mlir::Location location, mlir_ts::ClassType classType, mlir::Value value,
                                                          const GenContext &genContext)
     {
