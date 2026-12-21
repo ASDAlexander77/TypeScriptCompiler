@@ -4745,6 +4745,25 @@ namespace mlirgen
                 }
             }
 
+            // `vs.reduce(f)` of objects, no initial value, under -mm=own: the accumulator starts as the first element, which
+            // the array owns and the library does not copy (it copies values, strings and arrays of values): said here,
+            // at the program's call, not in the library's body (#2022). With an initial value it is the program's own
+            auto reduceName = MLIRHelper::getName(access->name);
+            if (compileOptions.memoryModel == MemoryModelOwn && callExpression->arguments.size() == 1 &&
+                (reduceName == "reduce" || reduceName == "reduceRight") && !isLocationInDefaultLib(loc(callExpression)))
+            {
+                auto arrayType = dyn_cast_or_null<mlir_ts::ArrayType>(evaluate(object, genContext));
+                auto elementType = arrayType ? arrayType.getElementType() : mlir::Type();
+                if (elementType && isa<mlir_ts::ClassType, mlir_ts::ObjectType, mlir_ts::InterfaceType>(elementType))
+                {
+                    emitError(loc(callExpression)) << TSLANG_CODE(20882)
+                        << "-mm=own: '" << reduceName << "' with no initial value starts from an element of '"
+                        << to_print(arrayType) << "', which the array owns and does not give up; give an initial value "
+                           "the accumulator owns ('" << reduceName << "(f, init)')";
+                    return mlir::failure();
+                }
+            }
+
             // `[1, 2, 3].fill(n)`, `[3, 1, 2].sort()`: what the method gives back is its receiver, a borrow of the array
             // literal made for the call; under -mm=own the array itself is the value, the call's own, as the literal is
             // (a parameter's default kept as a field was "a parameter, kept here", #2034)

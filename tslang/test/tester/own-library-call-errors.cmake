@@ -1,5 +1,5 @@
 # -mm=own: a library generic the program calls that makes a container the own rules refuse (#2025): the error is
-# at the program's call, not at the library's line. With no default library built the test reports SKIPPED.
+# at the program's call, not at the library's line. And reduce/reduceRight of objects with no initial value (#2022). With no default library built the test reports SKIPPED.
 
 cmake_minimum_required(VERSION 3.17.3)
 
@@ -45,7 +45,9 @@ set(paths "--default-lib-path=${default_lib}" "--llvm-lib-path=${LLVM_LIB}" "--t
           "--gc-lib-path=${GC_LIB}")
 
 foreach(case "map_group_by:4:15: error: -mm=own: 'Map.groupBy' makes a 'Map' that holds 's32\\[\\]'.*use 'Object.groupBy'"
-             "map_group_by_nested:3:27: error: -mm=own: 'Map.groupBy' makes a 'Map'")
+             "map_group_by_nested:3:27: error: -mm=own: 'Map.groupBy' makes a 'Map'"
+             "reduce_objects_no_initial:4:15: error: -mm=own: 'reduce' with no initial value starts from an element of 'V\\[\\]'"
+             "reduce_right_objects_no_initial:3:11: error: -mm=own: 'reduceRight' with no initial value")
     string(FIND "${case}" ":" colon)
     string(SUBSTRING "${case}" 0 ${colon} file)
     math(EXPR colon "${colon} + 1")

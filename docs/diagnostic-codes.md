@@ -553,7 +553,7 @@ In the text, `…` stands for the parts of the message made at compile time (nam
 | 20538 | error | '…' calls itself, and its return type is found from its body: declare its return type | MLIRGenGenerics.cpp |
 | 20539 | error | can't instantiate specialized function […]. | MLIRGenGenerics.cpp |
 | 20540 | error | can't find generic […] function. | MLIRGenGenerics.cpp |
-| 20541 | error | -mm=own: '…' cannot hold '…' (its '…'): an element has to be a value, a string, an any or a Shared<T> handle; use 'Shared<…>' | MLIRGenGenerics.cpp |
+| 20541 | error | -mm=own: '…' makes a '…' that holds '…' (its '…'), which it cannot hold under -mm=own: an element has to be a value, a string, an any or a Shared<T> handle…Map.groupBy…; use 'Object.groupBy'… | MLIRGenGenerics.cpp |
 | 20542 | error | can't instantiate type. '…'. Circular initialization is detected. | MLIRGenGenerics.cpp |
 | 20543 | error | can't instantiate function. '…' not all generic types can be identified | MLIRGenGenerics.cpp |
 | 20544 | error | can't resolve dependencies in namespace | MLIRGenImpl.h, MLIRGenStatements.cpp |
@@ -620,7 +620,7 @@ In the text, `…` stands for the parts of the message made at compile time (nam
 | 20605 | error | Can't find method … in interface '…' | MLIRGenImpl.h |
 | 20606 | error | Element access with a non-constant index is not supported on this type; only array types and constant keys (obj["literal"]) can be indexed | MLIRGenImpl.h |
 | 20607 | error | a function with a rest parameter of type 'never' can't be called | MLIRGenImpl.h |
-| 20608 | error | expected … arguments for the rest parameter, but got  | MLIRGenImpl.h |
+| 20608 | error | expected at least … arguments for the rest parameter, but got  | MLIRGenImpl.h |
 | 20609 | error | Expected  | MLIRGenImpl.h |
 | 20610 | error | argument of type '…' is not assignable to parameter of type '…' | MLIRGenImpl.h |
 | 20611 | error | a closure or a bound method can't be used as a plain function pointer: the pointer carries no captured variables and no 'this' | MLIRGenImpl.h |
@@ -889,4 +889,5 @@ In the text, `…` stands for the parts of the message made at compile time (nam
 | 20878 | error | the object's accessors of '…' are not known here: a field of interface '…' can be filled by the accessors of an object literal of this module only | MLIRGenInterfaces.cpp |
 | 20879 | error | bind with arguments to give the function is not supported: write an arrow …that calls it with them | MLIRGenExpressions.cpp |
 | 20880 | error | '…' holds its keys through the garbage collector's weak links, which -mm=… does not have; it needs -mm=gc (a Map …keyed by the objects keeps them alive instead) | MLIRGenExpressions.cpp |
-| 20881 | error | a rest element of a tuple ending in one ('...r') can only start where that one does, at element …; element … of a tuple ending in a rest element is read by a rest element ('...r') at element … | MLIRGenVariables.cpp |
+| 20881 | error | element … of a tuple ending in a rest element is read by a rest element ('const [..., ...r] = t') | MLIRGenAccessCall.cpp, MLIRGenVariables.cpp |
+| 20882 | error | -mm=own: '…' with no initial value starts from an element of '…', which the array owns and does not give up; give an initial value the accumulator owns ('…(f, init)') | MLIRGenExpressions.cpp |
