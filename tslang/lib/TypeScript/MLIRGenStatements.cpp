@@ -3247,6 +3247,12 @@ namespace mlirgen
                     continue;
                 }
 
+                // nor the hidden field an object literal's capturing accessors read their captures from (#2008, #2009)
+                if (key == CAPTURED_NAME)
+                {
+                    continue;
+                }
+
                 // an accessor is a function field named get_x / set_x; a value field may be named so too
                 auto isAccessor = isa<mlir_ts::FunctionType, mlir_ts::HybridFunctionType, mlir_ts::BoundFunctionType>(field.type)
                     && key.size() > 4 && (StringRef(key).starts_with("get_") || StringRef(key).starts_with("set_"));
