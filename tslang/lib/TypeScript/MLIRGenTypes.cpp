@@ -1131,7 +1131,14 @@ namespace mlirgen
                 // type, as the interface that is no generic is (getTypeByName). As an interface, an arrow given for it
                 // had no type for its parameter, and `xs.map(f)` of it crashed (#2016). (Not a part of an intersection:
                 // keepCallableInterface)
-                if (auto specInterfaceType = dyn_cast_or_null<mlir_ts::InterfaceType>(specType); specInterfaceType && !keepInterface)
+                // (asked only of an interface declared with a call signature: looking an instance up made a deferred one, nested in
+                // itself, in full, #1462's TS2589)
+                auto declaredCallable = genericInterfaceTypeInfo->interfaceDeclaration &&
+                                        llvm::any_of(genericInterfaceTypeInfo->interfaceDeclaration->members, [](TypeElement member) {
+                                            return member == SyntaxKind::CallSignature;
+                                        });
+                if (auto specInterfaceType = dyn_cast_or_null<mlir_ts::InterfaceType>(specType);
+                    specInterfaceType && !keepInterface && declaredCallable)
                 {
                     if (auto specInterfaceInfo = getInterfaceInfoByFullName(specInterfaceType.getName().getValue()))
                     {
