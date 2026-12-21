@@ -3807,6 +3807,13 @@ class MLIRTypeHelper
         {
             auto srcParamType = (index < srcParams.size() - skipSrcParams) ? srcParams[index + skipSrcParams] : mlir::Type();
             auto extParamType = (index < extParams.size()) ? extParams[index] : extIsVarArgs ? extParams[extParams.size() - 1] : mlir::Type();
+            // (a parameter the other signature does not have, which may be left out: `constructor(name: string = "n")`
+            // is a `new () => object`, #2045)
+            if (!extParamType && srcParamType && isa<mlir_ts::OptionalType>(srcParamType))
+            {
+                continue;
+            }
+
             if (!extParamType)
             {
                 return ExtendsResult::False;
@@ -4426,6 +4433,15 @@ class MLIRTypeHelper
             }
 
             return falseResult;
+        }
+
+        // `object`, TypeScript's anything but a primitive: a class object, an interface, an array too (a mixin's `<T extends
+        // new (...a: any[]) => object>` given a class was "not all generic types can be identified", #2045)
+        if (auto objType = dyn_cast<mlir_ts::ObjectType>(extendType);
+            objType && isa<mlir_ts::AnyType>(objType.getStorageType())
+            && isa<mlir_ts::ClassType, mlir_ts::InterfaceType, mlir_ts::ArrayType, mlir_ts::ConstArrayType>(srcType))
+        {
+            return ExtendsResult::True;
         }
 
         if (auto classType = dyn_cast<mlir_ts::ClassType>(srcType))
