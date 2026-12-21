@@ -5893,6 +5893,12 @@ add_test(NAME test-compile-debug-info-glue
                  -DTESTS_DIR=${PROJECT_SOURCE_DIR}/test/tester/tests
                  -P ${CMAKE_CURRENT_SOURCE_DIR}/debug-info-glue.cmake)
 
+# A union local given one of its members is that member from there on (#2073)
+foreach(narrowed_mm gc rc own)
+    tslang_add_test(NAME test-compile-${narrowed_mm}-union-local-narrowed-by-assignment COMMAND test-runner -mm=${narrowed_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/union_local_narrowed_by_assignment.ts")
+    tslang_add_test(NAME test-jit-${narrowed_mm}-union-local-narrowed-by-assignment COMMAND test-runner -jit -mm=${narrowed_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/union_local_narrowed_by_assignment.ts")
+endforeach()
+
 # A throw under the JIT without TypeScriptRuntime (which test-runner always passes), under every
 # model but gc - see jit-throw-without-runtime.cmake. Windows only: the symbol is MSVC's type_info vtable.
 if (WIN32)

@@ -14,5 +14,5 @@ function main() {
     root.children.push(new Node3(2));
     root.children[0].children.push(new Node3(3));
     assert(depth(root) == 3, "recursive generic callback");
-    print("ALL DONE");
+    print("done.");
 }

@@ -6,5 +6,5 @@ function main() {
     Promise.resolve(2).then(v => two("t", v));
     const r = (5).then(v => print("x", v, v + 1));
     [1, 2].forEach(v => print("e", v, "!"));
-    print("ALL DONE");
+    print("done.");
 }

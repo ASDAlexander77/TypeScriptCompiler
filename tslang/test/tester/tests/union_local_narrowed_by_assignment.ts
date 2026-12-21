@@ -1,5 +1,7 @@
 // a union local given one of its members is that member from here on, as TypeScript narrows it:
 // `x = "five"; x.length` read a number's length (#2073)
+function never() { return false; }
+
 function main() {
     let x: number | string = 5;
     x = "five";
@@ -7,7 +9,7 @@ function main() {
     assert(x.length == 4, "string length");
 
     let y: number | string = "s";
-    const c = Math.random() > 2;
+    const c = never();
     if (c) y = 3;
     assert(typeof y == "string", "assigned in a branch not taken");
 

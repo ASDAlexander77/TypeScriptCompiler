@@ -12,5 +12,5 @@ function main() {
     assert(!Number.isNaN(five) && !Number.isNaN(u), "an integer is not NaN");
     assert(!Number.isFinite(x) && !Number.isFinite(i), "neither a string nor infinity is finite");
     assert(Number.isFinite(five) && Number.isFinite(u) && Number.isFinite(<any>2.5), "a number is finite");
-    print("ALL DONE");
+    print("done.");
 }

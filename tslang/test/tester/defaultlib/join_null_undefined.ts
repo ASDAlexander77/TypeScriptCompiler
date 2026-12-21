@@ -8,5 +8,5 @@ function main() {
     assert("" + a == "undefined", "undefined text");
     const b: null | undefined = Math.random() < 2 ? null : undefined;
     assert(`${b}` == "null", "null text");
-    print("ALL DONE");
+    print("done.");
 }
