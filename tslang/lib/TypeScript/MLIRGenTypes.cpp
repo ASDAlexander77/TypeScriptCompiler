@@ -1120,6 +1120,9 @@ namespace mlirgen
         if (auto genericInterfaceTypeInfo = lookupGenericInterfacesMap(name))
         {
             auto interfaceType = genericInterfaceTypeInfo->interfaceType;
+            // (read before the type arguments are, an interface among them clearing it: getTypeByName)
+            auto keepInterface = keepCallableInterface;
+            keepCallableInterface = false;
             auto [result, specType] = instantiateSpecializedInterfaceType(location, interfaceType,
                                                                         typeReferenceAST->typeArguments, genContext, true, referredIn);
             if (mlir::succeeded(result))
@@ -1128,8 +1131,6 @@ namespace mlirgen
                 // type, as the interface that is no generic is (getTypeByName). As an interface, an arrow given for it
                 // had no type for its parameter, and `xs.map(f)` of it crashed (#2016). (Not a part of an intersection:
                 // keepCallableInterface)
-                auto keepInterface = keepCallableInterface;
-                keepCallableInterface = false;
                 if (auto specInterfaceType = dyn_cast_or_null<mlir_ts::InterfaceType>(specType); specInterfaceType && !keepInterface)
                 {
                     if (auto specInterfaceInfo = getInterfaceInfoByFullName(specInterfaceType.getName().getValue()))

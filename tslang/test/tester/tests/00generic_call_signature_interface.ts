@@ -14,6 +14,17 @@ function apply<A, B>(xs: A[], f: Conv<A, B>): B[] {
     return result;
 }
 
+interface Other {
+    k: number;
+}
+
+// (an interface among the type arguments of a part of an intersection: the part stays the interface)
+type Tagged = Conv<Other, string> & { tag: string };
+
+function tagOf(t: Tagged) {
+    return t.tag;
+}
+
 function call1<A, B>(x: A, f: Conv<A, B>): B {
     return f(x);
 }
@@ -28,5 +39,7 @@ function main() {
     assert(call1(5, (n: number) => n > 4), "a call of it");
     const c: Conv<number, string> = (x: number) => "c" + x;
     assert(c(7) == "c7", "a variable of it");
+    const o: Conv<Other, string> = (x: Other) => "k" + x.k;
+    assert(o({ k: 2 }) == "k2", "of an interface");
     print("done.");
 }
