@@ -6326,6 +6326,13 @@ namespace mlirgen
             calleeGenContext.clearReceiverTypes();
         }
 
+        // ...nor is it print's, called (`p.then(v => print("a", v))`): the callback's type the arrow's body was made
+        // with made `print` a function of its one parameter (printFunctionAsCallback): "Expected 1 arguments" (#2074)
+        if (printFunctionAsCallback(immediateCallee, mlir::Type(getAnyType()), genContext))
+        {
+            calleeGenContext.clearReceiverTypes();
+        }
+
         auto result = mlirGen(callExpr, calleeGenContext);
         // in case of detecting value for recursive calls we need to ignore failed calls
         // last condition we need to reduce posobilities to ignore legitimate failure
