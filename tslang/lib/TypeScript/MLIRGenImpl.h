@@ -488,6 +488,8 @@ class MLIRGenImpl
     // an array literal a method that gives back its receiver is called on (`[1, 2, 3].fill(n)`), and its value when made
     // (-mm=own: the expression's value, #2034)
     const void *freshReceiverLiteral = nullptr;
+    // generating what a `yield` gives (-mm=own: a tuple literal of field reads stays a borrow there, #2027)
+    bool inYieldOperand = false;
     mlir::Value freshReceiver;
 
     // ...and, the same way, the other walks of a function's AST each pass repeats: whether a declaration holds what a dry
@@ -22645,9 +22647,20 @@ class MLIRGenImpl
         // literal's is: kept as it was, the tuple borrowed the field it was read from ("a value that borrows a field")
         if (compileOptions.memoryModel == MemoryModelOwn)
         {
+            // (a field's read only: a local's or a parameter's the tuple borrows, as `push(<Entry>[key, value])` of a
+            // parameter does; and not in what a generator yields, `yield [name, n]` of a method that @borrows("this"))
+            auto isFieldRead = [&](mlir::Value value) {
+                auto loadOp = value.getDefiningOp<mlir_ts::LoadOp>();
+                return loadOp && loadOp.getReference().getDefiningOp<mlir_ts::PropertyRefOp>();
+            };
             for (auto &value : arrayValues)
             {
-                if (isa<mlir_ts::StringType>(value.getType()) && isRead(value))
+                if (inYieldOperand)
+                {
+                    break;
+                }
+
+                if (isa<mlir_ts::StringType>(value.getType()) && isFieldRead(value))
                 {
                     // (a new string, as `"a" + i` is: its retain is the tuple's reference, the mark its own -
                     // with the mark alone the tuple took the copy's only reference, and a literal given to a call
@@ -22660,7 +22673,7 @@ class MLIRGenImpl
                 // (one cast to a union, `[string, number | string]`: the string it was made of)
                 else if (auto castOp = value.getDefiningOp<mlir_ts::CastOp>();
                          castOp && value.use_empty()
-                         && isa<mlir_ts::StringType>(castOp.getIn().getType()) && isRead(castOp.getIn()))
+                         && isa<mlir_ts::StringType>(castOp.getIn().getType()) && isFieldRead(castOp.getIn()))
                 {
                     mlir::OpBuilder::InsertionGuard guard(builder);
                     builder.setInsertionPoint(castOp);

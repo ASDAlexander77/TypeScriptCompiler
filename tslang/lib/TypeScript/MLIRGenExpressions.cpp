@@ -528,6 +528,8 @@ namespace mlirgen
     ValueOrLogicalResult MLIRGenImpl::mlirGen(YieldExpression yieldExpressionAST, const GenContext &genContext)
     {
         auto location = loc(yieldExpressionAST);
+        // (what is yielded is a borrow the generator gives, not a tuple of copies: createTupleFromArrayLiteral)
+        MLIRValueGuard<bool> yieldGuard(inYieldOperand, true);
 
         // see SupportedYieldScope
         auto supportedYield = supportedYields.find(yieldExpressionAST.operator->());
