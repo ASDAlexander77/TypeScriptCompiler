@@ -12391,6 +12391,26 @@ function __gpu_sort_T(__a: T[]) {
                 actualFuncRefValue, typeArguments, operands, genContext);
         }
 
+        if (auto optFuncRef = dyn_cast<mlir_ts::OptionalType>(actualFuncRefValue.getType());
+            optFuncRef && plainCallOfOptional && mth.isAnyFunctionType(optFuncRef.getElementType()))
+        {
+            plainCallOfOptional = false;
+            if (mlir::failed(mlirGenFunctionValuePresent(location, actualFuncRefValue, genContext)))
+            {
+                return mlir::failure();
+            }
+
+            mlir::Value innerFuncRef =
+                builder.create<mlir_ts::ValueOp>(location, optFuncRef.getElementType(), actualFuncRefValue);
+            innerFuncRef = cppMethodAccessAgain(location, actualFuncRefValue, innerFuncRef, genContext);
+            if (!innerFuncRef)
+            {
+                return mlir::failure();
+            }
+
+            return mlirGenCallExpression(location, innerFuncRef, typeArguments, operands, genContext);
+        }
+
         if (auto optFuncRef = dyn_cast<mlir_ts::OptionalType>(actualFuncRefValue.getType()))
         {
             CAST_A(condValue, location, getBooleanType(), actualFuncRefValue, genContext);

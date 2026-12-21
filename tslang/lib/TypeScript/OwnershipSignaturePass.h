@@ -411,6 +411,9 @@ class OwnershipSignaturePass : public mlir::PassWrapper<OwnershipSignaturePass, 
         llvm::DenseMap<int64_t, mlir::StringAttr> slots;
         // a field's slot: the object literal's field it is the offset of
         llvm::DenseMap<int64_t, std::pair<mlir::Type, int64_t>> fields;
+        // the slots of optional members the object has not (an offset of -1): nothing is called through them, a call of
+        // one is the TypeError of a missing function (#2023)
+        llvm::DenseSet<int64_t> missing;
         bool written = false;
     };
 

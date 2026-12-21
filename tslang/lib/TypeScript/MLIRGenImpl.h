@@ -18170,6 +18170,12 @@ class MLIRGenImpl
     // set while the operand of a `!` marked CalleeNonNull is generated: an optional interface method is read
     // as the method (InterfaceFieldAccess), the optional it was left in uncheckedOptionalRead to be checked
     bool uncheckedOptionalMember = false;
+
+    // set while a call written without `?.` is made (`if (p.init) return p.init();`): an optional function it calls is
+    // called as `p.init!()` is - a TypeError where it is missing - and gives its result, not an optional of it. Made
+    // as `p.init?.()`, `run` was typed `string | undefined`, and under -mm=own the string read out of that optional was
+    // a borrow (#2023)
+    bool plainCallOfOptional = false;
     mlir::Value uncheckedOptionalRead;
 
     // The result type of a call of the generic interface method `signature` for its type arguments: given,

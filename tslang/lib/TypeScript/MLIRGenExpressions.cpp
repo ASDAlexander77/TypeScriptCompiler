@@ -4661,6 +4661,12 @@ namespace mlirgen
     {
         auto callExpr = callExpression->expression.as<Expression>();
 
+        // `p.init()` of an optional method, no `?.` in it: JavaScript calls what is there and throws a TypeError where
+        // nothing is (plainCallOfOptional)
+        MLIRValueGuard<bool> plainCallGuard(plainCallOfOptional);
+        plainCallOfOptional = !callExpression->questionDotToken &&
+                              (callExpression->flags & NodeFlags::OptionalChain) != NodeFlags::OptionalChain;
+
         // `new Array(n).fill(v)`, `new Array<T>(n).fill(v)`: a plain array of v's type, or T (USER RULING #1980; it was the
         // default library's Array class,
         // whose fill hands back its inner array: under -mm=own a borrow, not to be returned)
@@ -5334,6 +5340,24 @@ namespace mlirgen
         if (callExpr == SyntaxKind::NonNullExpression)
         {
             callExpr->internalFlags |= InternalFlags::CalleeNonNull;
+        }
+        // -mm=own: `p.init()` of an optional method, no `?.` in it, is called as `p.init!()` is: the method read out
+        // unchecked, its presence checked. Read as one bound to `p` or undefined, merged, the method called was not one
+        // the own passes could follow (#2023); the other models call it so too (plainCallOfOptional)
+        else if (plainCallOfOptional && compileOptions.memoryModel == MemoryModelOwn &&
+                 callExpr == SyntaxKind::PropertyAccessExpression && !callExpr.as<PropertyAccessExpression>()->questionDotToken)
+        {
+            auto calleeType = dyn_cast_if_present<mlir_ts::OptionalType>(evaluate(callExpr, genContext));
+            if (calleeType && mth.isAnyFunctionType(calleeType.getElementType()))
+            {
+                NodeFactory nf(NodeFactoryFlags::None);
+                auto checked = nf.createNonNullExpression(callExpr);
+                checked->pos = callExpr->pos;
+                checked->_end = callExpr->_end;
+                checked->internalFlags |= InternalFlags::CalleeNonNull;
+                callExpression->expression = checked;
+                callExpr = checked.as<Expression>();
+            }
         }
 
         // `(() => { ... })()`: an arrow called where it is written (GenContext::immediatelyCalledIn)
