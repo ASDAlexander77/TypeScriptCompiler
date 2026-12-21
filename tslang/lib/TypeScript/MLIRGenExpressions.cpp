@@ -8787,6 +8787,16 @@ namespace mlirgen
         // (the receiver of a method giving it back, `[1, 2, 3].fill(n)`: its value under -mm=own, #2034)
         if (freshReceiverLiteral == static_cast<const void *>(arrayLiteral.operator->()) && !result.failed_or_no_value())
         {
+            // ...a literal with a spread in it (`[...set].sort(f)`) read out of the slot it was filled in, which owns
+            // nothing, put into an owned local of its own first, as `const t = [...set]; t.sort(f)` puts it, which the
+            // value then takes it from: it was "'u' takes a second reference" (#2041)
+            if (auto spreadLoad = V(result).getDefiningOp<mlir_ts::LoadOp>();
+                spreadLoad && spreadLoad->hasAttr(SPREAD_ARRAY_LITERAL_ATTR_NAME) && !spreadLoad->hasAttr(OWNED_RESULT_ATTR_NAME) &&
+                canMakeOwnedTemporaryLocal(genContext))
+            {
+                result = V(ownedTemporaryLocal(loc(arrayLiteral), V(result), genContext));
+            }
+
             freshReceiver = V(result);
         }
 
