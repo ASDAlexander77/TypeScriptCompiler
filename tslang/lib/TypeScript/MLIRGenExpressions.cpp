@@ -7629,6 +7629,12 @@ namespace mlirgen
                 auto name = MLIRHelper::getName(typeExpression.as<Identifier>());
                 if (name == "Shared")
                 {
+                    // (nor is "'Shared' is a type here, not a value", shown when another error fails the module, #2068)
+                    if (genContext.postponedMessages)
+                    {
+                        rollbackPostponedErrorMessages(genContext.postponedMessages, savedErrorMessagesCount);
+                    }
+
                     return mlirGenNewShared(location, newExpression, genContext);
                 }
 

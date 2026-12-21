@@ -1,7 +1,8 @@
 # -mm=own: a library generic the program calls that makes a container the own rules refuse (#2025): the error is
 # at the program's call, not at the library's line. And reduce/reduceRight of objects with no initial value (#2022), and
 # Object.keys of an `any` (#2048: its own error alone, without "'Object' is a type here" before it), and JSON.stringify
-# of an `any` (#2042). With no default library built the test reports SKIPPED.
+# of an `any` (#2042). And a member read of a Shared<T> without `.value`: its own error alone, without "'Shared' is a
+# type here" at its `new` (#2068). With no default library built the test reports SKIPPED.
 
 cmake_minimum_required(VERSION 3.17.3)
 
@@ -55,7 +56,8 @@ foreach(case "map_group_by:4:15: error: -mm=own: 'Map.groupBy' makes a 'Map' tha
              "object_keys_any:3:11: error: 'for...in' or Object.keys of a value of type 'any' is not supported under -mm=own"
              "json_stringify_any:3:11: error: -mm=own: 'JSON.stringify' of a value of type 'any' is not supported"
              "json_stringify_any_array:3:11: error: -mm=own: 'JSON.stringify' of a value of type 'any\\[\\]' is not supported"
-             "json_stringify_any_field:3:11: error: -mm=own: 'JSON.stringify' of a value of type")
+             "json_stringify_any_field:3:11: error: -mm=own: 'JSON.stringify' of a value of type"
+             "shared_member_read_without_value:4:11: error: Can't resolve property 's' of type Shared<C>")
     string(FIND "${case}" ":" colon)
     string(SUBSTRING "${case}" 0 ${colon} file)
     math(EXPR colon "${colon} + 1")
