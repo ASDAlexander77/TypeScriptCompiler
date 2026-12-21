@@ -2110,7 +2110,12 @@ namespace mlirgen
                 // but the function is discovered again when it is made - the union `utilValidate` returns was cast to
                 // the type of `{ valid: true }` alone ("failed statement")
                 funcProto->setDiscovered(true);
-                if (passResult->hasUnresolvedReturn && !hasExplicitReturnType)
+                // (and one declared in a function, its type declared: what it calls there may be a function declared after
+                // it that captures - `function primary(): number { return expr(); }` before `function expr()` reading a local
+                // of theirs - whose captures it has to capture too. Discovered once, it captured nothing: "'ts.Capture' op
+                // using value defined outside the region", #2049)
+                auto nestedInFunction = genContext.funcOp && genContext.funcOp != genContext.rootStatementsFuncOp;
+                if (passResult->hasUnresolvedReturn && (!hasExplicitReturnType || nestedInFunction))
                 {
                     functionsWithUnresolvedReturn.insert(name);
                 }
@@ -2182,8 +2187,9 @@ namespace mlirgen
                         argTypes.insert(argTypes.begin(), mcl.CaptureType(passResult->outerVariables));
                     }
 
-                    getCaptureVarsMap().insert({name, passResult->outerVariables});
-                    getCaptureUsesMap().insert({name, passResult->outerVariableUses});
+                    // (a function discovered again finds more: what a function declared after it captures, #2049)
+                    getCaptureVarsMap().insert_or_assign(name, passResult->outerVariables);
+                    getCaptureUsesMap().insert_or_assign(name, passResult->outerVariableUses);
                     funcProto->setHasCapturedVars(true);
 
                     LLVM_DEBUG(llvm::dbgs() << "\n!! has captured vars, name: " << name << "\n";);
