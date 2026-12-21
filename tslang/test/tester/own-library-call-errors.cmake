@@ -80,7 +80,8 @@ foreach(case "new_array_fill_object:3:15: error: 'fill' would give an element of
              "new_array_fill_typed_object:3:15: error: 'fill' would give an element of type '{n:number}' a second owner"
              "new_array_fill_class:3:15: error: 'fill' would give an element of type 'P' a second owner"
              "new_array_fill_array:3:15: error: 'fill' would give an element of type 's32\\[\\]' a second owner"
-             "values_of_class_array_in_global:4:12: error: 'values' would give an element of type 'C' a second owner")
+             "values_of_class_array_in_global:4:12: error: 'values' would give an element of type 'C' a second owner"
+             "spread_class_array:4:5: error: a spread would give an element of type 'B' a second owner")
     string(FIND "${case}" ":" colon)
     string(SUBSTRING "${case}" 0 ${colon} file)
     math(EXPR colon "${colon} + 1")
