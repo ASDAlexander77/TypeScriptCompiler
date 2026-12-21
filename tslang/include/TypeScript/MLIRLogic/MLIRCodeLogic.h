@@ -2235,6 +2235,11 @@ class MLIRPropertyAccessCodeLogic
                 return mlir::failure();
             }
 
+            // a set accessor with no get accessor is read as `undefined`, as in JavaScript (Object.values, JSON.stringify
+            // and for...in read every key; it was "property does not have get accessor", #2031). Its set accessor takes
+            // the type it is given (setAccessorValueType)
+            auto readType = getterIndex >= 0 ? accessorResultType : mlir::Type(mlir_ts::UndefinedType::get(builder.getContext()));
+
             // `expression` is pointer-like (ObjectType, or a Ref/BoundRef reached via
             // RefLogic) when this accessor lookup came from a boxed object literal
             // (docs/object-literal-boxing-design.md) rather than a value-typed tuple:
@@ -2269,7 +2274,7 @@ class MLIRPropertyAccessCodeLogic
                     mlir_ts::FunctionType::get(
                         builder.getContext(),
                         {mlir_ts::OpaqueType::get(builder.getContext())},
-                        {accessorResultType},
+                        {readType},
                         false));
             }
 
@@ -2321,7 +2326,7 @@ class MLIRPropertyAccessCodeLogic
             auto thisValue = refValue;
 
             auto thisAccessorIndirectOp = builder.create<mlir_ts::ThisIndirectAccessorOp>(
-                location, accessorResultType, thisValue, getterValue, setterValue, mlir::Value());  
+                location, readType, thisValue, getterValue, setterValue, mlir::Value());  
 
             return thisAccessorIndirectOp.getResult(0);              
         }
