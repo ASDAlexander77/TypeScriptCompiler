@@ -3186,8 +3186,30 @@ namespace mlirgen
 
                 // ...under -mm=own "[object Object]", as gc and rc give a class with none (`print(v)`, a sort's default
                 // comparison of class instances made though a comparison is given): it was "Class member 'toString'
-                // can't be found" (#2036, #2056)
-                if (compileOptions.memoryModel == MemoryModelOwn && !evaluateProperty(location, value, TO_STRING, genContext))
+                // can't be found" (#2036, #2056). Not where a subclass of the module has one (`const a: A = new B()`):
+                // that one, found at run time under gc and rc, would be missed - an error, as before
+                auto subclassHasToString = [&]() {
+                    for (auto &other : moduleClasses)
+                    {
+                        if (!other->findMethod(TO_STRING))
+                        {
+                            continue;
+                        }
+
+                        for (auto *base = other->baseClasses.empty() ? nullptr : other->baseClasses.front().get(); base;
+                             base = base->baseClasses.empty() ? nullptr : base->baseClasses.front().get())
+                        {
+                            if (base->classType == classType)
+                            {
+                                return true;
+                            }
+                        }
+                    }
+
+                    return false;
+                };
+                if (compileOptions.memoryModel == MemoryModelOwn && !evaluateProperty(location, value, TO_STRING, genContext) &&
+                    !subclassHasToString())
                 {
                     return V(builder.create<mlir_ts::ConstantOp>(location, getStringType(), getStringAttr("[object Object]")));
                 }
