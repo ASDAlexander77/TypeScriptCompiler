@@ -4662,10 +4662,12 @@ namespace mlirgen
         auto callExpr = callExpression->expression.as<Expression>();
 
         // `p.init()` of an optional method, no `?.` in it: JavaScript calls what is there and throws a TypeError where
-        // nothing is (plainCallOfOptional)
+        // nothing is (plainCallOfOptional). (Not `f(42)` of an optional function parameter or local: still called only
+        // when it is there, which tests of the tsc suite rely on - logicalAssignment5_2)
         MLIRValueGuard<bool> plainCallGuard(plainCallOfOptional);
         plainCallOfOptional = !callExpression->questionDotToken &&
-                              (callExpression->flags & NodeFlags::OptionalChain) != NodeFlags::OptionalChain;
+                              (callExpression->flags & NodeFlags::OptionalChain) != NodeFlags::OptionalChain &&
+                              stripParentheses(callExpr) == SyntaxKind::PropertyAccessExpression;
 
         // `new Array(n).fill(v)`, `new Array<T>(n).fill(v)`: a plain array of v's type, or T (USER RULING #1980; it was the
         // default library's Array class,
