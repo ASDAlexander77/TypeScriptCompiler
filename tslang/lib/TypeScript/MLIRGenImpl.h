@@ -24562,27 +24562,66 @@ class MLIRGenImpl
                         })
                     .template Case<mlir_ts::ClassType>(
                         [&](auto classType) {
-                            mlir::SmallVector<mlir_ts::FieldInfo> destFields;
-                            if (mlir::succeeded(mth.getFields(classType, destFields)))
-                            {
-                                if (auto srcClassInfo = getClassInfoByFullName(classType.getName().getValue()))
+                            // an instance's own fields, as JavaScript spreads them (#2051): a base class's first, read
+                            // from the object as that class (its private and protected fields too: the access level is
+                            // only the type checker's - a private one crashed the compiler, its read failing); not the
+                            // compiler's own (`.vtbl`, whose copy JSON.stringify could not read), nor a getter (the
+                            // prototype's)
+                            std::function<mlir::LogicalResult(mlir_ts::ClassType, mlir::Value)> spreadClassFields =
+                                [&](mlir_ts::ClassType ofClassType, mlir::Value ofValue) -> mlir::LogicalResult {
+                                mlir::SmallVector<mlir_ts::FieldInfo> destFields;
+                                auto srcClassInfo = getClassInfoByFullName(ofClassType.getName().getValue());
+                                if (!srcClassInfo || mlir::failed(mth.getFields(ofClassType, destFields)))
                                 {
-                                    for (auto fieldInfo : destFields)
-                                    {
-                                        auto foundField = false;
-                                        auto classFieldInfo = srcClassInfo->findField(fieldInfo.id, foundField);
+                                    return mlir::success();
+                                }
 
-                                        MLIRPropertyAccessCodeLogic cl(compileOptions, builder, location, tupleValue, fieldInfo.id);
-                                        // TODO: implemenet conditional
-                                        mlir::Value propertyAccess = mlirGenPropertyAccessExpressionLogic(location, tupleValue, false, cl, genContext);
-                                        if (mlir::failed(addSpreadFieldInfo(location, oli, fieldInfo.id, propertyAccess, receiverElementType, genContext))) {
-                                            return mlir::failure();
+                                for (auto fieldInfo : destFields)
+                                {
+                                    if (auto baseStorageType = dyn_cast<mlir_ts::ClassStorageType>(fieldInfo.type))
+                                    {
+                                        for (auto &base : srcClassInfo->baseClasses)
+                                        {
+                                            if (base->classType.getName() == baseStorageType.getName())
+                                            {
+                                                mlir::Value baseValue = builder.create<mlir_ts::CastOp>(location, base->classType, ofValue);
+                                                if (mlir::failed(spreadClassFields(base->classType, baseValue)))
+                                                {
+                                                    return mlir::failure();
+                                                }
+                                            }
                                         }
+
+                                        continue;
+                                    }
+
+                                    if (auto name = dyn_cast_or_null<mlir::StringAttr>(fieldInfo.id);
+                                        name && name.getValue().starts_with("."))
+                                    {
+                                        continue;
+                                    }
+
+                                    GenContext fieldGenContext(genContext);
+                                    fieldGenContext.thisClassType = ofClassType;
+                                    MLIRPropertyAccessCodeLogic cl(compileOptions, builder, location, ofValue, fieldInfo.id);
+                                    // TODO: implemenet conditional
+                                    mlir::Value propertyAccess = mlirGenPropertyAccessExpressionLogic(location, ofValue, false, cl, fieldGenContext);
+                                    if (!propertyAccess)
+                                    {
+                                        emitError(location) << "can't read the field '" << fieldInfo.id << "' of '" << ofClassType
+                                                            << "' to spread it";
+                                        return mlir::failure();
+                                    }
+
+                                    if (mlir::failed(addSpreadFieldInfo(location, oli, fieldInfo.id, propertyAccess, receiverElementType, genContext))) {
+                                        return mlir::failure();
                                     }
                                 }
-                            }
 
-                            return mlir::success();
+                                return mlir::success();
+                            };
+
+                            return spreadClassFields(classType, tupleValue);
                         })
                     .template Case<mlir_ts::ObjectType>(
                         [&](auto objectType) {
