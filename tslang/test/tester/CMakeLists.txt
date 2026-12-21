@@ -879,6 +879,7 @@ tslang_add_test(NAME test-compile-00-switch-default-fallthrough COMMAND test-run
 tslang_add_test(NAME test-compile-00-generic-class-constructor-inference COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_class_constructor_inference.ts")
 tslang_add_test(NAME test-compile-00-00method-bind COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00method_bind.ts")
 tslang_add_test(NAME test-compile-00-00generic-call-signature-interface COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_call_signature_interface.ts")
+tslang_add_test(NAME test-compile-00-00print-spread COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00print_spread.ts")
 # A class inferred from its constructor's arguments is not also made with its defaults:
 # `new Pairs([["one", 1]])` made all of Pairs<any, any> beside Pairs<string, si32>.
 add_test(NAME test-generic-class-inference-no-default-specialization
@@ -2198,6 +2199,9 @@ tslang_add_test(NAME test-jit-00-class-super COMMAND test-runner -jit "${PROJECT
 tslang_add_test(NAME test-jit-00-class-implicit-constructor COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_implicit_constructor.ts")
 tslang_add_test(NAME test-jit-00-class-super-static COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_super_static.ts")
 tslang_add_test(NAME test-jit-00-00method-bind COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00method_bind.ts")
+tslang_add_test(NAME test-jit-00-00print-spread COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00print_spread.ts")
+tslang_add_test(NAME test-jit-own-00-00print-spread COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00print_spread.ts")
+tslang_add_test(NAME test-jit-rc-00-00print-spread COMMAND test-runner -jit -mm=rc "${PROJECT_SOURCE_DIR}/test/tester/tests/00print_spread.ts")
 tslang_add_test(NAME test-jit-own-00-00method-bind COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00method_bind.ts")
 tslang_add_test(NAME test-jit-00-00generic-call-signature-interface COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_call_signature_interface.ts")
 tslang_add_test(NAME test-jit-own-00-00generic-call-signature-interface COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_call_signature_interface.ts")
@@ -10068,6 +10072,7 @@ set_tests_properties(test-jit-own-shared-weak-field-stop
                                 FAIL_REGULAR_EXPRESSION "(^|
     00method_bind.ts
     00generic_call_signature_interface.ts
+    00print_spread.ts
 )after")
 add_test(NAME test-own-weak-field-stop
          COMMAND ${CMAKE_COMMAND}

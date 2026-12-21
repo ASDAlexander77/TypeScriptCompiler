@@ -5093,6 +5093,96 @@ namespace mlirgen
             return mlirGenInspectString(location, V(result), true, genContext);
         }
 
+        // `.inspect_top(x)`: x as print gives it, a string as it is (`__print_spread` below)
+        if (callExpr == SyntaxKind::Identifier && callExpression->arguments.size() == 1
+            && MLIRHelper::getName(callExpr.as<Identifier>()) == ".inspect_top")
+        {
+            auto result = mlirGen(callExpression->arguments.front(), genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(result)
+            if (isa<mlir_ts::StringType>(V(result).getType()))
+            {
+                return result;
+            }
+
+            return mlirGenInspectString(location, V(result), false, genContext);
+        }
+
+        // `print(a, ...xs, b)`: what is spread is printed too, each value as an argument of its own (#2030; it added
+        // nothing). The text is made, piece by piece, by functions of its own, and printed:
+        //   print(.print_piece(.print_spread(.inspect_top(a), true, xs), false, .inspect_top(b)))
+        // (`started`: a piece is known to be in the text before, else it has one where it is not empty. Each generic, so
+        // made again for each print of a spread, as `.settle` is)
+        if (callExpr == SyntaxKind::Identifier && MLIRHelper::getName(callExpr.as<Identifier>()) == "print"
+            && !resolveIdentifier(location, "print", genContext)
+            && llvm::any_of(callExpression->arguments, [](auto argument) { return argument == SyntaxKind::SpreadElement; }))
+        {
+            removeGenericFunctionMap(".print_spread");
+            removeGenericFunctionMap(".print_piece");
+            if (mlir::failed(parsePartialStatements(
+                    S("function __print_spread<T>(s: string, started: boolean, xs: T): string {\n"
+                      "let r = \"\" + s; let first = !started && r.length == 0;\n"
+                      "for (const e of xs) { if (!first) r += \" \"; first = false; r += __inspect_top(e); }\n"
+                      "return r;\n}\n"
+                      "function __print_piece<P>(s: string, started: boolean, p: P): string {\n"
+                      "if (started || s.length > 0) return s + \" \" + p; return \"\" + p;\n}\n"))))
+            {
+                return mlir::failure();
+            }
+
+            NodeFactory nf(NodeFactoryFlags::None);
+            auto placed = [&](auto made, Node source) {
+                made->pos = source->pos;
+                made->_end = source->_end;
+                return made;
+            };
+            auto call = [&](const char *name, NodeArray<Expression> arguments, Node source) -> Expression {
+                return placed(nf.createCallExpression(placed(nf.createIdentifier(stows(std::string(name))), source), undefined,
+                                                      arguments),
+                              source);
+            };
+
+            Expression text = undefined;
+            auto started = false;
+            for (auto argument : callExpression->arguments)
+            {
+                auto flag = placed(nf.createToken(started ? SyntaxKind::TrueKeyword : SyntaxKind::FalseKeyword), argument)
+                                .as<Expression>();
+                auto soFar = text ? text : placed(nf.createStringLiteral(S("")), argument).as<Expression>();
+                if (argument == SyntaxKind::SpreadElement)
+                {
+                    NodeArray<Expression> arguments;
+                    arguments.push_back(soFar);
+                    arguments.push_back(flag);
+                    arguments.push_back(argument.as<SpreadElement>()->expression);
+                    text = call(".print_spread", arguments, argument);
+                    continue;
+                }
+
+                NodeArray<Expression> pieceArguments;
+                pieceArguments.push_back(argument);
+                auto piece = call(".inspect_top", pieceArguments, argument);
+                if (!text)
+                {
+                    text = piece;
+                }
+                else
+                {
+                    NodeArray<Expression> arguments;
+                    arguments.push_back(soFar);
+                    arguments.push_back(flag);
+                    arguments.push_back(piece);
+                    text = call(".print_piece", arguments, argument);
+                }
+
+                started = true;
+            }
+
+            NodeArray<Expression> printArguments;
+            printArguments.push_back(text);
+            auto printCall = placed(nf.createCallExpression(callExpr, undefined, printArguments), callExpression);
+            return mlirGen(printCall.as<CallExpression>(), genContext);
+        }
+
         // `console.log(x)`: its arguments are printed as Node prints them (`[ 1, 'a' ]`), not as String() makes them
         auto isConsoleOutput = callExpr == SyntaxKind::PropertyAccessExpression
             && callExpr.as<PropertyAccessExpression>()->expression == SyntaxKind::Identifier
