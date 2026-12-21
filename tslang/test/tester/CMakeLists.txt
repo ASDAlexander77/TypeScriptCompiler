@@ -6646,9 +6646,10 @@ endforeach()
 # spread (#2008-#2010), Promise.any of a call of no value and `print` given as an `any` (#2014), map of a
 # generic call-signature interface (#2016), a set-only accessor read (#2031),
 # Object.values/entries/fromEntries given as copies under -mm=own (#2026, #1967, #2027), String(s) a copy (#2024),
-# map(run) of an optional method call (#2023), a parameter's default new Array(n).fill(v) (#2028), JSON of a capturing getter (#2029), an array literal's fill/sort/reverse kept (#2034), then of a Promise<any> (#2032, not own)
+# map(run) of an optional method call (#2023), a parameter's default new Array(n).fill(v) (#2028), JSON of a capturing getter (#2029), an array literal's fill/sort/reverse kept (#2034),
+# Object.entries of a class of strings (#2033), then of a Promise<any> (#2032, not own)
 foreach(hunt9_test getter_captures_keys_spread promise_any_of_void_call generic_call_signature_map set_only_accessor_read
-                   object_values_entries_copies string_of_string_callback optional_method_call_map param_default_new_array_fill json_of_capturing_getter array_literal_method_value
+                   object_values_entries_copies string_of_string_callback optional_method_call_map param_default_new_array_fill json_of_capturing_getter array_literal_method_value object_entries_of_strings
                    then_of_promise_any unary_plus_array delete_expression_value converter_as_function_param method_bind_callback
                    param_property_default_array_method)
 foreach(hunt9_mm gc rc own)

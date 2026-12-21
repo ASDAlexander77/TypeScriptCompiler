@@ -22649,8 +22649,12 @@ class MLIRGenImpl
             {
                 if (isa<mlir_ts::StringType>(value.getType()) && isRead(value))
                 {
+                    // (a new string, as `"a" + i` is: its retain is the tuple's reference, the mark its own -
+                    // with the mark alone the tuple took the copy's only reference, and a literal given to a call
+                    // made of such tuples only (`f([["b", c.b]])`, Object.entries of a class of strings) was "an
+                    // object literal that holds a value it owns", #2033)
                     auto copy = builder.create<mlir_ts::StringCopyOp>(location, value.getType(), value);
-                    copy->setAttr(OWNED_RESULT_ATTR_NAME, builder.getUnitAttr());
+                    markFreshBlockOwned(location, copy);
                     value = copy;
                 }
                 // (one cast to a union, `[string, number | string]`: the string it was made of)
@@ -22661,7 +22665,7 @@ class MLIRGenImpl
                     mlir::OpBuilder::InsertionGuard guard(builder);
                     builder.setInsertionPoint(castOp);
                     auto copy = builder.create<mlir_ts::StringCopyOp>(location, castOp.getIn().getType(), castOp.getIn());
-                    copy->setAttr(OWNED_RESULT_ATTR_NAME, builder.getUnitAttr());
+                    markFreshBlockOwned(location, copy);
                     castOp->setOperand(0, copy);
                 }
             }
