@@ -4958,6 +4958,40 @@ namespace mlirgen
                         }
                     }
 
+                    // a constant array literal given to a union of one-element tuple types, each an array of its literal
+                    // (`["dup"]` for `["add"] | ["dup"]`): the member whose literals are its values - every member is cast
+                    // to from a string array, so the first one was taken, or none ("can't be stored", #2050)
+                    if (auto constArrayType = dyn_cast<mlir_ts::ConstArrayType>(valueType))
+                    {
+                        auto constantOp = value.getDefiningOp<mlir_ts::ConstantOp>();
+                        auto values = constantOp ? dyn_cast_or_null<mlir::ArrayAttr>(constantOp.getValue()) : mlir::ArrayAttr();
+                        if (values && values.size() > 0)
+                        {
+                            auto valueFits = [&](mlir::Attribute attr, mlir::Type elementType) {
+                                auto literalFits = [&](mlir::Type member) {
+                                    auto literalType = dyn_cast<mlir_ts::LiteralType>(member);
+                                    return literalType && literalType.getValue() == attr;
+                                };
+                                if (auto elementUnion = dyn_cast<mlir_ts::UnionType>(elementType))
+                                {
+                                    return llvm::any_of(elementUnion.getTypes(), literalFits);
+                                }
+
+                                return literalFits(elementType);
+                            };
+
+                            for (auto subType : types)
+                            {
+                                auto arrayType = dyn_cast<mlir_ts::ArrayType>(subType);
+                                if (arrayType && llvm::all_of(values, [&](mlir::Attribute attr) { return valueFits(attr, arrayType.getElementType()); }))
+                                {
+                                    CAST(value, location, subType, value, genContext);
+                                    return V(builder.create<mlir_ts::CastOp>(location, type, value));
+                                }
+                            }
+                        }
+                    }
+
                     // find which type we can cast to (an object type as its tuple, when the value is a tuple: the cast to
                     // the member makes the object)
                     for (auto subType : types)
