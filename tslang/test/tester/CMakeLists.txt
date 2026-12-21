@@ -6619,8 +6619,8 @@ endforeach()
 # Hunt 9 with the real default library: `+[5]` and Number of a function's string (#2011), `delete` as a value (#2013),
 # String/Number/Boolean given to a function-typed parameter (#2017), a bound method given to map (#2019, not -mm=own), a
 # parameter property's default calling an array method (#2015, not -mm=own: #2028), capturing getters in keys, JSON and a
-# spread (#2008-#2010)
-foreach(hunt9_test getter_captures_keys_spread unary_plus_array delete_expression_value converter_as_function_param method_bind_callback
+# spread (#2008-#2010), Promise.any of a call of no value and `print` given as an `any` (#2014)
+foreach(hunt9_test getter_captures_keys_spread promise_any_of_void_call unary_plus_array delete_expression_value converter_as_function_param method_bind_callback
                    param_property_default_array_method)
 foreach(hunt9_mm gc rc own)
     if((hunt9_test STREQUAL "method_bind_callback" OR hunt9_test STREQUAL "param_property_default_array_method")

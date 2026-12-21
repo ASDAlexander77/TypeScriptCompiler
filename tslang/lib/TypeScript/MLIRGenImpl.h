@@ -3342,7 +3342,7 @@ class MLIRGenImpl
     bool tryInferMapped(mlir::Location location, mlir::Type templateType, mlir::Type concreteType,
                         StringMap<mlir::Type> &results, const GenContext &genContext);
 
-    Expression allSettledOfCalls(CallExpression callExpression);
+    Expression allSettledOfCalls(CallExpression callExpression, const GenContext &genContext);
 
     bool isKeysOfMappedParameter(GenericFunctionInfo::TypePtr functionGenericTypeInfo, StringRef typeParamName);
 
@@ -19838,7 +19838,10 @@ class MLIRGenImpl
         }
 
         auto functionType = isPrint && receiverType ? mth.stripOptionalType(receiverType) : mlir::Type();
-        if (!functionType || !mth.isAnyFunctionType(functionType))
+        // ...or given as an `any` (`p.then(print)` of a promise whose type is not known, #2014): `(a: any) => print(a)`,
+        // as a callback is mostly given one value
+        auto asAny = functionType && isa<mlir_ts::AnyType, mlir_ts::UnknownType>(functionType);
+        if (!functionType || (!asAny && !mth.isAnyFunctionType(functionType)))
         {
             return undefined;
         }
@@ -19846,10 +19849,12 @@ class MLIRGenImpl
         NodeFactory nf(NodeFactoryFlags::None);
         NodeArray<ParameterDeclaration> parameters;
         NodeArray<Expression> callArguments;
-        for (size_t index = 0; index < mth.getParamsFromFuncRef(functionType).size(); index++)
+        auto parameterCount = asAny ? 1 : mth.getParamsFromFuncRef(functionType).size();
+        for (size_t index = 0; index < parameterCount; index++)
         {
             auto name = convertUTF8toWide("__printed" + std::to_string(index));
-            parameters.push_back(nf.createParameterDeclaration(undefined, undefined, nf.createIdentifier(name)));
+            parameters.push_back(nf.createParameterDeclaration(undefined, undefined, nf.createIdentifier(name), undefined,
+                                                               asAny ? nf.createToken(SyntaxKind::AnyKeyword).as<TypeNode>() : undefined));
             callArguments.push_back(nf.createIdentifier(name));
         }
 

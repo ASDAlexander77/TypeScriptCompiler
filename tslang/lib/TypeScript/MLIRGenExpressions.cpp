@@ -4008,7 +4008,7 @@ namespace mlirgen
     // array was made, and allSettled never ran (#1555). Each element is made in a function that catches what it throws:
     //   [settle(() => f(1)), settle(() => g())]       xs.map(x => f(x)) -> xs.map(x => settle(() => f(x)))
     // Nothing for any other argument - an array made before has thrown already.
-    Expression MLIRGenImpl::allSettledOfCalls(CallExpression callExpression)
+    Expression MLIRGenImpl::allSettledOfCalls(CallExpression callExpression, const GenContext &genContext)
     {
         auto callee = callExpression->expression;
         if (callee != SyntaxKind::PropertyAccessExpression || callExpression->arguments.size() != 1)
@@ -4041,7 +4041,11 @@ namespace mlirgen
                                                        nf.createToken(SyntaxKind::EqualsGreaterThanToken), body), body);
             NodeArray<Expression> arguments;
             arguments.push_back(thunk);
-            return placed(nf.createCallExpression(placed(nf.createIdentifier(S(".settle")), body), undefined, arguments), body);
+            // (one that keeps no reason for Promise.any under -mm=own: mlirGen(CallExpression), #2014)
+            auto keepReason = !(MLIRHelper::getName(access->name) == "any" && compileOptions.memoryModel == MemoryModelOwn);
+            return placed(nf.createCallExpression(placed(nf.createIdentifier(keepReason ? S(".settle") : S(".settle_value")), body),
+                                                  undefined, arguments),
+                          body);
         };
 
         auto argument = stripParentheses(callExpression->arguments.front());
@@ -4062,6 +4066,24 @@ namespace mlirgen
                 if (element == SyntaxKind::SpreadElement || element == SyntaxKind::OmittedExpression || awaits(element))
                 {
                     return undefined;
+                }
+
+                // (a call of a function that returns nothing - one that only throws, `async function bad() { throw e; }` -
+                // gives `undefined`, as in JavaScript: its value, made an `any`, made Promise.any's of all of them one,
+                // whose `then` was looked up at run time, #2014)
+                // (a call of no value has no type to evaluate: its callee is a function of no result)
+                auto calleeType = element == SyntaxKind::CallExpression
+                                      ? evaluate(element.as<CallExpression>()->expression, genContext)
+                                      : mlir::Type();
+                auto returnsNothing = calleeType && mth.isAnyFunctionType(calleeType) && !mth.isGenericType(calleeType)
+                                      && (!mth.hasReturnTypeFromFuncRef(calleeType)
+                                          || isa<mlir_ts::VoidType>(mth.getReturnTypeFromFuncRef(calleeType)));
+                if (returnsNothing)
+                {
+                    auto nothing = placed(nf.createIdentifier(S("undefined")), element);
+                    element = placed(nf.createParenthesizedExpression(placed(
+                                         nf.createBinaryExpression(element, nf.createToken(SyntaxKind::CommaToken), nothing), element)),
+                                     element);
                 }
 
                 elements.push_back(settled(undefined, element));
@@ -4787,30 +4809,39 @@ namespace mlirgen
             MLIRHelper::anonymousNameCopy += copyName->second;
         }
 
-        if (auto settled = allSettledOfCalls(callExpression))
+        if (auto settled = allSettledOfCalls(callExpression, genContext))
         {
-            removeGenericFunctionMap(".settle");
+            // (Promise.any under -mm=own reads no reason, below: one kept was an `any` holding an Error, which a union of
+            // two settled shapes copied, and -mm=own can't, #2014)
+            auto method = MLIRHelper::getName(callExpression->expression.as<PropertyAccessExpression>()->name);
+            auto keepReason = !(method == "any" && compileOptions.memoryModel == MemoryModelOwn);
+            removeGenericFunctionMap(keepReason ? ".settle" : ".settle_value");
             if (mlir::failed(parsePartialStatements(
-                    S("function __settle<T>(f: () => T): { status: string, value?: T, reason?: any } {\n"
-                      "try { return { status: 'fulfilled', value: f() }; }\n"
-                      "catch (e) { return { status: 'rejected', reason: e }; }\n}\n"))))
+                    keepReason ? S("function __settle<T>(f: () => T): { status: string, value?: T, reason?: any } {\n"
+                                   "try { return { status: 'fulfilled', value: f() }; }\n"
+                                   "catch (e) { return { status: 'rejected', reason: e }; }\n}\n")
+                               : S("function __settle_value<T>(f: () => T): { status: string, value?: T } {\n"
+                                   "try { return { status: 'fulfilled', value: f() }; }\n"
+                                   "catch (e) { return { status: 'rejected' }; }\n}\n"))))
             {
                 return mlir::failure();
             }
 
             // `Promise.any([...])`: the first fulfilled value of them, each settled as for allSettled (#1813); all
             // rejected, an AggregateError of their reasons, in order (#1942: an Error, with no `errors`)
-            auto method = MLIRHelper::getName(callExpression->expression.as<PropertyAccessExpression>()->name);
             if (method == "any")
             {
                 removeGenericFunctionMap(".promise_any");
-                // (-mm=own can't copy an `any` holding an object into the errors: there, as before, an Error)
+                // (-mm=own can't copy an `any` holding an object into the errors: there, as before, an Error). Of the
+                // settled array's own element: of values of two types (`[bad(), v(3)]` of a function that only throws,
+                // whose value is an `any`) it is a union of two settled shapes, and an array of one of them it was not
+                // (#2014)
                 if (mlir::failed(parsePartialStatements(
                         compileOptions.memoryModel == MemoryModelOwn
-                            ? S("function __promise_any<T>(settled: { status: string, value?: T, reason?: any }[]): T {\n"
+                            ? S("function __promise_any<S>(settled: S[]) {\n"
                                 "for (const s of settled) if (s.status == 'fulfilled') return s.value!;\n"
                                 "throw new Error('All promises were rejected');\n}\n")
-                            : S("function __promise_any<T>(settled: { status: string, value?: T, reason?: any }[]): T {\n"
+                            : S("function __promise_any<S>(settled: S[]) {\n"
                                 "const errors: any[] = [];\n"
                                 "for (const s of settled) { if (s.status == 'fulfilled') return s.value!; errors.push(s.reason); }\n"
                                 "throw new AggregateError(errors, 'All promises were rejected');\n}\n"))))
