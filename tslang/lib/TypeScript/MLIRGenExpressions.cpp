@@ -10704,10 +10704,12 @@ namespace mlirgen
         {
             emitError(location) << TSLANG_CODE(20506) << "can't resolve name: " << name;
         }
-        else if (isEmbededType(name))
+        else if (isEmbededType(name) && !genContext.allowPartialResolve)
         {
             // a caller that tries a type next (`new Array<number>()`) succeeds and the module shows no
             // diagnostics; one that doesn't said only "failed statement" (`Object.freeze(...)`, `x = Object`)
+            // (not while a type is inferred, `evaluate`: `Object.keys` evaluated as a callee is the name as a value, and
+            // where the call then failed - Object.keys of an `any` under -mm=own - the line came before its error, #2048)
             emitError(location) << TSLANG_CODE(20507) << "'" << name << "' is a type here, not a value";
         }
 

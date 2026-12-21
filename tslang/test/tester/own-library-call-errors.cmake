@@ -1,5 +1,6 @@
 # -mm=own: a library generic the program calls that makes a container the own rules refuse (#2025): the error is
-# at the program's call, not at the library's line. And reduce/reduceRight of objects with no initial value (#2022). With no default library built the test reports SKIPPED.
+# at the program's call, not at the library's line. And reduce/reduceRight of objects with no initial value (#2022), and
+# Object.keys of an `any` (#2048: its own error alone, without "'Object' is a type here" before it). With no default library built the test reports SKIPPED.
 
 cmake_minimum_required(VERSION 3.17.3)
 
@@ -47,7 +48,8 @@ set(paths "--default-lib-path=${default_lib}" "--llvm-lib-path=${LLVM_LIB}" "--t
 foreach(case "map_group_by:4:15: error: -mm=own: 'Map.groupBy' makes a 'Map' that holds 's32\\[\\]'.*use 'Object.groupBy'"
              "map_group_by_nested:3:27: error: -mm=own: 'Map.groupBy' makes a 'Map'"
              "reduce_objects_no_initial:4:15: error: -mm=own: 'reduce' with no initial value starts from an element of 'V\\[\\]'"
-             "reduce_right_objects_no_initial:3:11: error: -mm=own: 'reduceRight' with no initial value")
+             "reduce_right_objects_no_initial:3:11: error: -mm=own: 'reduceRight' with no initial value"
+             "object_keys_any:3:11: error: 'for...in' or Object.keys of a value of type 'any' is not supported under -mm=own")
     string(FIND "${case}" ":" colon)
     string(SUBSTRING "${case}" 0 ${colon} file)
     math(EXPR colon "${colon} + 1")
@@ -58,7 +60,7 @@ foreach(case "map_group_by:4:15: error: -mm=own: 'Map.groupBy' makes a 'Map' tha
         ERROR_VARIABLE err
         RESULT_VARIABLE status)
     if(status EQUAL 0 OR NOT "${err}" MATCHES "${file}[.]ts:${expected}"
-       OR "${err}" MATCHES "lib[.]generics[.]ts|can't instantiate|Stack dump|Assertion failed")
+       OR "${err}" MATCHES "lib[.]generics[.]ts|can't instantiate|Stack dump|Assertion failed|is a type here")
         message(FATAL_ERROR "${file}.ts: expected the error at the program's call, got exit ${status}\n${err}")
     endif()
 endforeach()
