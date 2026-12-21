@@ -27054,6 +27054,9 @@ class MLIRGenImpl
     // interface, to which the intersection adds members (cleared once an interface is resolved, TSLANG 191)
     bool keepCallableInterface = false;
 
+    // the functions declared `async`, by their full names: what a call of one gives is a promise (#2032)
+    llvm::StringSet<> asyncFunctionNames;
+
     // The function type of the call signature of an interface of that one member that stays an interface (it names
     // another such interface that names it: callSignatureOnlyType), without the `this` its method takes: what a
     // function given to it is made as (an arrow's parameter and result types), before it becomes the object of its

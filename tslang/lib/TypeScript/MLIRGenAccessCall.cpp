@@ -129,7 +129,10 @@ namespace mlirgen
                         callee = symbolRefOp.getIdentifier();
                     }
                 }
-                if (callee.starts_with("then<") || callee.starts_with("__catch<") || callee.starts_with("__finally<"))
+                // ...as is that of a call of an async function that gives an `any` (`async function a(): Promise<any>`,
+                // #2032): its value, which has no `then` of its own to be found at run time
+                if (callee.starts_with("then<") || callee.starts_with("__catch<") || callee.starts_with("__finally<")
+                    || (!callee.empty() && asyncFunctionNames.contains(callee)))
                 {
                     auto functionName = name == "catch" ? "__catch" : name == "finally" ? "__finally" : "then";
                     MLIRValueGuard<bool> promiseChainGuard(promiseChainOfAny);

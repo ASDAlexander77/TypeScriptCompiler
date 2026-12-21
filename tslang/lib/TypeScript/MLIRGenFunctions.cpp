@@ -1050,6 +1050,11 @@ namespace mlirgen
         funcProtoGenContext.funcProto = funcProto;
 
         auto fullName = funcProto->getName();
+        // (what a call of it gives is a promise, of an `any` as well: `a().then(f)`, mlirGenPropertyAccessExpressionLogic)
+        if (hasModifier(functionLikeDeclarationBaseAST, SyntaxKind::AsyncKeyword))
+        {
+            asyncFunctionNames.insert(fullName);
+        }
 
         mlir_ts::FunctionType functionDiscovered;
         auto funcTypeIt = getFunctionTypeMap().find(fullName);
