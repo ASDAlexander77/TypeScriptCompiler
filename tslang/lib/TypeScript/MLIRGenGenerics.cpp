@@ -1111,6 +1111,10 @@ namespace mlirgen
     {
         GenContext funcGenContext(genContext);
         funcGenContext.receiverFuncType = recieverType;
+        // (a generic function is not the constructor it is instantiated in: the fields that constructor has still to set
+        // were set in its body - `constructor(public rows: number, public d = new Array(3).fill(0))` set the array's
+        // `rows`, #2015, as a generic class's did, #1756)
+        funcGenContext.generatedStatements.clear();
 
         mlir::OpBuilder::InsertionGuard guard(builder);
         builder.setInsertionPointToStart(theModule.getBody());
@@ -1311,6 +1315,10 @@ namespace mlirgen
 
         GenContext funcGenContext(genContext);
         funcGenContext.receiverFuncType = recieverType;
+        // (a generic function is not the constructor it is instantiated in: the fields that constructor has still to set
+        // were set in its body - `constructor(public rows: number, public d = new Array(3).fill(0))` set the array's
+        // `rows`, #2015, as a generic class's did, #1756)
+        funcGenContext.generatedStatements.clear();
         funcGenContext.specialization = true;
         funcGenContext.instantiateSpecializedFunction = true;
         funcGenContext.typeParamsWithArgs = functionGenericTypeInfo->typeParamsWithArgs;
@@ -1973,6 +1981,10 @@ namespace mlirgen
 
         // local copy so the 'this'-type override below stays scoped to this instantiation
         GenContext instantiateGenContext(genContext);
+        // (a generic function is not the constructor it is instantiated in: the fields that constructor has still to set
+        // were set in its body - `constructor(public rows: number, public d = new Array(3).fill(0))` set the array's
+        // `rows`, #2015, as a generic class's did, #1756)
+        instantiateGenContext.generatedStatements.clear();
 
         auto functionGenericTypeInfo = getGenericFunctionInfoByFullName(name);
         if (functionGenericTypeInfo)
@@ -2297,6 +2309,7 @@ namespace mlirgen
     {
         GenContext funcGenContext(genContext);
         funcGenContext.discoverParamsOnly = !discoverReturnType;
+        funcGenContext.generatedStatements.clear();
 
         // we need to map generic parameters to generic types to be able to resolve function parameters which
         // are not generic

@@ -6617,10 +6617,13 @@ endforeach()
 endforeach()
 
 # Hunt 9 with the real default library: `+[5]` and Number of a function's string (#2011), `delete` as a value (#2013),
-# String/Number/Boolean given to a function-typed parameter (#2017), a bound method given to map (#2019, not -mm=own)
-foreach(hunt9_test unary_plus_array delete_expression_value converter_as_function_param method_bind_callback)
+# String/Number/Boolean given to a function-typed parameter (#2017), a bound method given to map (#2019, not -mm=own), a
+# parameter property's default calling an array method (#2015, not -mm=own: #2028)
+foreach(hunt9_test unary_plus_array delete_expression_value converter_as_function_param method_bind_callback
+                   param_property_default_array_method)
 foreach(hunt9_mm gc rc own)
-    if(hunt9_test STREQUAL "method_bind_callback" AND hunt9_mm STREQUAL "own")
+    if((hunt9_test STREQUAL "method_bind_callback" OR hunt9_test STREQUAL "param_property_default_array_method")
+       AND hunt9_mm STREQUAL "own")
         continue()
     endif()
     foreach(hunt9_mode jit compile)
