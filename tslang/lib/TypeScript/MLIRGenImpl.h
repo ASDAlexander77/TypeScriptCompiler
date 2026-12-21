@@ -483,6 +483,8 @@ class MLIRGenImpl
     // the node generated is not always the one the call holds (a copy of it)
     std::pair<int, int> filledNewArrayPlace = {-1, -1};
     mlir::Type filledNewArrayType;
+    // ...and the array made for it (-mm=own: the expression's value, #2028)
+    mlir::Value filledNewArray;
 
     // ...and, the same way, the other walks of a function's AST each pass repeats: whether a declaration holds what a dry
     // run of it would discover first (discoveryTeachesNothing), and the names a body assigns (assignedNamesOf)

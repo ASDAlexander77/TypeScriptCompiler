@@ -4727,9 +4727,19 @@ namespace mlirgen
                         auto savedType = filledNewArrayType;
                         filledNewArrayPlace = {static_cast<int>(newExpression->pos), static_cast<int>(newExpression->_end)};
                         filledNewArrayType = getArrayType(valueType);
+                        MLIRValueGuard<mlir::Value> filledGuard(filledNewArray, mlir::Value());
                         auto result = mlirGenCallExpressionBody(filled, genContext);
                         filledNewArrayPlace = savedPlace;
                         filledNewArrayType = savedType;
+                        // -mm=own: the array made, which fill gives back, is the value: what the call gave back is a
+                        // borrow of it, and a parameter's default kept as a field (`d: number[] = new Array(3).fill(0)`)
+                        // was "a parameter, kept here" (#2028); the new array is the value's own, as `new Array(3)` is
+                        if (compileOptions.memoryModel == MemoryModelOwn && !result.failed_or_no_value() && filledNewArray &&
+                            filledNewArray.getType() == V(result).getType())
+                        {
+                            return filledNewArray;
+                        }
+
                         return result;
                     }
                 }
@@ -7258,7 +7268,14 @@ namespace mlirgen
 
                 if (lengthType && isa<mlir_ts::NumberType, mlir::IntegerType, mlir::FloatType>(lengthType))
                 {
-                    return NewArray(location, receiverArray, newExpression->arguments, genContext);
+                    auto array = NewArray(location, receiverArray, newExpression->arguments, genContext);
+                    // (the array `fill` is called on: its value under -mm=own, #2028)
+                    if (filledType && !array.failed_or_no_value())
+                    {
+                        filledNewArray = V(array);
+                    }
+
+                    return array;
                 }
             }
         }
