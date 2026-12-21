@@ -1080,12 +1080,61 @@ namespace mlirgen
         "    return \"[object Object]\";\n"
         "}\n";
 
+    // The helper under -mm=own (#2039), which reads no `any` by key (mlirGenAnyKey): what it holds by its `typeof`, an
+    // Error (`catch (e: any)`) by its toString, any other object "[object Object]". The unboxing it used before threw
+    // "Can't cast from any type" for every object. (Its Error line is put in only where there is an Error class: not
+    // under --no-default-lib.)
+    static const char *ANY_STRING_OWN_HELPER_SOURCE =
+        "function __any_string_own<TAnyString>(__value: any, __show: boolean, __nested: boolean): string {\n"
+        "    if (typeof __value == 'string') return __show && __nested ? \"'\" + __value + \"'\" : __value;\n"
+        "    if (typeof __value == 'undefined') return 'undefined';\n"
+        "    if (typeof __value == 'null') return 'null';\n"
+        "    if (typeof __value == 'number') return \"\" + __value;\n"
+        "    if (typeof __value == 'boolean') return \"\" + __value;\n"
+        "    if (typeof __value == 'bigint') return \"\" + __value;\n"
+        "    if (typeof __value == 'char') return \"\" + __value;\n"
+        "    if (typeof __value == 'f32') return \"\" + __value;\n"
+        "    if (typeof __value == 'f64') return \"\" + __value;\n"
+        "    if (typeof __value == 'index') return \"\" + __value;\n"
+        "    if (typeof __value == 'i8') return \"\" + __value;\n"
+        "    if (typeof __value == 's8') return \"\" + __value;\n"
+        "    if (typeof __value == 'u8') return \"\" + __value;\n"
+        "    if (typeof __value == 'i16') return \"\" + __value;\n"
+        "    if (typeof __value == 's16') return \"\" + __value;\n"
+        "    if (typeof __value == 'u16') return \"\" + __value;\n"
+        "    if (typeof __value == 'i32') return \"\" + __value;\n"
+        "    if (typeof __value == 's32') return \"\" + __value;\n"
+        "    if (typeof __value == 'u32') return \"\" + __value;\n"
+        "    if (typeof __value == 'i64') return \"\" + __value;\n"
+        "    if (typeof __value == 's64') return \"\" + __value;\n"
+        "    if (typeof __value == 'u64') return \"\" + __value;\n"
+        "@ERROR@"
+        "    if (typeof __value == 'function') return __show ? \"[Function (anonymous)]\" : \"function\";\n"
+        "    return \"[object Object]\";\n"
+        "}\n";
+
     ValueOrLogicalResult MLIRGenImpl::callAnyStringHelper(mlir::Location location, mlir::Value value, bool inspect,
         bool nested, const GenContext &genContext)
     {
         auto boolValue = [&](bool flag) -> mlir::Value {
             return builder.create<mlir_ts::ConstantOp>(location, getBooleanType(), builder.getBoolAttr(flag));
         };
+
+        if (compileOptions.memoryModel == MemoryModelOwn)
+        {
+            auto withError = getClassInfoByFullName("Error") != nullptr;
+            std::string source(ANY_STRING_OWN_HELPER_SOURCE);
+            auto at = source.find("@ERROR@");
+            source.replace(at, 7, withError ? "    if (__value instanceof Error) return (<Error>__value).toString();\n" : "");
+            if (!withError)
+            {
+                auto name = source.find("__any_string_own");
+                source.replace(name, 16, "__any_string_own_no_error");
+            }
+
+            return callInspectHelper(location, withError ? "any_string_own" : "any_string_own_no_error", source,
+                                     {value, boolValue(inspect), boolValue(nested)}, genContext);
+        }
 
         return callInspectHelper(location, "any_string", ANY_STRING_HELPER_SOURCE,
                                  {value, boolValue(inspect), boolValue(nested)}, genContext);
@@ -1511,8 +1560,8 @@ namespace mlirgen
             return castInterfaceToString(location, value, interfaceType, true, genContext);
         }
 
-        // what an `any` holds is known at run time: the helper reads its `typeof` (not under -mm=own: above)
-        if (isa<mlir_ts::AnyType>(type) && compileOptions.memoryModel != MemoryModelOwn)
+        // what an `any` holds is known at run time: the helper reads its `typeof` (-mm=own's: callAnyStringHelper)
+        if (isa<mlir_ts::AnyType>(type))
         {
             return callAnyStringHelper(location, value, true, nested, genContext);
         }
@@ -3091,9 +3140,9 @@ namespace mlirgen
     {
         if (auto stringType = dyn_cast<mlir_ts::StringType>(type))
         {
-            // what an `any` holds, by its `typeof` (ANY_STRING_HELPER_SOURCE). Not under -mm=own, which reads no
-            // `any` by key (mlirGenAnyKey): there it is unboxed as before, and an object in it is an error at run time
-            if (isa<mlir_ts::AnyType>(valueType) && compileOptions.memoryModel != MemoryModelOwn)
+            // what an `any` holds, by its `typeof` (ANY_STRING_HELPER_SOURCE; under -mm=own, which reads no `any` by
+            // key, ANY_STRING_OWN_HELPER_SOURCE, #2039)
+            if (isa<mlir_ts::AnyType>(valueType))
             {
                 return callAnyStringHelper(location, value, false, false, genContext);
             }
