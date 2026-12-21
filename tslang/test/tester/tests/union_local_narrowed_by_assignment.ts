@@ -22,5 +22,26 @@ function main() {
     assert(sum == 3, "an integer given is the union's number");
     assert(typeof z == "number", "number after the loop");
 
+    // a closure reads a narrowed let that is assigned again as the variable, not the value narrowed then
+    let q: number | string = "s";
+    q = 1;
+    const g = () => q;
+    q = "late";
+    assert(g() == "late", "closure after a later assignment");
+
+    let p: number | string = "s";
+    if (typeof p == "string") {
+        const h = () => p;
+        p = "later";
+        assert(h() == "later", "closure in a narrowing test");
+    }
+
+    // ...and one never assigned again stays narrowed in it
+    let t: string | number = "ab";
+    if (typeof t == "string") {
+        const len = () => t.length;
+        assert(len() == 2, "narrowed in the closure");
+    }
+
     print("done.");
 }

@@ -9158,6 +9158,21 @@ class MLIRGenImpl
             return declare(location, view, loadOp.getReference(), narrowingGenContext);
         }
 
+        // a mutable variable narrowed: where its name came from, for a closure that reads it (closureWidenedNarrowing)
+        if (auto current = symbolTable.lookup(parameterName); current.first && current.second)
+        {
+            if (auto origin = narrowedOrigins.find(current.first); origin != narrowedOrigins.end())
+            {
+                narrowedOrigins[wrappedValue] = origin->second;
+            }
+            else if (current.second->getReadWriteAccess() && current.first.getDefiningOp<mlir_ts::VariableOp>()
+                     && exprValue.getDefiningOp<mlir_ts::LoadOp>()
+                     && exprValue.getDefiningOp<mlir_ts::LoadOp>().getReference() == current.first)
+            {
+                narrowedOrigins[wrappedValue] = {current.first, current.second};
+            }
+        }
+
         return
             !!registerVariable(
                 location, parameterName, false, VariableType::Const,
@@ -20017,6 +20032,107 @@ class MLIRGenImpl
         arrow->pos = expression->pos;
         arrow->_end = expression->_end;
         return arrow.as<Expression>();
+    }
+
+    // The names a function body assigns (`x = `, `x += `, `x++`, a destructuring or a for-of/for-in target), its closures'
+    // included: a narrowed `let` one of them names is no longer narrowed in a closure (closureWidenedNarrowing)
+    std::shared_ptr<llvm::StringSet<>> assignedNamesIn(Node body)
+    {
+        auto names = std::make_shared<llvm::StringSet<>>();
+        std::function<void(Node)> namesIn = [&](Node node) {
+            node = node == SyntaxKind::ParenthesizedExpression ? node.as<ParenthesizedExpression>()->expression.as<Node>() : node;
+            if (node == SyntaxKind::Identifier)
+            {
+                names->insert(MLIRHelper::getName(node.as<Identifier>()));
+                return;
+            }
+
+            if (node == SyntaxKind::ArrayLiteralExpression || node == SyntaxKind::ObjectLiteralExpression
+                || node == SyntaxKind::PropertyAssignment || node == SyntaxKind::ShorthandPropertyAssignment
+                || node == SyntaxKind::SpreadElement || node == SyntaxKind::SpreadAssignment
+                || node == SyntaxKind::BinaryExpression)
+            {
+                ts::FuncT<> visitNode = [&](Node child) -> Node { namesIn(child); return undefined; };
+                ts::ArrayFuncT<> visitArray = [&](NodeArray<Node> children) -> Node {
+                    for (auto child : children) namesIn(child);
+                    return undefined;
+                };
+                ts::forEachChild(node, visitNode, visitArray);
+            }
+        };
+
+        std::function<void(Node)> visit = [&](Node node) {
+            if (!node)
+            {
+                return;
+            }
+
+            if (node == SyntaxKind::BinaryExpression)
+            {
+                auto binary = node.as<BinaryExpression>();
+                if (ts::isAssignmentOperator(binary->operatorToken))
+                {
+                    namesIn(binary->left);
+                }
+            }
+            else if (node == SyntaxKind::PrefixUnaryExpression)
+            {
+                auto unary = node.as<PrefixUnaryExpression>();
+                if (unary->_operator == SyntaxKind::PlusPlusToken || unary->_operator == SyntaxKind::MinusMinusToken)
+                {
+                    namesIn(unary->operand);
+                }
+            }
+            else if (node == SyntaxKind::PostfixUnaryExpression)
+            {
+                namesIn(node.as<PostfixUnaryExpression>()->operand);
+            }
+            else if (node == SyntaxKind::ForOfStatement || node == SyntaxKind::ForInStatement)
+            {
+                auto initializer = node == SyntaxKind::ForOfStatement ? node.as<ForOfStatement>()->initializer
+                                                                      : node.as<ForInStatement>()->initializer;
+                if (initializer != SyntaxKind::VariableDeclarationList)
+                {
+                    namesIn(initializer);
+                }
+            }
+
+            ts::FuncT<> visitNode = [&](Node child) -> Node { visit(child); return undefined; };
+            ts::ArrayFuncT<> visitArray = [&](NodeArray<Node> children) -> Node {
+                for (auto child : children) visit(child);
+                return undefined;
+            };
+            ts::forEachChild(node, visitNode, visitArray);
+        };
+
+        visit(body);
+        return names;
+    }
+
+    // the bodies being made, outer first: the names each assigns (assignedNamesIn)
+    SmallVector<std::shared_ptr<llvm::StringSet<>>> assignedNamesStack;
+
+    // a narrowed name's value (addSafeCastStatement's SafeCastOp) -> the variable it narrows, as the name was registered
+    llvm::DenseMap<mlir::Value, std::pair<mlir::Value, VariableDeclarationDOM::TypePtr>> narrowedOrigins;
+
+    // A closure reads a narrowed `let` of the code around it that is assigned somewhere (`q = 1; const g = () => q;
+    // q = "late"`): as TypeScript types it there, the variable as declared, captured - not the narrowed value, which a
+    // later assignment left behind (`g()` was 1, #2073). None for anything else.
+    std::optional<std::pair<mlir::Value, VariableDeclarationDOM::TypePtr>> closureWidenedNarrowing(StringRef name, mlir::Value value)
+    {
+        auto found = narrowedOrigins.find(value);
+        if (found == narrowedOrigins.end())
+        {
+            return std::nullopt;
+        }
+
+        auto assigned = llvm::any_of(assignedNamesStack, [&](auto &names) { return names && names->contains(name); });
+        if (!assigned)
+        {
+            return std::nullopt;
+        }
+
+        return found->second;
     }
 
     // a generic function named as an argument, not a variable of that name: an arrow of its parameters that calls it,

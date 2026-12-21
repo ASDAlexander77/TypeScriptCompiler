@@ -4286,6 +4286,15 @@ namespace mlirgen
                                   << " \n\n\tFuncOp: " << contextFuncOp << "";);
             }
 
+            // (a narrowed `let` assigned somewhere: the variable itself, closureWidenedNarrowing)
+            if (isOuterVar)
+            {
+                if (auto widened = closureWidenedNarrowing(name, value.first))
+                {
+                    value = *widened;
+                }
+            }
+
             if (isOuterVar && genContext.passResult && !isGenericFunctionReference(value.first))
             {
                 LLVM_DEBUG(dbgs() << "\n!! capturing var: [" << value.second->getName()
