@@ -4112,23 +4112,25 @@ namespace mlirgen
 
     // `xs.map(String)`, `xs.map(Number)`, `xs.filter(Boolean)`: the library's class, which a call without `new` converts by,
     // given where a function is taken. It is no function here ("failed to legalize operation 'ts.ClassRef'"), so it is given
-    // as `x => String(x)` (#1690). Only to the methods that take a callback of a value: elsewhere it may be wanted as a class.
+    // as `x => String(x)` (#1690). Only to the methods that take a callback of a value, and to a parameter typed as a function
+    // (#2017): elsewhere it may be wanted as a class.
     void MLIRGenImpl::convertersAsCallbacks(CallExpression callExpression, const GenContext &genContext)
     {
-        if (callExpression->expression != SyntaxKind::PropertyAccessExpression)
+        auto ofKnownMethod = false;
+        if (callExpression->expression == SyntaxKind::PropertyAccessExpression)
         {
-            return;
+            auto method = MLIRHelper::getName(callExpression->expression.as<PropertyAccessExpression>()->name);
+            ofKnownMethod = llvm::is_contained({"map", "filter", "flatMap", "some", "every", "find", "findIndex", "findLast",
+                                                "findLastIndex", "from", "then"}, method);
         }
 
-        auto method = MLIRHelper::getName(callExpression->expression.as<PropertyAccessExpression>()->name);
-        if (!llvm::is_contained({"map", "filter", "flatMap", "some", "every", "find", "findIndex", "findLast", "findLastIndex",
-                                 "from", "then"}, method))
-        {
-            return;
-        }
-
+        // ...or of any function whose parameter there is a function (`useFmt(String, 4)` of `f: (n: number) => string`, #2017)
+        mlir::Type calleeType;
+        auto calleeTypeRead = false;
+        auto index = -1;
         for (auto &argument : callExpression->arguments)
         {
+            index++;
             if (argument != SyntaxKind::Identifier)
             {
                 continue;
@@ -4139,6 +4141,23 @@ namespace mlirgen
                 || !isa_and_nonnull<mlir_ts::ClassType>(evaluate(argument, genContext)))
             {
                 continue;
+            }
+
+            if (!ofKnownMethod)
+            {
+                if (!calleeTypeRead)
+                {
+                    calleeTypeRead = true;
+                    calleeType = evaluate(callExpression->expression, genContext);
+                }
+
+                // (a method's inputs begin with its `this`)
+                auto paramIndex = isa_and_nonnull<mlir_ts::BoundFunctionType>(calleeType) ? index + 1 : index;
+                auto paramType = calleeType ? mth.getParamFromFuncRef(calleeType, paramIndex) : mlir::Type();
+                if (!paramType || !mth.isAnyFunctionType(paramType))
+                {
+                    continue;
+                }
             }
 
             NodeFactory nf(NodeFactoryFlags::None);
