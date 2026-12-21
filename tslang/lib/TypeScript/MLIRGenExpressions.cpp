@@ -4965,6 +4965,79 @@ namespace mlirgen
                 }
             }
 
+            // `xs.reduce((acc, x) => { ...; return acc; }, init)` under -mm=own: a callback that returns its accumulator
+            // parameter gives back a borrow of what the library gave it, which the library cannot keep ("'result' borrows a
+            // call's result" in lib.generics.ts). Said here, at the callback's `return`, as the same loop in the program
+            // says it (#2059); a callback that makes a new accumulator works
+            if (compileOptions.memoryModel == MemoryModelOwn && callExpression->arguments.size() == 2 &&
+                (reduceName == "reduce" || reduceName == "reduceRight") && !isLocationInDefaultLib(loc(callExpression)))
+            {
+                auto callback = callExpression->arguments.front();
+                while (callback == SyntaxKind::ParenthesizedExpression)
+                {
+                    callback = callback.as<ParenthesizedExpression>()->expression;
+                }
+
+                if (callback == SyntaxKind::ArrowFunction || callback == SyntaxKind::FunctionExpression)
+                {
+                    auto function = callback.as<FunctionLikeDeclarationBase>();
+                    auto accName = function->parameters.size() > 0 && function->parameters.front()->name == SyntaxKind::Identifier
+                                       ? MLIRHelper::getName(function->parameters.front()->name)
+                                       : std::string();
+                    auto namesAcc = [&](Node expression) {
+                        while (expression == SyntaxKind::ParenthesizedExpression)
+                        {
+                            expression = expression.as<ParenthesizedExpression>()->expression;
+                        }
+
+                        // (`(acc[k] = v, acc)`: the comma's last)
+                        while (expression == SyntaxKind::BinaryExpression
+                               && expression.as<BinaryExpression>()->operatorToken == SyntaxKind::CommaToken)
+                        {
+                            expression = expression.as<BinaryExpression>()->right;
+                            while (expression == SyntaxKind::ParenthesizedExpression)
+                            {
+                                expression = expression.as<ParenthesizedExpression>()->expression;
+                            }
+                        }
+
+                        return expression == SyntaxKind::Identifier && MLIRHelper::getName(expression) == accName;
+                    };
+
+                    Node returnedAcc;
+                    if (!accName.empty() && function->body)
+                    {
+                        if (function->body == SyntaxKind::Block)
+                        {
+                            ts::FilterVisitorSkipFuncsAST<ReturnStatement> visitor(SyntaxKind::ReturnStatement, [&](ReturnStatement returnStatement) {
+                                if (!returnedAcc && returnStatement->expression && namesAcc(returnStatement->expression))
+                                {
+                                    returnedAcc = returnStatement;
+                                }
+                            });
+                            visitor.visit(function->body);
+                        }
+                        else if (namesAcc(function->body))
+                        {
+                            returnedAcc = function->body;
+                        }
+                    }
+
+                    // (an accumulator of values - a number, a string - is copied, and works)
+                    auto initType = returnedAcc ? evaluate(callExpression->arguments[1], genContext) : mlir::Type();
+                    auto valueAcc = initType && isa<mlir_ts::NumberType, mlir_ts::BooleanType, mlir_ts::StringType, mlir::IntegerType,
+                                                    mlir::FloatType>(mth.stripLiteralType(initType));
+                    if (returnedAcc && initType && !valueAcc)
+                    {
+                        emitError(loc(returnedAcc)) << TSLANG_CODE(20884)
+                            << "-mm=own: this '" << reduceName << "' callback returns its accumulator '" << accName
+                            << "', a borrow of what '" << reduceName << "' gave it, which -mm=own cannot give back; return a new "
+                               "accumulator ('{ ...acc, k: v }', '[...acc, x]'), or write the loop with 'for...of'";
+                        return mlir::failure();
+                    }
+                }
+            }
+
             // `[1, 2, 3].fill(n)`, `[3, 1, 2].sort()`: what the method gives back is its receiver, a borrow of the array
             // literal made for the call; under -mm=own the array itself is the value, the call's own, as the literal is
             // (a parameter's default kept as a field was "a parameter, kept here", #2034)
