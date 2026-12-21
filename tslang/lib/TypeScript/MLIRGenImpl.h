@@ -483,6 +483,14 @@ class MLIRGenImpl
     // the node generated is not always the one the call holds (a copy of it)
     std::pair<int, int> filledNewArrayPlace = {-1, -1};
     mlir::Type filledNewArrayType;
+    // ...and the array made for it (-mm=own: the expression's value, #2028)
+    mlir::Value filledNewArray;
+    // an array literal a method that gives back its receiver is called on (`[1, 2, 3].fill(n)`), and its value when made
+    // (-mm=own: the expression's value, #2034)
+    const void *freshReceiverLiteral = nullptr;
+    // generating what a `yield` gives (-mm=own: a tuple literal of field reads stays a borrow there, #2027)
+    bool inYieldOperand = false;
+    mlir::Value freshReceiver;
 
     // ...and, the same way, the other walks of a function's AST each pass repeats: whether a declaration holds what a dry
     // run of it would discover first (discoveryTeachesNothing), and the names a body assigns (assignedNamesOf)
@@ -3342,7 +3350,7 @@ class MLIRGenImpl
     bool tryInferMapped(mlir::Location location, mlir::Type templateType, mlir::Type concreteType,
                         StringMap<mlir::Type> &results, const GenContext &genContext);
 
-    Expression allSettledOfCalls(CallExpression callExpression);
+    Expression allSettledOfCalls(CallExpression callExpression, const GenContext &genContext);
 
     bool isKeysOfMappedParameter(GenericFunctionInfo::TypePtr functionGenericTypeInfo, StringRef typeParamName);
 
@@ -3356,6 +3364,19 @@ class MLIRGenImpl
     {
         for (auto [position, tempFieldInfo] : enumerate(tempTuple.getFields()))
         {
+            // the rest element of `[T, ...T[]]` (#2018): its element is each element given from there on, unless they are
+            // given as a rest element too
+            if (tempFieldInfo.isRest && !(typeTuple.size() > 0 && typeTuple.getFieldInfo(typeTuple.size() - 1).isRest))
+            {
+                auto restElementType = mlir::cast<mlir_ts::ArrayType>(tempFieldInfo.type).getElementType();
+                for (auto index = position; index < typeTuple.size(); index++)
+                {
+                    inferType(location, restElementType, typeTuple.getFieldInfo(index).type, results, genContext);
+                }
+
+                return true;
+            }
+
             // a field of `[K, V]` has no name, and every unnamed field looked up by its (null) id
             // found the first: K and V both took the first element's type
             auto index = tempFieldInfo.id
@@ -10744,8 +10765,13 @@ class MLIRGenImpl
             {
                 returnArgs.push_back(nf.createPropertyAccessExpression(_c, _value));
             }
+            // (an optional `return?(): ...`, an Iterator's: called where it is there, `_b.return?.()`; a plain call of it calls
+            // what is there, #2023)
+            auto returnAccess = nf.createPropertyAccessExpression(_b, nf.createIdentifier(S("return")));
             auto close = nf.createExpressionStatement(
-                nf.createCallExpression(nf.createPropertyAccessExpression(_b, nf.createIdentifier(S("return"))), undefined, returnArgs));
+                isa<mlir_ts::OptionalType>(returnType)
+                    ? (Expression)nf.createCallChain(returnAccess, nf.createToken(SyntaxKind::QuestionDotToken), undefined, returnArgs)
+                    : (Expression)nf.createCallExpression(returnAccess, undefined, returnArgs));
             NodeArray<Statement> finallyStatements;
             finallyStatements.push_back(nf.createIfStatement(
                 nf.createPrefixUnaryExpression(nf.createToken(SyntaxKind::ExclamationToken), nf.createPropertyAccessExpression(_c, _done)),
@@ -18157,6 +18183,12 @@ class MLIRGenImpl
     // set while the operand of a `!` marked CalleeNonNull is generated: an optional interface method is read
     // as the method (InterfaceFieldAccess), the optional it was left in uncheckedOptionalRead to be checked
     bool uncheckedOptionalMember = false;
+
+    // set while a call written without `?.` is made (`if (p.init) return p.init();`): an optional function it calls is
+    // called as `p.init!()` is - a TypeError where it is missing - and gives its result, not an optional of it. Made
+    // as `p.init?.()`, `run` was typed `string | undefined`, and under -mm=own the string read out of that optional was
+    // a borrow (#2023)
+    bool plainCallOfOptional = false;
     mlir::Value uncheckedOptionalRead;
 
     // The result type of a call of the generic interface method `signature` for its type arguments: given,
@@ -18324,7 +18356,8 @@ class MLIRGenImpl
     bool isTupleOfElements(mlir::Type type)
     {
         auto tupleType = dyn_cast<mlir_ts::TupleType>(mth.convertConstTupleTypeToTupleType(type));
-        return tupleType && tupleType.size() > 0
+        // (not one ending in a rest element, whose elements from it on are an array's, #2018)
+        return tupleType && tupleType.size() > 0 && !tupleType.getFields().back().isRest
                && (llvm::none_of(tupleType.getFields(), [](auto &field) { return !!field.id; })
                    || namedTupleTypes.contains(tupleType));
     }
@@ -19043,6 +19076,38 @@ class MLIRGenImpl
                         {
                             CAST_A(castTuple, location, tupleType, varArgOperands.front(), genContext);
                             operands.push_back(castTuple);
+                        }
+                        // ending in a rest element (`...a: [name: string, ...nums: number[]]`): the elements before it,
+                        // then an array of the arguments after them (#2018: a fixed count of them was expected)
+                        else if (tupleType.size() > 0 && tupleType.getFieldInfo(tupleType.size() - 1).isRest)
+                        {
+                            auto fixedCount = tupleType.size() - 1;
+                            if (varArgOperands.size() < fixedCount)
+                            {
+                                emitError(location) << TSLANG_CODE(20608) << "expected at least " << fixedCount
+                                                    << " arguments for the rest parameter, but got " << varArgOperands.size();
+                                return mlir::failure();
+                            }
+
+                            SmallVector<mlir::Value> elements;
+                            for (auto index = 0U; index < fixedCount; index++)
+                            {
+                                CAST_A(castElement, location, tupleType.getFieldInfo(index).type, varArgOperands[index], genContext);
+                                elements.push_back(castElement);
+                            }
+
+                            auto restArrayType = mlir::cast<mlir_ts::ArrayType>(tupleType.getFieldInfo(fixedCount).type);
+                            SmallVector<mlir::Value> restOperands;
+                            for (auto index = fixedCount; index < varArgOperands.size(); index++)
+                            {
+                                CAST_A(castElement, location, restArrayType.getElementType(), varArgOperands[index], genContext);
+                                restOperands.push_back(castElement);
+                            }
+
+                            // (as the array of a rest parameter, below)
+                            mlirGenRetainCaptured(location, restOperands);
+                            elements.push_back(builder.create<mlir_ts::CreateArrayOp>(location, restArrayType, restOperands));
+                            operands.push_back(builder.create<mlir_ts::CreateTupleOp>(location, tupleType, elements));
                         }
                         else if (varArgOperands.size() != tupleType.size())
                         {
@@ -19838,7 +19903,10 @@ class MLIRGenImpl
         }
 
         auto functionType = isPrint && receiverType ? mth.stripOptionalType(receiverType) : mlir::Type();
-        if (!functionType || !mth.isAnyFunctionType(functionType))
+        // ...or given as an `any` (`p.then(print)` of a promise whose type is not known, #2014): `(a: any) => print(a)`,
+        // as a callback is mostly given one value
+        auto asAny = functionType && isa<mlir_ts::AnyType, mlir_ts::UnknownType>(functionType);
+        if (!functionType || (!asAny && !mth.isAnyFunctionType(functionType)))
         {
             return undefined;
         }
@@ -19846,10 +19914,12 @@ class MLIRGenImpl
         NodeFactory nf(NodeFactoryFlags::None);
         NodeArray<ParameterDeclaration> parameters;
         NodeArray<Expression> callArguments;
-        for (size_t index = 0; index < mth.getParamsFromFuncRef(functionType).size(); index++)
+        auto parameterCount = asAny ? 1 : mth.getParamsFromFuncRef(functionType).size();
+        for (size_t index = 0; index < parameterCount; index++)
         {
             auto name = convertUTF8toWide("__printed" + std::to_string(index));
-            parameters.push_back(nf.createParameterDeclaration(undefined, undefined, nf.createIdentifier(name)));
+            parameters.push_back(nf.createParameterDeclaration(undefined, undefined, nf.createIdentifier(name), undefined,
+                                                               asAny ? nf.createToken(SyntaxKind::AnyKeyword).as<TypeNode>() : undefined));
             callArguments.push_back(nf.createIdentifier(name));
         }
 
@@ -20065,12 +20135,21 @@ class MLIRGenImpl
                 }
 
                 auto element = i - lastArgIndex;
-                if (element >= varArgTuple.size())
+                // (from a rest element on, `[string, ...number[]]`, an element of its array, #2018)
+                auto restIndex = varArgTuple.size() > 0 && varArgTuple.getFields().back().isRest ? varArgTuple.size() - 1 : varArgTuple.size();
+                if (element >= restIndex)
                 {
-                    break;
-                }
+                    if (restIndex == varArgTuple.size())
+                    {
+                        break;
+                    }
 
-                argTypeDestFuncType = varArgTuple.getFieldInfo(element).type;
+                    argTypeDestFuncType = mlir::cast<mlir_ts::ArrayType>(varArgTuple.getFields().back().type).getElementType();
+                }
+                else
+                {
+                    argTypeDestFuncType = varArgTuple.getFieldInfo(element).type;
+                }
             }
             else if (isVarArg && i >= lastArgIndex)
             {
@@ -21724,7 +21803,7 @@ class MLIRGenImpl
                 }
 
                 matched++;
-                fields.push_back({field.id, fieldType, field.isConditional, field.accessLevel});
+                fields.push_back({field.id, fieldType, field.isConditional, field.accessLevel, field.isRest});
             }
 
             if (matched != (int)smallerFields.size())
@@ -21774,7 +21853,7 @@ class MLIRGenImpl
                 return mlir::Type();
             }
 
-            fields.push_back({leftField.id, fieldType, leftField.isConditional, leftField.accessLevel});
+            fields.push_back({leftField.id, fieldType, leftField.isConditional, leftField.accessLevel, leftField.isRest});
         }
 
         return getTupleType(fields);
@@ -22350,6 +22429,26 @@ class MLIRGenImpl
                 }
             }
 
+            // a tuple ending in a rest element (`[name: string, ...nums: number[]]`, #2018): the literal is made as the
+            // tuple of its elements (`["w", 1, 2]` a `[string, number, number]`), then cast to it (castTupleToTuple)
+            if (auto restTupleType = dyn_cast_or_null<mlir_ts::TupleType>(mth.stripOptionalType(receiverType));
+                restTupleType && restTupleType.size() > 0 && restTupleType.getFields().back().isRest
+                && llvm::none_of(arrayElements, [](auto element) { return element == SyntaxKind::SpreadElement; })
+                && arrayElements.size() >= restTupleType.size() - 1)
+            {
+                SmallVector<mlir_ts::FieldInfo> elementFields;
+                for (auto index = 0U; index < arrayElements.size(); index++)
+                {
+                    auto fixed = index < restTupleType.size() - 1;
+                    auto fieldType = fixed
+                        ? restTupleType.getFieldInfo(index).type
+                        : mlir::cast<mlir_ts::ArrayType>(restTupleType.getFields().back().type).getElementType();
+                    elementFields.push_back({mlir::Attribute(), fieldType, false, mlir_ts::AccessLevel::Public});
+                }
+
+                receiverType = getTupleType(elementFields);
+            }
+
             // TODO: isGenericType is applied as hack here, find out the issue
             arrayInfo.setReceiver(receiverType, mth.isGenericType(receiverType));
         }
@@ -22548,6 +22647,48 @@ class MLIRGenImpl
 
             return !!value.getDefiningOp<mlir_ts::LoadOp>();
         };
+
+        // -mm=own: a string read (`["b", c.b]`, an element of Object.entries of a class, #2027) is copied, as an array
+        // literal's is: kept as it was, the tuple borrowed the field it was read from ("a value that borrows a field")
+        if (compileOptions.memoryModel == MemoryModelOwn)
+        {
+            // (a field's read only: a local's or a parameter's the tuple borrows, as `push(<Entry>[key, value])` of a
+            // parameter does; and not in what a generator yields, `yield [name, n]` of a method that @borrows("this"))
+            auto isFieldRead = [&](mlir::Value value) {
+                auto loadOp = value.getDefiningOp<mlir_ts::LoadOp>();
+                return loadOp && loadOp.getReference().getDefiningOp<mlir_ts::PropertyRefOp>();
+            };
+            for (auto &value : arrayValues)
+            {
+                if (inYieldOperand)
+                {
+                    break;
+                }
+
+                if (isa<mlir_ts::StringType>(value.getType()) && isFieldRead(value))
+                {
+                    // (a new string, as `"a" + i` is: its retain is the tuple's reference, the mark its own -
+                    // with the mark alone the tuple took the copy's only reference, and a literal given to a call
+                    // made of such tuples only (`f([["b", c.b]])`, Object.entries of a class of strings) was "an
+                    // object literal that holds a value it owns", #2033)
+                    auto copy = builder.create<mlir_ts::StringCopyOp>(location, value.getType(), value);
+                    markFreshBlockOwned(location, copy);
+                    value = copy;
+                }
+                // (one cast to a union, `[string, number | string]`: the string it was made of)
+                else if (auto castOp = value.getDefiningOp<mlir_ts::CastOp>();
+                         castOp && value.use_empty()
+                         && isa<mlir_ts::StringType>(castOp.getIn().getType()) && isFieldRead(castOp.getIn()))
+                {
+                    mlir::OpBuilder::InsertionGuard guard(builder);
+                    builder.setInsertionPoint(castOp);
+                    auto copy = builder.create<mlir_ts::StringCopyOp>(location, castOp.getIn().getType(), castOp.getIn());
+                    markFreshBlockOwned(location, copy);
+                    castOp->setOperand(0, copy);
+                }
+            }
+        }
+
         if (compileOptions.memoryModel == MemoryModelOwn &&
             llvm::any_of(arrayValues, [&](mlir::Value value) { return !own_facts::isConstantData(value) && !isRead(value); }))
         {
@@ -23151,6 +23292,7 @@ class MLIRGenImpl
     }
 
     ValueOrLogicalResult mlirGen(ts::ArrayLiteralExpression arrayLiteral, const GenContext &genContext);
+    ValueOrLogicalResult mlirGenArrayLiteral(ts::ArrayLiteralExpression arrayLiteral, const GenContext &genContext);
 
     // TODO: replace usage of this method with getFields method
     mlir::Type getTypeByFieldNameFromReceiverType(mlir::Attribute fieldName, mlir::Type receiverTypeIn)
@@ -24231,6 +24373,42 @@ class MLIRGenImpl
 
                 LLVM_DEBUG(llvm::dbgs() << "\n!! SpreadAssignment value: " << tupleValue << "\n";);
 
+                // an accessor is read, as JavaScript's spread does: `{ ...src }` of `get b()` has a field `b` holding
+                // what the getter gave then. A setter adds nothing, nor does the hidden field the accessors read their
+                // captures from (#2010). None when the field is no accessor
+                auto spreadAccessorField = [&](const mlir_ts::FieldInfo &field) -> std::optional<mlir::LogicalResult> {
+                    auto name = dyn_cast_or_null<mlir::StringAttr>(field.id);
+                    if (!name)
+                    {
+                        return std::nullopt;
+                    }
+
+                    auto key = name.getValue();
+                    auto isAccessor = isa<mlir_ts::FunctionType, mlir_ts::HybridFunctionType, mlir_ts::BoundFunctionType>(field.type)
+                                      && key.size() > 4 && (key.starts_with("get_") || key.starts_with("set_"));
+                    if (key == CAPTURED_NAME || (isAccessor && key.starts_with("set_")))
+                    {
+                        return mlir::success();
+                    }
+
+                    if (!isAccessor)
+                    {
+                        return std::nullopt;
+                    }
+
+                    auto propertyName = MLIRHelper::TupleFieldName(key.substr(4), builder.getContext());
+                    auto getterValue = mlirGenPropertyAccessExpression(location, tupleValue, propertyName, genContext);
+                    if (getterValue.failed_or_no_value())
+                    {
+                        return mlir::failure();
+                    }
+
+                    return addSpreadFieldInfo(location, oli, propertyName, V(getterValue),
+                                              oli.receiverType ? getTypeByFieldNameFromReceiverType(propertyName, oli.receiverType)
+                                                               : mlir::Type(),
+                                              genContext);
+                };
+
                 auto tupleFields = [&] (::llvm::ArrayRef<mlir_ts::FieldInfo> fields) -> mlir::LogicalResult {
                     SmallVector<mlir::Type> types;
                     for (auto &field : fields)
@@ -24244,6 +24422,16 @@ class MLIRGenImpl
                     // read all fields
                     for (auto pair : llvm::zip(fields, res.getResults()))
                     {
+                        if (auto accessor = spreadAccessorField(std::get<0>(pair)))
+                        {
+                            if (mlir::failed(*accessor))
+                            {
+                                return mlir::failure();
+                            }
+
+                            continue;
+                        }
+
                         if (mlir::failed(addSpreadFieldInfo(
                             location,
                             oli,
@@ -24362,6 +24550,16 @@ class MLIRGenImpl
                                 if (auto name = dyn_cast_or_null<mlir::StringAttr>(fieldInfo.id);
                                     name && name.getValue().starts_with("."))
                                 {
+                                    continue;
+                                }
+
+                                if (auto accessor = spreadAccessorField(fieldInfo))
+                                {
+                                    if (mlir::failed(*accessor))
+                                    {
+                                        return mlir::failure();
+                                    }
+
                                     continue;
                                 }
 
@@ -26993,6 +27191,9 @@ class MLIRGenImpl
     // interface, to which the intersection adds members (cleared once an interface is resolved, TSLANG 191)
     bool keepCallableInterface = false;
 
+    // the functions declared `async`, by their full names: what a call of one gives is a promise (#2032)
+    llvm::StringSet<> asyncFunctionNames;
+
     // The function type of the call signature of an interface of that one member that stays an interface (it names
     // another such interface that names it: callSignatureOnlyType), without the `this` its method takes: what a
     // function given to it is made as (an arrow's parameter and result types), before it becomes the object of its
@@ -27019,14 +27220,17 @@ class MLIRGenImpl
                                                 methodType.getResults(), methodType.isVarArg());
     }
 
-    mlir::Type callSignatureOnlyType(InterfaceInfo::TypePtr interfaceInfo)
+    // (`ofInstance`: the interface is an instance of a generic one, `Conv<number, string>` of `interface Conv<A, B> {
+    // (a: A): B }`, its type arguments given, #2016)
+    mlir::Type callSignatureOnlyType(InterfaceInfo::TypePtr interfaceInfo, bool ofInstance = false)
     {
         llvm::SmallPtrSet<InterfaceInfo *, 4> visiting;
-        return callSignatureOnlyType(interfaceInfo, visiting);
+        return callSignatureOnlyType(interfaceInfo, visiting, ofInstance);
     }
 
     // (`visiting`: the interfaces whose function types are being made, to find those that name each other)
-    mlir::Type callSignatureOnlyType(InterfaceInfo::TypePtr interfaceInfo, llvm::SmallPtrSet<InterfaceInfo *, 4> &visiting)
+    mlir::Type callSignatureOnlyType(InterfaceInfo::TypePtr interfaceInfo, llvm::SmallPtrSet<InterfaceInfo *, 4> &visiting,
+                                     bool ofInstance = false)
     {
         if (!interfaceInfo || !visiting.insert(interfaceInfo.get()).second)
         {
@@ -27037,7 +27241,8 @@ class MLIRGenImpl
         mlir::Type callType;
         std::function<bool(InterfaceInfo::TypePtr)> walk = [&](InterfaceInfo::TypePtr info) {
             if (!info || !info->membersResolved || !info->fields.empty() || !info->accessors.empty()
-                || !info->indexes.empty() || info->hasNew || info->isValue || !info->typeParamsWithArgs.empty())
+                || !info->indexes.empty() || info->hasNew || info->isValue
+                || (!info->typeParamsWithArgs.empty() && !(ofInstance && info == interfaceInfo)))
             {
                 return false;
             }
@@ -31944,6 +32149,11 @@ class MLIRGenImpl
     // set when checkSharedElements refuses a type argument: a `new` whose inferred type arguments
     // were refused does not go on to the defaults (`any`), which would only be refused again
     bool sharedElementsRefused = false;
+    // the program's call of a generic library function being made (`Map.groupBy(...)`, #2025): a type argument
+    // checkSharedElements refuses inside the library is reported there, once, rather than at the library's line
+    std::optional<mlir::Location> libraryCallLocation;
+    std::string libraryCallName;
+    bool libraryCallRefused = false;
     // a promise chain's `then` of an `any` the library's `then` gave (#1892): its extension function takes the `any`
     bool promiseChainOfAny = false;
 
@@ -32001,7 +32211,7 @@ class MLIRGenImpl
             }
 
             changed |= fieldType != field.type;
-            fields.push_back({field.id, fieldType, field.isConditional, field.accessLevel});
+            fields.push_back({field.id, fieldType, field.isConditional, field.accessLevel, field.isRest});
         }
 
         return changed ? getTupleType(fields) : type;

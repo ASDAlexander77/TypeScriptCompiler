@@ -1111,6 +1111,10 @@ namespace mlirgen
     {
         GenContext funcGenContext(genContext);
         funcGenContext.receiverFuncType = recieverType;
+        // (a generic function is not the constructor it is instantiated in: the fields that constructor has still to set
+        // were set in its body - `constructor(public rows: number, public d = new Array(3).fill(0))` set the array's
+        // `rows`, #2015, as a generic class's did, #1756)
+        funcGenContext.generatedStatements.clear();
 
         mlir::OpBuilder::InsertionGuard guard(builder);
         builder.setInsertionPointToStart(theModule.getBody());
@@ -1118,7 +1122,8 @@ namespace mlirgen
         auto [result, funcOp] = getFuncArgTypesOfGenericMethod(funcDecl, {}, discoverReturnType, funcGenContext);
         if (mlir::failed(result))
         {
-            if (!genContext.dummyRun)
+            // (a library call inside it was refused at the program's line: #2025)
+            if (!genContext.dummyRun && !libraryCallRefused)
             {
                 emitError(location) << TSLANG_CODE(20527) << "can't instantiate specialized arrow function.";
             }
@@ -1311,6 +1316,10 @@ namespace mlirgen
 
         GenContext funcGenContext(genContext);
         funcGenContext.receiverFuncType = recieverType;
+        // (a generic function is not the constructor it is instantiated in: the fields that constructor has still to set
+        // were set in its body - `constructor(public rows: number, public d = new Array(3).fill(0))` set the array's
+        // `rows`, #2015, as a generic class's did, #1756)
+        funcGenContext.generatedStatements.clear();
         funcGenContext.specialization = true;
         funcGenContext.instantiateSpecializedFunction = true;
         funcGenContext.typeParamsWithArgs = functionGenericTypeInfo->typeParamsWithArgs;
@@ -1342,9 +1351,15 @@ namespace mlirgen
 
             auto [result, specFuncOp, specFuncName, isGeneric] =
                 mlirGenFunctionLikeDeclaration(functionGenericTypeInfo->functionDeclaration, funcGenContext);
-            if (mlir::failed(result))
+            // (a library call inside it was refused at the program's line: #2025)
+            if (mlir::failed(result) && !libraryCallRefused)
             {
                 emitError(location) << TSLANG_CODE(20531) << "can't instantiate specialized function.";
+                return mlir::failure();
+            }
+
+            if (mlir::failed(result))
+            {
                 return mlir::failure();
             }
 
@@ -1973,6 +1988,10 @@ namespace mlirgen
 
         // local copy so the 'this'-type override below stays scoped to this instantiation
         GenContext instantiateGenContext(genContext);
+        // (a generic function is not the constructor it is instantiated in: the fields that constructor has still to set
+        // were set in its body - `constructor(public rows: number, public d = new Array(3).fill(0))` set the array's
+        // `rows`, #2015, as a generic class's did, #1756)
+        instantiateGenContext.generatedStatements.clear();
 
         auto functionGenericTypeInfo = getGenericFunctionInfoByFullName(name);
         if (functionGenericTypeInfo)
@@ -2297,6 +2316,7 @@ namespace mlirgen
     {
         GenContext funcGenContext(genContext);
         funcGenContext.discoverParamsOnly = !discoverReturnType;
+        funcGenContext.generatedStatements.clear();
 
         // we need to map generic parameters to generic types to be able to resolve function parameters which
         // are not generic
@@ -2365,6 +2385,25 @@ namespace mlirgen
                 mlir::isa<mlir_ts::AnyType, mlir_ts::UnknownType>(type) || MLIRTypeHelper::isSharedHandleType(type) ||
                 !mth.ownsHeapMemory(location, type))
             {
+                continue;
+            }
+
+            // made inside the library for the program's call (`Map.groupBy(...)` makes a Map of arrays, #2025): the
+            // program can't write the Shared<T> the message advises, so the call is refused where it is written
+            if (libraryCallLocation && isLocationInDefaultLib(location))
+            {
+                if (!libraryCallRefused)
+                {
+                    emitError(*libraryCallLocation)
+                        << TSLANG_CODE(20541) << "-mm=own: '" << libraryCallName << "' makes a '" << genericClassInfo->name
+                        << "' that holds '" << to_print(type) << "' (its '" << typeParam->getName()
+                        << "'), which it cannot hold under -mm=own: an element has to be a value, a string, an any or a "
+                           "Shared<T> handle"
+                        << (libraryCallName == "Map.groupBy" ? "; use 'Object.groupBy'" : "");
+                }
+
+                libraryCallRefused = true;
+                result = mlir::failure();
                 continue;
             }
 
@@ -3240,8 +3279,35 @@ namespace mlirgen
                 return mlir::failure();
             }
 
+            // the program's call of a library function: what the library refuses for it is reported here (#2025), at the
+            // innermost such call (`xs.map(x => Map.groupBy(...))` is Map.groupBy's); a refusal also ends the calls
+            // around it without their own "can't instantiate"
+            auto programCall = compileOptions.memoryModel == MemoryModelOwn && !isLocationInDefaultLib(location);
+            auto savedLibraryCallLocation = libraryCallLocation;
+            auto savedLibraryCallName = libraryCallName;
+            auto savedLibraryCallRefused = libraryCallRefused;
+            if (programCall)
+            {
+                libraryCallLocation = location;
+                libraryCallName = funcName.str();
+                libraryCallRefused = false;
+            }
+
             auto [result, funcType, funcSymbolName] =
                 instantiateSpecializedFunction(location, funcName, typeArguments, skipThisParam, operands, initSpecGenContext);
+            auto refusedHere = libraryCallRefused;
+            if (programCall)
+            {
+                libraryCallLocation = savedLibraryCallLocation;
+                libraryCallName = savedLibraryCallName;
+                libraryCallRefused = savedLibraryCallRefused || refusedHere;
+            }
+
+            if (mlir::failed(result) && refusedHere)
+            {
+                return mlir::failure();
+            }
+
             if (mlir::failed(result))
             {
                 emitError(location) << TSLANG_CODE(20543) << "can't instantiate function. '" << funcName

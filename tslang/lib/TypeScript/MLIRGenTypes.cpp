@@ -1120,10 +1120,35 @@ namespace mlirgen
         if (auto genericInterfaceTypeInfo = lookupGenericInterfacesMap(name))
         {
             auto interfaceType = genericInterfaceTypeInfo->interfaceType;
+            // (read before the type arguments are, an interface among them clearing it: getTypeByName)
+            auto keepInterface = keepCallableInterface;
+            keepCallableInterface = false;
             auto [result, specType] = instantiateSpecializedInterfaceType(location, interfaceType,
                                                                         typeReferenceAST->typeArguments, genContext, true, referredIn);
             if (mlir::succeeded(result))
             {
+                // `Conv<A, B>` of `interface Conv<A, B> { (a: A): B }`: one call signature and nothing else is the function
+                // type, as the interface that is no generic is (getTypeByName). As an interface, an arrow given for it
+                // had no type for its parameter, and `xs.map(f)` of it crashed (#2016). (Not a part of an intersection:
+                // keepCallableInterface)
+                // (asked only of an interface declared with a call signature: looking an instance up made a deferred one, nested in
+                // itself, in full, #1462's TS2589)
+                auto declaredCallable = genericInterfaceTypeInfo->interfaceDeclaration &&
+                                        llvm::any_of(genericInterfaceTypeInfo->interfaceDeclaration->members, [](TypeElement member) {
+                                            return member == SyntaxKind::CallSignature;
+                                        });
+                if (auto specInterfaceType = dyn_cast_or_null<mlir_ts::InterfaceType>(specType);
+                    specInterfaceType && !keepInterface && declaredCallable)
+                {
+                    if (auto specInterfaceInfo = getInterfaceInfoByFullName(specInterfaceType.getName().getValue()))
+                    {
+                        if (auto callType = callSignatureOnlyType(specInterfaceInfo, true))
+                        {
+                            return callType;
+                        }
+                    }
+                }
+
                 return specType;
             }
 
@@ -3775,7 +3800,9 @@ namespace mlirgen
                     type = getOptionalType(type);
                 }
 
-                types.push_back({TupleFieldName(namedTupleMember->name, genContext), type, false, mlir_ts::AccessLevel::Public});
+                // `...nums: number[]`, the rest element: the array of the values after the others (#2018)
+                auto isRest = !!namedTupleMember->dotDotDotToken && isa<mlir_ts::ArrayType>(type);
+                types.push_back({TupleFieldName(namedTupleMember->name, genContext), type, false, mlir_ts::AccessLevel::Public, isRest});
                 arrayMode = false;
             }
             else if (typeItem == SyntaxKind::LiteralType)
@@ -3808,8 +3835,16 @@ namespace mlirgen
                 auto spreadType = mth.convertConstTupleTypeToTupleType(getType(typeItem.as<RestTypeNode>()->type, genContext));
                 for (auto &field : mlir::cast<mlir_ts::TupleType>(spreadType).getFields())
                 {
-                    types.push_back({mlir::Attribute(), field.type, false, mlir_ts::AccessLevel::Public});
+                    types.push_back({mlir::Attribute(), field.type, false, mlir_ts::AccessLevel::Public, field.isRest});
                 }
+            }
+            else if (typeItem == SyntaxKind::RestType && [&]() {
+                         return isa_and_nonnull<mlir_ts::ArrayType>(getType(typeItem.as<RestTypeNode>()->type, genContext));
+                     }())
+            {
+                // `...number[]`, the rest element: the array of the values after the others (#2018)
+                types.push_back({mlir::Attribute(), getType(typeItem.as<RestTypeNode>()->type, genContext), false,
+                                 mlir_ts::AccessLevel::Public, true});
             }
             else
             {

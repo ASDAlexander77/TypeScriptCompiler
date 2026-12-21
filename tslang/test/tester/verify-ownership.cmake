@@ -201,7 +201,10 @@ set(not_compilable_alone
     generic_self_recursion_untyped_error.ts
     # errors by design (test-class-extends-local-class-value, test-literal-symbol-key-object-value: the error, not a crash)
     00class_extends_local_class_value.ts
-    00literal_symbol_key_object_value.ts)
+    00literal_symbol_key_object_value.ts
+    # errors by design (test-compile-00-tuple-rest-element-error, -index-error)
+    00tuple_rest_element_error.ts
+    00tuple_rest_element_index_error.ts)
 
 file(GLOB corpus "${TESTS_DIR}/*.ts")
 list(SORT corpus)

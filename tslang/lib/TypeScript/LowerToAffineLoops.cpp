@@ -1093,6 +1093,13 @@ struct ThisIndirectAccessorOpLowering : public TsPattern<mlir_ts::ThisIndirectAc
             // get case
             if (thisIndirectAccessorOp.getGetAccessor().getDefiningOp<mlir_ts::UndefOp>())
             {
+                // a set accessor with no get accessor of an object literal is read as `undefined` (#2031)
+                if (isa<mlir_ts::UndefinedType>(thisIndirectAccessorOp.getType(0)))
+                {
+                    rewriter.replaceOpWithNewOp<mlir_ts::UndefOp>(thisIndirectAccessorOp, thisIndirectAccessorOp.getType(0));
+                    return success();
+                }
+
                 emitError(loc) << TSLANG_CODE(20053) << "property does not have get accessor";
                 return failure();
             }

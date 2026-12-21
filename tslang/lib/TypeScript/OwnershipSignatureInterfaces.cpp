@@ -864,6 +864,20 @@ namespace own_signature
                     {
                         vtable.fields[position] = field;
                     }
+
+                    // `ts.Cast(-1)`: a member the object literal has not
+                    auto missing = value;
+                    while (auto castOp = missing ? missing.getDefiningOp<mlir_ts::CastOp>() : mlir_ts::CastOp())
+                    {
+                        missing = castOp.getIn();
+                    }
+
+                    auto constantOp = missing ? missing.getDefiningOp<mlir_ts::ConstantOp>() : mlir_ts::ConstantOp();
+                    auto number = constantOp ? mlir::dyn_cast<mlir::IntegerAttr>(constantOp.getValue()) : mlir::IntegerAttr();
+                    if (number && number.getInt() == -1)
+                    {
+                        vtable.missing.insert(position);
+                    }
                 }
             }
         });
@@ -1351,8 +1365,10 @@ namespace own_signature
                         fieldFamily.field = id;
                     }
 
+                    // (an optional member an object has not gives the family nothing, and leaves it closed, #2023)
                     fieldFamily.closed = fieldFamily.closed && closed && !vtable.written && id && fieldFamily.field == id &&
-                                         target.first && refType && mlir::isa<mlir_ts::FunctionType>(refType.getElementType());
+                                         ((target.first && refType && mlir::isa<mlir_ts::FunctionType>(refType.getElementType())) ||
+                                          vtable.missing.contains(position));
                     if (target.first && !llvm::is_contained(fieldFamily.targets, target))
                     {
                         fieldFamily.targets.push_back(target);

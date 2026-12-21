@@ -835,6 +835,27 @@ namespace mlirgen
                     return cl.Tuple(constTupleType, true); 
                 })
                 .template Case<mlir_ts::TupleType>([&](auto tupleType) { 
+                    // of a tuple ending in a rest element (`[name: string, ...nums: number[]]`, #2018): `...r` where it
+                    // starts is that array; from before it, the elements and that array would have to be joined
+                    auto restIndex = tupleType.size() > 0 && tupleType.getFieldInfo(tupleType.size() - 1).isRest
+                        ? (int)tupleType.size() - 1 : -1;
+                    if (isDotDotDot && restIndex >= 0)
+                    {
+                        if (index != restIndex)
+                        {
+                            emitError(location) << TSLANG_CODE(20881) << "a rest element of a tuple ending in one ('...r') can only start where that one does, at element " << restIndex;
+                            return mlir::Value();
+                        }
+
+                        return cl.Tuple(tupleType, true);
+                    }
+
+                    if (!isDotDotDot && restIndex >= 0 && index >= restIndex)
+                    {
+                        emitError(location) << TSLANG_CODE(20881) << "element " << index << " of a tuple ending in a rest element is read by a rest element ('...r') at element " << restIndex;
+                        return mlir::Value();
+                    }
+
                     if (isDotDotDot)
                     {
                         SmallVector<mlir::Value> arrayValues;

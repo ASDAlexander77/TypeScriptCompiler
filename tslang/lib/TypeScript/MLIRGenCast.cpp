@@ -493,6 +493,56 @@ namespace mlirgen
             return mlir::failure();
         }
 
+        // to a tuple ending in a rest element (`[name: string, ...nums: number[]]`, #2018) from one of elements: its
+        // elements before that one, then an array of the others
+        if (!fields.empty() && fields.back().isRest && !(srcTupleType.size() > 0 && srcTupleType.getFields().back().isRest)
+            && srcTupleType.size() >= fields.size() - 1 && isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(value.getType()))
+        {
+            // (a constant one, `[1, 2, 3]`: as the tuple it is)
+            if (isa<mlir_ts::ConstTupleType>(value.getType()))
+            {
+                CAST(value, location, srcTupleType, value, genContext);
+            }
+
+            auto fixedCount = fields.size() - 1;
+            auto restArrayType = mlir::cast<mlir_ts::ArrayType>(fields.back().type);
+            SmallVector<mlir::Value> elements;
+            SmallVector<mlir::Value> restElements;
+            // a tuple just made, of nothing else (`["w", 1, 2]`): its elements themselves, which it would hold as well
+            // (-mm=own: "a value takes a second reference")
+            auto madeTuple = value.getDefiningOp<mlir_ts::CreateTupleOp>();
+            if (madeTuple && (!value.use_empty() || madeTuple.getItems().size() != srcTupleType.size()))
+            {
+                madeTuple = mlir_ts::CreateTupleOp();
+            }
+
+            for (auto index = 0U; index < srcTupleType.size(); index++)
+            {
+                mlir::Value element = madeTuple
+                    ? madeTuple.getItems()[index]
+                    : V(builder.create<mlir_ts::ExtractPropertyOp>(location, srcTupleType.getFieldInfo(index).type, value,
+                                                                    builder.getDenseI64ArrayAttr({(int64_t)index})));
+                auto fixed = index < fixedCount;
+                CAST_A(castElement, location, fixed ? fields[index].type : restArrayType.getElementType(), element, genContext);
+                (fixed ? elements : restElements).push_back(castElement);
+            }
+
+            // (an array of them, as a rest parameter's)
+            mlirGenRetainCaptured(location, restElements);
+            elements.push_back(builder.create<mlir_ts::CreateArrayOp>(location, restArrayType, restElements));
+            // (-mm=own: built in a slot, as a literal of values that own blocks is, mlirGenCreateTuple)
+            SmallVector<mlir_ts::FieldInfo> restFields(fields.begin(), fields.end());
+            auto restTuple = compileOptions.memoryModel == MemoryModelOwn
+                ? createTupleInSlot(location, restFields, elements, genContext)
+                : ValueOrLogicalResult(V(builder.create<mlir_ts::CreateTupleOp>(location, getTupleType(restFields), elements)));
+            if (madeTuple)
+            {
+                madeTuple->erase();
+            }
+
+            return restTuple;
+        }
+
         SmallVector<mlir::Value> values;
 
         // a union's member made the target (castFromUnion), its missing elements filled when it is shorter
@@ -2656,6 +2706,24 @@ namespace mlirgen
         // of its elements, each cast to its position's type. The literal's data was read as the tuple's layout
         if (auto tupleType = dyn_cast<mlir_ts::TupleType>(type); tupleType && isa<mlir_ts::ConstArrayType>(valueType))
         {
+            // ...to one ending in a rest element (`first([1, 2, 3])` of `first<T>(t: [T, ...T[]])`, #2018): the tuple of
+            // its elements, then that one (castTupleToTuple)
+            auto arraySize = mlir::cast<mlir_ts::ConstArrayType>(valueType).getSize();
+            if (tupleType.size() > 0 && tupleType.getFields().back().isRest && arraySize >= (int64_t)tupleType.size() - 1)
+            {
+                auto restElementType = mlir::cast<mlir_ts::ArrayType>(tupleType.getFields().back().type).getElementType();
+                SmallVector<mlir_ts::FieldInfo> elementFields;
+                for (auto index = 0; index < arraySize; index++)
+                {
+                    elementFields.push_back({mlir::Attribute(),
+                                             index < (int64_t)tupleType.size() - 1 ? tupleType.getFieldInfo(index).type : restElementType,
+                                             false, mlir_ts::AccessLevel::Public});
+                }
+
+                CAST_A(elements, location, getTupleType(elementFields), value, genContext);
+                return cast(location, tupleType, elements, genContext);
+            }
+
             auto constOp = value.getDefiningOp<mlir_ts::ConstantOp>();
             auto elementAttrs = constOp ? dyn_cast<mlir::ArrayAttr>(constOp.getValue()) : mlir::ArrayAttr();
             // (a nested pattern's place, `[[x, y] = [4, 5]]`, is named `.be...` and is a position too, #1920)

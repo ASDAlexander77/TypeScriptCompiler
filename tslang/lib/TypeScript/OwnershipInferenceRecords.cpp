@@ -487,6 +487,22 @@ namespace own_inference
         });
     }
 
+    // The fields of a record of this type (an object literal's box, `object<tuple<...>>`), when they are known
+    static mlir_ts::TupleType recordStorageTuple(mlir::Type type)
+    {
+        if (auto objectType = mlir::dyn_cast<mlir_ts::ObjectType>(type))
+        {
+            return mlir::dyn_cast<mlir_ts::TupleType>(objectType.getStorageType());
+        }
+
+        if (auto valueRefType = mlir::dyn_cast<mlir_ts::ValueRefType>(type))
+        {
+            return mlir::dyn_cast<mlir_ts::TupleType>(valueRefType.getElementType());
+        }
+
+        return mlir_ts::TupleType();
+    }
+
     void OwnershipInferencePass::walkRecord(llvm::ArrayRef<mlir::Value> starts, llvm::ArrayRef<mlir::Operation *> kills, RecordWalk &walk,
                                             const llvm::SmallVectorImpl<int32_t> *borrowedFields)
     {
@@ -675,11 +691,32 @@ namespace own_inference
                     // assigning any global), its own body says whether it writes through the parameter
                     if (pending.record && !isCalleeOperand(use) && !callNoDrops(user))
                     {
+                        // (a field of a type none of the record's fields has can't hold what it borrows: what
+                        // `JSON.stringify(o)` overwrites, in the JsonValue it makes, is no value `o` holds, #2029)
+                        auto recordFields = recordStorageTuple(value.getType());
+                        auto mayBeRecordField = [&](const std::pair<int64_t, mlir::Type> &place) {
+                            if (place.first == OWN_INTERFACE_FIELD_POSITION)
+                            {
+                                return true;
+                            }
+
+                            if (place.first < 0)
+                            {
+                                return false;
+                            }
+
+                            auto refType = mlir::dyn_cast_or_null<mlir_ts::RefType>(place.second);
+                            if (!recordFields || !refType)
+                            {
+                                return true;
+                            }
+
+                            return llvm::any_of(recordFields.getFields(), [&](mlir_ts::FieldInfo field) {
+                                return field.type == refType.getElementType();
+                            });
+                        };
                         auto places = callDropFields(user);
-                        if ((!places && mayWriteThroughArgument(user, value)) ||
-                            (places && llvm::any_of(*places, [](auto &place) {
-                                 return place.first >= 0 || place.first == OWN_INTERFACE_FIELD_POSITION;
-                             })))
+                        if ((!places && mayWriteThroughArgument(user, value)) || (places && llvm::any_of(*places, mayBeRecordField)))
                         {
                             keep(user);
                             continue;

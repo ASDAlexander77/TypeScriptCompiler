@@ -877,6 +877,10 @@ tslang_add_test(NAME test-compile-00-rest-args-pack-owned COMMAND test-runner "$
 tslang_add_test(NAME test-compile-00-switch-char-string-cases COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00switch_char_string_cases.ts")
 tslang_add_test(NAME test-compile-00-switch-default-fallthrough COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00switch_default_fallthrough.ts")
 tslang_add_test(NAME test-compile-00-generic-class-constructor-inference COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_class_constructor_inference.ts")
+tslang_add_test(NAME test-compile-00-00method-bind COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00method_bind.ts")
+tslang_add_test(NAME test-compile-00-00generic-call-signature-interface COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_call_signature_interface.ts")
+tslang_add_test(NAME test-compile-00-00print-spread COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00print_spread.ts")
+tslang_add_test(NAME test-compile-00-00tuple-rest-element COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00tuple_rest_element.ts")
 # A class inferred from its constructor's arguments is not also made with its defaults:
 # `new Pairs([["one", 1]])` made all of Pairs<any, any> beside Pairs<string, si32>.
 add_test(NAME test-generic-class-inference-no-default-specialization
@@ -2195,6 +2199,18 @@ tslang_add_test(NAME test-jit-00-class-accessor-untyped-setter COMMAND test-runn
 tslang_add_test(NAME test-jit-00-class-super COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_super.ts")
 tslang_add_test(NAME test-jit-00-class-implicit-constructor COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_implicit_constructor.ts")
 tslang_add_test(NAME test-jit-00-class-super-static COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_super_static.ts")
+tslang_add_test(NAME test-jit-00-00tuple-rest-element COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00tuple_rest_element.ts")
+tslang_add_test(NAME test-jit-own-00-00tuple-rest-element COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00tuple_rest_element.ts")
+tslang_add_test(NAME test-jit-rc-00-00tuple-rest-element COMMAND test-runner -jit -mm=rc "${PROJECT_SOURCE_DIR}/test/tester/tests/00tuple_rest_element.ts")
+tslang_add_test(NAME test-jit-00-00method-bind COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00method_bind.ts")
+tslang_add_test(NAME test-jit-00-00print-spread COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00print_spread.ts")
+tslang_add_test(NAME test-jit-own-00-00print-spread COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00print_spread.ts")
+tslang_add_test(NAME test-jit-rc-00-00print-spread COMMAND test-runner -jit -mm=rc "${PROJECT_SOURCE_DIR}/test/tester/tests/00print_spread.ts")
+tslang_add_test(NAME test-jit-own-00-00method-bind COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00method_bind.ts")
+tslang_add_test(NAME test-jit-00-00generic-call-signature-interface COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_call_signature_interface.ts")
+tslang_add_test(NAME test-jit-own-00-00generic-call-signature-interface COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_call_signature_interface.ts")
+tslang_add_test(NAME test-jit-rc-00-00generic-call-signature-interface COMMAND test-runner -jit -mm=rc "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_call_signature_interface.ts")
+tslang_add_test(NAME test-jit-rc-00-00method-bind COMMAND test-runner -jit -mm=rc "${PROJECT_SOURCE_DIR}/test/tester/tests/00method_bind.ts")
 tslang_add_test(NAME test-jit-00-class-default-constructor COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_def_constr.ts")
 tslang_add_test(NAME test-jit-00-class-static-constructor COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_static_constr.ts")
 tslang_add_test(NAME test-jit-00-class-constructor-fields COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_constr_fields.ts")
@@ -4514,6 +4530,18 @@ if (WIN32)
                      "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/alias-guards-defaultlib.cmake")
     set_tests_properties(test-alias-guard-defaultlib PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    # -mm=own: a library generic that makes a container the own rules refuse is refused at the program's call (#2025)
+    add_test(NAME test-own-library-call-errors
+             COMMAND ${CMAKE_COMMAND}
+                     "-DTSLANG=$<TARGET_FILE:tslang>"
+                     "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}/test/tester/tests/own_library_call_errors"
+                     "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/own-library-call-errors"
+                     "-DGC_LIB=${TEST_GC_LIBDIR}"
+                     "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
+                     "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                     "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/own-library-call-errors.cmake")
+    set_tests_properties(test-own-library-call-errors PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
     # typed arrays with the real default library: a Float16Array under the JIT in every model (the f16 conversions
     # without TypeScriptRuntime), and under -mm=own a module exporting typed-array functions to an object (TSLANG 267)
     add_test(NAME test-typed-array-defaultlib
@@ -6608,6 +6636,44 @@ foreach(settled_mm gc rc own)
                          "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
                          -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
         set_tests_properties(test-${settled_mode}-${settled_mm}-defaultlib-${settled_test} PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    endforeach()
+endforeach()
+endforeach()
+
+# Hunt 9 with the real default library: `+[5]` and Number of a function's string (#2011), `delete` as a value (#2013),
+# String/Number/Boolean given to a function-typed parameter (#2017), a bound method given to map (#2019, not -mm=own), a
+# parameter property's default calling an array method (#2015, #2034), capturing getters in keys, JSON and a
+# spread (#2008-#2010), Promise.any of a call of no value and `print` given as an `any` (#2014), map of a
+# generic call-signature interface (#2016), a set-only accessor read (#2031),
+# Object.values/entries/fromEntries given as copies under -mm=own (#2026, #1967, #2027), String(s) a copy (#2024),
+# map(run) of an optional method call (#2023), a parameter's default new Array(n).fill(v) (#2028), JSON of a capturing getter (#2029), an array literal's fill/sort/reverse kept (#2034),
+# Object.entries of a class of strings (#2033), reduce of objects with an initial value (#2022), for...of over an iterator with no return() (not own: no early close there), then of a Promise<any> (#2032, not own)
+foreach(hunt9_test getter_captures_keys_spread promise_any_of_void_call generic_call_signature_map set_only_accessor_read
+                   object_values_entries_copies string_of_string_callback optional_method_call_map param_default_new_array_fill json_of_capturing_getter array_literal_method_value object_entries_of_strings reduce_objects_with_initial for_of_optional_return
+                   then_of_promise_any unary_plus_array delete_expression_value converter_as_function_param method_bind_callback
+                   param_property_default_array_method)
+foreach(hunt9_mm gc rc own)
+    if((hunt9_test STREQUAL "method_bind_callback" OR hunt9_test STREQUAL "then_of_promise_any"
+        OR hunt9_test STREQUAL "for_of_optional_return")
+       AND hunt9_mm STREQUAL "own")
+        continue()
+    endif()
+    foreach(hunt9_mode jit compile)
+        add_test(NAME test-${hunt9_mode}-${hunt9_mm}-defaultlib-${hunt9_test}
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DMODE=${hunt9_mode}"
+                         "-DMM=${hunt9_mm}"
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DTSLANG_BIN=${CMAKE_BINARY_DIR}/bin"
+                         "-DTEST=${CMAKE_CURRENT_SOURCE_DIR}/defaultlib/${hunt9_test}.ts"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/${hunt9_test}-${hunt9_mm}-${hunt9_mode}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DLLVM_LIB=${defaultlib_collector_llvm_lib}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         "-DOPT=${defaultlib_collector_opt}"
+                         "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
+        set_tests_properties(test-${hunt9_mode}-${hunt9_mm}-defaultlib-${hunt9_test} PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
     endforeach()
 endforeach()
 endforeach()
@@ -10026,6 +10092,10 @@ add_test(NAME test-jit-own-shared-weak-field-stop
 set_tests_properties(test-jit-own-shared-weak-field-stop
                      PROPERTIES PASS_REGULAR_EXPRESSION "the @weak field .Node.parent. was read after its object was freed"
                                 FAIL_REGULAR_EXPRESSION "(^|
+    00method_bind.ts
+    00generic_call_signature_interface.ts
+    00print_spread.ts
+    00tuple_rest_element.ts
 )after")
 add_test(NAME test-own-weak-field-stop
          COMMAND ${CMAKE_COMMAND}
@@ -13419,6 +13489,27 @@ add_test(NAME test-own-fallback-generator-closure-assigns-param-stays-error-mess
                  "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_generator_closure_assigns_param_stays_error.ts")
 set_tests_properties(test-own-fallback-generator-closure-assigns-param-stays-error-message
                      PROPERTIES PASS_REGULAR_EXPRESSION ":6:17: error: 'c' is a captured parameter and cannot be assigned")
+# a tuple ending in a rest element: `...r` from before it, and `t[i]` at an index known at run time only, are errors (#2018)
+add_test(NAME test-compile-00-tuple-rest-element-error
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib
+                 "${PROJECT_SOURCE_DIR}/test/tester/tests/00tuple_rest_element_error.ts")
+set_tests_properties(test-compile-00-tuple-rest-element-error
+                     PROPERTIES PASS_REGULAR_EXPRESSION ":4:36: error: a rest element of a tuple ending in one \\('\\.\\.\\.r'\\) can only start where that one does")
+add_test(NAME test-compile-00-tuple-rest-element-index-error
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib
+                 "${PROJECT_SOURCE_DIR}/test/tester/tests/00tuple_rest_element_index_error.ts")
+set_tests_properties(test-compile-00-tuple-rest-element-index-error
+                     PROPERTIES PASS_REGULAR_EXPRESSION ":4:41: error: an element of a tuple ending in a rest element is read at a known index only")
+# -mm=own: a generator with no type written has no throw(); the error says to write its type (#2020)
+add_test(NAME test-own-untyped-generator-return-throw-error
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=own
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_untyped_generator_return_throw_error.ts")
+set_tests_properties(test-own-untyped-generator-return-throw-error PROPERTIES WILL_FAIL TRUE)
+add_test(NAME test-own-untyped-generator-return-throw-error-message
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=own
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_untyped_generator_return_throw_error.ts")
+set_tests_properties(test-own-untyped-generator-return-throw-error-message
+                     PROPERTIES PASS_REGULAR_EXPRESSION ":12:5: error: Can't resolve property 'throw' .*under -mm=own a generator has return\\(\\) and throw\\(\\) only with its type written")
 # -mm=own --own-fallback=count: a call that keeps a counted argument, given beside it a number read out of an object
 # literal whose method captures a parameter - the number holds nothing of the literal's box, so the count stays (#1360)
 foreach(literal_number_mm "-mm=rc" "-mm=own --own-fallback=count")

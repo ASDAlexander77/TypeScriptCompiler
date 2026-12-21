@@ -610,9 +610,13 @@ extern "C" __declspec(dllexport) void *__tslang_heap_aligned_alloc(size_t alignm
 // The program's print, which a library's print() calls (TypeScriptAsyncRuntime/ProgramOutput.cpp): the `puts`
 // JIT'd code is bound to (addOverride below), so a library's lines share its stdout - in order, and flushed with
 // it before TerminateProcess. A library with a stdout of its own lost every line it printed here (#1997).
+// Flushed with each line: a library ends the process from its own CRT (process.exit: the library's exit), which flushes
+// its streams, not this stdout - console.log's lines written through here before it were lost (default library #169).
+// Only a library's lines come here; the program's own print() is bound to puts.
 extern "C" __declspec(dllexport) void __tslang_puts(const char *s)
 {
     puts(s);
+    fflush(stdout);
 }
 
 struct JitHeapFunction

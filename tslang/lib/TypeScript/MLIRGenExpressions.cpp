@@ -173,7 +173,9 @@ namespace mlirgen
         {
             // its failure was dropped, and with it the error: `delete n` of a local compiled
             EXIT_IF_FAILED(mlirGen(expressionAST.as<DeleteExpression>(), genContext));
-            return mlir::success();
+            // ...and its value: true, as JavaScript's is for every property it deletes or that is not there; it had none,
+            // so `print(delete o.x)` lost the argument and `const r = delete o.x` made no `r` (#2013)
+            return V(builder.create<mlir_ts::ConstantOp>(loc(expressionAST), getBooleanType(), builder.getBoolAttr(true)));
         }
         else if (kind == SyntaxKind::ThisKeyword)
         {
@@ -526,6 +528,8 @@ namespace mlirgen
     ValueOrLogicalResult MLIRGenImpl::mlirGen(YieldExpression yieldExpressionAST, const GenContext &genContext)
     {
         auto location = loc(yieldExpressionAST);
+        // (what is yielded is a borrow the generator gives, not a tuple of copies: createTupleFromArrayLiteral)
+        MLIRValueGuard<bool> yieldGuard(inYieldOperand, true);
 
         // see SupportedYieldScope
         auto supportedYield = supportedYields.find(yieldExpressionAST.operator->());
@@ -1147,6 +1151,16 @@ namespace mlirgen
                     auto number = numberOfOptional(location, expressionValue, genContext);
                     EXIT_IF_FAILED_OR_NO_VALUE(number)
                     numberValue = V(number);
+                }
+                // `+[5]`: the array's text read as a number, as Number([5]) does (`[]` is 0, `[1, 2]` NaN); a cast
+                // straight to a number gave the array's address (#2011)
+                else if (isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType>(expressionValue.getType()))
+                {
+                    mlir::Value text;
+                    {
+                        CAST(text, location, getStringType(), expressionValue, genContext);
+                    }
+                    CAST(numberValue, location, getNumberType(), text, genContext);
                 }
                 else if (expressionValue.getType() != getNumberType() && !expressionValue.getType().isIntOrIndexOrFloat())
                 {
@@ -3996,7 +4010,7 @@ namespace mlirgen
     // array was made, and allSettled never ran (#1555). Each element is made in a function that catches what it throws:
     //   [settle(() => f(1)), settle(() => g())]       xs.map(x => f(x)) -> xs.map(x => settle(() => f(x)))
     // Nothing for any other argument - an array made before has thrown already.
-    Expression MLIRGenImpl::allSettledOfCalls(CallExpression callExpression)
+    Expression MLIRGenImpl::allSettledOfCalls(CallExpression callExpression, const GenContext &genContext)
     {
         auto callee = callExpression->expression;
         if (callee != SyntaxKind::PropertyAccessExpression || callExpression->arguments.size() != 1)
@@ -4029,7 +4043,11 @@ namespace mlirgen
                                                        nf.createToken(SyntaxKind::EqualsGreaterThanToken), body), body);
             NodeArray<Expression> arguments;
             arguments.push_back(thunk);
-            return placed(nf.createCallExpression(placed(nf.createIdentifier(S(".settle")), body), undefined, arguments), body);
+            // (one that keeps no reason for Promise.any under -mm=own: mlirGen(CallExpression), #2014)
+            auto keepReason = !(MLIRHelper::getName(access->name) == "any" && compileOptions.memoryModel == MemoryModelOwn);
+            return placed(nf.createCallExpression(placed(nf.createIdentifier(keepReason ? S(".settle") : S(".settle_value")), body),
+                                                  undefined, arguments),
+                          body);
         };
 
         auto argument = stripParentheses(callExpression->arguments.front());
@@ -4050,6 +4068,24 @@ namespace mlirgen
                 if (element == SyntaxKind::SpreadElement || element == SyntaxKind::OmittedExpression || awaits(element))
                 {
                     return undefined;
+                }
+
+                // (a call of a function that returns nothing - one that only throws, `async function bad() { throw e; }` -
+                // gives `undefined`, as in JavaScript: its value, made an `any`, made Promise.any's of all of them one,
+                // whose `then` was looked up at run time, #2014)
+                // (a call of no value has no type to evaluate: its callee is a function of no result)
+                auto calleeType = element == SyntaxKind::CallExpression
+                                      ? evaluate(element.as<CallExpression>()->expression, genContext)
+                                      : mlir::Type();
+                auto returnsNothing = calleeType && mth.isAnyFunctionType(calleeType) && !mth.isGenericType(calleeType)
+                                      && (!mth.hasReturnTypeFromFuncRef(calleeType)
+                                          || isa<mlir_ts::VoidType>(mth.getReturnTypeFromFuncRef(calleeType)));
+                if (returnsNothing)
+                {
+                    auto nothing = placed(nf.createIdentifier(S("undefined")), element);
+                    element = placed(nf.createParenthesizedExpression(placed(
+                                         nf.createBinaryExpression(element, nf.createToken(SyntaxKind::CommaToken), nothing), element)),
+                                     element);
                 }
 
                 elements.push_back(settled(undefined, element));
@@ -4100,23 +4136,25 @@ namespace mlirgen
 
     // `xs.map(String)`, `xs.map(Number)`, `xs.filter(Boolean)`: the library's class, which a call without `new` converts by,
     // given where a function is taken. It is no function here ("failed to legalize operation 'ts.ClassRef'"), so it is given
-    // as `x => String(x)` (#1690). Only to the methods that take a callback of a value: elsewhere it may be wanted as a class.
+    // as `x => String(x)` (#1690). Only to the methods that take a callback of a value, and to a parameter typed as a function
+    // (#2017): elsewhere it may be wanted as a class.
     void MLIRGenImpl::convertersAsCallbacks(CallExpression callExpression, const GenContext &genContext)
     {
-        if (callExpression->expression != SyntaxKind::PropertyAccessExpression)
+        auto ofKnownMethod = false;
+        if (callExpression->expression == SyntaxKind::PropertyAccessExpression)
         {
-            return;
+            auto method = MLIRHelper::getName(callExpression->expression.as<PropertyAccessExpression>()->name);
+            ofKnownMethod = llvm::is_contained({"map", "filter", "flatMap", "some", "every", "find", "findIndex", "findLast",
+                                                "findLastIndex", "from", "then"}, method);
         }
 
-        auto method = MLIRHelper::getName(callExpression->expression.as<PropertyAccessExpression>()->name);
-        if (!llvm::is_contained({"map", "filter", "flatMap", "some", "every", "find", "findIndex", "findLast", "findLastIndex",
-                                 "from", "then"}, method))
-        {
-            return;
-        }
-
+        // ...or of any function whose parameter there is a function (`useFmt(String, 4)` of `f: (n: number) => string`, #2017)
+        mlir::Type calleeType;
+        auto calleeTypeRead = false;
+        auto index = -1;
         for (auto &argument : callExpression->arguments)
         {
+            index++;
             if (argument != SyntaxKind::Identifier)
             {
                 continue;
@@ -4127,6 +4165,23 @@ namespace mlirgen
                 || !isa_and_nonnull<mlir_ts::ClassType>(evaluate(argument, genContext)))
             {
                 continue;
+            }
+
+            if (!ofKnownMethod)
+            {
+                if (!calleeTypeRead)
+                {
+                    calleeTypeRead = true;
+                    calleeType = evaluate(callExpression->expression, genContext);
+                }
+
+                // (a method's inputs begin with its `this`)
+                auto paramIndex = isa_and_nonnull<mlir_ts::BoundFunctionType>(calleeType) ? index + 1 : index;
+                auto paramType = calleeType ? mth.getParamFromFuncRef(calleeType, paramIndex) : mlir::Type();
+                if (!paramType || !mth.isAnyFunctionType(paramType))
+                {
+                    continue;
+                }
             }
 
             NodeFactory nf(NodeFactoryFlags::None);
@@ -4524,13 +4579,46 @@ namespace mlirgen
             return std::nullopt;
         }
 
-        auto functionType = dyn_cast_or_null<mlir_ts::FunctionType>(evaluate(access->expression, genContext));
-        if (!functionType)
+        auto calleeType = evaluate(access->expression, genContext);
+        auto functionType = dyn_cast_or_null<mlir_ts::FunctionType>(calleeType);
+        auto boundType = dyn_cast_or_null<mlir_ts::BoundFunctionType>(calleeType);
+        if (!functionType && !boundType)
         {
             return std::nullopt;
         }
 
         auto location = loc(callExpression);
+        // `m.times.bind(o)` of a method (#2019): its function bound to `o` in place of `m` (`m.times.bind(m)`, the common
+        // one, is the method value itself)
+        if (boundType)
+        {
+            if (callExpression->arguments.size() > 1)
+            {
+                emitError(location) << TSLANG_CODE(20879) << "bind with arguments to give the function is not supported: write an arrow "
+                                    << "that calls it with them";
+                return ValueOrLogicalResult(mlir::failure());
+            }
+
+            auto method = mlirGen(access->expression, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(method)
+            auto methodValue = V(method);
+            if (callExpression->arguments.empty())
+            {
+                return ValueOrLogicalResult(methodValue);
+            }
+
+            auto object = mlirGen(callExpression->arguments[0], genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(object)
+            auto objectValue = V(object);
+            // (the method's function, as a bound accessor's is read: LowerToAffineLoops)
+            auto function = builder.create<mlir_ts::GetMethodOp>(
+                location, mlir_ts::FunctionType::get(builder.getContext(), boundType.getInputs(), boundType.getResults()),
+                methodValue);
+            CAST_A(opaqueThisValue, location, getOpaqueType(), objectValue, genContext);
+            auto rebound = builder.create<mlir_ts::CreateBoundFunctionOp>(location, boundType, opaqueThisValue, function);
+            rebound->setAttr(BOUND_OBJECT_TYPE_ATTR_NAME, mlir::TypeAttr::get(objectValue.getType()));
+            return ValueOrLogicalResult(V(rebound));
+        }
         if (callExpression->arguments.size() > 1)
         {
             emitError(location) << TSLANG_CODE(20879) << "bind with arguments to give the function is not supported: write an arrow "
@@ -4574,6 +4662,14 @@ namespace mlirgen
     ValueOrLogicalResult MLIRGenImpl::mlirGen(CallExpression callExpression, const GenContext &genContext)
     {
         auto callExpr = callExpression->expression.as<Expression>();
+
+        // `p.init()` of an optional method, no `?.` in it: JavaScript calls what is there and throws a TypeError where
+        // nothing is (plainCallOfOptional). (Not `f(42)` of an optional function parameter or local: still called only
+        // when it is there, which tests of the tsc suite rely on - logicalAssignment5_2)
+        MLIRValueGuard<bool> plainCallGuard(plainCallOfOptional);
+        plainCallOfOptional = !callExpression->questionDotToken &&
+                              (callExpression->flags & NodeFlags::OptionalChain) != NodeFlags::OptionalChain &&
+                              stripParentheses(callExpr) == SyntaxKind::PropertyAccessExpression;
 
         // `new Array(n).fill(v)`, `new Array<T>(n).fill(v)`: a plain array of v's type, or T (USER RULING #1980; it was the
         // default library's Array class,
@@ -4633,12 +4729,76 @@ namespace mlirgen
                         auto savedType = filledNewArrayType;
                         filledNewArrayPlace = {static_cast<int>(newExpression->pos), static_cast<int>(newExpression->_end)};
                         filledNewArrayType = getArrayType(valueType);
+                        MLIRValueGuard<mlir::Value> filledGuard(filledNewArray, mlir::Value());
                         auto result = mlirGenCallExpressionBody(filled, genContext);
                         filledNewArrayPlace = savedPlace;
                         filledNewArrayType = savedType;
+                        // -mm=own: the array made, which fill gives back, is the value: what the call gave back is a
+                        // borrow of it, and a parameter's default kept as a field (`d: number[] = new Array(3).fill(0)`)
+                        // was "a parameter, kept here" (#2028); the new array is the value's own, as `new Array(3)` is
+                        if (compileOptions.memoryModel == MemoryModelOwn && !result.failed_or_no_value() && filledNewArray &&
+                            filledNewArray.getType() == V(result).getType())
+                        {
+                            return filledNewArray;
+                        }
+
                         return result;
                     }
                 }
+            }
+
+            // `vs.reduce(f)` of objects, no initial value, under -mm=own: the accumulator starts as the first element, which
+            // the array owns and the library does not copy (it copies values, strings and arrays of values): said here,
+            // at the program's call, not in the library's body (#2022). With an initial value it is the program's own
+            auto reduceName = MLIRHelper::getName(access->name);
+            if (compileOptions.memoryModel == MemoryModelOwn && callExpression->arguments.size() == 1 &&
+                (reduceName == "reduce" || reduceName == "reduceRight") && !isLocationInDefaultLib(loc(callExpression)))
+            {
+                auto arrayType = dyn_cast_or_null<mlir_ts::ArrayType>(evaluate(object, genContext));
+                auto elementType = arrayType ? arrayType.getElementType() : mlir::Type();
+                if (elementType && isa<mlir_ts::ClassType, mlir_ts::ObjectType, mlir_ts::InterfaceType>(elementType))
+                {
+                    emitError(loc(callExpression)) << TSLANG_CODE(20882)
+                        << "-mm=own: '" << reduceName << "' with no initial value starts from an element of '"
+                        << to_print(arrayType) << "', which the array owns and does not give up; give an initial value "
+                           "the accumulator owns ('" << reduceName << "(f, init)')";
+                    return mlir::failure();
+                }
+            }
+
+            // `[1, 2, 3].fill(n)`, `[3, 1, 2].sort()`: what the method gives back is its receiver, a borrow of the array
+            // literal made for the call; under -mm=own the array itself is the value, the call's own, as the literal is
+            // (a parameter's default kept as a field was "a parameter, kept here", #2034)
+            auto methodName = MLIRHelper::getName(access->name);
+            if (compileOptions.memoryModel == MemoryModelOwn && object == SyntaxKind::ArrayLiteralExpression &&
+                (methodName == "fill" || methodName == "sort" || methodName == "reverse" || methodName == "copyWithin"))
+            {
+                MLIRValueGuard<const void *> literalGuard(freshReceiverLiteral, static_cast<const void *>(object.operator->()));
+                MLIRValueGuard<mlir::Value> receiverGuard(freshReceiver, mlir::Value());
+                auto result = mlirGenCallExpressionBody(callExpression, genContext);
+                if (result.failed_or_no_value() || !freshReceiver)
+                {
+                    return result;
+                }
+
+                // (the array given as the receiver: the literal, or the array it is cast to, `[1, 2, 3]` made as numbers)
+                auto receiver = freshReceiver;
+                if (auto callOp = V(result).getDefiningOp<mlir_ts::CallIndirectOp>(); callOp && callOp.getArgOperands().size() >= 1)
+                {
+                    auto given = callOp.getArgOperands().front();
+                    auto *givenOp = given.getDefiningOp();
+                    auto castOp = mlir::dyn_cast_or_null<mlir_ts::CastOp>(givenOp);
+                    if (mlir::isa_and_nonnull<mlir_ts::CreateArrayOp>(givenOp) || (castOp && castOp.getIn() == freshReceiver))
+                    {
+                        receiver = given;
+                    }
+                }
+
+                {
+                    return receiver;
+                }
+
+                return result;
             }
         }
 
@@ -4723,30 +4883,39 @@ namespace mlirgen
             MLIRHelper::anonymousNameCopy += copyName->second;
         }
 
-        if (auto settled = allSettledOfCalls(callExpression))
+        if (auto settled = allSettledOfCalls(callExpression, genContext))
         {
-            removeGenericFunctionMap(".settle");
+            // (Promise.any under -mm=own reads no reason, below: one kept was an `any` holding an Error, which a union of
+            // two settled shapes copied, and -mm=own can't, #2014)
+            auto method = MLIRHelper::getName(callExpression->expression.as<PropertyAccessExpression>()->name);
+            auto keepReason = !(method == "any" && compileOptions.memoryModel == MemoryModelOwn);
+            removeGenericFunctionMap(keepReason ? ".settle" : ".settle_value");
             if (mlir::failed(parsePartialStatements(
-                    S("function __settle<T>(f: () => T): { status: string, value?: T, reason?: any } {\n"
-                      "try { return { status: 'fulfilled', value: f() }; }\n"
-                      "catch (e) { return { status: 'rejected', reason: e }; }\n}\n"))))
+                    keepReason ? S("function __settle<T>(f: () => T): { status: string, value?: T, reason?: any } {\n"
+                                   "try { return { status: 'fulfilled', value: f() }; }\n"
+                                   "catch (e) { return { status: 'rejected', reason: e }; }\n}\n")
+                               : S("function __settle_value<T>(f: () => T): { status: string, value?: T } {\n"
+                                   "try { return { status: 'fulfilled', value: f() }; }\n"
+                                   "catch (e) { return { status: 'rejected' }; }\n}\n"))))
             {
                 return mlir::failure();
             }
 
             // `Promise.any([...])`: the first fulfilled value of them, each settled as for allSettled (#1813); all
             // rejected, an AggregateError of their reasons, in order (#1942: an Error, with no `errors`)
-            auto method = MLIRHelper::getName(callExpression->expression.as<PropertyAccessExpression>()->name);
             if (method == "any")
             {
                 removeGenericFunctionMap(".promise_any");
-                // (-mm=own can't copy an `any` holding an object into the errors: there, as before, an Error)
+                // (-mm=own can't copy an `any` holding an object into the errors: there, as before, an Error). Of the
+                // settled array's own element: of values of two types (`[bad(), v(3)]` of a function that only throws,
+                // whose value is an `any`) it is a union of two settled shapes, and an array of one of them it was not
+                // (#2014)
                 if (mlir::failed(parsePartialStatements(
                         compileOptions.memoryModel == MemoryModelOwn
-                            ? S("function __promise_any<T>(settled: { status: string, value?: T, reason?: any }[]): T {\n"
+                            ? S("function __promise_any<S>(settled: S[]) {\n"
                                 "for (const s of settled) if (s.status == 'fulfilled') return s.value!;\n"
                                 "throw new Error('All promises were rejected');\n}\n")
-                            : S("function __promise_any<T>(settled: { status: string, value?: T, reason?: any }[]): T {\n"
+                            : S("function __promise_any<S>(settled: S[]) {\n"
                                 "const errors: any[] = [];\n"
                                 "for (const s of settled) { if (s.status == 'fulfilled') return s.value!; errors.push(s.reason); }\n"
                                 "throw new AggregateError(errors, 'All promises were rejected');\n}\n"))))
@@ -4998,6 +5167,96 @@ namespace mlirgen
             return mlirGenInspectString(location, V(result), true, genContext);
         }
 
+        // `.inspect_top(x)`: x as print gives it, a string as it is (`__print_spread` below)
+        if (callExpr == SyntaxKind::Identifier && callExpression->arguments.size() == 1
+            && MLIRHelper::getName(callExpr.as<Identifier>()) == ".inspect_top")
+        {
+            auto result = mlirGen(callExpression->arguments.front(), genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(result)
+            if (isa<mlir_ts::StringType>(V(result).getType()))
+            {
+                return result;
+            }
+
+            return mlirGenInspectString(location, V(result), false, genContext);
+        }
+
+        // `print(a, ...xs, b)`: what is spread is printed too, each value as an argument of its own (#2030; it added
+        // nothing). The text is made, piece by piece, by functions of its own, and printed:
+        //   print(.print_piece(.print_spread(.inspect_top(a), true, xs), false, .inspect_top(b)))
+        // (`started`: a piece is known to be in the text before, else it has one where it is not empty. Each generic, so
+        // made again for each print of a spread, as `.settle` is)
+        if (callExpr == SyntaxKind::Identifier && MLIRHelper::getName(callExpr.as<Identifier>()) == "print"
+            && !resolveIdentifier(location, "print", genContext)
+            && llvm::any_of(callExpression->arguments, [](auto argument) { return argument == SyntaxKind::SpreadElement; }))
+        {
+            removeGenericFunctionMap(".print_spread");
+            removeGenericFunctionMap(".print_piece");
+            if (mlir::failed(parsePartialStatements(
+                    S("function __print_spread<T>(s: string, started: boolean, xs: T): string {\n"
+                      "let r = \"\" + s; let first = !started && r.length == 0;\n"
+                      "for (const e of xs) { if (!first) r += \" \"; first = false; r += __inspect_top(e); }\n"
+                      "return r;\n}\n"
+                      "function __print_piece<P>(s: string, started: boolean, p: P): string {\n"
+                      "if (started || s.length > 0) return s + \" \" + p; return \"\" + p;\n}\n"))))
+            {
+                return mlir::failure();
+            }
+
+            NodeFactory nf(NodeFactoryFlags::None);
+            auto placed = [&](auto made, Node source) {
+                made->pos = source->pos;
+                made->_end = source->_end;
+                return made;
+            };
+            auto call = [&](const char *name, NodeArray<Expression> arguments, Node source) -> Expression {
+                return placed(nf.createCallExpression(placed(nf.createIdentifier(stows(std::string(name))), source), undefined,
+                                                      arguments),
+                              source);
+            };
+
+            Expression text = undefined;
+            auto started = false;
+            for (auto argument : callExpression->arguments)
+            {
+                auto flag = placed(nf.createToken(started ? SyntaxKind::TrueKeyword : SyntaxKind::FalseKeyword), argument)
+                                .as<Expression>();
+                auto soFar = text ? text : placed(nf.createStringLiteral(S("")), argument).as<Expression>();
+                if (argument == SyntaxKind::SpreadElement)
+                {
+                    NodeArray<Expression> arguments;
+                    arguments.push_back(soFar);
+                    arguments.push_back(flag);
+                    arguments.push_back(argument.as<SpreadElement>()->expression);
+                    text = call(".print_spread", arguments, argument);
+                    continue;
+                }
+
+                NodeArray<Expression> pieceArguments;
+                pieceArguments.push_back(argument);
+                auto piece = call(".inspect_top", pieceArguments, argument);
+                if (!text)
+                {
+                    text = piece;
+                }
+                else
+                {
+                    NodeArray<Expression> arguments;
+                    arguments.push_back(soFar);
+                    arguments.push_back(flag);
+                    arguments.push_back(piece);
+                    text = call(".print_piece", arguments, argument);
+                }
+
+                started = true;
+            }
+
+            NodeArray<Expression> printArguments;
+            printArguments.push_back(text);
+            auto printCall = placed(nf.createCallExpression(callExpr, undefined, printArguments), callExpression);
+            return mlirGen(printCall.as<CallExpression>(), genContext);
+        }
+
         // `console.log(x)`: its arguments are printed as Node prints them (`[ 1, 'a' ]`), not as String() makes them
         auto isConsoleOutput = callExpr == SyntaxKind::PropertyAccessExpression
             && callExpr.as<PropertyAccessExpression>()->expression == SyntaxKind::Identifier
@@ -5149,6 +5408,24 @@ namespace mlirgen
         if (callExpr == SyntaxKind::NonNullExpression)
         {
             callExpr->internalFlags |= InternalFlags::CalleeNonNull;
+        }
+        // -mm=own: `p.init()` of an optional method, no `?.` in it, is called as `p.init!()` is: the method read out
+        // unchecked, its presence checked. Read as one bound to `p` or undefined, merged, the method called was not one
+        // the own passes could follow (#2023); the other models call it so too (plainCallOfOptional)
+        else if (plainCallOfOptional && compileOptions.memoryModel == MemoryModelOwn &&
+                 callExpr == SyntaxKind::PropertyAccessExpression && !callExpr.as<PropertyAccessExpression>()->questionDotToken)
+        {
+            auto calleeType = dyn_cast_if_present<mlir_ts::OptionalType>(evaluate(callExpr, genContext));
+            if (calleeType && mth.isAnyFunctionType(calleeType.getElementType()))
+            {
+                NodeFactory nf(NodeFactoryFlags::None);
+                auto checked = nf.createNonNullExpression(callExpr);
+                checked->pos = callExpr->pos;
+                checked->_end = callExpr->_end;
+                checked->internalFlags |= InternalFlags::CalleeNonNull;
+                callExpression->expression = checked;
+                callExpr = checked.as<Expression>();
+            }
         }
 
         // `(() => { ... })()`: an arrow called where it is written (GenContext::immediatelyCalledIn)
@@ -7047,7 +7324,14 @@ namespace mlirgen
 
                 if (lengthType && isa<mlir_ts::NumberType, mlir::IntegerType, mlir::FloatType>(lengthType))
                 {
-                    return NewArray(location, receiverArray, newExpression->arguments, genContext);
+                    auto array = NewArray(location, receiverArray, newExpression->arguments, genContext);
+                    // (the array `fill` is called on: its value under -mm=own, #2028)
+                    if (filledType && !array.failed_or_no_value())
+                    {
+                        filledNewArray = V(array);
+                    }
+
+                    return array;
                 }
             }
         }
@@ -8368,6 +8652,18 @@ namespace mlirgen
     }
 
     ValueOrLogicalResult MLIRGenImpl::mlirGen(ts::ArrayLiteralExpression arrayLiteral, const GenContext &genContext)
+    {
+        auto result = mlirGenArrayLiteral(arrayLiteral, genContext);
+        // (the receiver of a method giving it back, `[1, 2, 3].fill(n)`: its value under -mm=own, #2034)
+        if (freshReceiverLiteral == static_cast<const void *>(arrayLiteral.operator->()) && !result.failed_or_no_value())
+        {
+            freshReceiver = V(result);
+        }
+
+        return result;
+    }
+
+    ValueOrLogicalResult MLIRGenImpl::mlirGenArrayLiteral(ts::ArrayLiteralExpression arrayLiteral, const GenContext &genContext)
     {
         auto location = loc(arrayLiteral);
 

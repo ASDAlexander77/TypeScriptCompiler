@@ -933,8 +933,12 @@ namespace own_inference
         // A cast of what owns nothing to what owns nothing (`~v` casts a union's number to an i32 first, #2001) reads it too.
         if (auto castOp = mlir::dyn_cast<mlir_ts::CastOp>(user))
         {
+            // ...and a string read as a number (`Number(f())`, `+[5]`'s text): the text is parsed, nothing of it kept. A
+            // string a call gave was taken for a move by it, "a value takes a second reference" (#2011)
+            auto stringParsed = mlir::isa<mlir_ts::StringType>(castOp.getIn().getType())
+                                && (mlir::isa<mlir_ts::NumberType>(castOp.getType()) || castOp.getType().isIntOrFloat());
             return mlir::isa<mlir_ts::BooleanType, mlir_ts::NullType, mlir_ts::UndefinedType>(castOp.getType()) ||
-                   castOp.getType().isInteger(1) || isBoundForCall(castOp) ||
+                   castOp.getType().isInteger(1) || isBoundForCall(castOp) || stringParsed ||
                    (!ownsHeap(castOp.getIn()) && !ownsHeap(castOp.getResult()));
         }
 

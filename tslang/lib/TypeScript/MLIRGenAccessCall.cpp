@@ -129,7 +129,10 @@ namespace mlirgen
                         callee = symbolRefOp.getIdentifier();
                     }
                 }
-                if (callee.starts_with("then<") || callee.starts_with("__catch<") || callee.starts_with("__finally<"))
+                // ...as is that of a call of an async function that gives an `any` (`async function a(): Promise<any>`,
+                // #2032): its value, which has no `then` of its own to be found at run time
+                if (callee.starts_with("then<") || callee.starts_with("__catch<") || callee.starts_with("__finally<")
+                    || (!callee.empty() && asyncFunctionNames.contains(callee)))
                 {
                     auto functionName = name == "catch" ? "__catch" : name == "finally" ? "__finally" : "then";
                     MLIRValueGuard<bool> promiseChainGuard(promiseChainOfAny);
@@ -348,6 +351,35 @@ namespace mlirgen
         auto tupleAccess = [&](auto tupleType) -> mlir::Value {
             MLIRCodeLogic mcl(builder, compileOptions);
             auto [fieldIndex, fieldType, accessLevel] = mcl.TupleFieldTypeNoError(tupleType, cl.getAttribute());
+
+            // ending in a rest element (`[name: string, ...nums: number[]]`, #2018): its length is the elements before
+            // it and that array's; an element from it on is the array's, `t[1]` was the array itself
+            auto restIndex = tupleType.size() > 0 && tupleType.getFieldInfo(tupleType.size() - 1).isRest
+                ? (int)tupleType.size() - 1 : -1;
+            if (restIndex >= 0 && fieldIndex < 0 && name == LENGTH_FIELD_NAME && isa<mlir_ts::TupleType>(objectValue.getType()))
+            {
+                auto restField = tupleType.getFieldInfo(restIndex);
+                auto restArray = builder.create<mlir_ts::ExtractPropertyOp>(
+                    location, restField.type, objectValue, builder.getDenseI64ArrayAttr({(int64_t)restIndex}));
+                auto restLength = builder.create<mlir_ts::LengthOfOp>(location, builder.getIndexType(), restArray);
+                auto restLengthNumber = cast(location, getNumberType(), restLength, genContext);
+                if (restLengthNumber.failed_or_no_value())
+                {
+                    return mlir::Value();
+                }
+
+                auto fixedCount = builder.create<mlir_ts::ConstantOp>(location, getNumberType(), builder.getF64FloatAttr(restIndex));
+                return builder.create<mlir_ts::ArithmeticBinaryOp>(location, getNumberType(),
+                    builder.getI32IntegerAttr((int)SyntaxKind::PlusToken), fixedCount, V(restLengthNumber));
+            }
+
+            if (restIndex >= 0 && fieldIndex == restIndex && isa<mlir::IntegerAttr>(cl.getAttribute()))
+            {
+                emitError(location) << TSLANG_CODE(20881) << "element " << restIndex
+                                    << " of a tuple ending in a rest element is read by a rest element ('const [..., ...r] = t')";
+                return mlir::Value();
+            }
+
             if (fieldIndex < 0)
             {
                 // a tuple's length is its number of elements, known here
@@ -929,6 +961,25 @@ namespace mlirgen
 
         if (!value)
         {
+            // -mm=own: a generator with no type written has no return() and throw() (the value given to return() is
+            // lent, and the result would keep it, addGeneratorResumeMethods); one typed `Generator<T>` of a T that owns
+            // nothing has them. Said so where they are asked for (#2020)
+            std::string generatorNote;
+            if (compileOptions.memoryModel == MemoryModelOwn && (name == "return" || name == "throw"))
+            {
+                mlir::SmallVector<mlir_ts::FieldInfo> generatorFields;
+                if (auto objectType = dyn_cast<mlir_ts::ObjectType>(objectValue.getType());
+                    objectType && mlir::succeeded(mth.getFields(objectType, generatorFields))
+                    && llvm::any_of(generatorFields, [](auto &field) {
+                           auto fieldName = dyn_cast_or_null<mlir::StringAttr>(field.id);
+                           return fieldName && fieldName.getValue() == GENERATOR_STEP;
+                       }))
+                {
+                    generatorNote = ": under -mm=own a generator has return() and throw() only with its type written, "
+                                    "`function* g(): Generator<number>`, of values that own nothing";
+                }
+            }
+
             // During a speculative discovery/dummy run (e.g. inferring an enclosing
             // function's return type, which recurses into an object literal's method
             // bodies to guess ITS return type too), a sibling method's prototype may
@@ -949,7 +1000,8 @@ namespace mlirgen
             {
                 if (!cl.isAccessDenied() && !accessDeniedAt(location))
                 {
-                    emitError(location) << TSLANG_CODE(20101) << "Can't resolve property '" << name << "' of type " << to_print(objectValue.getType());
+                    emitError(location) << TSLANG_CODE(20101) << "Can't resolve property '" << name << "' of type " << to_print(objectValue.getType())
+                                        << generatorNote;
                 }
 
                 return mlir::success();
@@ -957,7 +1009,8 @@ namespace mlirgen
 
             if (!cl.isAccessDenied() && !accessDeniedAt(location) && errorsSaid(genContext) == errorsBefore)
             {
-                emitError(location) << TSLANG_CODE(20101) << "Can't resolve property '" << name << "' of type " << to_print(objectValue.getType());
+                emitError(location) << TSLANG_CODE(20101) << "Can't resolve property '" << name << "' of type " << to_print(objectValue.getType())
+                                    << generatorNote;
             }
 
             return mlir::failure();
@@ -2195,6 +2248,47 @@ namespace mlirgen
             && !argumentExpression.getDefiningOp<mlir_ts::ConstantOp>())
         {
             argumentExpression = builder.create<mlir_ts::ConstantOp>(location, literalType, literalType.getValue());
+        }
+
+        // `t[i]` of a tuple ending in a rest element (`[name: string, ...nums: number[]]`, #2018): from it on, an element
+        // of its array, `t[2]` is `t.nums[1]` (it was the array itself). An index known at run time only is not taken
+        if (auto restTupleType = dyn_cast<mlir_ts::TupleType>(expression.getType());
+            restTupleType && restTupleType.size() > 0 && restTupleType.getFields().back().isRest)
+        {
+            auto restIndex = (int64_t)restTupleType.size() - 1;
+            std::optional<int64_t> index;
+            if (auto constOp = argumentExpression.getDefiningOp<mlir_ts::ConstantOp>())
+            {
+                if (auto intAttr = dyn_cast<mlir::IntegerAttr>(constOp.getValue()))
+                {
+                    index = intAttr.getValue().getSExtValue();
+                }
+                else if (auto floatAttr = dyn_cast<mlir::FloatAttr>(constOp.getValue());
+                         floatAttr && floatAttr.getValueAsDouble() == (double)(int64_t)floatAttr.getValueAsDouble())
+                {
+                    index = (int64_t)floatAttr.getValueAsDouble();
+                }
+                else if (isa<mlir::StringAttr>(constOp.getValue()))
+                {
+                    index = -1;
+                }
+            }
+
+            if (!index)
+            {
+                emitError(location) << TSLANG_CODE(20881) << "an element of a tuple ending in a rest element is read at a known "
+                                       "index only: take it apart, 'const [a, ...rest] = t', and read 'rest[i]'";
+                return mlir::failure();
+            }
+
+            if (*index >= restIndex)
+            {
+                auto restArray = builder.create<mlir_ts::ExtractPropertyOp>(
+                    location, restTupleType.getFields().back().type, expression, builder.getDenseI64ArrayAttr({restIndex}));
+                auto restPosition = builder.create<mlir_ts::ConstantOp>(location, getNumberType(),
+                                                                        builder.getF64FloatAttr((double)(*index - restIndex)));
+                return mlirGenElementAccess(location, restArray, restPosition, isConditionalAccess, genContext);
+            }
         }
 
         // collapse union type
@@ -12297,6 +12391,26 @@ function __gpu_sort_T(__a: T[]) {
                 actualFuncRefValue, typeArguments, operands, genContext);
         }
 
+        if (auto optFuncRef = dyn_cast<mlir_ts::OptionalType>(actualFuncRefValue.getType());
+            optFuncRef && plainCallOfOptional && mth.isAnyFunctionType(optFuncRef.getElementType()))
+        {
+            plainCallOfOptional = false;
+            if (mlir::failed(mlirGenFunctionValuePresent(location, actualFuncRefValue, genContext)))
+            {
+                return mlir::failure();
+            }
+
+            mlir::Value innerFuncRef =
+                builder.create<mlir_ts::ValueOp>(location, optFuncRef.getElementType(), actualFuncRefValue);
+            innerFuncRef = cppMethodAccessAgain(location, actualFuncRefValue, innerFuncRef, genContext);
+            if (!innerFuncRef)
+            {
+                return mlir::failure();
+            }
+
+            return mlirGenCallExpression(location, innerFuncRef, typeArguments, operands, genContext);
+        }
+
         if (auto optFuncRef = dyn_cast<mlir_ts::OptionalType>(actualFuncRefValue.getType()))
         {
             CAST_A(condValue, location, getBooleanType(), actualFuncRefValue, genContext);
@@ -13398,6 +13512,17 @@ function __gpu_sort_T(__a: T[]) {
                         }
 
                         value = cast(location, getNumberType(), V(text), genContext);
+                        return;
+                    }
+
+                    // -mm=own: `String(s)` of a string is a new string, as `"" + s` is: given back as it was, a function
+                    // `(m, i) => String(i)` returned its parameter, a borrow (#2024)
+                    if (name == "String" && compileOptions.memoryModel == MemoryModelOwn &&
+                        isa<mlir_ts::StringType>(operands.front().getType()) && !own_facts::isConstantData(operands.front()))
+                    {
+                        auto copy = builder.create<mlir_ts::StringCopyOp>(location, getStringType(), operands.front());
+                        copy->setAttr(OWNED_RESULT_ATTR_NAME, builder.getUnitAttr());
+                        value = V(copy);
                         return;
                     }
 
