@@ -24231,6 +24231,42 @@ class MLIRGenImpl
 
                 LLVM_DEBUG(llvm::dbgs() << "\n!! SpreadAssignment value: " << tupleValue << "\n";);
 
+                // an accessor is read, as JavaScript's spread does: `{ ...src }` of `get b()` has a field `b` holding
+                // what the getter gave then. A setter adds nothing, nor does the hidden field the accessors read their
+                // captures from (#2010). None when the field is no accessor
+                auto spreadAccessorField = [&](const mlir_ts::FieldInfo &field) -> std::optional<mlir::LogicalResult> {
+                    auto name = dyn_cast_or_null<mlir::StringAttr>(field.id);
+                    if (!name)
+                    {
+                        return std::nullopt;
+                    }
+
+                    auto key = name.getValue();
+                    auto isAccessor = isa<mlir_ts::FunctionType, mlir_ts::HybridFunctionType, mlir_ts::BoundFunctionType>(field.type)
+                                      && key.size() > 4 && (key.starts_with("get_") || key.starts_with("set_"));
+                    if (key == CAPTURED_NAME || (isAccessor && key.starts_with("set_")))
+                    {
+                        return mlir::success();
+                    }
+
+                    if (!isAccessor)
+                    {
+                        return std::nullopt;
+                    }
+
+                    auto propertyName = MLIRHelper::TupleFieldName(key.substr(4), builder.getContext());
+                    auto getterValue = mlirGenPropertyAccessExpression(location, tupleValue, propertyName, genContext);
+                    if (getterValue.failed_or_no_value())
+                    {
+                        return mlir::failure();
+                    }
+
+                    return addSpreadFieldInfo(location, oli, propertyName, V(getterValue),
+                                              oli.receiverType ? getTypeByFieldNameFromReceiverType(propertyName, oli.receiverType)
+                                                               : mlir::Type(),
+                                              genContext);
+                };
+
                 auto tupleFields = [&] (::llvm::ArrayRef<mlir_ts::FieldInfo> fields) -> mlir::LogicalResult {
                     SmallVector<mlir::Type> types;
                     for (auto &field : fields)
@@ -24244,6 +24280,16 @@ class MLIRGenImpl
                     // read all fields
                     for (auto pair : llvm::zip(fields, res.getResults()))
                     {
+                        if (auto accessor = spreadAccessorField(std::get<0>(pair)))
+                        {
+                            if (mlir::failed(*accessor))
+                            {
+                                return mlir::failure();
+                            }
+
+                            continue;
+                        }
+
                         if (mlir::failed(addSpreadFieldInfo(
                             location,
                             oli,
@@ -24362,6 +24408,16 @@ class MLIRGenImpl
                                 if (auto name = dyn_cast_or_null<mlir::StringAttr>(fieldInfo.id);
                                     name && name.getValue().starts_with("."))
                                 {
+                                    continue;
+                                }
+
+                                if (auto accessor = spreadAccessorField(fieldInfo))
+                                {
+                                    if (mlir::failed(*accessor))
+                                    {
+                                        return mlir::failure();
+                                    }
+
                                     continue;
                                 }
 
