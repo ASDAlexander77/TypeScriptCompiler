@@ -6645,9 +6645,9 @@ endforeach()
 # parameter property's default calling an array method (#2015, not -mm=own: #2028), capturing getters in keys, JSON and a
 # spread (#2008-#2010), Promise.any of a call of no value and `print` given as an `any` (#2014), map of a
 # generic call-signature interface (#2016), a set-only accessor read (#2031),
-# Object.values/entries/fromEntries given as copies under -mm=own (#2026, #1967, #2027), then of a Promise<any> (#2032, not own)
+# Object.values/entries/fromEntries given as copies under -mm=own (#2026, #1967, #2027), String(s) a copy (#2024), then of a Promise<any> (#2032, not own)
 foreach(hunt9_test getter_captures_keys_spread promise_any_of_void_call generic_call_signature_map set_only_accessor_read
-                   object_values_entries_copies
+                   object_values_entries_copies string_of_string_callback
                    then_of_promise_any unary_plus_array delete_expression_value converter_as_function_param method_bind_callback
                    param_property_default_array_method)
 foreach(hunt9_mm gc rc own)

@@ -13495,6 +13495,17 @@ function __gpu_sort_T(__a: T[]) {
                         return;
                     }
 
+                    // -mm=own: `String(s)` of a string is a new string, as `"" + s` is: given back as it was, a function
+                    // `(m, i) => String(i)` returned its parameter, a borrow (#2024)
+                    if (name == "String" && compileOptions.memoryModel == MemoryModelOwn &&
+                        isa<mlir_ts::StringType>(operands.front().getType()) && !own_facts::isConstantData(operands.front()))
+                    {
+                        auto copy = builder.create<mlir_ts::StringCopyOp>(location, getStringType(), operands.front());
+                        copy->setAttr(OWNED_RESULT_ATTR_NAME, builder.getUnitAttr());
+                        value = V(copy);
+                        return;
+                    }
+
                     if (primitiveType)
                     {
                         value = operands.front().getType() == primitiveType
