@@ -6670,14 +6670,29 @@ class MLIRGenImpl
             // `@sharesElements` names nothing: made for an element type that owns a block of its own,
             // the function is marked with it (spec 73). `@sharesElements("inner")` is for one that shares the elements of
             // the elements that are arrays, not those arrays (`flat`): each member of the element type is asked about,
-            // an array as what it holds
+            // an array as what it holds. `@sharesElements("V")` names the type parameters whose elements it shares, the
+            // others it does not (`flatMap` puts the elements of the arrays its callback gives, V, not its own T, #2083)
             if (name == SHARES_ELEMENTS_DECORATOR)
             {
                 MLIRTypeHelper mth(builder.getContext(), compileOptions);
                 auto inner = !args.empty() && args.front() == "inner";
+                SmallVector<StringRef> named;
+                for (auto arg : args)
+                {
+                    if (arg != "inner")
+                    {
+                        named.push_back(arg.trim("\"'"));
+                    }
+                }
+
                 SmallVector<mlir::Type> sharedTypes;
                 for (auto &entry : genContext.typeParamsWithArgs)
                 {
+                    if (!named.empty() && !llvm::is_contained(named, entry.getKey()))
+                    {
+                        continue;
+                    }
+
                     auto type = std::get<1>(entry.getValue());
                     auto unionType = inner ? mlir::dyn_cast_or_null<mlir_ts::UnionType>(type) : mlir_ts::UnionType();
                     for (auto member : unionType ? unionType.getTypes() : mlir::ArrayRef<mlir::Type>(type))
