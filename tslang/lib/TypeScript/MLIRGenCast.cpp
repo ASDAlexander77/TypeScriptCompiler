@@ -3184,6 +3184,14 @@ namespace mlirgen
                     return callAnyStringHelper(location, anyValue, false, false, genContext);
                 }
 
+                // ...under -mm=own "[object Object]", as gc and rc give a class with none (`print(v)`, a sort's default
+                // comparison of class instances made though a comparison is given): it was "Class member 'toString'
+                // can't be found" (#2036, #2056)
+                if (compileOptions.memoryModel == MemoryModelOwn && !evaluateProperty(location, value, TO_STRING, genContext))
+                {
+                    return V(builder.create<mlir_ts::ConstantOp>(location, getStringType(), getStringAttr("[object Object]")));
+                }
+
                 return mlirGenCallThisMethod(location, value, TO_STRING, undefined, undefined, genContext);
             }
 
