@@ -7129,6 +7129,11 @@ class MLIRGenImpl
             addAttr(DECLARED_OWNED_RESULT_ATTR_NAME, mlir::UnitAttr::get(builder.getContext()));
         }
 
+        if (!functionLikeDeclarationBaseAST->body && isLocationInDefaultLib(location))
+        {
+            addAttr(DEFAULT_LIB_DECLARATION_ATTR_NAME, mlir::UnitAttr::get(builder.getContext()));
+        }
+
         // add modifiers. The main file's `main` that its code runs itself (`.u.main`, #1215) is the program's own:
         // `export function main()` exported it as `.u.main`, which the linker refuses as a name
         auto dllExport = !suppressExport && !(mainCalledByFile && fullName == ".u." MAIN_ENTRY_NAME)

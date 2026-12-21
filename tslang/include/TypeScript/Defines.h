@@ -630,6 +630,9 @@
 #define OWN_UNION_MEMBER_TUPLE_ATTR_NAME "__union_member_tuple"
 #define OWNED_DECORATOR "owned"
 #define DECLARED_OWNED_RESULT_ATTR_NAME "ts.declared_owned_result"
+// a declaration of the default library's (lib.d.ts): a module closed to the program, which no unseen module extends -
+// a call of its method through a vtable the program overrides nowhere is that method (#2062)
+#define DEFAULT_LIB_DECLARATION_ATTR_NAME "ts.default_lib_declaration"
 // A method whose result type is `this`: it returns the object it is called on, on every path, not
 // another of its type nor a borrow of something in it. Called on a value the caller owns no more
 // after the call - a temporary - the result is that value, the caller's to own (own spec 78). A unit

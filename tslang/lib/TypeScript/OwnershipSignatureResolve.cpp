@@ -738,9 +738,17 @@ namespace own_signature
     void OwnershipSignaturePass::resolveFamily(int64_t index, mlir::StringAttr identifier, Callees &callees)
     {
         callees.known = true;
-        for (auto member : familyOf(index, identifier))
+        auto members = familyOf(index, identifier);
+        for (auto member : members)
         {
-            callees.known = addDefined(member, callees) && callees.known;
+            // (a family of one method the default library declares - `Error.toString`, which the program overrides
+            // nowhere - is that function, as its direct call is: it was unknown, and a call of it was taken to free or
+            // overwrite anything, every global too, #2062. Not another module's: one it does not see may override it)
+            auto libraryOnly = [&]() {
+                auto funcOp = functions.lookup(member.getValue());
+                return members.size() == 1 && funcOp && funcOp->hasAttr(DEFAULT_LIB_DECLARATION_ATTR_NAME);
+            };
+            callees.known = (addDefined(member, callees) || (libraryOnly() && addImported(member, callees))) && callees.known;
         }
 
         // (a program's exported function is called by no other module: its calls here are all there are, and they are
