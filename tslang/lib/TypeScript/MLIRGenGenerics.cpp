@@ -1122,7 +1122,8 @@ namespace mlirgen
         auto [result, funcOp] = getFuncArgTypesOfGenericMethod(funcDecl, {}, discoverReturnType, funcGenContext);
         if (mlir::failed(result))
         {
-            if (!genContext.dummyRun)
+            // (a library call inside it was refused at the program's line: #2025)
+            if (!genContext.dummyRun && !libraryCallRefused)
             {
                 emitError(location) << TSLANG_CODE(20527) << "can't instantiate specialized arrow function.";
             }
@@ -1350,9 +1351,15 @@ namespace mlirgen
 
             auto [result, specFuncOp, specFuncName, isGeneric] =
                 mlirGenFunctionLikeDeclaration(functionGenericTypeInfo->functionDeclaration, funcGenContext);
-            if (mlir::failed(result))
+            // (a library call inside it was refused at the program's line: #2025)
+            if (mlir::failed(result) && !libraryCallRefused)
             {
                 emitError(location) << TSLANG_CODE(20531) << "can't instantiate specialized function.";
+                return mlir::failure();
+            }
+
+            if (mlir::failed(result))
+            {
                 return mlir::failure();
             }
 
@@ -3272,12 +3279,14 @@ namespace mlirgen
                 return mlir::failure();
             }
 
-            // the program's call of a library function: what the library refuses for it is reported here (#2025)
-            auto outermostLibraryCall = !libraryCallLocation && !isLocationInDefaultLib(location);
-            MLIRValueGuard<std::optional<mlir::Location>> libraryCallLocationGuard(libraryCallLocation);
-            MLIRValueGuard<std::string> libraryCallNameGuard(libraryCallName);
-            MLIRValueGuard<bool> libraryCallRefusedGuard(libraryCallRefused);
-            if (outermostLibraryCall)
+            // the program's call of a library function: what the library refuses for it is reported here (#2025), at the
+            // innermost such call (`xs.map(x => Map.groupBy(...))` is Map.groupBy's); a refusal also ends the calls
+            // around it without their own "can't instantiate"
+            auto programCall = compileOptions.memoryModel == MemoryModelOwn && !isLocationInDefaultLib(location);
+            auto savedLibraryCallLocation = libraryCallLocation;
+            auto savedLibraryCallName = libraryCallName;
+            auto savedLibraryCallRefused = libraryCallRefused;
+            if (programCall)
             {
                 libraryCallLocation = location;
                 libraryCallName = funcName.str();
@@ -3286,7 +3295,15 @@ namespace mlirgen
 
             auto [result, funcType, funcSymbolName] =
                 instantiateSpecializedFunction(location, funcName, typeArguments, skipThisParam, operands, initSpecGenContext);
-            if (mlir::failed(result) && outermostLibraryCall && libraryCallRefused)
+            auto refusedHere = libraryCallRefused;
+            if (programCall)
+            {
+                libraryCallLocation = savedLibraryCallLocation;
+                libraryCallName = savedLibraryCallName;
+                libraryCallRefused = savedLibraryCallRefused || refusedHere;
+            }
+
+            if (mlir::failed(result) && refusedHere)
             {
                 return mlir::failure();
             }

@@ -44,7 +44,8 @@ endif()
 set(paths "--default-lib-path=${default_lib}" "--llvm-lib-path=${LLVM_LIB}" "--tslang-lib-path=${TSLANG_LIB}"
           "--gc-lib-path=${GC_LIB}")
 
-foreach(case "map_group_by:4:15: error: -mm=own: 'Map.groupBy' makes a 'Map' that holds 's32\\[\\]'.*use 'Object.groupBy'")
+foreach(case "map_group_by:4:15: error: -mm=own: 'Map.groupBy' makes a 'Map' that holds 's32\\[\\]'.*use 'Object.groupBy'"
+             "map_group_by_nested:3:27: error: -mm=own: 'Map.groupBy' makes a 'Map'")
     string(FIND "${case}" ":" colon)
     string(SUBSTRING "${case}" 0 ${colon} file)
     math(EXPR colon "${colon} + 1")
