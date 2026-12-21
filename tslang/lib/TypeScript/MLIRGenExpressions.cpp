@@ -6231,22 +6231,55 @@ namespace mlirgen
             // JavaScript; it was converted to one first (`Number.isNaN("x")` was true, #1822)
             if (access->expression == SyntaxKind::Identifier
                 && MLIRHelper::getName(access->expression.as<Identifier>()) == "Number"
-                && callExpression->arguments.size() == 1 && compileOptions.memoryModel != MemoryModelOwn)
+                && callExpression->arguments.size() == 1)
             {
                 auto method = MLIRHelper::getName(access->name);
                 auto argument = callExpression->arguments[0];
                 auto argumentType = (method == "isNaN" || method == "isFinite") ? evaluate(argument, genContext) : mlir::Type();
+                // made here: whether the value is a number of any type (#1553's `typeof x === "number"`), then `n != n` for
+                // isNaN, `n - n == 0` for isFinite. A helper's generic box is no value -mm=own passes on (it was converted,
+                // `Number.isNaN("x")` true, #2082), and a helper's `typeof` is the box's own: an `any` holding 5 was no number
                 if (argumentType && isa<mlir_ts::AnyType, mlir_ts::UnknownType>(argumentType))
                 {
                     auto argumentResult = mlirGen(argument, genContext);
                     EXIT_IF_FAILED_OR_NO_VALUE(argumentResult)
-                    CAST_A(box, location, getAnyType(), V(argumentResult), genContext);
-                    auto helper = "number_" + method;
-                    return callInspectHelper(location, helper,
-                        "function __" + helper + "<TBox>(__b: TBox): boolean {\n"
-                        "    if (typeof __b == 'number') return Number." + method + "(<number>__b);\n"
-                        "    return false;\n"
-                        "}\n", {box}, genContext);
+                    // (an `unknown` as it is: cast to an `any`, it took a second reference)
+                    auto box = V(argumentResult);
+
+                    TypeOfOpHelper toh(builder);
+                    auto typeOfValue = toh.typeOfLogic(location, box, box.getType(), compileOptions, /*asksNull*/ false);
+                    auto isNumber = isTagOfName(location, typeOfValue, "number");
+                    CAST_A(condition, location, getBooleanType(), isNumber, genContext);
+
+                    auto ifOp = builder.create<mlir_ts::IfOp>(location, getBooleanType(), condition, true);
+                    builder.setInsertionPointToStart(&ifOp.getThenRegion().front());
+                    CAST_A(number, location, getNumberType(), box, genContext);
+                    mlir::Value answer;
+                    if (method == "isNaN")
+                    {
+                        auto notSelf = mlirGenBinaryValues(location, SyntaxKind::ExclamationEqualsToken, number, number, genContext);
+                        EXIT_IF_FAILED_OR_NO_VALUE(notSelf)
+                        answer = V(notSelf);
+                    }
+                    else
+                    {
+                        auto difference = mlirGenBinaryValues(location, SyntaxKind::MinusToken, number, number, genContext);
+                        EXIT_IF_FAILED_OR_NO_VALUE(difference)
+                        auto zero = builder.create<mlir_ts::ConstantOp>(location, getNumberType(), builder.getF64FloatAttr(0.0));
+                        auto isZero = mlirGenBinaryValues(location, SyntaxKind::EqualsEqualsToken, V(difference), zero, genContext);
+                        EXIT_IF_FAILED_OR_NO_VALUE(isZero)
+                        answer = V(isZero);
+                    }
+
+                    CAST_A(answerBoolean, location, getBooleanType(), answer, genContext);
+                    builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{answerBoolean});
+
+                    builder.setInsertionPointToStart(&ifOp.getElseRegion().front());
+                    auto falseValue = builder.create<mlir_ts::ConstantOp>(location, getBooleanType(), builder.getBoolAttr(false));
+                    builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{falseValue});
+
+                    builder.setInsertionPointAfter(ifOp);
+                    return V(ifOp.getResult(0));
                 }
             }
 
