@@ -4828,11 +4828,13 @@ namespace own_inference
             !mlir::isa<mlir_ts::ClassType, mlir_ts::ArrayType, mlir_ts::BoundFunctionType, mlir_ts::HybridFunctionType>(type) &&
             !(fn.globalMethodReads.contains(read) && objectOrMissing(type)))
         {
+            dropJoinedCopy();
             return;
         }
 
         if (fn.countedValues.contains(countedUnitOf(value)))
         {
+            dropJoinedCopy();
             return;
         }
 
