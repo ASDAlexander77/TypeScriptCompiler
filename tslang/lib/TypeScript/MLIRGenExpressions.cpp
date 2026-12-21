@@ -4555,13 +4555,46 @@ namespace mlirgen
             return std::nullopt;
         }
 
-        auto functionType = dyn_cast_or_null<mlir_ts::FunctionType>(evaluate(access->expression, genContext));
-        if (!functionType)
+        auto calleeType = evaluate(access->expression, genContext);
+        auto functionType = dyn_cast_or_null<mlir_ts::FunctionType>(calleeType);
+        auto boundType = dyn_cast_or_null<mlir_ts::BoundFunctionType>(calleeType);
+        if (!functionType && !boundType)
         {
             return std::nullopt;
         }
 
         auto location = loc(callExpression);
+        // `m.times.bind(o)` of a method (#2019): its function bound to `o` in place of `m` (`m.times.bind(m)`, the common
+        // one, is the method value itself)
+        if (boundType)
+        {
+            if (callExpression->arguments.size() > 1)
+            {
+                emitError(location) << TSLANG_CODE(20879) << "bind with arguments to give the function is not supported: write an arrow "
+                                    << "that calls it with them";
+                return ValueOrLogicalResult(mlir::failure());
+            }
+
+            auto method = mlirGen(access->expression, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(method)
+            auto methodValue = V(method);
+            if (callExpression->arguments.empty())
+            {
+                return ValueOrLogicalResult(methodValue);
+            }
+
+            auto object = mlirGen(callExpression->arguments[0], genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(object)
+            auto objectValue = V(object);
+            // (the method's function, as a bound accessor's is read: LowerToAffineLoops)
+            auto function = builder.create<mlir_ts::GetMethodOp>(
+                location, mlir_ts::FunctionType::get(builder.getContext(), boundType.getInputs(), boundType.getResults()),
+                methodValue);
+            CAST_A(opaqueThisValue, location, getOpaqueType(), objectValue, genContext);
+            auto rebound = builder.create<mlir_ts::CreateBoundFunctionOp>(location, boundType, opaqueThisValue, function);
+            rebound->setAttr(BOUND_OBJECT_TYPE_ATTR_NAME, mlir::TypeAttr::get(objectValue.getType()));
+            return ValueOrLogicalResult(V(rebound));
+        }
         if (callExpression->arguments.size() > 1)
         {
             emitError(location) << TSLANG_CODE(20879) << "bind with arguments to give the function is not supported: write an arrow "
