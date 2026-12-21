@@ -1665,7 +1665,24 @@ class MLIRTypeHelper
             }
         }
 
-        if (srcType.getNumInputs() == destType.getNumInputs() && !takesWider)
+        // ...and one whose result is a tuple of the member's fields with integers where the member has numbers - a
+        // generator's `next` of `yield i++` (`{ value: s32, done }`) for an Iterator<number>'s (#2058): the thunk returns
+        // it as the member's, converted
+        auto widensResult = false;
+        if (srcType.getNumResults() == 1 && destType.getNumResults() == 1 && srcType.getResult(0) != destType.getResult(0))
+        {
+            auto fromTuple = dyn_cast<mlir_ts::TupleType>(srcType.getResult(0));
+            auto toTuple = dyn_cast<mlir_ts::TupleType>(destType.getResult(0));
+            widensResult = fromTuple && toTuple && fromTuple.size() == toTuple.size()
+                && llvm::all_of(llvm::zip(fromTuple.getFields(), toTuple.getFields()), [](auto pair) {
+                       auto &[fromField, toField] = pair;
+                       return fromField.id == toField.id
+                              && (fromField.type == toField.type
+                                  || (isa<mlir::IntegerType, mlir::IndexType>(fromField.type) && isa<mlir_ts::NumberType>(toField.type)));
+                   });
+        }
+
+        if (srcType.getNumInputs() == destType.getNumInputs() && !takesWider && !widensResult)
         {
             return false;
         }
@@ -1682,7 +1699,7 @@ class MLIRTypeHelper
 
         // the method as if it took the member's parameters past the common ones: then it has to match
         inputs.append(destType.getInputs().begin() + common, destType.getInputs().end());
-        auto aligned = mlir_ts::FunctionType::get(context, inputs, srcType.getResults(), false);
+        auto aligned = mlir_ts::FunctionType::get(context, inputs, widensResult ? destType.getResults() : srcType.getResults(), false);
         return TestFunctionTypesMatchWithObjectMethods(location, aligned, destType).result == MatchResultType::Match;
     }
 
