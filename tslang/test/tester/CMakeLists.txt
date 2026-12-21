@@ -4530,6 +4530,18 @@ if (WIN32)
                      "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/alias-guards-defaultlib.cmake")
     set_tests_properties(test-alias-guard-defaultlib PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    # -mm=own: a library generic that makes a container the own rules refuse is refused at the program's call (#2025)
+    add_test(NAME test-own-library-call-errors
+             COMMAND ${CMAKE_COMMAND}
+                     "-DTSLANG=$<TARGET_FILE:tslang>"
+                     "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}/test/tester/tests/own_library_call_errors"
+                     "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/own-library-call-errors"
+                     "-DGC_LIB=${TEST_GC_LIBDIR}"
+                     "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
+                     "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                     "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/own-library-call-errors.cmake")
+    set_tests_properties(test-own-library-call-errors PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
     # typed arrays with the real default library: a Float16Array under the JIT in every model (the f16 conversions
     # without TypeScriptRuntime), and under -mm=own a module exporting typed-array functions to an object (TSLANG 267)
     add_test(NAME test-typed-array-defaultlib

@@ -2381,6 +2381,25 @@ namespace mlirgen
                 continue;
             }
 
+            // made inside the library for the program's call (`Map.groupBy(...)` makes a Map of arrays, #2025): the
+            // program can't write the Shared<T> the message advises, so the call is refused where it is written
+            if (libraryCallLocation && isLocationInDefaultLib(location))
+            {
+                if (!libraryCallRefused)
+                {
+                    emitError(*libraryCallLocation)
+                        << TSLANG_CODE(20541) << "-mm=own: '" << libraryCallName << "' makes a '" << genericClassInfo->name
+                        << "' that holds '" << to_print(type) << "' (its '" << typeParam->getName()
+                        << "'), which it cannot hold under -mm=own: an element has to be a value, a string, an any or a "
+                           "Shared<T> handle"
+                        << (libraryCallName == "Map.groupBy" ? "; use 'Object.groupBy'" : "");
+                }
+
+                libraryCallRefused = true;
+                result = mlir::failure();
+                continue;
+            }
+
             emitError(location) << TSLANG_CODE(20541) << "-mm=own: '" << genericClassInfo->name << "' cannot hold '" << to_print(type)
                                 << "' (its '" << typeParam->getName()
                                 << "'): an element has to be a value, a string, an any or a Shared<T> handle; use 'Shared<"
@@ -3253,8 +3272,25 @@ namespace mlirgen
                 return mlir::failure();
             }
 
+            // the program's call of a library function: what the library refuses for it is reported here (#2025)
+            auto outermostLibraryCall = !libraryCallLocation && !isLocationInDefaultLib(location);
+            MLIRValueGuard<std::optional<mlir::Location>> libraryCallLocationGuard(libraryCallLocation);
+            MLIRValueGuard<std::string> libraryCallNameGuard(libraryCallName);
+            MLIRValueGuard<bool> libraryCallRefusedGuard(libraryCallRefused);
+            if (outermostLibraryCall)
+            {
+                libraryCallLocation = location;
+                libraryCallName = funcName.str();
+                libraryCallRefused = false;
+            }
+
             auto [result, funcType, funcSymbolName] =
                 instantiateSpecializedFunction(location, funcName, typeArguments, skipThisParam, operands, initSpecGenContext);
+            if (mlir::failed(result) && outermostLibraryCall && libraryCallRefused)
+            {
+                return mlir::failure();
+            }
+
             if (mlir::failed(result))
             {
                 emitError(location) << TSLANG_CODE(20543) << "can't instantiate function. '" << funcName

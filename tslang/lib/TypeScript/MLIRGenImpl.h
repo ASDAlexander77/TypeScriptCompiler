@@ -32114,6 +32114,11 @@ class MLIRGenImpl
     // set when checkSharedElements refuses a type argument: a `new` whose inferred type arguments
     // were refused does not go on to the defaults (`any`), which would only be refused again
     bool sharedElementsRefused = false;
+    // the program's call of a generic library function being made (`Map.groupBy(...)`, #2025): a type argument
+    // checkSharedElements refuses inside the library is reported there, once, rather than at the library's line
+    std::optional<mlir::Location> libraryCallLocation;
+    std::string libraryCallName;
+    bool libraryCallRefused = false;
     // a promise chain's `then` of an `any` the library's `then` gave (#1892): its extension function takes the `any`
     bool promiseChainOfAny = false;
 
