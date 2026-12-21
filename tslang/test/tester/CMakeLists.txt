@@ -5893,6 +5893,12 @@ add_test(NAME test-compile-debug-info-glue
                  -DTESTS_DIR=${PROJECT_SOURCE_DIR}/test/tester/tests
                  -P ${CMAKE_CURRENT_SOURCE_DIR}/debug-info-glue.cmake)
 
+# A list built from its head with an object literal: the record takes the local's value (#2072)
+foreach(moves_mm gc rc own)
+    tslang_add_test(NAME test-compile-${moves_mm}-record-field-moves-local COMMAND test-runner -mm=${moves_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/record_field_moves_local.ts")
+    tslang_add_test(NAME test-jit-${moves_mm}-record-field-moves-local COMMAND test-runner -jit -mm=${moves_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/record_field_moves_local.ts")
+endforeach()
+
 # A union local given one of its members is that member from there on (#2073)
 foreach(narrowed_mm gc rc own)
     tslang_add_test(NAME test-compile-${narrowed_mm}-union-local-narrowed-by-assignment COMMAND test-runner -mm=${narrowed_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/union_local_narrowed_by_assignment.ts")
