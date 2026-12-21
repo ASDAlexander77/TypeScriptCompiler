@@ -371,6 +371,7 @@ class OwnershipInferencePass
     // The candidates of countLetsUsedAfterCalls from `from` on (a probe or trial run's) that the run took for `let`s that
     // only borrow (localBorrowingLets, borrowsOnly: a walk, a copy of one) kept, the others dropped; whether any is left
     bool keepBorrowingLetsFrom(size_t from);
+    mlir::Operation *copyJoinedBranchRead(mlir::Operation *read);
     void countFoldedConstRead(mlir::Operation *read);
     // --own-fallback=count, where countFoldedConstRead can't say where the read's count goes back (a use in
     // another region, a return before its last use, a holder that keeps it): the read is given a count and held in a
