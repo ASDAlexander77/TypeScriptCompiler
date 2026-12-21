@@ -21032,6 +21032,19 @@ class MLIRGenImpl
             return mlirGenBooleanValue(location, isNotEquals);
         }
 
+        // a method of a primitive read as a value (`(1.5).toLocaleString === undefined`) is always there; made, it
+        // reached the lowering, which makes no such value ("failed to legalize ts.CreateExtensionFunction", #2081)
+        if (auto makeOp = otherValue.getDefiningOp<mlir_ts::CreateExtensionFunctionOp>())
+        {
+            auto folded = mlirGenBooleanValue(location, isNotEquals);
+            if (makeOp->use_empty())
+            {
+                makeOp->erase();
+            }
+
+            return folded;
+        }
+
         auto optType = dyn_cast<mlir_ts::OptionalType>(otherType);
         if (!optType || !isNeverNullish(optType.getElementType()))
         {
