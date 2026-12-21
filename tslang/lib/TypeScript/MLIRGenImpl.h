@@ -27080,14 +27080,17 @@ class MLIRGenImpl
                                                 methodType.getResults(), methodType.isVarArg());
     }
 
-    mlir::Type callSignatureOnlyType(InterfaceInfo::TypePtr interfaceInfo)
+    // (`ofInstance`: the interface is an instance of a generic one, `Conv<number, string>` of `interface Conv<A, B> {
+    // (a: A): B }`, its type arguments given, #2016)
+    mlir::Type callSignatureOnlyType(InterfaceInfo::TypePtr interfaceInfo, bool ofInstance = false)
     {
         llvm::SmallPtrSet<InterfaceInfo *, 4> visiting;
-        return callSignatureOnlyType(interfaceInfo, visiting);
+        return callSignatureOnlyType(interfaceInfo, visiting, ofInstance);
     }
 
     // (`visiting`: the interfaces whose function types are being made, to find those that name each other)
-    mlir::Type callSignatureOnlyType(InterfaceInfo::TypePtr interfaceInfo, llvm::SmallPtrSet<InterfaceInfo *, 4> &visiting)
+    mlir::Type callSignatureOnlyType(InterfaceInfo::TypePtr interfaceInfo, llvm::SmallPtrSet<InterfaceInfo *, 4> &visiting,
+                                     bool ofInstance = false)
     {
         if (!interfaceInfo || !visiting.insert(interfaceInfo.get()).second)
         {
@@ -27098,7 +27101,8 @@ class MLIRGenImpl
         mlir::Type callType;
         std::function<bool(InterfaceInfo::TypePtr)> walk = [&](InterfaceInfo::TypePtr info) {
             if (!info || !info->membersResolved || !info->fields.empty() || !info->accessors.empty()
-                || !info->indexes.empty() || info->hasNew || info->isValue || !info->typeParamsWithArgs.empty())
+                || !info->indexes.empty() || info->hasNew || info->isValue
+                || (!info->typeParamsWithArgs.empty() && !(ofInstance && info == interfaceInfo)))
             {
                 return false;
             }

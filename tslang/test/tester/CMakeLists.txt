@@ -878,6 +878,7 @@ tslang_add_test(NAME test-compile-00-switch-char-string-cases COMMAND test-runne
 tslang_add_test(NAME test-compile-00-switch-default-fallthrough COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00switch_default_fallthrough.ts")
 tslang_add_test(NAME test-compile-00-generic-class-constructor-inference COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_class_constructor_inference.ts")
 tslang_add_test(NAME test-compile-00-00method-bind COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00method_bind.ts")
+tslang_add_test(NAME test-compile-00-00generic-call-signature-interface COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_call_signature_interface.ts")
 # A class inferred from its constructor's arguments is not also made with its defaults:
 # `new Pairs([["one", 1]])` made all of Pairs<any, any> beside Pairs<string, si32>.
 add_test(NAME test-generic-class-inference-no-default-specialization
@@ -2198,6 +2199,9 @@ tslang_add_test(NAME test-jit-00-class-implicit-constructor COMMAND test-runner 
 tslang_add_test(NAME test-jit-00-class-super-static COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_super_static.ts")
 tslang_add_test(NAME test-jit-00-00method-bind COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00method_bind.ts")
 tslang_add_test(NAME test-jit-own-00-00method-bind COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00method_bind.ts")
+tslang_add_test(NAME test-jit-00-00generic-call-signature-interface COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_call_signature_interface.ts")
+tslang_add_test(NAME test-jit-own-00-00generic-call-signature-interface COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_call_signature_interface.ts")
+tslang_add_test(NAME test-jit-rc-00-00generic-call-signature-interface COMMAND test-runner -jit -mm=rc "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_call_signature_interface.ts")
 tslang_add_test(NAME test-jit-rc-00-00method-bind COMMAND test-runner -jit -mm=rc "${PROJECT_SOURCE_DIR}/test/tester/tests/00method_bind.ts")
 tslang_add_test(NAME test-jit-00-class-default-constructor COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_def_constr.ts")
 tslang_add_test(NAME test-jit-00-class-static-constructor COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_static_constr.ts")
@@ -6619,8 +6623,9 @@ endforeach()
 # Hunt 9 with the real default library: `+[5]` and Number of a function's string (#2011), `delete` as a value (#2013),
 # String/Number/Boolean given to a function-typed parameter (#2017), a bound method given to map (#2019, not -mm=own), a
 # parameter property's default calling an array method (#2015, not -mm=own: #2028), capturing getters in keys, JSON and a
-# spread (#2008-#2010), Promise.any of a call of no value and `print` given as an `any` (#2014)
-foreach(hunt9_test getter_captures_keys_spread promise_any_of_void_call unary_plus_array delete_expression_value converter_as_function_param method_bind_callback
+# spread (#2008-#2010), Promise.any of a call of no value and `print` given as an `any` (#2014), map of a
+# generic call-signature interface (#2016)
+foreach(hunt9_test getter_captures_keys_spread promise_any_of_void_call generic_call_signature_map unary_plus_array delete_expression_value converter_as_function_param method_bind_callback
                    param_property_default_array_method)
 foreach(hunt9_mm gc rc own)
     if((hunt9_test STREQUAL "method_bind_callback" OR hunt9_test STREQUAL "param_property_default_array_method")
@@ -10062,6 +10067,7 @@ set_tests_properties(test-jit-own-shared-weak-field-stop
                      PROPERTIES PASS_REGULAR_EXPRESSION "the @weak field .Node.parent. was read after its object was freed"
                                 FAIL_REGULAR_EXPRESSION "(^|
     00method_bind.ts
+    00generic_call_signature_interface.ts
 )after")
 add_test(NAME test-own-weak-field-stop
          COMMAND ${CMAKE_COMMAND}

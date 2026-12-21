@@ -1124,6 +1124,23 @@ namespace mlirgen
                                                                         typeReferenceAST->typeArguments, genContext, true, referredIn);
             if (mlir::succeeded(result))
             {
+                // `Conv<A, B>` of `interface Conv<A, B> { (a: A): B }`: one call signature and nothing else is the function
+                // type, as the interface that is no generic is (getTypeByName). As an interface, an arrow given for it
+                // had no type for its parameter, and `xs.map(f)` of it crashed (#2016). (Not a part of an intersection:
+                // keepCallableInterface)
+                auto keepInterface = keepCallableInterface;
+                keepCallableInterface = false;
+                if (auto specInterfaceType = dyn_cast_or_null<mlir_ts::InterfaceType>(specType); specInterfaceType && !keepInterface)
+                {
+                    if (auto specInterfaceInfo = getInterfaceInfoByFullName(specInterfaceType.getName().getValue()))
+                    {
+                        if (auto callType = callSignatureOnlyType(specInterfaceInfo, true))
+                        {
+                            return callType;
+                        }
+                    }
+                }
+
                 return specType;
             }
 
