@@ -1125,7 +1125,11 @@ namespace mlirgen
             auto withError = getClassInfoByFullName("Error") != nullptr;
             std::string source(ANY_STRING_OWN_HELPER_SOURCE);
             auto at = source.find("@ERROR@");
-            source.replace(at, 7, withError ? "    if (__value instanceof Error) return (<Error>__value).toString();\n" : "");
+            // (its name and message, as Error.prototype.toString makes them: a call of a method of the unboxed Error took the
+            // parameter for an owner, and a caller's borrowed value - a for...of element of a global iterator - was released)
+            source.replace(at, 7, withError ? "    if (__value instanceof Error) { const __error = <Error>__value; "
+                                              "return __error.message == undefined || __error.message == '' ? __error.name : __error.name + ': ' + __error.message; }\n"
+                                            : "");
             if (!withError)
             {
                 auto name = source.find("__any_string_own");
