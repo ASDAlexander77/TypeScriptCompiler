@@ -22628,6 +22628,33 @@ class MLIRGenImpl
 
             return !!value.getDefiningOp<mlir_ts::LoadOp>();
         };
+
+        // -mm=own: a string read (`["b", c.b]`, an element of Object.entries of a class, #2027) is copied, as an array
+        // literal's is: kept as it was, the tuple borrowed the field it was read from ("a value that borrows a field")
+        if (compileOptions.memoryModel == MemoryModelOwn)
+        {
+            for (auto &value : arrayValues)
+            {
+                if (isa<mlir_ts::StringType>(value.getType()) && isRead(value))
+                {
+                    auto copy = builder.create<mlir_ts::StringCopyOp>(location, value.getType(), value);
+                    copy->setAttr(OWNED_RESULT_ATTR_NAME, builder.getUnitAttr());
+                    value = copy;
+                }
+                // (one cast to a union, `[string, number | string]`: the string it was made of)
+                else if (auto castOp = value.getDefiningOp<mlir_ts::CastOp>();
+                         castOp && value.use_empty()
+                         && isa<mlir_ts::StringType>(castOp.getIn().getType()) && isRead(castOp.getIn()))
+                {
+                    mlir::OpBuilder::InsertionGuard guard(builder);
+                    builder.setInsertionPoint(castOp);
+                    auto copy = builder.create<mlir_ts::StringCopyOp>(location, castOp.getIn().getType(), castOp.getIn());
+                    copy->setAttr(OWNED_RESULT_ATTR_NAME, builder.getUnitAttr());
+                    castOp->setOperand(0, copy);
+                }
+            }
+        }
+
         if (compileOptions.memoryModel == MemoryModelOwn &&
             llvm::any_of(arrayValues, [&](mlir::Value value) { return !own_facts::isConstantData(value) && !isRead(value); }))
         {
