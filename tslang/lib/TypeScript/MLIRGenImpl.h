@@ -14354,6 +14354,26 @@ class MLIRGenImpl
         auto safeCastOp = narrowedValue.getDefiningOp<mlir_ts::SafeCastOp>();
         if (!safeCastOp)
         {
+            // a union local no test narrowed, given one of its members (`let x: number | string = 5; x = "five";
+            // x.length`): that member from here on, as TypeScript narrows it; `x.length` was a number's (#2073)
+            auto plainLoad = narrowedValue.getDefiningOp<mlir_ts::LoadOp>();
+            auto unionType = plainLoad ? dyn_cast<mlir_ts::UnionType>(plainLoad.getType()) : mlir_ts::UnionType();
+            auto givenType = mth.wideStorageType(assignedType);
+            // (an integer, `z = i` of a `let i = 0`, is stored as the union's number)
+            if (unionType && mth.isNumericType(givenType) && !llvm::is_contained(unionType.getTypes(), givenType) &&
+                llvm::is_contained(unionType.getTypes(), mlir::Type(getNumberType())))
+            {
+                givenType = getNumberType();
+            }
+
+            if (!unionType || genContext.allocateVarsInContextThis || !plainLoad.getReference().getDefiningOp<mlir_ts::VariableOp>() ||
+                !llvm::is_contained(unionType.getTypes(), givenType))
+            {
+                return;
+            }
+
+            auto fresh = builder.create<mlir_ts::LoadOp>(location, plainLoad.getType(), plainLoad.getReference());
+            (void)addSafeCastStatement(location, name, fresh, givenType, false, nullptr, genContext);
             return;
         }
 
