@@ -9283,6 +9283,17 @@ if(WIN32)
     endforeach()
 endif()
 
+# -mm=own: a stable field of `this` lent to a call whose callee keeps the handle it is given - accepted by plain own, and
+# with --own-fallback=count too, which took any call to free all under a root a closure captures, the field as well (#2005)
+foreach(stable_field_fallback error count)
+    add_test(NAME test-own-fallback-${stable_field_fallback}-run-own_fallback_stable_field_kept_handle
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=${stable_field_fallback}
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_stable_field_kept_handle.ts")
+    set_tests_properties(test-own-fallback-${stable_field_fallback}-run-own_fallback_stable_field_kept_handle PROPERTIES
+                         PASS_REGULAR_EXPRESSION "done\\."
+                         FAIL_REGULAR_EXPRESSION "error:|assertion failed")
+endforeach()
+
 # -mm=own --own-fallback=count: an object a closure that escapes captures and that is still used after (an error under plain
 # own, user ruling 11-13) is counted, the closure's box keeping rc's count of it (own fallback closures design)
 add_test(NAME test-own-fallback-run-own_escaping_capture_used_after_error
@@ -11047,6 +11058,14 @@ add_test(NAME test-jit-finished-decls
                  "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/finished-decls"
                  "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/finished-decls"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/finished-decls.cmake")
+# A generic's instance named by a file referenced by a module declared before discovery: its type alone there, made in
+# full when first looked up (#2006, predeclare-generic.cmake).
+add_test(NAME test-jit-predeclare-generic
+         COMMAND ${CMAKE_COMMAND}
+                 "-DTSLANG=$<TARGET_FILE:tslang>"
+                 "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/predeclare-generic"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/predeclare-generic"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/predeclare-generic.cmake")
 # The JIT cache's compiles share their parses: each file parsed once in a cold run (parse-pool.cmake).
 add_test(NAME test-parse-pool
          COMMAND ${CMAKE_COMMAND}
