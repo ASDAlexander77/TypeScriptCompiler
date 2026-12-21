@@ -1177,7 +1177,12 @@ static int prepareJitProcess(CompileOptions &compileOptions, bool nativeImage)
         return llvm::sys::path::stem(libPath).contains_insensitive("TypeScriptRuntime");
     });
 
-    if (compileOptions.needsGCRuntime() && !hasTypeScriptRuntime && !nativeImage)
+    // ...and under the other models too, when it is there: it holds the async runtime (mlirAsyncRuntime*), which a
+    // program's async functions call, and nothing else in the process gives them ("Symbols not found:
+    // mlirAsyncRuntimeExecute", #2071). The tests' runner always passes it, for every model. Not found, a program
+    // without async runs as before
+    auto optionalRuntime = !compileOptions.needsGCRuntime();
+    if (!hasTypeScriptRuntime && !nativeImage)
     {
         // --tslang-lib-path (TSLANG_LIB_PATH), then ../lib and the current folder, then beside
         // tslang itself: its own folder - where the release package puts it, and the Windows build
@@ -1207,7 +1212,7 @@ static int prepareJitProcess(CompileOptions &compileOptions, bool nativeImage)
         // Not left to fail later: the default library and the program call GC_malloc & co., and
         // with no runtime loaded that surfaces as an unresolved symbol (on Linux a "symbol lookup
         // error" from the loader in the middle of the run) that never names the missing file.
-        if (runtimePath.empty())
+        if (runtimePath.empty() && !optionalRuntime)
         {
             llvm::WithColor::error(llvm::errs(), "tslang")
                 << "-mm=gc needs the GC runtime, " LIB_NAME "TypeScriptRuntime." LIB_EXT ", and it is not "
@@ -1216,7 +1221,10 @@ static int prepareJitProcess(CompileOptions &compileOptions, bool nativeImage)
             return -1;
         }
 
-        clSharedLibs.push_back(runtimePath);
+        if (!runtimePath.empty())
+        {
+            clSharedLibs.push_back(runtimePath);
+        }
     }
 
     // After the runtime: on Linux the default library leaves GC_* undefined and takes them from

@@ -10,9 +10,9 @@ if(NOT DEFINED TSLANG OR NOT DEFINED TESTS_DIR)
     message(FATAL_ERROR "TSLANG and TESTS_DIR are both required")
 endif()
 
-set(name 00jit_throw_without_runtime.ts)
-
+# ...and one that awaits: the async runtime was found only under gc, "Symbols not found: mlirAsyncRuntimeExecute" (#2071)
 set(failures "")
+foreach(name 00jit_throw_without_runtime.ts 00jit_async_without_runtime.ts)
 foreach(model rc none own)
     execute_process(
         COMMAND "${TSLANG}" --emit=jit -mm=${model} --no-default-lib "${TESTS_DIR}/${name}"
@@ -27,8 +27,9 @@ foreach(model rc none own)
         else()
             string(REGEX REPLACE "\n.*" "" first_line "${diagnostics}")
         endif()
-        list(APPEND failures "  -mm=${model}: exit ${status}: ${first_line}")
+        list(APPEND failures "  ${name} -mm=${model}: exit ${status}: ${first_line}")
     endif()
+endforeach()
 endforeach()
 
 if(failures)
