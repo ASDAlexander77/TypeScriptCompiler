@@ -6678,6 +6678,32 @@ foreach(hunt9_mm gc rc own)
 endforeach()
 endforeach()
 
+# hunt 10 (#2038-#2057): delete of an optional property (#2055), null narrowing, text of a union with null (#2053), f.call/f.apply (#2047), new Array(n).fill of every kind of value (#2057), fill of one object (not own), one-element tuple union literal (#2050), spread of a class instance (#2051), object array field widened (#2054), generic generator over a generator (#2052), mixin of new () => object (#2045), nested function calls a later capturing one (#2049), queueMicrotask (#2038), String of an any holding an Error (#2039), optional chain read used after an optional call (#2043), text of a class with no toString (#2036, #2056), sort of a spread literal (#2041), object literal keys in written order (#2035), global for-of over any values printed (#2039)
+foreach(hunt10_test delete_optional_property null_union_text_and_narrowing function_call_apply new_array_fill_values new_array_fill_shared one_element_tuple_union_literal spread_class_instance object_array_field_widened generic_generator_over_generator mixin_object_constraint nested_function_calls_later_capturing queue_microtask any_error_to_string optional_chain_read_then_optional_call class_without_to_string_text spread_literal_sorted object_literal_member_order any_values_printed_at_global_scope)
+foreach(hunt10_mm gc rc own)
+    if(";${hunt10_test};" MATCHES ";(new_array_fill_shared);" AND hunt10_mm STREQUAL "own")
+        continue()
+    endif()
+    foreach(hunt10_mode jit compile)
+        add_test(NAME test-${hunt10_mode}-${hunt10_mm}-defaultlib-${hunt10_test}
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DMODE=${hunt10_mode}"
+                         "-DMM=${hunt10_mm}"
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DTSLANG_BIN=${CMAKE_BINARY_DIR}/bin"
+                         "-DTEST=${CMAKE_CURRENT_SOURCE_DIR}/defaultlib/${hunt10_test}.ts"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/${hunt10_test}-${hunt10_mm}-${hunt10_mode}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DLLVM_LIB=${defaultlib_collector_llvm_lib}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         "-DOPT=${defaultlib_collector_opt}"
+                         "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
+        set_tests_properties(test-${hunt10_mode}-${hunt10_mm}-defaultlib-${hunt10_test} PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    endforeach()
+endforeach()
+endforeach()
+
 # `Array(n)` without `new` is `new Array(n)`, and `new Array(n)` given to a `string[]` has its elements, against the
 # real default library (whose static class Array the call was). Skipped when that model's default library has not
 # been built.

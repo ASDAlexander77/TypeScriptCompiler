@@ -1977,6 +1977,7 @@ namespace mlirgen
             flushText(location);
             if (value.getType() != stringType)
             {
+                MLIRValueGuard<bool> textGuard(inTextConversion, true);
                 CAST(value, location, stringType, value, genContext);
             }
 
@@ -4659,6 +4660,116 @@ namespace mlirgen
         return ValueOrLogicalResult(V(boundValue));
     }
 
+    // `f.call(obj, a, b)` and `f.apply(obj, [a, b])` of a function value (#2047): the call `f(obj, a, b)` of a function that
+    // declares `this` (its first parameter, as `bind` gives it), `f(a, b)` of any other - `obj` still evaluated, as
+    // JavaScript evaluates it - and `f(obj, ...xs)` / `f(...xs)` for `apply`. Not a `call` or `apply` of the value's own (an
+    // object or a class with one), nor of a method value (`o.m.call(p)`, whose `this` is its object).
+    std::optional<ValueOrLogicalResult> MLIRGenImpl::mlirGenFunctionCallApply(CallExpression callExpression, const GenContext &genContext)
+    {
+        auto callee = stripParentheses(callExpression->expression);
+        if (callee != SyntaxKind::PropertyAccessExpression || callExpression->questionDotToken)
+        {
+            return std::nullopt;
+        }
+
+        auto access = callee.as<PropertyAccessExpression>();
+        auto name = MLIRHelper::getName(access->name);
+        if ((name != "call" && name != "apply") || access->questionDotToken)
+        {
+            return std::nullopt;
+        }
+
+        auto isApply = name == "apply";
+        auto &arguments = callExpression->arguments;
+        if (llvm::any_of(arguments, [](Expression argument) { return argument == SyntaxKind::SpreadElement; })
+            || (isApply && arguments.size() > 2))
+        {
+            return std::nullopt;
+        }
+
+        // (a closure's is a hybrid function: its captures go with it)
+        auto calleeType = evaluate(access->expression, genContext);
+        auto hybridType = dyn_cast_or_null<mlir_ts::HybridFunctionType>(calleeType);
+        auto functionType = hybridType ? mlir_ts::FunctionType::get(builder.getContext(), hybridType.getInputs(), hybridType.getResults(),
+                                                                    hybridType.isVarArg())
+                                       : dyn_cast_or_null<mlir_ts::FunctionType>(calleeType);
+        // ...and a closure that captures is a function bound to its captures, which takes the arguments it is given (not
+        // a method value: its `this` is its object, which `call` would change)
+        auto boundType = dyn_cast_or_null<mlir_ts::BoundFunctionType>(calleeType);
+        if (boundType && stripParentheses(access->expression) != SyntaxKind::PropertyAccessExpression)
+        {
+            functionType = mlir_ts::FunctionType::get(builder.getContext(), boundType.getInputs(), boundType.getResults(),
+                                                      boundType.isVarArg());
+        }
+
+        if (!functionType)
+        {
+            return std::nullopt;
+        }
+
+        auto bindsThis = !boundType && declaresThisParameter(access->expression, callExpression);
+        // (a function declared where the walk up from the call does not reach - `print(greet.call(o))` - is known by its
+        // name: its reference, which the call makes again, is a pure op left unused)
+        if (!bindsThis && !boundType && stripParentheses(access->expression) == SyntaxKind::Identifier)
+        {
+            mlir::OpBuilder::InsertionGuard guard(builder);
+            auto reference = mlirGen(access->expression, genContext);
+            if (!reference.failed_or_no_value())
+            {
+                if (auto symbolRefOp = V(reference).getDefiningOp<mlir_ts::SymbolRefOp>())
+                {
+                    bindsThis = declaresThisFuncNames.contains(symbolRefOp.getIdentifier());
+                }
+            }
+        }
+
+        bindsThis = bindsThis && functionType.getNumInputs() > 0;
+        NodeFactory nf(NodeFactoryFlags::None);
+        NodeArray<Expression> callArguments;
+        Expression thisArgument = arguments.empty() ? Expression() : arguments[0];
+        if (bindsThis)
+        {
+            callArguments.push_back(thisArgument ? thisArgument : nf.createIdentifier(S(UNDEFINED_NAME)).as<Expression>());
+        }
+
+        if (isApply)
+        {
+            // (the elements of an array literal given as they are: a spread of it is not counted as the parameters it fills)
+            auto list = arguments.size() == 2 ? stripParentheses(arguments[1]) : Expression();
+            if (list == SyntaxKind::ArrayLiteralExpression)
+            {
+                for (auto element : list.as<ArrayLiteralExpression>()->elements)
+                {
+                    callArguments.push_back(element);
+                }
+            }
+            else if (list)
+            {
+                callArguments.push_back(nf.createSpreadElement(arguments[1]));
+            }
+        }
+        else
+        {
+            for (auto index = size_t(1); index < arguments.size(); index++)
+            {
+                callArguments.push_back(arguments[index]);
+            }
+        }
+
+        Expression direct = nf.createCallExpression(access->expression, undefined, callArguments);
+        // (the object a function without `this` ignores is still evaluated, first: `(obj, f(a, b))`)
+        if (!bindsThis && thisArgument && thisArgument != SyntaxKind::NullKeyword
+            && !(thisArgument == SyntaxKind::Identifier && MLIRHelper::getName(thisArgument.as<Identifier>()) == UNDEFINED_NAME))
+        {
+            direct = nf.createBinaryExpression(thisArgument, nf.createToken(SyntaxKind::CommaToken), direct);
+        }
+
+        direct->pos = callExpression->pos;
+        direct->_end = callExpression->_end;
+        direct->parent = callExpression->parent;
+        return mlirGen(direct, genContext);
+    }
+
     ValueOrLogicalResult MLIRGenImpl::mlirGen(CallExpression callExpression, const GenContext &genContext)
     {
         auto callExpr = callExpression->expression.as<Expression>();
@@ -4736,14 +4847,102 @@ namespace mlirgen
                         // -mm=own: the array made, which fill gives back, is the value: what the call gave back is a
                         // borrow of it, and a parameter's default kept as a field (`d: number[] = new Array(3).fill(0)`)
                         // was "a parameter, kept here" (#2028); the new array is the value's own, as `new Array(3)` is
+                        // ...when it is the array this call fills: a call generated twice (an object literal given to the
+                        // generic fill) left the first generation's array, whose op was erased, and returning it made a
+                        // "null operand found" in place of the "second owner" error (#2057). Only compared, never read.
+                        auto fillsIt = [&](mlir::Operation *call) {
+                            return call && llvm::any_of(call->getOperands(), [&](mlir::Value operand) {
+                                if (operand == filledNewArray)
+                                {
+                                    return true;
+                                }
+
+                                auto castOp = operand.getDefiningOp<mlir_ts::CastOp>();
+                                return castOp && castOp.getIn() == filledNewArray;
+                            });
+                        };
                         if (compileOptions.memoryModel == MemoryModelOwn && !result.failed_or_no_value() && filledNewArray &&
-                            filledNewArray.getType() == V(result).getType())
+                            filledNewArray.getType() == V(result).getType() && fillsIt(V(result).getDefiningOp()))
                         {
                             return filledNewArray;
                         }
 
                         return result;
                     }
+                }
+            }
+
+            // `JSON.stringify(x)` of an `any` (or of an array of them, `a.flat(Infinity)`) under -mm=own, which reads no `any`
+            // by key: said here, at the program's call, not in the library's body ("element access of a value of type
+            // 'any'" in lib.generics.ts, #2042)
+            if (compileOptions.memoryModel == MemoryModelOwn && callExpression->arguments.size() >= 1 &&
+                access->expression == SyntaxKind::Identifier && MLIRHelper::getName(access->expression.as<Identifier>()) == "JSON" &&
+                MLIRHelper::getName(access->name) == "stringify" && !isLocationInDefaultLib(loc(callExpression)))
+            {
+                // (a field's too, `{ v: o }`; a type met again is not walked twice)
+                llvm::SmallPtrSet<mlir::Type, 8> seen;
+                std::function<bool(mlir::Type)> holdsAny = [&](mlir::Type type) -> bool {
+                    if (!type || !seen.insert(type).second)
+                    {
+                        return false;
+                    }
+
+                    auto anyField = [&](ArrayRef<mlir_ts::FieldInfo> fields) {
+                        return llvm::any_of(fields, [&](const mlir_ts::FieldInfo &field) {
+                            return !isa<mlir_ts::FunctionType, mlir_ts::BoundFunctionType>(field.type) && holdsAny(field.type);
+                        });
+                    };
+
+                    if (auto tupleType = dyn_cast<mlir_ts::TupleType>(type))
+                    {
+                        return anyField(tupleType.getFields());
+                    }
+
+                    if (auto constTupleType = dyn_cast<mlir_ts::ConstTupleType>(type))
+                    {
+                        return anyField(constTupleType.getFields());
+                    }
+
+                    if (auto objectType = dyn_cast<mlir_ts::ObjectType>(type))
+                    {
+                        if (auto storageType = dyn_cast<mlir_ts::ObjectStorageType>(objectType.getStorageType()))
+                        {
+                            return anyField(storageType.getFields());
+                        }
+
+                        return holdsAny(objectType.getStorageType());
+                    }
+
+                    if (isa<mlir_ts::AnyType>(type))
+                    {
+                        return true;
+                    }
+
+                    if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(type))
+                    {
+                        return holdsAny(arrayType.getElementType());
+                    }
+
+                    if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(type))
+                    {
+                        return holdsAny(optionalType.getElementType());
+                    }
+
+                    if (auto unionType = dyn_cast<mlir_ts::UnionType>(type))
+                    {
+                        return llvm::any_of(unionType.getTypes(), holdsAny);
+                    }
+
+                    return false;
+                };
+
+                auto givenType = evaluate(callExpression->arguments.front(), genContext);
+                if (holdsAny(givenType))
+                {
+                    emitError(loc(callExpression)) << TSLANG_CODE(20883)
+                        << "-mm=own: 'JSON.stringify' of a value of type '" << to_print(givenType)
+                        << "' is not supported: it would read an 'any' by its keys, which -mm=own does not";
+                    return mlir::failure();
                 }
             }
 
@@ -5015,6 +5214,12 @@ namespace mlirgen
         if (auto bound = mlirGenFunctionBind(callExpression, genContext))
         {
             return *bound;
+        }
+
+        // `f.call(obj, a, b)`, `f.apply(obj, [a, b])` of a function value (#2047)
+        if (auto called = mlirGenFunctionCallApply(callExpression, genContext))
+        {
+            return *called;
         }
 
         convertersAsCallbacks(callExpression, genContext);
@@ -7864,10 +8069,10 @@ namespace mlirgen
                 // check, so it fell through to here instead. There's also no way to actually
                 // "delete" a field from this compiler's fixed-layout value tuple regardless
                 // (unlike a real heap object) - fail cleanly rather than crash.
-                // an optional one (`delete users[0].email`, a member of an interface) is left `undefined`, as one not given is
-                // (one held by its address only: a number's place has no value that says it was deleted)
+                // an optional one (`delete users[0].email`, `delete cfg.port`, a member of an interface) is left `undefined`, as
+                // one not given is: its optional value says so, and `in`, JSON.stringify and Object.keys leave it out (#2055)
                 auto deletedType = dyn_cast<mlir_ts::OptionalType>(expr.getType());
-                if (deletedType && isa<mlir_ts::StringType, mlir_ts::ClassType, mlir_ts::ObjectType>(deletedType.getElementType())
+                if (deletedType
                     && (deleteExpression->expression == SyntaxKind::PropertyAccessExpression
                         || deleteExpression->expression == SyntaxKind::ElementAccessExpression))
                 {
@@ -8349,6 +8554,7 @@ namespace mlirgen
             }
             else if (exprValue.getType() != stringType)
             {
+                MLIRValueGuard<bool> textGuard(inTextConversion, true);
                 CAST(exprValue, location, stringType, exprValue, genContext);
             }
 
@@ -8657,6 +8863,16 @@ namespace mlirgen
         // (the receiver of a method giving it back, `[1, 2, 3].fill(n)`: its value under -mm=own, #2034)
         if (freshReceiverLiteral == static_cast<const void *>(arrayLiteral.operator->()) && !result.failed_or_no_value())
         {
+            // ...a literal with a spread in it (`[...set].sort(f)`) read out of the slot it was filled in, which owns
+            // nothing, put into an owned local of its own first, as `const t = [...set]; t.sort(f)` puts it, which the
+            // value then takes it from: it was "'u' takes a second reference" (#2041)
+            if (auto spreadLoad = V(result).getDefiningOp<mlir_ts::LoadOp>();
+                spreadLoad && spreadLoad->hasAttr(SPREAD_ARRAY_LITERAL_ATTR_NAME) && !spreadLoad->hasAttr(OWNED_RESULT_ATTR_NAME) &&
+                canMakeOwnedTemporaryLocal(genContext))
+            {
+                result = V(ownedTemporaryLocal(loc(arrayLiteral), V(result), genContext));
+            }
+
             freshReceiver = V(result);
         }
 
@@ -10032,6 +10248,7 @@ namespace mlirgen
         // pre-reorder indices consumed there) and before the final
         // setFields/method-bodies pass below.
         llvm::SmallVector<mlir_ts::FieldInfo> receiverFields;
+        auto laidOutAsReceiver = false;
         if (oli.receiverType && mlir::succeeded(mth.getFields(oli.receiverType, receiverFields, true)) &&
             receiverFields.size() == oli.fieldInfos.size())
         {
@@ -10060,6 +10277,85 @@ namespace mlirgen
             {
                 oli.fieldInfos = std::move(reorderedFieldInfos);
                 oli.values = std::move(reorderedValues);
+                laidOutAsReceiver = true;
+            }
+        }
+
+        // ...and one no type lays out: its members in the order they are written, an accessor or a method among the fields
+        // (`{ get size() {...}, k: 1 }`): its keys - JSON.stringify, for...in, Object.keys - are in that order, as in
+        // JavaScript; they were the fields', then the methods' and accessors' (#2035). Not one with a spread or a computed
+        // name, whose members are not each one written; a member the list does not name (a capture) keeps its place after
+        if (!laidOutAsReceiver)
+        {
+            // (named as mlirGenObjectLiteralFields and -MethodPrototypes name them; a plain-data literal is in order already)
+            SmallVector<mlir::Attribute> writtenIds;
+            auto known = true;
+            auto hasMember = false;
+            for (auto &item : oli.objectLiteral->properties)
+            {
+                mlir::Attribute id;
+                if (item == SyntaxKind::PropertyAssignment)
+                {
+                    id = TupleFieldName(item.as<PropertyAssignment>()->name, genContext);
+                }
+                else if (item == SyntaxKind::ShorthandPropertyAssignment)
+                {
+                    id = TupleFieldName(item.as<ShorthandPropertyAssignment>()->name, genContext);
+                }
+                else if (item == SyntaxKind::MethodDeclaration || item == SyntaxKind::GetAccessor || item == SyntaxKind::SetAccessor)
+                {
+                    hasMember = true;
+                    id = TupleFieldName(item.as<FunctionLikeDeclarationBase>()->name, genContext);
+                    if (id && item != SyntaxKind::MethodDeclaration)
+                    {
+                        auto stringAttr = dyn_cast<mlir::StringAttr>(id);
+                        id = stringAttr ? mlir::StringAttr::get(builder.getContext(),
+                                                                (llvm::Twine(item == SyntaxKind::GetAccessor ? "get_" : "set_")
+                                                                 + stringAttr.getValue()).str())
+                                        : mlir::Attribute();
+                    }
+                }
+
+                // (a spread, a computed name: not each member written; a name the layout does not have)
+                if (!id || !llvm::any_of(oli.fieldInfos, [&](const mlir_ts::FieldInfo &fieldInfo) { return fieldInfo.id == id; }))
+                {
+                    known = false;
+                    break;
+                }
+
+                writtenIds.push_back(id);
+            }
+
+            if (known && hasMember)
+            {
+                llvm::SmallVector<mlir::Attribute> orderedValues;
+                llvm::SmallVector<mlir_ts::FieldInfo> orderedFieldInfos;
+                llvm::SmallVector<bool> taken(oli.fieldInfos.size(), false);
+                for (auto id : writtenIds)
+                {
+                    for (auto [index, fieldInfo] : llvm::enumerate(oli.fieldInfos))
+                    {
+                        if (!taken[index] && fieldInfo.id == id)
+                        {
+                            taken[index] = true;
+                            orderedFieldInfos.push_back(fieldInfo);
+                            orderedValues.push_back(oli.values[index]);
+                            break;
+                        }
+                    }
+                }
+
+                for (auto [index, fieldInfo] : llvm::enumerate(oli.fieldInfos))
+                {
+                    if (!taken[index])
+                    {
+                        orderedFieldInfos.push_back(fieldInfo);
+                        orderedValues.push_back(oli.values[index]);
+                    }
+                }
+
+                oli.fieldInfos = std::move(orderedFieldInfos);
+                oli.values = std::move(orderedValues);
             }
         }
 
@@ -10564,10 +10860,12 @@ namespace mlirgen
         {
             emitError(location) << TSLANG_CODE(20506) << "can't resolve name: " << name;
         }
-        else if (isEmbededType(name))
+        else if (isEmbededType(name) && !genContext.allowPartialResolve)
         {
             // a caller that tries a type next (`new Array<number>()`) succeeds and the module shows no
             // diagnostics; one that doesn't said only "failed statement" (`Object.freeze(...)`, `x = Object`)
+            // (not while a type is inferred, `evaluate`: `Object.keys` evaluated as a callee is the name as a value, and
+            // where the call then failed - Object.keys of an `any` under -mm=own - the line came before its error, #2048)
             emitError(location) << TSLANG_CODE(20507) << "'" << name << "' is a type here, not a value";
         }
 

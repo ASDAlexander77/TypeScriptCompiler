@@ -490,6 +490,9 @@ class MLIRGenImpl
     const void *freshReceiverLiteral = nullptr;
     // generating what a `yield` gives (-mm=own: a tuple literal of field reads stays a borrow there, #2027)
     bool inYieldOperand = false;
+    // casting a value to its text for `+` or a template literal: a null in a union is "null" there (#2053), where a
+    // string given null - `const s: string = x` of a union holding null - is refused in strict null mode
+    bool inTextConversion = false;
     mlir::Value freshReceiver;
 
     // ...and, the same way, the other walks of a function's AST each pass repeats: whether a declaration holds what a dry
@@ -9018,6 +9021,31 @@ class MLIRGenImpl
         }
         else
         {
+            // `if (x === null) return;` of an `x: string | boolean | null | undefined` (an optional of a union that holds
+            // null): after it - and in an else - x is the optional of what the union has besides null. Left as it was,
+            // a later `x === undefined` test gave the union with null still in it, and `"b" + x` after both tests
+            // failed: "can't cast from 'null' to 'string'" (#2053)
+            if (elseSafeCase && !inverse && isa<mlir_ts::NullType>(safeType))
+            {
+                if (auto optType = dyn_cast<mlir_ts::OptionalType>(exprValue.getType()))
+                {
+                    if (auto unionType = dyn_cast<mlir_ts::UnionType>(optType.getElementType());
+                        unionType && llvm::is_contained(unionType.getTypes(), safeType))
+                    {
+                        SmallVector<mlir::Type> rest;
+                        for (auto member : unionType.getTypes())
+                        {
+                            if (member != safeType)
+                            {
+                                rest.push_back(member);
+                            }
+                        }
+
+                        elseSafeCase->safeType = mlir_ts::OptionalType::get(getUnionType(rest));
+                    }
+                }
+            }
+
             if (inverse) return mlir::failure();
 
             // `typeof x === "function"` (also "class", "interface", "object") names no type, only Opaque.
@@ -9029,11 +9057,38 @@ class MLIRGenImpl
                 return mlir::success();
             }
 
+            // the optional of a union narrowed to the optional of fewer of its members (null taken out, #2053): the same
+            // structure, as a union narrowed to a union is - a cast, not the conversion a generic `.cast` makes (whose
+            // result -mm=own saw as a call's, borrowed)
+            auto exprOptType = dyn_cast<mlir_ts::OptionalType>(exprValue.getType());
+            auto safeOptType = dyn_cast<mlir_ts::OptionalType>(safeType);
+            if (exprOptType && safeOptType && isa<mlir_ts::UnionType>(exprOptType.getElementType())
+                && isa<mlir_ts::UnionType>(safeOptType.getElementType())
+                && llvm::all_of(mlir::cast<mlir_ts::UnionType>(safeOptType.getElementType()).getTypes(), [&](mlir::Type member) {
+                       return llvm::is_contained(mlir::cast<mlir_ts::UnionType>(exprOptType.getElementType()).getTypes(), member);
+                   }))
+            {
+                mlir::Type safeBaseType;
+                mlir::Type exprBaseType;
+                if (mth.isUnionTypeNeedsTag(location, mlir::cast<mlir_ts::UnionType>(safeOptType.getElementType()), safeBaseType)
+                    && mth.isUnionTypeNeedsTag(location, mlir::cast<mlir_ts::UnionType>(exprOptType.getElementType()), exprBaseType))
+                {
+                    // its value (a zeroed one when there is none) cast to the narrower union, under the same flag
+                    auto hasValue = builder.create<mlir_ts::HasValueOp>(location, getBooleanType(), exprValue);
+                    auto value = builder.create<mlir_ts::ValueOrDefaultOp>(location, exprOptType.getElementType(), exprValue);
+                    auto narrowed = builder.create<mlir_ts::CastOp>(location, safeOptType.getElementType(), value);
+                    castedValue = builder.create<mlir_ts::OptionalValueOp>(location, safeType, narrowed, hasValue);
+                }
+            }
+
             // A type guard narrows an A to an unrelated class B (`isB(a)`) where the value is
             // checked at run time to be one - TypeScript narrows it to A & B. The cast that
             // a plain assignment would be refused is right here.
             std::string mismatch;
-            if (areIncompatibleUnrelatedClasses(location, safeType, exprValue.getType(), mismatch))
+            if (castedValue)
+            {
+            }
+            else if (areIncompatibleUnrelatedClasses(location, safeType, exprValue.getType(), mismatch))
             {
                 castedValue = builder.create<mlir_ts::CastOp>(location, safeType, exprValue);
             }
@@ -16192,6 +16247,10 @@ class MLIRGenImpl
             return mlir::success();
         }
 
+        // (`+`: an operand made a string is its text, inTextConversion)
+        MLIRValueGuard<bool> textGuard(inTextConversion, inTextConversion || opCode == SyntaxKind::PlusToken
+                                                             || opCode == SyntaxKind::PlusEqualsToken);
+
         // two characters of a string joined (`s[0] + s[1]`) are a string, as a character and a number are: they were added as
         // the numbers of their codes, a character again (#1540)
         auto isChar = [&](mlir::Value value) { return isa<mlir_ts::CharType>(mth.stripLiteralType(value.getType())); };
@@ -18483,6 +18542,7 @@ class MLIRGenImpl
     // mlirGen(CallExpression) after its `new Array(n).fill(v)` hint (#1980)
     ValueOrLogicalResult mlirGenCallExpressionBody(CallExpression callExpression, const GenContext &genContext);
     std::optional<ValueOrLogicalResult> mlirGenFunctionBind(CallExpression callExpression, const GenContext &genContext);
+    std::optional<ValueOrLogicalResult> mlirGenFunctionCallApply(CallExpression callExpression, const GenContext &genContext);
     bool declaresThisParameter(Expression callee, Node from);
     mlir::Type overloadReturnTypeOfCall(CallExpression callExpression, const GenContext &genContext);
 
@@ -24509,27 +24569,66 @@ class MLIRGenImpl
                         })
                     .template Case<mlir_ts::ClassType>(
                         [&](auto classType) {
-                            mlir::SmallVector<mlir_ts::FieldInfo> destFields;
-                            if (mlir::succeeded(mth.getFields(classType, destFields)))
-                            {
-                                if (auto srcClassInfo = getClassInfoByFullName(classType.getName().getValue()))
+                            // an instance's own fields, as JavaScript spreads them (#2051): a base class's first, read
+                            // from the object as that class (its private and protected fields too: the access level is
+                            // only the type checker's - a private one crashed the compiler, its read failing); not the
+                            // compiler's own (`.vtbl`, whose copy JSON.stringify could not read), nor a getter (the
+                            // prototype's)
+                            std::function<mlir::LogicalResult(mlir_ts::ClassType, mlir::Value)> spreadClassFields =
+                                [&](mlir_ts::ClassType ofClassType, mlir::Value ofValue) -> mlir::LogicalResult {
+                                mlir::SmallVector<mlir_ts::FieldInfo> destFields;
+                                auto srcClassInfo = getClassInfoByFullName(ofClassType.getName().getValue());
+                                if (!srcClassInfo || mlir::failed(mth.getFields(ofClassType, destFields)))
                                 {
-                                    for (auto fieldInfo : destFields)
-                                    {
-                                        auto foundField = false;
-                                        auto classFieldInfo = srcClassInfo->findField(fieldInfo.id, foundField);
+                                    return mlir::success();
+                                }
 
-                                        MLIRPropertyAccessCodeLogic cl(compileOptions, builder, location, tupleValue, fieldInfo.id);
-                                        // TODO: implemenet conditional
-                                        mlir::Value propertyAccess = mlirGenPropertyAccessExpressionLogic(location, tupleValue, false, cl, genContext);
-                                        if (mlir::failed(addSpreadFieldInfo(location, oli, fieldInfo.id, propertyAccess, receiverElementType, genContext))) {
-                                            return mlir::failure();
+                                for (auto fieldInfo : destFields)
+                                {
+                                    if (auto baseStorageType = dyn_cast<mlir_ts::ClassStorageType>(fieldInfo.type))
+                                    {
+                                        for (auto &base : srcClassInfo->baseClasses)
+                                        {
+                                            if (base->classType.getName() == baseStorageType.getName())
+                                            {
+                                                mlir::Value baseValue = builder.create<mlir_ts::CastOp>(location, base->classType, ofValue);
+                                                if (mlir::failed(spreadClassFields(base->classType, baseValue)))
+                                                {
+                                                    return mlir::failure();
+                                                }
+                                            }
                                         }
+
+                                        continue;
+                                    }
+
+                                    if (auto name = dyn_cast_or_null<mlir::StringAttr>(fieldInfo.id);
+                                        name && name.getValue().starts_with("."))
+                                    {
+                                        continue;
+                                    }
+
+                                    GenContext fieldGenContext(genContext);
+                                    fieldGenContext.thisClassType = ofClassType;
+                                    MLIRPropertyAccessCodeLogic cl(compileOptions, builder, location, ofValue, fieldInfo.id);
+                                    // TODO: implemenet conditional
+                                    mlir::Value propertyAccess = mlirGenPropertyAccessExpressionLogic(location, ofValue, false, cl, fieldGenContext);
+                                    if (!propertyAccess)
+                                    {
+                                        emitError(location) << "can't read the field '" << fieldInfo.id << "' of '" << ofClassType
+                                                            << "' to spread it";
+                                        return mlir::failure();
+                                    }
+
+                                    if (mlir::failed(addSpreadFieldInfo(location, oli, fieldInfo.id, propertyAccess, receiverElementType, genContext))) {
+                                        return mlir::failure();
                                     }
                                 }
-                            }
 
-                            return mlir::success();
+                                return mlir::success();
+                            };
+
+                            return spreadClassFields(classType, tupleValue);
                         })
                     .template Case<mlir_ts::ObjectType>(
                         [&](auto objectType) {

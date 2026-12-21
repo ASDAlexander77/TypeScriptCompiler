@@ -4692,11 +4692,116 @@ namespace own_inference
         return true;
     }
 
+    // A copyable read on one way into a block that joins it with others giving `undefined` (`u.tags?.[0]`: the element
+    // read when `tags` is there): the joining block's argument, whose uses are past the join, where the read's own block
+    // does not dominate them and a copy of the read could not be given back (#2043). It is copied at the start of the
+    // joining block instead - a copy of the read, or of nothing - and that copy is the read counted. Every other way in
+    // gives `undefined`, which owns nothing.
+    mlir::Operation *OwnershipInferencePass::copyJoinedBranchRead(mlir::Operation *read)
+    {
+        if (read->getNumResults() != 1 || !isCopyableValueAt(read, read->getResult(0).getType()))
+        {
+            return nullptr;
+        }
+
+        mlir::Value given = read->getResult(0);
+        if (given.hasOneUse())
+        {
+            if (auto optionalValueOp = mlir::dyn_cast<mlir_ts::OptionalValueOp>(*given.getUsers().begin());
+                optionalValueOp && optionalValueOp->getBlock() == read->getBlock())
+            {
+                given = optionalValueOp->getResult(0);
+            }
+        }
+
+        auto *terminator = read->getBlock()->getTerminator();
+        auto branch = mlir::dyn_cast_or_null<mlir::BranchOpInterface>(terminator);
+        if (!branch || terminator->getNumSuccessors() != 1 || !given.hasOneUse() || *given.getUsers().begin() != terminator)
+        {
+            return nullptr;
+        }
+
+        auto forwarded = branch.getSuccessorOperands(0).getForwardedOperands();
+        auto found = llvm::find(forwarded, given);
+        if (found == forwarded.end())
+        {
+            return nullptr;
+        }
+
+        auto *join = terminator->getSuccessor(0);
+        auto argIndex = branch.getSuccessorOperands(0).getProducedOperandCount() + (found - forwarded.begin());
+        if (join == read->getBlock() || argIndex >= join->getNumArguments() ||
+            !isCopyableValueAt(read, join->getArgument(argIndex).getType()))
+        {
+            return nullptr;
+        }
+
+        for (auto *predecessor : join->getPredecessors())
+        {
+            if (predecessor == read->getBlock())
+            {
+                continue;
+            }
+
+            auto *other = predecessor->getTerminator();
+            auto otherBranch = mlir::dyn_cast<mlir::BranchOpInterface>(other);
+            if (!otherBranch)
+            {
+                return nullptr;
+            }
+
+            for (unsigned index = 0; index < other->getNumSuccessors(); ++index)
+            {
+                if (other->getSuccessor(index) != join)
+                {
+                    continue;
+                }
+
+                auto operands = otherBranch.getSuccessorOperands(index);
+                auto produced = operands.getProducedOperandCount();
+                auto otherForwarded = operands.getForwardedOperands();
+                if (argIndex < produced || argIndex - produced >= otherForwarded.size())
+                {
+                    return nullptr;
+                }
+
+                auto *giving = otherForwarded[argIndex - produced].getDefiningOp();
+                if (!giving || !mlir::isa<mlir_ts::OptionalUndefOp, mlir_ts::UndefOp>(giving))
+                {
+                    return nullptr;
+                }
+            }
+        }
+
+        auto joined = join->getArgument(argIndex);
+        mlir::OpBuilder builder(read->getContext());
+        builder.setInsertionPointToStart(join);
+        auto copy = builder.create<mlir_ts::StringCopyOp>(read->getLoc(), joined.getType(), joined);
+        joined.replaceAllUsesExcept(copy, copy);
+        return copy;
+    }
+
     void OwnershipInferencePass::countFoldedConstRead(mlir::Operation *read)
     {
+        // (a read copied where its way joins others, copyJoinedBranchRead: that copy is the reference held)
+        mlir::Operation *joinedCopy = nullptr;
+        if (auto *copy = copyJoinedBranchRead(read))
+        {
+            joinedCopy = copy;
+            read = copy;
+        }
+
         auto value = read->getResult(0);
         auto type = value.getType();
         auto copied = isCopyableValueAt(read, type);
+        // (not counted after all: the joined copy is taken out again, its uses given the joined value back)
+        auto dropJoinedCopy = [&]() {
+            if (joinedCopy)
+            {
+                joinedCopy->getResult(0).replaceAllUsesWith(joinedCopy->getOperand(0));
+                joinedCopy->erase();
+            }
+        };
         // (a closure: an extra owner of its capture box - OwnershipRoutineLogic::retainClosureBoxExtraOwner)
         // (#1252: an interface, or an object that may be missing - `G: I`, `G: C | null` - whose method may give the
         // global a new value, `G.m()`, `G?.m()`: counted as the object is)
@@ -4723,11 +4828,13 @@ namespace own_inference
             !mlir::isa<mlir_ts::ClassType, mlir_ts::ArrayType, mlir_ts::BoundFunctionType, mlir_ts::HybridFunctionType>(type) &&
             !(fn.globalMethodReads.contains(read) && objectOrMissing(type)))
         {
+            dropJoinedCopy();
             return;
         }
 
         if (fn.countedValues.contains(countedUnitOf(value)))
         {
+            dropJoinedCopy();
             return;
         }
 
@@ -4911,6 +5018,7 @@ namespace own_inference
 
         if (!usable || lastUseIn.empty())
         {
+            dropJoinedCopy();
             // --own-fallback=count: where the real run still refuses the function, the read is held (holdRefusedBorrows).
             // Not here: the real run may accept it as it is, and then the flag changes nothing
             if (!copied && countsFallback)
@@ -5037,6 +5145,7 @@ namespace own_inference
 
         if (leaves)
         {
+            dropJoinedCopy();
             // --own-fallback=count: where the real run still refuses the function, the read is held (holdRefusedBorrows).
             // Not here: the real run may accept it as it is, and then the flag changes nothing
             if (!copied && countsFallback)
@@ -5062,7 +5171,11 @@ namespace own_inference
 
         mlir::Value held = value;
         mlir::Operation *acquired = nullptr;
-        if (copied)
+        if (joinedCopy)
+        {
+            acquired = joinedCopy;
+        }
+        else if (copied)
         {
             auto copy = builder.create<mlir_ts::StringCopyOp>(read->getLoc(), type, value);
             value.replaceAllUsesExcept(copy, copy);

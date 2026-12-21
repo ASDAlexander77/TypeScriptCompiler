@@ -1534,6 +1534,18 @@ class MLIRTypeHelper
             return true;
         }
 
+        // the optional of a wider type (`(x: number | string | undefined) => ...` given the `s32 | string | undefined`
+        // elements of `[1, "a", undefined]`, #2053): what the optionals hold
+        if (auto srcOptional = dyn_cast<mlir_ts::OptionalType>(srcInput))
+        {
+            auto valueOptional = dyn_cast<mlir_ts::OptionalType>(valueType);
+            auto valueElement = valueOptional ? valueOptional.getElementType() : valueType;
+            if (valueElement != valueType || !isa<mlir_ts::UndefinedType>(valueType))
+            {
+                return srcOptional.getElementType() == valueElement || takesWiderType(srcOptional.getElementType(), valueElement);
+            }
+        }
+
         // an interface, an object of a class (`(b: I) => ...` given as `(s: P) => void`, #1527): the cast of the argument
         // says whether the class has the interface's members
         if (isa<mlir_ts::InterfaceType>(srcInput) && isa<mlir_ts::ClassType>(valueType))
@@ -3795,6 +3807,13 @@ class MLIRTypeHelper
         {
             auto srcParamType = (index < srcParams.size() - skipSrcParams) ? srcParams[index + skipSrcParams] : mlir::Type();
             auto extParamType = (index < extParams.size()) ? extParams[index] : extIsVarArgs ? extParams[extParams.size() - 1] : mlir::Type();
+            // (a parameter the other signature does not have, which may be left out: `constructor(name: string = "n")`
+            // is a `new () => object`, #2045)
+            if (!extParamType && srcParamType && isa<mlir_ts::OptionalType>(srcParamType))
+            {
+                continue;
+            }
+
             if (!extParamType)
             {
                 return ExtendsResult::False;
@@ -4414,6 +4433,15 @@ class MLIRTypeHelper
             }
 
             return falseResult;
+        }
+
+        // `object`, TypeScript's anything but a primitive: a class object, an interface, an array too (a mixin's `<T extends
+        // new (...a: any[]) => object>` given a class was "not all generic types can be identified", #2045)
+        if (auto objType = dyn_cast<mlir_ts::ObjectType>(extendType);
+            objType && isa<mlir_ts::AnyType>(objType.getStorageType())
+            && isa<mlir_ts::ClassType, mlir_ts::InterfaceType, mlir_ts::ArrayType, mlir_ts::ConstArrayType>(srcType))
+        {
+            return ExtendsResult::True;
         }
 
         if (auto classType = dyn_cast<mlir_ts::ClassType>(srcType))

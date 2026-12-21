@@ -1,5 +1,7 @@
 # -mm=own: a library generic the program calls that makes a container the own rules refuse (#2025): the error is
-# at the program's call, not at the library's line. And reduce/reduceRight of objects with no initial value (#2022). With no default library built the test reports SKIPPED.
+# at the program's call, not at the library's line. And reduce/reduceRight of objects with no initial value (#2022), and
+# Object.keys of an `any` (#2048: its own error alone, without "'Object' is a type here" before it), and JSON.stringify
+# of an `any` (#2042). With no default library built the test reports SKIPPED.
 
 cmake_minimum_required(VERSION 3.17.3)
 
@@ -47,7 +49,11 @@ set(paths "--default-lib-path=${default_lib}" "--llvm-lib-path=${LLVM_LIB}" "--t
 foreach(case "map_group_by:4:15: error: -mm=own: 'Map.groupBy' makes a 'Map' that holds 's32\\[\\]'.*use 'Object.groupBy'"
              "map_group_by_nested:3:27: error: -mm=own: 'Map.groupBy' makes a 'Map'"
              "reduce_objects_no_initial:4:15: error: -mm=own: 'reduce' with no initial value starts from an element of 'V\\[\\]'"
-             "reduce_right_objects_no_initial:3:11: error: -mm=own: 'reduceRight' with no initial value")
+             "reduce_right_objects_no_initial:3:11: error: -mm=own: 'reduceRight' with no initial value"
+             "object_keys_any:3:11: error: 'for...in' or Object.keys of a value of type 'any' is not supported under -mm=own"
+             "json_stringify_any:3:11: error: -mm=own: 'JSON.stringify' of a value of type 'any' is not supported"
+             "json_stringify_any_array:3:11: error: -mm=own: 'JSON.stringify' of a value of type 'any\\[\\]' is not supported"
+             "json_stringify_any_field:3:11: error: -mm=own: 'JSON.stringify' of a value of type")
     string(FIND "${case}" ":" colon)
     string(SUBSTRING "${case}" 0 ${colon} file)
     math(EXPR colon "${colon} + 1")
@@ -58,7 +64,28 @@ foreach(case "map_group_by:4:15: error: -mm=own: 'Map.groupBy' makes a 'Map' tha
         ERROR_VARIABLE err
         RESULT_VARIABLE status)
     if(status EQUAL 0 OR NOT "${err}" MATCHES "${file}[.]ts:${expected}"
-       OR "${err}" MATCHES "lib[.]generics[.]ts|can't instantiate|Stack dump|Assertion failed")
+       OR "${err}" MATCHES "lib[.]generics[.]ts|can't instantiate|Stack dump|Assertion failed|is a type here")
+        message(FATAL_ERROR "${file}.ts: expected the error at the program's call, got exit ${status}\n${err}")
+    endif()
+endforeach()
+
+# ...and an error the ownership passes give, after the program is made (compiled to an object): new Array(n).fill(v) of an
+# object, which would sit in every slot (#2057; an object literal made a crash, "null operand found")
+foreach(case "new_array_fill_object:3:15: error: 'fill' would give an element of type '{n:s32}' a second owner"
+             "new_array_fill_typed_object:3:15: error: 'fill' would give an element of type '{n:number}' a second owner"
+             "new_array_fill_class:3:15: error: 'fill' would give an element of type 'P' a second owner"
+             "new_array_fill_array:3:15: error: 'fill' would give an element of type 's32\\[\\]' a second owner")
+    string(FIND "${case}" ":" colon)
+    string(SUBSTRING "${case}" 0 ${colon} file)
+    math(EXPR colon "${colon} + 1")
+    string(SUBSTRING "${case}" ${colon} -1 expected)
+    execute_process(COMMAND "${TSLANG}" --emit=obj -mm=own ${paths} "${SOURCE_DIR}/${file}.ts" -o "${WORK_DIR}/${file}.obj"
+        WORKING_DIRECTORY "${WORK_DIR}"
+        OUTPUT_VARIABLE out
+        ERROR_VARIABLE err
+        RESULT_VARIABLE status)
+    if(status EQUAL 0 OR NOT "${err}" MATCHES "${file}[.]ts:${expected}"
+       OR "${err}" MATCHES "null operand|Stack dump|Assertion failed")
         message(FATAL_ERROR "${file}.ts: expected the error at the program's call, got exit ${status}\n${err}")
     endif()
 endforeach()

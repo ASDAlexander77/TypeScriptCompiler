@@ -1080,12 +1080,65 @@ namespace mlirgen
         "    return \"[object Object]\";\n"
         "}\n";
 
+    // The helper under -mm=own (#2039), which reads no `any` by key (mlirGenAnyKey): what it holds by its `typeof`, an
+    // Error (`catch (e: any)`) by its toString, any other object "[object Object]". The unboxing it used before threw
+    // "Can't cast from any type" for every object. (Its Error line is put in only where there is an Error class: not
+    // under --no-default-lib.)
+    static const char *ANY_STRING_OWN_HELPER_SOURCE =
+        "function __any_string_own<TAnyString>(__value: any, __show: boolean, __nested: boolean): string {\n"
+        "    if (typeof __value == 'string') return __show && __nested ? \"'\" + __value + \"'\" : __value;\n"
+        "    if (typeof __value == 'undefined') return 'undefined';\n"
+        "    if (typeof __value == 'null') return 'null';\n"
+        "    if (typeof __value == 'number') return \"\" + __value;\n"
+        "    if (typeof __value == 'boolean') return \"\" + __value;\n"
+        "    if (typeof __value == 'bigint') return \"\" + __value;\n"
+        "    if (typeof __value == 'char') return \"\" + __value;\n"
+        "    if (typeof __value == 'f32') return \"\" + __value;\n"
+        "    if (typeof __value == 'f64') return \"\" + __value;\n"
+        "    if (typeof __value == 'index') return \"\" + __value;\n"
+        "    if (typeof __value == 'i8') return \"\" + __value;\n"
+        "    if (typeof __value == 's8') return \"\" + __value;\n"
+        "    if (typeof __value == 'u8') return \"\" + __value;\n"
+        "    if (typeof __value == 'i16') return \"\" + __value;\n"
+        "    if (typeof __value == 's16') return \"\" + __value;\n"
+        "    if (typeof __value == 'u16') return \"\" + __value;\n"
+        "    if (typeof __value == 'i32') return \"\" + __value;\n"
+        "    if (typeof __value == 's32') return \"\" + __value;\n"
+        "    if (typeof __value == 'u32') return \"\" + __value;\n"
+        "    if (typeof __value == 'i64') return \"\" + __value;\n"
+        "    if (typeof __value == 's64') return \"\" + __value;\n"
+        "    if (typeof __value == 'u64') return \"\" + __value;\n"
+        "@ERROR@"
+        "    if (typeof __value == 'function') return __show ? \"[Function (anonymous)]\" : \"function\";\n"
+        "    return \"[object Object]\";\n"
+        "}\n";
+
     ValueOrLogicalResult MLIRGenImpl::callAnyStringHelper(mlir::Location location, mlir::Value value, bool inspect,
         bool nested, const GenContext &genContext)
     {
         auto boolValue = [&](bool flag) -> mlir::Value {
             return builder.create<mlir_ts::ConstantOp>(location, getBooleanType(), builder.getBoolAttr(flag));
         };
+
+        if (compileOptions.memoryModel == MemoryModelOwn)
+        {
+            auto withError = getClassInfoByFullName("Error") != nullptr;
+            std::string source(ANY_STRING_OWN_HELPER_SOURCE);
+            auto at = source.find("@ERROR@");
+            // (its name and message, as Error.prototype.toString makes them: a call of a method of the unboxed Error took the
+            // parameter for an owner, and a caller's borrowed value - a for...of element of a global iterator - was released)
+            source.replace(at, 7, withError ? "    if (__value instanceof Error) { const __error = <Error>__value; "
+                                              "return __error.message == undefined || __error.message == '' ? __error.name : __error.name + ': ' + __error.message; }\n"
+                                            : "");
+            if (!withError)
+            {
+                auto name = source.find("__any_string_own");
+                source.replace(name, 16, "__any_string_own_no_error");
+            }
+
+            return callInspectHelper(location, withError ? "any_string_own" : "any_string_own_no_error", source,
+                                     {value, boolValue(inspect), boolValue(nested)}, genContext);
+        }
 
         return callInspectHelper(location, "any_string", ANY_STRING_HELPER_SOURCE,
                                  {value, boolValue(inspect), boolValue(nested)}, genContext);
@@ -1511,8 +1564,8 @@ namespace mlirgen
             return castInterfaceToString(location, value, interfaceType, true, genContext);
         }
 
-        // what an `any` holds is known at run time: the helper reads its `typeof` (not under -mm=own: above)
-        if (isa<mlir_ts::AnyType>(type) && compileOptions.memoryModel != MemoryModelOwn)
+        // what an `any` holds is known at run time: the helper reads its `typeof` (-mm=own's: callAnyStringHelper)
+        if (isa<mlir_ts::AnyType>(type))
         {
             return callAnyStringHelper(location, value, true, nested, genContext);
         }
@@ -3091,9 +3144,9 @@ namespace mlirgen
     {
         if (auto stringType = dyn_cast<mlir_ts::StringType>(type))
         {
-            // what an `any` holds, by its `typeof` (ANY_STRING_HELPER_SOURCE). Not under -mm=own, which reads no
-            // `any` by key (mlirGenAnyKey): there it is unboxed as before, and an object in it is an error at run time
-            if (isa<mlir_ts::AnyType>(valueType) && compileOptions.memoryModel != MemoryModelOwn)
+            // what an `any` holds, by its `typeof` (ANY_STRING_HELPER_SOURCE; under -mm=own, which reads no `any` by
+            // key, ANY_STRING_OWN_HELPER_SOURCE, #2039)
+            if (isa<mlir_ts::AnyType>(valueType))
             {
                 return callAnyStringHelper(location, value, false, false, genContext);
             }
@@ -3133,6 +3186,36 @@ namespace mlirgen
                 {
                     CAST_A(anyValue, location, getAnyType(), value, genContext);
                     return callAnyStringHelper(location, anyValue, false, false, genContext);
+                }
+
+                // ...under -mm=own "[object Object]", as gc and rc give a class with none (`print(v)`, a sort's default
+                // comparison of class instances made though a comparison is given): it was "Class member 'toString'
+                // can't be found" (#2036, #2056). Not where a subclass of the module has one (`const a: A = new B()`):
+                // that one, found at run time under gc and rc, would be missed - an error, as before
+                auto subclassHasToString = [&]() {
+                    for (auto &other : moduleClasses)
+                    {
+                        if (!other->findMethod(TO_STRING))
+                        {
+                            continue;
+                        }
+
+                        for (auto *base = other->baseClasses.empty() ? nullptr : other->baseClasses.front().get(); base;
+                             base = base->baseClasses.empty() ? nullptr : base->baseClasses.front().get())
+                        {
+                            if (base->classType == classType)
+                            {
+                                return true;
+                            }
+                        }
+                    }
+
+                    return false;
+                };
+                if (compileOptions.memoryModel == MemoryModelOwn && !evaluateProperty(location, value, TO_STRING, genContext) &&
+                    !subclassHasToString())
+                {
+                    return V(builder.create<mlir_ts::ConstantOp>(location, getStringType(), getStringAttr("[object Object]")));
                 }
 
                 return mlirGenCallThisMethod(location, value, TO_STRING, undefined, undefined, genContext);
@@ -4351,9 +4434,55 @@ namespace mlirgen
             return isa<mlir_ts::AnyType>(srcElementType) && !isa<mlir_ts::AnyType, mlir_ts::UnknownType>(elementType);
         };
 
+        // ...and an array of objects whose numbers are integers given as an array of objects of numbers (`lines: [{ qty: 2 }]`
+        // in a literal whose other element has `lines: [] as { qty: number }[]`, #2054): each element is made the other
+        // object, as a `{ qty: s32 }` given as a `{ qty: number }` is - field by field, the same names in the same order,
+        // each the same type or a number widened (nested arrays and objects in turn)
+        std::function<bool(mlir::Type, mlir::Type)> widensFields = [&](mlir::Type srcType, mlir::Type destType) {
+            if (srcType == destType)
+            {
+                return true;
+            }
+
+            if (isNumericSource(srcType) && isNumericTarget(destType))
+            {
+                return true;
+            }
+
+            auto srcArray = dyn_cast<mlir_ts::ArrayType>(srcType);
+            auto destArray = dyn_cast<mlir_ts::ArrayType>(destType);
+            if (srcArray && destArray)
+            {
+                return widensFields(srcArray.getElementType(), destArray.getElementType());
+            }
+
+            auto srcObject = dyn_cast<mlir_ts::ObjectType>(srcType);
+            auto destObject = dyn_cast<mlir_ts::ObjectType>(destType);
+            auto srcTuple = srcObject ? dyn_cast<mlir_ts::TupleType>(srcObject.getStorageType()) : mlir_ts::TupleType();
+            auto destTuple = destObject ? dyn_cast<mlir_ts::TupleType>(destObject.getStorageType()) : mlir_ts::TupleType();
+            if (!srcTuple || !destTuple || srcTuple.getFields().size() != destTuple.getFields().size())
+            {
+                return false;
+            }
+
+            for (auto [srcField, destField] : llvm::zip(srcTuple.getFields(), destTuple.getFields()))
+            {
+                if (srcField.id != destField.id || !widensFields(srcField.type, destField.type))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        };
+        auto widensObjects = [&]() {
+            return isa<mlir_ts::ObjectType>(srcElementType) && isa<mlir_ts::ObjectType>(elementType)
+                && widensFields(srcElementType, elementType);
+        };
+
         if (srcElementType == elementType
             || !((isNumericSource(srcElementType) && isNumericTarget(elementType)) || boxesElements() || narrowsElements()
-                 || adaptsFunctions() || boxesTuples() || makesInterfaces() || unboxesElements()))
+                 || adaptsFunctions() || boxesTuples() || makesInterfaces() || unboxesElements() || widensObjects()))
         {
             return std::nullopt;
         }
@@ -4954,6 +5083,40 @@ namespace mlirgen
                                 }
 
                                 level = std::move(next);
+                            }
+                        }
+                    }
+
+                    // a constant array literal given to a union of one-element tuple types, each an array of its literal
+                    // (`["dup"]` for `["add"] | ["dup"]`): the member whose literals are its values - every member is cast
+                    // to from a string array, so the first one was taken, or none ("can't be stored", #2050)
+                    if (auto constArrayType = dyn_cast<mlir_ts::ConstArrayType>(valueType))
+                    {
+                        auto constantOp = value.getDefiningOp<mlir_ts::ConstantOp>();
+                        auto values = constantOp ? dyn_cast_or_null<mlir::ArrayAttr>(constantOp.getValue()) : mlir::ArrayAttr();
+                        if (values && values.size() > 0)
+                        {
+                            auto valueFits = [&](mlir::Attribute attr, mlir::Type elementType) {
+                                auto literalFits = [&](mlir::Type member) {
+                                    auto literalType = dyn_cast<mlir_ts::LiteralType>(member);
+                                    return literalType && literalType.getValue() == attr;
+                                };
+                                if (auto elementUnion = dyn_cast<mlir_ts::UnionType>(elementType))
+                                {
+                                    return llvm::any_of(elementUnion.getTypes(), literalFits);
+                                }
+
+                                return literalFits(elementType);
+                            };
+
+                            for (auto subType : types)
+                            {
+                                auto arrayType = dyn_cast<mlir_ts::ArrayType>(subType);
+                                if (arrayType && llvm::all_of(values, [&](mlir::Attribute attr) { return valueFits(attr, arrayType.getElementType()); }))
+                                {
+                                    CAST(value, location, subType, value, genContext);
+                                    return V(builder.create<mlir_ts::CastOp>(location, type, value));
+                                }
                             }
                         }
                     }
@@ -8939,6 +9102,11 @@ namespace mlirgen
             // (`"" + [[1], ["a"]][0]`, #1676)
             memberText = memberText || (isa<mlir_ts::StringType>(type) && llvm::count_if(unionType.getTypes(), [](mlir::Type member) {
                 return isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType>(member); }) > 1);
+            // ...and a null among them (`"b" + x` of an `x: string | number | null`): its text is "null", where the function
+            // made below cast the null to a string, which strict null checks refuse (#2053)
+            // (only for `+` and a template literal, inTextConversion: given to a string, null stays refused)
+            memberText = memberText || (inTextConversion && isa<mlir_ts::StringType>(type) && llvm::any_of(unionType.getTypes(), [](mlir::Type member) {
+                return isa<mlir_ts::NullType>(member); }));
             if (memberText && isUnionToldApartByTag(location, unionType, true))
             {
                 return mlirGenOfUnionMember(location, type, value, [&](mlir::Value memberValue) -> ValueOrLogicalResult {
