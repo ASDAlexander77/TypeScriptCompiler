@@ -1534,6 +1534,18 @@ class MLIRTypeHelper
             return true;
         }
 
+        // the optional of a wider type (`(x: number | string | undefined) => ...` given the `s32 | string | undefined`
+        // elements of `[1, "a", undefined]`, #2053): what the optionals hold
+        if (auto srcOptional = dyn_cast<mlir_ts::OptionalType>(srcInput))
+        {
+            auto valueOptional = dyn_cast<mlir_ts::OptionalType>(valueType);
+            auto valueElement = valueOptional ? valueOptional.getElementType() : valueType;
+            if (valueElement != valueType || !isa<mlir_ts::UndefinedType>(valueType))
+            {
+                return srcOptional.getElementType() == valueElement || takesWiderType(srcOptional.getElementType(), valueElement);
+            }
+        }
+
         // an interface, an object of a class (`(b: I) => ...` given as `(s: P) => void`, #1527): the cast of the argument
         // says whether the class has the interface's members
         if (isa<mlir_ts::InterfaceType>(srcInput) && isa<mlir_ts::ClassType>(valueType))

@@ -9018,6 +9018,31 @@ class MLIRGenImpl
         }
         else
         {
+            // `if (x === null) return;` of an `x: string | boolean | null | undefined` (an optional of a union that holds
+            // null): after it - and in an else - x is the optional of what the union has besides null. Left as it was,
+            // a later `x === undefined` test gave the union with null still in it, and `"b" + x` after both tests
+            // failed: "can't cast from 'null' to 'string'" (#2053)
+            if (elseSafeCase && !inverse && isa<mlir_ts::NullType>(safeType))
+            {
+                if (auto optType = dyn_cast<mlir_ts::OptionalType>(exprValue.getType()))
+                {
+                    if (auto unionType = dyn_cast<mlir_ts::UnionType>(optType.getElementType());
+                        unionType && llvm::is_contained(unionType.getTypes(), safeType))
+                    {
+                        SmallVector<mlir::Type> rest;
+                        for (auto member : unionType.getTypes())
+                        {
+                            if (member != safeType)
+                            {
+                                rest.push_back(member);
+                            }
+                        }
+
+                        elseSafeCase->safeType = mlir_ts::OptionalType::get(getUnionType(rest));
+                    }
+                }
+            }
+
             if (inverse) return mlir::failure();
 
             // `typeof x === "function"` (also "class", "interface", "object") names no type, only Opaque.
@@ -9029,11 +9054,38 @@ class MLIRGenImpl
                 return mlir::success();
             }
 
+            // the optional of a union narrowed to the optional of fewer of its members (null taken out, #2053): the same
+            // structure, as a union narrowed to a union is - a cast, not the conversion a generic `.cast` makes (whose
+            // result -mm=own saw as a call's, borrowed)
+            auto exprOptType = dyn_cast<mlir_ts::OptionalType>(exprValue.getType());
+            auto safeOptType = dyn_cast<mlir_ts::OptionalType>(safeType);
+            if (exprOptType && safeOptType && isa<mlir_ts::UnionType>(exprOptType.getElementType())
+                && isa<mlir_ts::UnionType>(safeOptType.getElementType())
+                && llvm::all_of(mlir::cast<mlir_ts::UnionType>(safeOptType.getElementType()).getTypes(), [&](mlir::Type member) {
+                       return llvm::is_contained(mlir::cast<mlir_ts::UnionType>(exprOptType.getElementType()).getTypes(), member);
+                   }))
+            {
+                mlir::Type safeBaseType;
+                mlir::Type exprBaseType;
+                if (mth.isUnionTypeNeedsTag(location, mlir::cast<mlir_ts::UnionType>(safeOptType.getElementType()), safeBaseType)
+                    && mth.isUnionTypeNeedsTag(location, mlir::cast<mlir_ts::UnionType>(exprOptType.getElementType()), exprBaseType))
+                {
+                    // its value (a zeroed one when there is none) cast to the narrower union, under the same flag
+                    auto hasValue = builder.create<mlir_ts::HasValueOp>(location, getBooleanType(), exprValue);
+                    auto value = builder.create<mlir_ts::ValueOrDefaultOp>(location, exprOptType.getElementType(), exprValue);
+                    auto narrowed = builder.create<mlir_ts::CastOp>(location, safeOptType.getElementType(), value);
+                    castedValue = builder.create<mlir_ts::OptionalValueOp>(location, safeType, narrowed, hasValue);
+                }
+            }
+
             // A type guard narrows an A to an unrelated class B (`isB(a)`) where the value is
             // checked at run time to be one - TypeScript narrows it to A & B. The cast that
             // a plain assignment would be refused is right here.
             std::string mismatch;
-            if (areIncompatibleUnrelatedClasses(location, safeType, exprValue.getType(), mismatch))
+            if (castedValue)
+            {
+            }
+            else if (areIncompatibleUnrelatedClasses(location, safeType, exprValue.getType(), mismatch))
             {
                 castedValue = builder.create<mlir_ts::CastOp>(location, safeType, exprValue);
             }
