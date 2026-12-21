@@ -4744,6 +4744,41 @@ namespace mlirgen
                     }
                 }
             }
+
+            // `[1, 2, 3].fill(n)`, `[3, 1, 2].sort()`: what the method gives back is its receiver, a borrow of the array
+            // literal made for the call; under -mm=own the array itself is the value, the call's own, as the literal is
+            // (a parameter's default kept as a field was "a parameter, kept here", #2034)
+            auto methodName = MLIRHelper::getName(access->name);
+            if (compileOptions.memoryModel == MemoryModelOwn && object == SyntaxKind::ArrayLiteralExpression &&
+                (methodName == "fill" || methodName == "sort" || methodName == "reverse" || methodName == "copyWithin"))
+            {
+                MLIRValueGuard<const void *> literalGuard(freshReceiverLiteral, static_cast<const void *>(object.operator->()));
+                MLIRValueGuard<mlir::Value> receiverGuard(freshReceiver, mlir::Value());
+                auto result = mlirGenCallExpressionBody(callExpression, genContext);
+                if (result.failed_or_no_value() || !freshReceiver)
+                {
+                    return result;
+                }
+
+                // (the array given as the receiver: the literal, or the array it is cast to, `[1, 2, 3]` made as numbers)
+                auto receiver = freshReceiver;
+                if (auto callOp = V(result).getDefiningOp<mlir_ts::CallIndirectOp>(); callOp && callOp.getArgOperands().size() >= 1)
+                {
+                    auto given = callOp.getArgOperands().front();
+                    auto *givenOp = given.getDefiningOp();
+                    auto castOp = mlir::dyn_cast_or_null<mlir_ts::CastOp>(givenOp);
+                    if (mlir::isa_and_nonnull<mlir_ts::CreateArrayOp>(givenOp) || (castOp && castOp.getIn() == freshReceiver))
+                    {
+                        receiver = given;
+                    }
+                }
+
+                {
+                    return receiver;
+                }
+
+                return result;
+            }
         }
 
         return mlirGenCallExpressionBody(callExpression, genContext);
@@ -8596,6 +8631,18 @@ namespace mlirgen
     }
 
     ValueOrLogicalResult MLIRGenImpl::mlirGen(ts::ArrayLiteralExpression arrayLiteral, const GenContext &genContext)
+    {
+        auto result = mlirGenArrayLiteral(arrayLiteral, genContext);
+        // (the receiver of a method giving it back, `[1, 2, 3].fill(n)`: its value under -mm=own, #2034)
+        if (freshReceiverLiteral == static_cast<const void *>(arrayLiteral.operator->()) && !result.failed_or_no_value())
+        {
+            freshReceiver = V(result);
+        }
+
+        return result;
+    }
+
+    ValueOrLogicalResult MLIRGenImpl::mlirGenArrayLiteral(ts::ArrayLiteralExpression arrayLiteral, const GenContext &genContext)
     {
         auto location = loc(arrayLiteral);
 

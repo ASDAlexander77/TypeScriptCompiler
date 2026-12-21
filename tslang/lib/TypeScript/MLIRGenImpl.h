@@ -485,6 +485,10 @@ class MLIRGenImpl
     mlir::Type filledNewArrayType;
     // ...and the array made for it (-mm=own: the expression's value, #2028)
     mlir::Value filledNewArray;
+    // an array literal a method that gives back its receiver is called on (`[1, 2, 3].fill(n)`), and its value when made
+    // (-mm=own: the expression's value, #2034)
+    const void *freshReceiverLiteral = nullptr;
+    mlir::Value freshReceiver;
 
     // ...and, the same way, the other walks of a function's AST each pass repeats: whether a declaration holds what a dry
     // run of it would discover first (discoveryTeachesNothing), and the names a body assigns (assignedNamesOf)
@@ -23266,6 +23270,7 @@ class MLIRGenImpl
     }
 
     ValueOrLogicalResult mlirGen(ts::ArrayLiteralExpression arrayLiteral, const GenContext &genContext);
+    ValueOrLogicalResult mlirGenArrayLiteral(ts::ArrayLiteralExpression arrayLiteral, const GenContext &genContext);
 
     // TODO: replace usage of this method with getFields method
     mlir::Type getTypeByFieldNameFromReceiverType(mlir::Attribute fieldName, mlir::Type receiverTypeIn)

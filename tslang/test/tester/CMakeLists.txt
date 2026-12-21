@@ -6642,18 +6642,17 @@ endforeach()
 
 # Hunt 9 with the real default library: `+[5]` and Number of a function's string (#2011), `delete` as a value (#2013),
 # String/Number/Boolean given to a function-typed parameter (#2017), a bound method given to map (#2019, not -mm=own), a
-# parameter property's default calling an array method (#2015, not -mm=own: #2034), capturing getters in keys, JSON and a
+# parameter property's default calling an array method (#2015, #2034), capturing getters in keys, JSON and a
 # spread (#2008-#2010), Promise.any of a call of no value and `print` given as an `any` (#2014), map of a
 # generic call-signature interface (#2016), a set-only accessor read (#2031),
 # Object.values/entries/fromEntries given as copies under -mm=own (#2026, #1967, #2027), String(s) a copy (#2024),
-# map(run) of an optional method call (#2023), a parameter's default new Array(n).fill(v) (#2028), JSON of a capturing getter (#2029), then of a Promise<any> (#2032, not own)
+# map(run) of an optional method call (#2023), a parameter's default new Array(n).fill(v) (#2028), JSON of a capturing getter (#2029), an array literal's fill/sort/reverse kept (#2034), then of a Promise<any> (#2032, not own)
 foreach(hunt9_test getter_captures_keys_spread promise_any_of_void_call generic_call_signature_map set_only_accessor_read
-                   object_values_entries_copies string_of_string_callback optional_method_call_map param_default_new_array_fill json_of_capturing_getter
+                   object_values_entries_copies string_of_string_callback optional_method_call_map param_default_new_array_fill json_of_capturing_getter array_literal_method_value
                    then_of_promise_any unary_plus_array delete_expression_value converter_as_function_param method_bind_callback
                    param_property_default_array_method)
 foreach(hunt9_mm gc rc own)
-    if((hunt9_test STREQUAL "method_bind_callback" OR hunt9_test STREQUAL "param_property_default_array_method"
-        OR hunt9_test STREQUAL "then_of_promise_any")
+    if((hunt9_test STREQUAL "method_bind_callback" OR hunt9_test STREQUAL "then_of_promise_any")
        AND hunt9_mm STREQUAL "own")
         continue()
     endif()
