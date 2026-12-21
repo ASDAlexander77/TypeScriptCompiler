@@ -10765,8 +10765,13 @@ class MLIRGenImpl
             {
                 returnArgs.push_back(nf.createPropertyAccessExpression(_c, _value));
             }
+            // (an optional `return?(): ...`, an Iterator's: called where it is there, `_b.return?.()`; a plain call of it calls
+            // what is there, #2023)
+            auto returnAccess = nf.createPropertyAccessExpression(_b, nf.createIdentifier(S("return")));
             auto close = nf.createExpressionStatement(
-                nf.createCallExpression(nf.createPropertyAccessExpression(_b, nf.createIdentifier(S("return"))), undefined, returnArgs));
+                isa<mlir_ts::OptionalType>(returnType)
+                    ? (Expression)nf.createCallChain(returnAccess, nf.createToken(SyntaxKind::QuestionDotToken), undefined, returnArgs)
+                    : (Expression)nf.createCallExpression(returnAccess, undefined, returnArgs));
             NodeArray<Statement> finallyStatements;
             finallyStatements.push_back(nf.createIfStatement(
                 nf.createPrefixUnaryExpression(nf.createToken(SyntaxKind::ExclamationToken), nf.createPropertyAccessExpression(_c, _done)),
