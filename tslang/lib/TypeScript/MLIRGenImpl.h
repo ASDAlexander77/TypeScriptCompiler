@@ -490,6 +490,9 @@ class MLIRGenImpl
     const void *freshReceiverLiteral = nullptr;
     // generating what a `yield` gives (-mm=own: a tuple literal of field reads stays a borrow there, #2027)
     bool inYieldOperand = false;
+    // casting a value to its text for `+` or a template literal: a null in a union is "null" there (#2053), where a
+    // string given null - `const s: string = x` of a union holding null - is refused in strict null mode
+    bool inTextConversion = false;
     mlir::Value freshReceiver;
 
     // ...and, the same way, the other walks of a function's AST each pass repeats: whether a declaration holds what a dry
@@ -16243,6 +16246,10 @@ class MLIRGenImpl
         {
             return mlir::success();
         }
+
+        // (`+`: an operand made a string is its text, inTextConversion)
+        MLIRValueGuard<bool> textGuard(inTextConversion, inTextConversion || opCode == SyntaxKind::PlusToken
+                                                             || opCode == SyntaxKind::PlusEqualsToken);
 
         // two characters of a string joined (`s[0] + s[1]`) are a string, as a character and a number are: they were added as
         // the numbers of their codes, a character again (#1540)

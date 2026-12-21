@@ -9100,7 +9100,8 @@ namespace mlirgen
                 return isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType>(member); }) > 1);
             // ...and a null among them (`"b" + x` of an `x: string | number | null`): its text is "null", where the function
             // made below cast the null to a string, which strict null checks refuse (#2053)
-            memberText = memberText || (isa<mlir_ts::StringType>(type) && llvm::any_of(unionType.getTypes(), [](mlir::Type member) {
+            // (only for `+` and a template literal, inTextConversion: given to a string, null stays refused)
+            memberText = memberText || (inTextConversion && isa<mlir_ts::StringType>(type) && llvm::any_of(unionType.getTypes(), [](mlir::Type member) {
                 return isa<mlir_ts::NullType>(member); }));
             if (memberText && isUnionToldApartByTag(location, unionType, true))
             {

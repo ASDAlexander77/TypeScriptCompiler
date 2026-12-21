@@ -1977,6 +1977,7 @@ namespace mlirgen
             flushText(location);
             if (value.getType() != stringType)
             {
+                MLIRValueGuard<bool> textGuard(inTextConversion, true);
                 CAST(value, location, stringType, value, genContext);
             }
 
@@ -8479,6 +8480,7 @@ namespace mlirgen
             }
             else if (exprValue.getType() != stringType)
             {
+                MLIRValueGuard<bool> textGuard(inTextConversion, true);
                 CAST(exprValue, location, stringType, exprValue, genContext);
             }
 
