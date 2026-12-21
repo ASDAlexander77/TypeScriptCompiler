@@ -1098,7 +1098,7 @@ class OwnershipSignaturePass : public mlir::PassWrapper<OwnershipSignaturePass, 
     };
 
     // Is `value` parameter `index` itself: the argument, or a read of its slot, seen through views?
-    static bool isParameterItself(mlir::Value value, int32_t index);
+    bool isParameterItself(mlir::Value value, int32_t index);
 
     // A call whose result is its argument itself (OWN_RESULT_ITSELF_ATTR_NAME), given a temporary
     // the caller owns and uses no more after the call but to release it: the result is the

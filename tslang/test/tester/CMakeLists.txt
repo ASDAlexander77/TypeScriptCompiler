@@ -5893,6 +5893,15 @@ add_test(NAME test-compile-debug-info-glue
                  -DTESTS_DIR=${PROJECT_SOURCE_DIR}/test/tester/tests
                  -P ${CMAKE_CURRENT_SOURCE_DIR}/debug-info-glue.cmake)
 
+# A ': this' method returning another one's call on this (#2084)
+foreach(chain_mm gc rc own)
+    tslang_add_test(NAME test-compile-${chain_mm}-this-result-chains-to-base COMMAND test-runner -mm=${chain_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/this_result_chains_to_base.ts")
+    tslang_add_test(NAME test-jit-${chain_mm}-this-result-chains-to-base COMMAND test-runner -jit -mm=${chain_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/this_result_chains_to_base.ts")
+endforeach()
+# ...and one returning another parameter is refused
+add_test(NAME test-compile-own-this-result-other-param-error COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00own_this_result_other_param_error.ts")
+set_tests_properties(test-compile-own-this-result-other-param-error PROPERTIES PASS_REGULAR_EXPRESSION "tslang\\(20851\\)" FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+
 # A list built from its head with an object literal: the record takes the local's value (#2072)
 foreach(moves_mm gc rc own)
     tslang_add_test(NAME test-compile-${moves_mm}-record-field-moves-local COMMAND test-runner -mm=${moves_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/record_field_moves_local.ts")
