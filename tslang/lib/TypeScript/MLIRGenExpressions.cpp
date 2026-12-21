@@ -2724,7 +2724,9 @@ namespace mlirgen
 
         // `(a as Record<string, unknown>)[k]` of an `a` of type any or unknown: read by key from what the any holds,
         // `(a as any)[k]`. An any holding an object is not the library's ObjectDictionary a Record is, and the cast
-        // threw "Can't cast from any type" (#1812)
+        // threw "Can't cast from any type" (#1812). Not under -mm=own, which reads no `any` by key: there the cast makes
+        // the dictionary (castAnyToRetypedDictionary, #2064)
+        if (compileOptions.memoryModel != MemoryModelOwn)
         {
             auto object = stripParentheses(elementAccessExpression->expression);
             Expression inner = undefined;
