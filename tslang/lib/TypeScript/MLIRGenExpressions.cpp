@@ -4872,6 +4872,52 @@ namespace mlirgen
                 }
             }
 
+            // `JSON.stringify(x)` of an `any` (or of an array of them, `a.flat(Infinity)`) under -mm=own, which reads no `any`
+            // by key: said here, at the program's call, not in the library's body ("element access of a value of type
+            // 'any'" in lib.generics.ts, #2042)
+            if (compileOptions.memoryModel == MemoryModelOwn && callExpression->arguments.size() >= 1 &&
+                access->expression == SyntaxKind::Identifier && MLIRHelper::getName(access->expression.as<Identifier>()) == "JSON" &&
+                MLIRHelper::getName(access->name) == "stringify" && !isLocationInDefaultLib(loc(callExpression)))
+            {
+                std::function<bool(mlir::Type)> holdsAny = [&](mlir::Type type) -> bool {
+                    if (!type)
+                    {
+                        return false;
+                    }
+
+                    if (isa<mlir_ts::AnyType>(type))
+                    {
+                        return true;
+                    }
+
+                    if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(type))
+                    {
+                        return holdsAny(arrayType.getElementType());
+                    }
+
+                    if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(type))
+                    {
+                        return holdsAny(optionalType.getElementType());
+                    }
+
+                    if (auto unionType = dyn_cast<mlir_ts::UnionType>(type))
+                    {
+                        return llvm::any_of(unionType.getTypes(), holdsAny);
+                    }
+
+                    return false;
+                };
+
+                auto givenType = evaluate(callExpression->arguments.front(), genContext);
+                if (holdsAny(givenType))
+                {
+                    emitError(loc(callExpression)) << TSLANG_CODE(20883)
+                        << "-mm=own: 'JSON.stringify' of a value of type '" << to_print(givenType)
+                        << "' is not supported: it would read an 'any' by its keys, which -mm=own does not";
+                    return mlir::failure();
+                }
+            }
+
             // `vs.reduce(f)` of objects, no initial value, under -mm=own: the accumulator starts as the first element, which
             // the array owns and the library does not copy (it copies values, strings and arrays of values): said here,
             // at the program's call, not in the library's body (#2022). With an initial value it is the program's own

@@ -1,6 +1,7 @@
 # -mm=own: a library generic the program calls that makes a container the own rules refuse (#2025): the error is
 # at the program's call, not at the library's line. And reduce/reduceRight of objects with no initial value (#2022), and
-# Object.keys of an `any` (#2048: its own error alone, without "'Object' is a type here" before it). With no default library built the test reports SKIPPED.
+# Object.keys of an `any` (#2048: its own error alone, without "'Object' is a type here" before it), and JSON.stringify
+# of an `any` (#2042). With no default library built the test reports SKIPPED.
 
 cmake_minimum_required(VERSION 3.17.3)
 
@@ -49,7 +50,9 @@ foreach(case "map_group_by:4:15: error: -mm=own: 'Map.groupBy' makes a 'Map' tha
              "map_group_by_nested:3:27: error: -mm=own: 'Map.groupBy' makes a 'Map'"
              "reduce_objects_no_initial:4:15: error: -mm=own: 'reduce' with no initial value starts from an element of 'V\\[\\]'"
              "reduce_right_objects_no_initial:3:11: error: -mm=own: 'reduceRight' with no initial value"
-             "object_keys_any:3:11: error: 'for...in' or Object.keys of a value of type 'any' is not supported under -mm=own")
+             "object_keys_any:3:11: error: 'for...in' or Object.keys of a value of type 'any' is not supported under -mm=own"
+             "json_stringify_any:3:11: error: -mm=own: 'JSON.stringify' of a value of type 'any' is not supported"
+             "json_stringify_any_array:3:11: error: -mm=own: 'JSON.stringify' of a value of type 'any\\[\\]' is not supported")
     string(FIND "${case}" ":" colon)
     string(SUBSTRING "${case}" 0 ${colon} file)
     math(EXPR colon "${colon} + 1")
