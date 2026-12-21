@@ -10220,6 +10220,7 @@ namespace mlirgen
         // pre-reorder indices consumed there) and before the final
         // setFields/method-bodies pass below.
         llvm::SmallVector<mlir_ts::FieldInfo> receiverFields;
+        auto laidOutAsReceiver = false;
         if (oli.receiverType && mlir::succeeded(mth.getFields(oli.receiverType, receiverFields, true)) &&
             receiverFields.size() == oli.fieldInfos.size())
         {
@@ -10248,6 +10249,85 @@ namespace mlirgen
             {
                 oli.fieldInfos = std::move(reorderedFieldInfos);
                 oli.values = std::move(reorderedValues);
+                laidOutAsReceiver = true;
+            }
+        }
+
+        // ...and one no type lays out: its members in the order they are written, an accessor or a method among the fields
+        // (`{ get size() {...}, k: 1 }`): its keys - JSON.stringify, for...in, Object.keys - are in that order, as in
+        // JavaScript; they were the fields', then the methods' and accessors' (#2035). Not one with a spread or a computed
+        // name, whose members are not each one written; a member the list does not name (a capture) keeps its place after
+        if (!laidOutAsReceiver)
+        {
+            // (named as mlirGenObjectLiteralFields and -MethodPrototypes name them; a plain-data literal is in order already)
+            SmallVector<mlir::Attribute> writtenIds;
+            auto known = true;
+            auto hasMember = false;
+            for (auto &item : oli.objectLiteral->properties)
+            {
+                mlir::Attribute id;
+                if (item == SyntaxKind::PropertyAssignment)
+                {
+                    id = TupleFieldName(item.as<PropertyAssignment>()->name, genContext);
+                }
+                else if (item == SyntaxKind::ShorthandPropertyAssignment)
+                {
+                    id = TupleFieldName(item.as<ShorthandPropertyAssignment>()->name, genContext);
+                }
+                else if (item == SyntaxKind::MethodDeclaration || item == SyntaxKind::GetAccessor || item == SyntaxKind::SetAccessor)
+                {
+                    hasMember = true;
+                    id = TupleFieldName(item.as<FunctionLikeDeclarationBase>()->name, genContext);
+                    if (id && item != SyntaxKind::MethodDeclaration)
+                    {
+                        auto stringAttr = dyn_cast<mlir::StringAttr>(id);
+                        id = stringAttr ? mlir::StringAttr::get(builder.getContext(),
+                                                                (llvm::Twine(item == SyntaxKind::GetAccessor ? "get_" : "set_")
+                                                                 + stringAttr.getValue()).str())
+                                        : mlir::Attribute();
+                    }
+                }
+
+                // (a spread, a computed name: not each member written; a name the layout does not have)
+                if (!id || !llvm::any_of(oli.fieldInfos, [&](const mlir_ts::FieldInfo &fieldInfo) { return fieldInfo.id == id; }))
+                {
+                    known = false;
+                    break;
+                }
+
+                writtenIds.push_back(id);
+            }
+
+            if (known && hasMember)
+            {
+                llvm::SmallVector<mlir::Attribute> orderedValues;
+                llvm::SmallVector<mlir_ts::FieldInfo> orderedFieldInfos;
+                llvm::SmallVector<bool> taken(oli.fieldInfos.size(), false);
+                for (auto id : writtenIds)
+                {
+                    for (auto [index, fieldInfo] : llvm::enumerate(oli.fieldInfos))
+                    {
+                        if (!taken[index] && fieldInfo.id == id)
+                        {
+                            taken[index] = true;
+                            orderedFieldInfos.push_back(fieldInfo);
+                            orderedValues.push_back(oli.values[index]);
+                            break;
+                        }
+                    }
+                }
+
+                for (auto [index, fieldInfo] : llvm::enumerate(oli.fieldInfos))
+                {
+                    if (!taken[index])
+                    {
+                        orderedFieldInfos.push_back(fieldInfo);
+                        orderedValues.push_back(oli.values[index]);
+                    }
+                }
+
+                oli.fieldInfos = std::move(orderedFieldInfos);
+                oli.values = std::move(orderedValues);
             }
         }
 
