@@ -8810,11 +8810,21 @@ namespace mlirgen
             return std::nullopt;
         }
 
-        // (not under -mm=own: the new dictionary is owned and the box's own one - a Record boxed as itself - a borrow
-        // of the box, which one result cannot be: "a value that borrows a call's result cannot be stored")
-        if (compileOptions.memoryModel == MemoryModelOwn)
+        // under -mm=own the new dictionary is owned and the box's own one - a Record boxed as itself - a borrow of the
+        // box, which one result cannot be ("a value that borrows a call's result cannot be stored"): there the box's own
+        // one is copied too, which only a dictionary of values can be (#2064)
+        auto copiesOwn = compileOptions.memoryModel == MemoryModelOwn;
+        // (a string entry is a borrow of the source dictionary's: -mm=own stores a new string made of it)
+        auto copiesString = false;
+        if (copiesOwn)
         {
-            return std::nullopt;
+            MLIRTypeHelper mth(builder.getContext(), compileOptions);
+            auto valueType = mth.stripLiteralType(elementType);
+            copiesString = isa<mlir_ts::StringType>(valueType);
+            if (!isa<mlir_ts::NumberType, mlir_ts::BooleanType, mlir_ts::StringType, mlir::IntegerType, mlir::FloatType>(valueType))
+            {
+                return std::nullopt;
+            }
         }
 
         NodeFactory nf(NodeFactoryFlags::None);
@@ -8824,31 +8834,57 @@ namespace mlirgen
             return std::nullopt;
         }
 
-        auto funcName = ".dictionary_retyped";
-        removeGenericFunctionMap(funcName);
-        
-        {
-            // (the dictionary types by aliases the call sets, as castAnyToInterface's: written out, `ObjectDictionary<T>`
-            // was resolved where the source was read, T unknown, and the compiler crashed)
-            auto src = S("function __dictionary_retyped<T>(box: any) {\n"
-                         "const source = <TYPE_DICT_ANY_ALIAS>box;\n"
-                         "const result = new TYPE_DICT_RESULT_ALIAS();\n"
-                         "for (const key in source) { const entry = source[key]; if (entry !== undefined) result[key] = <T>entry; }\n"
-                         "return result;\n}\n");
+        // `__dictionary_retyped` makes a dictionary of T from the box's ObjectDictionary<any>, `__dictionary_copied`
+        // (-mm=own's) one from the box's own dictionary of T
+        // (the dictionary types by aliases the call sets, as castAnyToInterface's: written out, `ObjectDictionary<T>`
+        // was resolved where the source was read, T unknown, and the compiler crashed)
+        auto makeHelper = [&](StringRef name, StringRef sourceAlias) -> mlir::Value {
+            removeGenericFunctionMap(("." + name).str());
+            auto src = stows(("function __" + name + "<T>(box: any) {\n"
+                          "const source = <" + sourceAlias + ">box;\n"
+                          "const result = new TYPE_DICT_RESULT_ALIAS();\n"
+                          "for (const key in source) { const entry = source[key]; if (entry !== undefined) result[key] = <T>" +
+                          (copiesString ? "(\"\" + entry)" : "entry") + "; }\n"
+                          "return result;\n}\n").str());
             MLIRLocationGuard vgLoc(overwriteLoc);
             overwriteLoc = location;
             if (mlir::failed(parsePartialStatements(src)))
             {
-                return ValueOrLogicalResult(mlir::failure());
+                return mlir::Value();
             }
-            
-        }
 
-        auto funcResult = resolveIdentifier(location, funcName, genContext);
-        if (!funcResult)
+            return resolveIdentifier(location, ("." + name).str(), genContext);
+        };
+
+        auto funcResult = makeHelper("dictionary_retyped", "TYPE_DICT_ANY_ALIAS");
+        auto copyResult = copiesOwn ? makeHelper("dictionary_copied", "TYPE_DICT_RESULT_ALIAS") : mlir::Value();
+        if (!funcResult || (copiesOwn && !copyResult))
         {
             return ValueOrLogicalResult(mlir::failure());
         }
+
+        auto callHelper = [&](mlir::Value helper) -> mlir::Value {
+            GenContext funcCallGenContext(genContext);
+            funcCallGenContext.typeAliasMap.insert_or_assign(".TYPE_ALIAS_T", elementType);
+            funcCallGenContext.typeAliasMap.insert_or_assign("TYPE_DICT_ANY_ALIAS", anyDictionaryType);
+            funcCallGenContext.typeAliasMap.insert_or_assign("TYPE_DICT_RESULT_ALIAS", classType);
+            SmallVector<mlir::Value, 4> operands{value};
+            auto made = mlirGenCallExpression(location, helper,
+                                              {nf.createTypeReferenceNode(nf.createIdentifier(S(".TYPE_ALIAS_T")).as<Node>())},
+                                              operands, funcCallGenContext);
+            if (!made || !V(made))
+            {
+                return mlir::Value();
+            }
+
+            mlir::Value madeValue = V(made);
+            if (madeValue.getType() != classType)
+            {
+                madeValue = builder.create<mlir_ts::CastOp>(location, classType, madeValue);
+            }
+
+            return madeValue;
+        };
 
         auto holds = anyHoldsInstanceOf(location, anyDictionaryType, value, genContext);
         if (!holds || !V(holds))
@@ -8859,23 +8895,10 @@ namespace mlirgen
         auto ifOp = builder.create<mlir_ts::IfOp>(location, mlir::TypeRange{classType}, V(holds), true);
         builder.setInsertionPointToStart(&ifOp.getThenRegion().front());
         {
-            GenContext funcCallGenContext(genContext);
-            funcCallGenContext.typeAliasMap.insert_or_assign(".TYPE_ALIAS_T", elementType);
-            funcCallGenContext.typeAliasMap.insert_or_assign("TYPE_DICT_ANY_ALIAS", anyDictionaryType);
-            funcCallGenContext.typeAliasMap.insert_or_assign("TYPE_DICT_RESULT_ALIAS", classType);
-            SmallVector<mlir::Value, 4> operands{value};
-            auto made = mlirGenCallExpression(location, funcResult,
-                                              {nf.createTypeReferenceNode(nf.createIdentifier(S(".TYPE_ALIAS_T")).as<Node>())},
-                                              operands, funcCallGenContext);
-            if (!made || !V(made))
+            auto madeValue = callHelper(funcResult);
+            if (!madeValue)
             {
                 return ValueOrLogicalResult(mlir::failure());
-            }
-
-            mlir::Value madeValue = V(made);
-            if (madeValue.getType() != classType)
-            {
-                madeValue = builder.create<mlir_ts::CastOp>(location, classType, madeValue);
             }
 
             builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{madeValue});
@@ -8883,13 +8906,22 @@ namespace mlirgen
 
         builder.setInsertionPointToStart(&ifOp.getElseRegion().front());
         {
-            auto same = castPrimitiveTypeFromAny(location, classType, value, genContext);
-            if (!same || !V(same))
+            mlir::Value same;
+            if (copiesOwn)
+            {
+                same = callHelper(copyResult);
+            }
+            else if (auto unboxed = castPrimitiveTypeFromAny(location, classType, value, genContext))
+            {
+                same = V(unboxed);
+            }
+
+            if (!same)
             {
                 return ValueOrLogicalResult(mlir::failure());
             }
 
-            builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{V(same)});
+            builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{same});
         }
 
         builder.setInsertionPointAfter(ifOp);

@@ -2724,7 +2724,9 @@ namespace mlirgen
 
         // `(a as Record<string, unknown>)[k]` of an `a` of type any or unknown: read by key from what the any holds,
         // `(a as any)[k]`. An any holding an object is not the library's ObjectDictionary a Record is, and the cast
-        // threw "Can't cast from any type" (#1812)
+        // threw "Can't cast from any type" (#1812). Not under -mm=own, which reads no `any` by key: there the cast makes
+        // the dictionary (castAnyToRetypedDictionary, #2064)
+        if (compileOptions.memoryModel != MemoryModelOwn)
         {
             auto object = stripParentheses(elementAccessExpression->expression);
             Expression inner = undefined;
@@ -7627,6 +7629,12 @@ namespace mlirgen
                 auto name = MLIRHelper::getName(typeExpression.as<Identifier>());
                 if (name == "Shared")
                 {
+                    // (nor is "'Shared' is a type here, not a value", shown when another error fails the module, #2068)
+                    if (genContext.postponedMessages)
+                    {
+                        rollbackPostponedErrorMessages(genContext.postponedMessages, savedErrorMessagesCount);
+                    }
+
                     return mlirGenNewShared(location, newExpression, genContext);
                 }
 

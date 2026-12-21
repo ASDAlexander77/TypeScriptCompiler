@@ -697,6 +697,8 @@ class OwnershipInferencePass
     // A call to, or a reference to, a function made for an element type it cannot give a second owner
     // (`@sharesElements`, OWN_CANNOT_SHARE_ATTR_NAME, spec 73): `slice` of an Array<Item>.
     void checkCannotShare();
+    // a call checkCannotShare refuses is in the function: what it leads to is not reported apart (#2065)
+    bool refusesCannotShare();
 
     // The ends of a capture box given to a call with a bounded result: each release of a closure on
     // it (the box goes with its last), and each end of what a field of it was filled from. Reports

@@ -1196,6 +1196,13 @@ namespace own_inference
 
     void OwnershipInferencePass::reportBorrowOutlives(mlir::Operation *use, mlir::Operation *end, llvm::StringRef name, llvm::StringRef owner)
     {
+        // a borrow of what a refused call gave (`const it = arr.values()` of a class array, in a global, #2065): the
+        // refusal (20773) says what to change, a borrow used after its owner is released does not
+        if (refusesCannotShare())
+        {
+            return;
+        }
+
         if (!reporting())
         {
             return;

@@ -1267,6 +1267,37 @@ namespace own_inference
         });
     }
 
+    // the callee of a call that would give an element a second owner (`arr.values()` of a class array), when it is
+    // one: checkCannotShare refuses it
+    static mlir_ts::FuncOp cannotShareCallee(mlir::Operation *op)
+    {
+        auto symbol = op->getAttrOfType<mlir::FlatSymbolRefAttr>("callee");
+        if (!symbol)
+        {
+            symbol = op->getAttrOfType<mlir::FlatSymbolRefAttr>("identifier");
+        }
+
+        auto callee = symbol ? mlir::SymbolTable::lookupNearestSymbolFrom<mlir_ts::FuncOp>(op, symbol) : mlir_ts::FuncOp();
+        return callee && callee->hasAttr(OWN_CANNOT_SHARE_ATTR_NAME) ? callee : mlir_ts::FuncOp();
+    }
+
+    bool OwnershipInferencePass::refusesCannotShare()
+    {
+        if (getFunction()->hasAttr(OWN_CANNOT_SHARE_ATTR_NAME))
+        {
+            return false;
+        }
+
+        auto found = false;
+        getFunction().walk([&](mlir::Operation *op) {
+            if (!found && cannotShareCallee(op))
+            {
+                found = true;
+            }
+        });
+        return found;
+    }
+
     void OwnershipInferencePass::checkCannotShare()
     {
         if (getFunction()->hasAttr(OWN_CANNOT_SHARE_ATTR_NAME))
@@ -1275,13 +1306,7 @@ namespace own_inference
         }
 
         getFunction().walk([&](mlir::Operation *op) {
-            auto symbol = op->getAttrOfType<mlir::FlatSymbolRefAttr>("callee");
-            if (!symbol)
-            {
-                symbol = op->getAttrOfType<mlir::FlatSymbolRefAttr>("identifier");
-            }
-
-            auto callee = symbol ? mlir::SymbolTable::lookupNearestSymbolFrom<mlir_ts::FuncOp>(op, symbol) : mlir_ts::FuncOp();
+            auto callee = cannotShareCallee(op);
             auto elementType = callee ? callee->getAttrOfType<mlir::StringAttr>(OWN_CANNOT_SHARE_ATTR_NAME) : mlir::StringAttr();
             if (!elementType || !reporting())
             {

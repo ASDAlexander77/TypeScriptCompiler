@@ -1,7 +1,8 @@
 # -mm=own: a library generic the program calls that makes a container the own rules refuse (#2025): the error is
 # at the program's call, not at the library's line. And reduce/reduceRight of objects with no initial value (#2022), and
 # Object.keys of an `any` (#2048: its own error alone, without "'Object' is a type here" before it), and JSON.stringify
-# of an `any` (#2042). With no default library built the test reports SKIPPED.
+# of an `any` (#2042). And a member read of a Shared<T> without `.value`: its own error alone, without "'Shared' is a
+# type here" at its `new` (#2068). With no default library built the test reports SKIPPED.
 
 cmake_minimum_required(VERSION 3.17.3)
 
@@ -55,7 +56,8 @@ foreach(case "map_group_by:4:15: error: -mm=own: 'Map.groupBy' makes a 'Map' tha
              "object_keys_any:3:11: error: 'for...in' or Object.keys of a value of type 'any' is not supported under -mm=own"
              "json_stringify_any:3:11: error: -mm=own: 'JSON.stringify' of a value of type 'any' is not supported"
              "json_stringify_any_array:3:11: error: -mm=own: 'JSON.stringify' of a value of type 'any\\[\\]' is not supported"
-             "json_stringify_any_field:3:11: error: -mm=own: 'JSON.stringify' of a value of type")
+             "json_stringify_any_field:3:11: error: -mm=own: 'JSON.stringify' of a value of type"
+             "shared_member_read_without_value:4:11: error: Can't resolve property 's' of type Shared<C>")
     string(FIND "${case}" ":" colon)
     string(SUBSTRING "${case}" 0 ${colon} file)
     math(EXPR colon "${colon} + 1")
@@ -72,11 +74,13 @@ foreach(case "map_group_by:4:15: error: -mm=own: 'Map.groupBy' makes a 'Map' tha
 endforeach()
 
 # ...and an error the ownership passes give, after the program is made (compiled to an object): new Array(n).fill(v) of an
-# object, which would sit in every slot (#2057; an object literal made a crash, "null operand found")
+# object, which would sit in every slot (#2057; an object literal made a crash, "null operand found"); values() of a class
+# array held in a global, alone, without "a value that borrows 'it' is used here after" before it (#2065)
 foreach(case "new_array_fill_object:3:15: error: 'fill' would give an element of type '{n:s32}' a second owner"
              "new_array_fill_typed_object:3:15: error: 'fill' would give an element of type '{n:number}' a second owner"
              "new_array_fill_class:3:15: error: 'fill' would give an element of type 'P' a second owner"
-             "new_array_fill_array:3:15: error: 'fill' would give an element of type 's32\\[\\]' a second owner")
+             "new_array_fill_array:3:15: error: 'fill' would give an element of type 's32\\[\\]' a second owner"
+             "values_of_class_array_in_global:4:12: error: 'values' would give an element of type 'C' a second owner")
     string(FIND "${case}" ":" colon)
     string(SUBSTRING "${case}" 0 ${colon} file)
     math(EXPR colon "${colon} + 1")
@@ -87,7 +91,7 @@ foreach(case "new_array_fill_object:3:15: error: 'fill' would give an element of
         ERROR_VARIABLE err
         RESULT_VARIABLE status)
     if(status EQUAL 0 OR NOT "${err}" MATCHES "${file}[.]ts:${expected}"
-       OR "${err}" MATCHES "null operand|Stack dump|Assertion failed")
+       OR "${err}" MATCHES "null operand|Stack dump|Assertion failed|is used here after")
         message(FATAL_ERROR "${file}.ts: expected the error at the program's call, got exit ${status}\n${err}")
     endif()
 endforeach()
