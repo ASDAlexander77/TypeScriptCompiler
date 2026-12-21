@@ -11878,7 +11878,8 @@ static void emitBorrowFacts(mlir::ModuleOp m, llvm::StringRef attrName = SHARED_
 }
 
 // A program that sets a timer (setTimeout, setInterval) runs the timers' callbacks after main returns, in time order
-// (USER RULING 2026-12-18, #1824): the library's __run_timers, called where main returns
+// (USER RULING 2026-12-18, #1824): the library's __run_timers, called where main returns. And one that queues a microtask
+// (queueMicrotask, #2038): the library keeps it as a timer due at once
 static void runTimersAfterMain(mlir::ModuleOp m, CompileOptions &compileOptions)
 {
     // only where the program uses one: the default library's declarations are in every module
@@ -11886,7 +11887,7 @@ static void runTimersAfterMain(mlir::ModuleOp m, CompileOptions &compileOptions)
         auto symbol = m.lookupSymbol(name);
         return symbol && !mlir::SymbolTable::symbolKnownUseEmpty(symbol, m);
     };
-    if (compileOptions.isDLL || (!used("setTimeout") && !used("setInterval")))
+    if (compileOptions.isDLL || (!used("setTimeout") && !used("setInterval") && !used("queueMicrotask")))
     {
         return;
     }
