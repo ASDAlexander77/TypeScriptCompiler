@@ -206,7 +206,9 @@ set(not_compilable_alone
     00literal_symbol_key_object_value.ts
     # errors by design (test-compile-00-tuple-rest-element-error, -index-error)
     00tuple_rest_element_error.ts
-    00tuple_rest_element_index_error.ts)
+    00tuple_rest_element_index_error.ts
+    # an error by design (test-compile-decorator-function-error)
+    decorator_function_error.ts)
 
 file(GLOB corpus "${TESTS_DIR}/*.ts")
 list(SORT corpus)

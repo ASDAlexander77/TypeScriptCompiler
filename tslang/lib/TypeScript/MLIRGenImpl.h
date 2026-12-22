@@ -1485,10 +1485,17 @@ class MLIRGenImpl
     {
         std::string name;
         int length = -1;
+        // where the function is written: the initializer, not a function inside it
+        int64_t pos = -1;
+
+        // of a class expression, which has a name only
+        static constexpr int ClassLength = -2;
     };
 
     // of the functions made, by their symbols' names
     llvm::StringMap<int> functionLengths;
+    // ...and their names as they are written, for console.log of a function found at run time (functionNameText)
+    llvm::StringMap<std::string> functionNames;
     // of the `const` being declared, whose initializer is a function
     WrittenFunction declaredConstFunction;
 
@@ -1532,6 +1539,13 @@ class MLIRGenImpl
             }
 
             written.length = functionLengthOf(functionLike->parameters);
+            written.pos = (int64_t)functionLike->pos.pos;
+        }
+        else if (function == SyntaxKind::ClassExpression)
+        {
+            auto classLike = function.as<ClassExpression>();
+            written.name = classLike->name ? MLIRHelper::getName(classLike->name) : MLIRHelper::getName(item->name);
+            written.length = WrittenFunction::ClassLength;
         }
 
         return written;
@@ -6024,6 +6038,32 @@ class MLIRGenImpl
         BooleanLiterals = 4
     };
 
+    // ...and of a call given a callback, what the callback returns, as it is written: `Array.from(x, (_, i) => i ? "#" :
+    // ".")` is an array of strings (#2180). None with a type written for the callback's result or the call's
+    unsigned wideningLiteralsOfCallback(CallExpression call)
+    {
+        if (call->typeArguments.size() > 0 || call->arguments.size() == 0)
+        {
+            return NoLiterals;
+        }
+
+        auto last = stripParentheses(call->arguments.back());
+        if (last != SyntaxKind::ArrowFunction)
+        {
+            return NoLiterals;
+        }
+
+        auto arrow = last.as<ArrowFunction>();
+        if (arrow->type || arrow->body == SyntaxKind::Block)
+        {
+            return NoLiterals;
+        }
+
+        // (a parameter's own type may be of literals: `xs.map(x => x)`)
+        auto body = stripParentheses(arrow->body.as<Expression>());
+        return body == SyntaxKind::Identifier ? NoLiterals : wideningLiteralsOf(body);
+    }
+
     unsigned wideningLiteralsOf(Expression expressionIn)
     {
         auto expression = stripParentheses(expressionIn);
@@ -6063,6 +6103,8 @@ class MLIRGenImpl
             auto declaration = declarationOfVariable(MLIRHelper::getName(expression.as<Identifier>()));
             return declaration ? declaration->getWideningLiterals() : NoLiterals;
         }
+        case SyntaxKind::CallExpression:
+            return wideningLiteralsOfCallback(expression.as<CallExpression>());
         default:
             return NoLiterals;
         }
@@ -6080,11 +6122,19 @@ class MLIRGenImpl
     }
 
     // `type`, a union of literals or one that may be missing, with its literals of these kinds as the types they are of
+    // (or an array of them)
     mlir::Type widenLiterals(mlir::Location location, mlir::Type type, unsigned kinds)
     {
         if (!type || kinds == NoLiterals)
         {
             return type;
+        }
+
+        if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(type))
+        {
+            auto elementType = arrayType.getElementType();
+            auto widened = widenLiterals(location, elementType, kinds);
+            return widened == elementType ? type : mlir::Type(getArrayType(widened));
         }
 
         if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(type))
@@ -8437,6 +8487,11 @@ class MLIRGenImpl
 
             type = mth.wideStorageType(type);
 
+            // an object made right here (`return { ...s, c: 0 }`), which no other name holds
+            auto madeOf = expressionValue.getDefiningOp<mlir_ts::CastOp>();
+            genContext.passResult->returnsOnlyNewObjects &=
+                isa<mlir_ts::ObjectType>(type) && madeOf && madeOf.getIn().getDefiningOp<mlir_ts::NewOp>();
+
             // if return type is not detected, take first and exit
             if (!genContext.passResult->functionReturnType)
             {
@@ -8450,6 +8505,17 @@ class MLIRGenImpl
             if (iteratorResult && (isa<mlir_ts::UndefinedType>(type) || isa<mlir_ts::NullType>(type)))
             {
                 return mlir::failure();
+            }
+
+            // new objects of the same fields, a number in one and an integer in the other: one type, not a union of the two
+            // (which a reducer returning them was not taken with, #2190)
+            if (genContext.passResult->returnsOnlyNewObjects)
+            {
+                if (auto objectType = mth.mergeObjectNumbers(genContext.passResult->functionReturnType, type))
+                {
+                    genContext.passResult->functionReturnType = objectType;
+                    return mlir::success();
+                }
             }
 
             // otherwise `return undefined` / `return null` are part of the union too (mergeReturnType)
@@ -14660,6 +14726,18 @@ class MLIRGenImpl
         auto saved = mlirGenSaveLogicOneItem(location, leftExpressionValue, rightExpressionValue, genContext);
         EXIT_IF_FAILED(saved)
 
+        // `while ((k = g.exec(s)) !== null)` of a module's `k` under -mm=own: the value given is the variable's now, and is
+        // read from there - used itself it was "used here after its value was moved" (#2195). A local's is so already
+        if (compileOptions.memoryModel == MemoryModelOwn && leftExpression == SyntaxKind::Identifier)
+        {
+            auto loadOp = leftExpressionValue.getDefiningOp<mlir_ts::LoadOp>();
+            if (loadOp && loadOp.getReference().getDefiningOp<mlir_ts::AddressOfOp>()
+                && loadOp.getType() == rightExpressionValue.getType() && mth.ownsHeapMemory(location, loadOp.getType()))
+            {
+                saved = V(builder.create<mlir_ts::LoadOp>(location, loadOp.getType(), loadOp.getReference()));
+            }
+        }
+
         if (leftExpression == SyntaxKind::Identifier)
         {
             renarrowAfterAssignment(location, MLIRHelper::getName(leftExpression.as<Identifier>()), leftExpressionValue,
@@ -19083,6 +19161,10 @@ class MLIRGenImpl
     // mlirGen(CallExpression) after its `new Array(n).fill(v)` hint (#1980)
     ValueOrLogicalResult mlirGenCallExpressionBody(CallExpression callExpression, const GenContext &genContext);
     std::optional<ValueOrLogicalResult> mlirGenFunctionBind(CallExpression callExpression, const GenContext &genContext);
+    std::optional<ValueOrLogicalResult> mlirGenPrototypeCall(CallExpression callExpression, const GenContext &genContext);
+
+    std::optional<ValueOrLogicalResult> mlirGenTimerWithArguments(CallExpression callExpression, const GenContext &genContext);
+
     std::optional<ValueOrLogicalResult> mlirGenFunctionCallApply(CallExpression callExpression, const GenContext &genContext);
     bool declaresThisParameter(Expression callee, Node from);
     mlir::Type overloadReturnTypeOfCall(CallExpression callExpression, const GenContext &genContext);
@@ -21321,6 +21403,12 @@ class MLIRGenImpl
 
     // the adapters of the types boxed while the module's statements were made
     void makePendingAnyKeysAdapters(const GenContext &genContext);
+
+    // `[Function: name]` of a function value whose function is known at run time only (#2186): asked of a function made at
+    // the end of the module, which compares it with each function the module takes as a value
+    static constexpr const char *FUNCTION_NAME_TEXT = ".function_name_text";
+    mlir::Value functionNameText(mlir::Location location, mlir::Value value);
+    void makeFunctionNameText();
 
     // types a keys adapter is being made for: a class with a field of its own type is not made twice
     llvm::DenseSet<uint64_t> anyKeysAdaptersInProgress;
@@ -25250,9 +25338,35 @@ class MLIRGenImpl
                     spreadGenContext.clearReceiverTypes();
                 }
 
+                // `...[1, 2]`: the elements by their numbers (#2194)
+                if (spreadNode == SyntaxKind::ArrayLiteralExpression
+                    && llvm::none_of(spreadNode.as<ArrayLiteralExpression>()->elements, [](Expression element) {
+                           return element == SyntaxKind::SpreadElement || element == SyntaxKind::OmittedExpression;
+                       }))
+                {
+                    for (auto [index, element] : enumerate(spreadNode.as<ArrayLiteralExpression>()->elements))
+                    {
+                        auto elementValue = mlirGen(element, spreadGenContext);
+                        EXIT_IF_FAILED_OR_NO_VALUE(elementValue)
+                        auto elementName = MLIRHelper::TupleFieldName(std::to_string(index), builder.getContext());
+                        EXIT_IF_FAILED(addSpreadFieldInfo(location, oli, elementName, V(elementValue),
+                                                          oli.receiverType ? getTypeByFieldNameFromReceiverType(elementName, oli.receiverType)
+                                                                           : mlir::Type(),
+                                                          genContext))
+                    }
+
+                    continue;
+                }
+
                 auto result = mlirGen(spreadAssignment->expression, spreadGenContext);
                 EXIT_IF_FAILED_OR_NO_VALUE(result)
                 auto tupleValue = V(result);
+
+                // `...null`, `...undefined`: nothing
+                if (isa<mlir_ts::NullType, mlir_ts::UndefinedType>(tupleValue.getType()))
+                {
+                    continue;
+                }
 
                 // `...opt` of a `v?: T` field: spread T's fields - with their defaults when it has no value, as for
                 // a plain T field before `?` made it optional (`{...undefined}` adds no field, which a fixed
@@ -26509,6 +26623,8 @@ class MLIRGenImpl
             newClassPtr->processing = state;
         }        
     }
+
+    mlir::LogicalResult checkDecoratorFunctions(ClassLikeDeclaration classDeclarationAST, const GenContext &genContext);
 
     std::pair<mlir::LogicalResult, mlir::StringRef> mlirGen(ClassLikeDeclaration classDeclarationAST,
                                                             const GenContext &genContext);
@@ -29510,6 +29626,19 @@ class MLIRGenImpl
                                                     const GenContext &genContext);
     ValueOrLogicalResult castAnyToTuple(mlir::Location location, mlir::Type type, mlir::Value value,
                                         const GenContext &genContext);
+    // the interfaces an `any` is being cast to, the innermost last (castAnyToInterface)
+    SmallVector<mlir::Type> interfacesBeingUnboxed;
+    bool unboxingInterfaceNested = false;
+
+    std::optional<ValueOrLogicalResult> castAnyToUnionOfInterfaces(mlir::Location location, mlir_ts::UnionType unionType,
+                                                                   mlir::Value value, const GenContext &genContext);
+    std::optional<ValueOrLogicalResult> castAnyToArrayChecked(mlir::Location location, mlir_ts::ArrayType arrayType,
+                                                               mlir::Value value, const GenContext &genContext);
+    // the cast castAnyToArrayChecked makes itself
+    bool castingAnyOfArrayChecked = false;
+
+    ValueOrLogicalResult castAnyToObjectByFields(mlir::Location location, mlir_ts::ObjectType objectType,
+                                                 mlir::Value value, const GenContext &genContext);
     ValueOrLogicalResult castAnyToTupleOfNumbers(mlir::Location location, mlir::Type type, mlir::Value value,
                                                  const GenContext &genContext);
 
@@ -33669,7 +33798,8 @@ class MLIRGenImpl
     // the fields of an object type and of the object types they hold, counted up to `limit`
     static size_t countObjectMembers(mlir::Type type, size_t limit)
     {
-        auto tupleType = dyn_cast_or_null<mlir_ts::TupleType>(type);
+        auto objectType = dyn_cast_or_null<mlir_ts::ObjectType>(type);
+        auto tupleType = dyn_cast_or_null<mlir_ts::TupleType>(objectType ? objectType.getStorageType() : type);
         if (!tupleType)
         {
             return 0;

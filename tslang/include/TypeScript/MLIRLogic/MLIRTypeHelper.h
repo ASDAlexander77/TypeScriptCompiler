@@ -5253,6 +5253,40 @@ class MLIRTypeHelper
         return mlir_ts::TupleType::get(context, resultFields);
     }
 
+    // The object type of two literals of the same fields, the integers of one numbers in the other (`{ c: s.c + n }` and
+    // `{ c: 0 }`): `{ c: number }`, as TypeScript has them. None where any other field differs
+    mlir::Type mergeObjectNumbers(mlir::Type left, mlir::Type right)
+    {
+        auto fieldsOf = [](mlir::Type type) {
+            auto objectType = dyn_cast_or_null<mlir_ts::ObjectType>(type);
+            return objectType ? dyn_cast<mlir_ts::TupleType>(objectType.getStorageType()) : mlir_ts::TupleType();
+        };
+
+        auto leftTuple = fieldsOf(left);
+        auto rightTuple = fieldsOf(right);
+        if (!leftTuple || !rightTuple || leftTuple.size() != rightTuple.size())
+        {
+            return mlir::Type();
+        }
+
+        llvm::SmallVector<mlir_ts::FieldInfo> fields;
+        for (auto [leftField, rightField] : llvm::zip(leftTuple.getFields(), rightTuple.getFields()))
+        {
+            auto isNumeric = [](mlir::Type type) { return isa<mlir::IntegerType, mlir_ts::NumberType>(type); };
+            auto same = leftField.type == rightField.type;
+            if (leftField.id != rightField.id || !same && !(isNumeric(leftField.type) && isNumeric(rightField.type)))
+            {
+                return mlir::Type();
+            }
+
+            auto field = leftField;
+            field.type = same ? leftField.type : mlir::Type(mlir_ts::NumberType::get(context));
+            fields.push_back(field);
+        }
+
+        return mlir_ts::ObjectType::get(mlir_ts::TupleType::get(context, fields));
+    }
+
     // A function's inferred return type is the union of what it returns: `return "a"` with `return undefined` is
     // string | undefined, as in TypeScript. mergeType absorbs undefined and null into the other type, as an
     // initializer would; here they are kept, and so per field of a returned tuple ({value, done} of a generator).

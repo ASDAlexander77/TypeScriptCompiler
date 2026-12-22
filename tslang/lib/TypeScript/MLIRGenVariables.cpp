@@ -2431,8 +2431,13 @@ namespace mlirgen
             // `let x = b ? 1.25 : 2.1` is a number, as `let x = 1.25` is: no type is written, so the values it starts as
             // are no restriction (#1763). It was `1.25 | 2.1`, and `x += 0.5` was refused
             if (auto initValue = std::get<1>(typeAndInit);
-                initValue && std::get<2>(typeAndInit) == TypeProvided::No && !isConstVariable)
+                initValue && std::get<2>(typeAndInit) == TypeProvided::No
+                && (!isConstVariable || compileOptions.memoryModel != MemoryModelOwn
+                                            && isa<mlir_ts::ArrayType>(initValue.getType()) && item->initializer
+                                            && stripParentheses(item->initializer) == SyntaxKind::CallExpression))
             {
+                // (a `const` of a call that makes an array: its elements are written later, `const g = Array.from(...)`.
+                // Not under -mm=own, which takes the cast array for a second holder of it)
                 if (auto widened = widenLiterals(location, initValue.getType(), wideningLiterals()); widened != initValue.getType())
                 {
                     auto widenedValue = cast(location, widened, initValue, genContext);

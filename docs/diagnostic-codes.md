@@ -894,3 +894,4 @@ In the text, `…` stands for the parts of the message made at compile time (nam
 | 20884 | error | -mm=own: this '…' callback returns its accumulator '…', a borrow of what '…' gave it, which -mm=own cannot give back; return a new accumulator ('{ ...acc, k: v }', '[...acc, x]'), or write the loop with 'for...of' | MLIRGenExpressions.cpp |
 | 20885 | error | -mm=own: this 'map' callback returns its element '…', which the array owns and the new array would own too; return a copy ('[...…]', '{ ...… }'), or hold 'Shared<T>' elements | MLIRGenExpressions.cpp |
 | 20886 | error | can't read the field '…' of '…' to spread it | MLIRGenImpl.h, MLIRGenVariables.cpp |
+| 20887 | error | decorator functions are not supported: '…' would never be called. Call it, or wrap the method in it, where the class is used | MLIRGenClasses.cpp |

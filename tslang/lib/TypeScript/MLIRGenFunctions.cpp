@@ -1051,6 +1051,19 @@ namespace mlirgen
 
         auto fullName = funcProto->getName();
         functionLengths[fullName] = functionLengthOf(functionLikeDeclarationBaseAST->parameters);
+        if (functionLikeDeclarationBaseAST == SyntaxKind::FunctionDeclaration
+            || functionLikeDeclarationBaseAST == SyntaxKind::FunctionExpression
+            || functionLikeDeclarationBaseAST == SyntaxKind::ArrowFunction)
+        {
+            auto writtenName = functionLikeDeclarationBaseAST->name ? MLIRHelper::getName(functionLikeDeclarationBaseAST->name)
+                               : declaredConstFunction.pos == (int64_t)functionLikeDeclarationBaseAST->pos.pos
+                                   ? declaredConstFunction.name : std::string();
+            // (a helper's name is the compiler's)
+            if (!writtenName.empty() && !StringRef(writtenName).starts_with("."))
+            {
+                functionNames[fullName] = writtenName;
+            }
+        }
         // (what a call of it gives is a promise, of an `any` as well: `a().then(f)`, mlirGenPropertyAccessExpressionLogic)
         if (hasModifier(functionLikeDeclarationBaseAST, SyntaxKind::AsyncKeyword))
         {

@@ -2743,6 +2743,34 @@ namespace mlirgen
             }
         }
 
+        // `A.name` of a class itself, whose own static `name` goes first: its name in the source (#2192)
+        if (namePtr == "name" && isa<mlir_ts::ClassType>(expressionValue.getType()))
+        {
+            auto classInfo = getClassInfoByFullName(mlir::cast<mlir_ts::ClassType>(expressionValue.getType()).getName().getValue());
+            std::string className;
+            if (classInfo && expressionValue.getDefiningOp<mlir_ts::ClassRefOp>())
+            {
+                className = classInfo->name.take_until([](char c) { return c == '<'; }).str();
+            }
+            else if (expression == SyntaxKind::Identifier)
+            {
+                // (a class expression a const holds)
+                auto variableName = MLIRHelper::getName(expression.as<Identifier>());
+                auto variable = symbolTable.lookup(variableName).second;
+                if (!variable && getGlobalsMap().count(variableName))
+                {
+                    variable = getGlobalsMap().lookup(variableName);
+                }
+
+                className = variable && variable->functionLength == WrittenFunction::ClassLength ? variable->functionName : std::string();
+            }
+
+            if (!className.empty() && !evaluateProperty(location, expressionValue, "name", genContext))
+            {
+                return V(builder.create<mlir_ts::ConstantOp>(location, getStringType(), builder.getStringAttr(className)));
+            }
+        }
+
         // `f.length` of one, and both of a function a const holds that reads itself or its variables (#2161)
         if ((namePtr == "length" || namePtr == "name") && mth.isAnyFunctionType(expressionValue.getType()))
         {
@@ -4837,6 +4865,200 @@ namespace mlirgen
     // declares `this` (its first parameter, as `bind` gives it), `f(a, b)` of any other - `obj` still evaluated, as
     // JavaScript evaluates it - and `f(obj, ...xs)` / `f(...xs)` for `apply`. Not a `call` or `apply` of the value's own (an
     // object or a class with one), nor of a method value (`o.m.call(p)`, whose `this` is its object).
+    // `Array.prototype.slice.call(a, 1)`: `a.slice(1)`, and `Object.prototype.toString.call(x)`: "[object Array]" (#2191)
+    std::optional<ValueOrLogicalResult> MLIRGenImpl::mlirGenPrototypeCall(CallExpression callExpression, const GenContext &genContext)
+    {
+        auto callee = stripParentheses(callExpression->expression);
+        if (callee != SyntaxKind::PropertyAccessExpression || callExpression->questionDotToken || callExpression->arguments.size() == 0
+            || MLIRHelper::getName(callee.as<PropertyAccessExpression>()->name) != "call"
+            || llvm::any_of(callExpression->arguments, [](Expression argument) { return argument == SyntaxKind::SpreadElement; }))
+        {
+            return std::nullopt;
+        }
+
+        auto method = stripParentheses(callee.as<PropertyAccessExpression>()->expression);
+        auto prototype = method == SyntaxKind::PropertyAccessExpression ? method.as<PropertyAccessExpression>()->expression.as<Expression>() : Expression();
+        if (!prototype || prototype != SyntaxKind::PropertyAccessExpression
+            || MLIRHelper::getName(prototype.as<PropertyAccessExpression>()->name) != "prototype"
+            || prototype.as<PropertyAccessExpression>()->expression != SyntaxKind::Identifier)
+        {
+            return std::nullopt;
+        }
+
+        auto owner = MLIRHelper::getName(prototype.as<PropertyAccessExpression>()->expression.as<Identifier>());
+        auto name = MLIRHelper::getName(method.as<PropertyAccessExpression>()->name);
+        auto location = loc(callExpression);
+        if (owner == "Array" || owner == "String" || owner == "Number")
+        {
+            NodeFactory nf(NodeFactoryFlags::None);
+            NodeArray<Expression> arguments;
+            for (size_t index = 1; index < callExpression->arguments.size(); index++)
+            {
+                arguments.push_back(callExpression->arguments[index]);
+            }
+
+            auto access = nf.createPropertyAccessExpression(callExpression->arguments[0], method.as<PropertyAccessExpression>()->name);
+            access->pos = callee->pos;
+            access->_end = callee->_end;
+            auto call = nf.createCallExpression(access, undefined, arguments);
+            call->pos = callExpression->pos;
+            call->_end = callExpression->_end;
+            call->parent = callExpression->parent;
+            return mlirGen(call.as<CallExpression>(), genContext);
+        }
+
+        if (owner != "Object" || name != "toString" || callExpression->arguments.size() != 1)
+        {
+            return std::nullopt;
+        }
+
+        auto given = mlirGen(callExpression->arguments[0], genContext);
+        if (given.failed_or_no_value())
+        {
+            return ValueOrLogicalResult(mlir::failure());
+        }
+
+        auto value = V(given);
+        if (auto classType = dyn_cast<mlir_ts::ClassType>(value.getType()))
+        {
+            auto classInfo = getClassInfoByFullName(classType.getName().getValue());
+            mlir::Value tag;
+            if (classInfo && classInfo->findMethod("get_" SYMBOL_TO_STRING_TAG))
+            {
+                auto tagText = mlirGenCallThisMethod(location, value, "get_" SYMBOL_TO_STRING_TAG, undefined, undefined, genContext);
+                if (tagText.failed_or_no_value())
+                {
+                    return ValueOrLogicalResult(mlir::failure());
+                }
+
+                tag = V(tagText);
+            }
+            else
+            {
+                // (the library's classes JavaScript has a tag for: an error of any class is "Error")
+                auto className = classType.getName().getValue().take_until([](char c) { return c == '<'; });
+                std::function<bool(ClassInfo::TypePtr)> isError = [&](ClassInfo::TypePtr info) {
+                    return info && (info->fullName == "Error" || llvm::any_of(info->baseClasses, isError));
+                };
+                auto known = isError(classInfo) ? StringRef("Error")
+                    : className == "Date" || className == "RegExp" || className == "Map" || className == "Set" || className == "WeakMap"
+                          || className == "WeakSet" || className == "WeakRef" || className == "ArrayBuffer" || className == "DataView"
+                    ? className : StringRef("Object");
+                tag = mlirGenStringValue(location, known.str());
+            }
+
+            return concatStrings(location, {mlirGenStringValue(location, "[object "), tag, mlirGenStringValue(location, "]")});
+        }
+
+        auto anyValue = cast(location, getAnyType(), value, genContext);
+        if (anyValue.failed_or_no_value())
+        {
+            return ValueOrLogicalResult(mlir::failure());
+        }
+
+        return callInspectHelper(location, "object_tag",
+            "function __object_tag<TObjectTag>(__v: TObjectTag): string {\n"
+            "    const __t = typeof __v;\n"
+            "    if (__t == 'undefined') return \"[object Undefined]\";\n"
+            "    if (__t == 'null') return \"[object Null]\";\n"
+            "    if (__t == 'string' || __t == 'char') return \"[object String]\";\n"
+            "    if (__t == 'boolean') return \"[object Boolean]\";\n"
+            "    if (__t == 'array') return \"[object Array]\";\n"
+            "    if (__t == 'function') return \"[object Function]\";\n"
+            "    if (__t == 'bigint') return \"[object BigInt]\";\n"
+            "    if (__t == 'symbol') return \"[object Symbol]\";\n"
+            "    if (__t == 'object' || __t == 'tuple' || __t == 'class' || __t == 'interface') return \"[object Object]\";\n"
+            "    return \"[object Number]\";\n"
+            "}\n", V(anyValue), genContext);
+    }
+
+    // `setTimeout(f, 5, a, b)`: `setTimeout(() => f(a, b), 5)`, f, a and b read now (#2183). A program's own function of
+    // the name is called as it is
+    std::optional<ValueOrLogicalResult> MLIRGenImpl::mlirGenTimerWithArguments(CallExpression callExpression, const GenContext &genContext)
+    {
+        auto callee = callExpression->expression.as<Expression>();
+        if (callee != SyntaxKind::Identifier || callExpression->arguments.size() < 3)
+        {
+            return std::nullopt;
+        }
+
+        auto name = MLIRHelper::getName(callee.as<Identifier>());
+        if ((name != "setTimeout" && name != "setInterval") || symbolTable.lookup(name).first
+            || llvm::any_of(callExpression->arguments, [](Expression argument) { return argument == SyntaxKind::SpreadElement; }))
+        {
+            return std::nullopt;
+        }
+
+        auto calleeType = evaluate(callee, genContext);
+        auto functionType = calleeType ? dyn_cast<mlir_ts::FunctionType>(calleeType) : mlir_ts::FunctionType();
+        if (!functionType || functionType.getNumInputs() != 2)
+        {
+            return std::nullopt;
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        auto placed = [&](auto node) {
+            node->pos = callExpression->pos;
+            node->_end = callExpression->_end;
+            return node;
+        };
+
+        SymbolTableScopeT varScope(symbolTable);
+        NodeArray<Expression> given;
+        auto callback = stripParentheses(callExpression->arguments[0]);
+        for (auto [index, argument] : enumerate(callExpression->arguments))
+        {
+            auto isWritten = stripParentheses(argument) == SyntaxKind::StringLiteral || stripParentheses(argument) == SyntaxKind::NumericLiteral;
+            if (index == 1 || isWritten
+                || (index == 0 && (callback == SyntaxKind::ArrowFunction || callback == SyntaxKind::FunctionExpression
+                                   || callback == SyntaxKind::PropertyAccessExpression)))
+            {
+                if (index > 1)
+                {
+                    given.push_back(argument);
+                }
+
+                continue;
+            }
+
+            auto value = mlirGen(argument, genContext);
+            if (value.failed_or_no_value())
+            {
+                return ValueOrLogicalResult(mlir::failure());
+            }
+
+            auto variableName = StringRef(".timer_argument" + std::to_string(index)).copy(stringAllocator);
+            auto variable = std::make_shared<VariableDeclarationDOM>(variableName, V(value).getType(), loc(argument));
+            if (mlir::failed(declare(loc(argument), variable, V(value), genContext)))
+            {
+                return ValueOrLogicalResult(mlir::failure());
+            }
+
+            auto read = placed(nf.createIdentifier(stows(variableName.str()))).as<Expression>();
+            if (index == 0)
+            {
+                callback = read;
+            }
+            else
+            {
+                given.push_back(read);
+            }
+        }
+
+        auto call = placed(nf.createCallExpression(callback, undefined, given));
+        NodeArray<Statement> statements;
+        statements.push_back(placed(nf.createExpressionStatement(call)));
+        auto arrow = placed(nf.createArrowFunction(undefined, undefined, NodeArray<ParameterDeclaration>(), undefined,
+                                                   nf.createToken(SyntaxKind::EqualsGreaterThanToken),
+                                                   placed(nf.createBlock(statements, false))));
+        NodeArray<Expression> arguments;
+        arguments.push_back(arrow);
+        arguments.push_back(callExpression->arguments[1]);
+        auto timer = placed(nf.createCallExpression(callee, undefined, arguments));
+        timer->parent = callExpression->parent;
+        return mlirGen(timer.as<CallExpression>(), genContext);
+    }
+
     std::optional<ValueOrLogicalResult> MLIRGenImpl::mlirGenFunctionCallApply(CallExpression callExpression, const GenContext &genContext)
     {
         auto callee = stripParentheses(callExpression->expression);
@@ -5588,6 +5810,16 @@ namespace mlirgen
                     return mlirGen(inExpression.as<Expression>(), genContext);
                 }
             }
+        }
+
+        if (auto made = mlirGenPrototypeCall(callExpression, genContext))
+        {
+            return *made;
+        }
+
+        if (auto made = mlirGenTimerWithArguments(callExpression, genContext))
+        {
+            return *made;
         }
 
         // `f.bind(obj)` of a function value (#1970)
@@ -8060,7 +8292,14 @@ namespace mlirgen
                 return mlirGen(call.as<CallExpression>(), genContext);
             }
 
-            if (!isTypedArray && argumentType && isa<mlir_ts::StringType>(mth.stripLiteralType(argumentType)))
+            // (and a class of the program that is iterable, #2177; a Set or a Map given has a constructor of its own)
+            auto ofIterableClass = [&]() {
+                auto classType = argumentType ? dyn_cast<mlir_ts::ClassType>(argumentType) : mlir_ts::ClassType();
+                auto name = classType ? classType.getName().getValue() : StringRef();
+                return classType && !name.starts_with("Set<") && !name.starts_with("Map<") && isIterable();
+            };
+            if (!isTypedArray && argumentType
+                && (isa<mlir_ts::StringType>(mth.stripLiteralType(argumentType)) || ofIterableClass()))
             {
                 NodeFactory nf(NodeFactoryFlags::None);
                 NodeArray<Expression> spreadItems;

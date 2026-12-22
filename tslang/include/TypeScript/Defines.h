@@ -966,6 +966,7 @@
 #define TYPE_KIND_SYMBOL 11
 #define TYPE_KIND_UNDEFINED 12
 #define TYPE_KIND_NULL 13
+#define TYPE_KIND_BIGINT 14
 
 #define DEFAULT_LIB_DIR "defaultlib"
 #define DEFAULT_LIB_NAME "TypeScriptDefaultLib"

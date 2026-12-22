@@ -1,0 +1,27 @@
+b undefined
+c 1
+1 2
+{"v":1,"next":{"v":2}}
+{"k":"bin","op":"+","l":{"k":"num","v":2},"r":{"k":"neg","e":{"k":"num","v":3}}}
+num
+{"n":1,"r":{"l":{"n":3},"m":2}} 3
+[object Array] [object String] [object Null]
+[ 2, 3 ]
+[ '@', '#' ]
+[ 'b', 'a', 'c' ]
+[ 'b', 'a' ]
+4
+{ c: 2 }
+3
+1
+7
+5
+3
+8
+1
+5 4
+a b
+c d
+[ [ 1.5, 2 ] ]
+x 2
+done.

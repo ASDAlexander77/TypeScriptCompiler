@@ -4064,6 +4064,8 @@ namespace mlirgen
             return mlir::failure();
         }
 
+        makeFunctionNameText();
+
         // the `any` to interface casts made before a later body gave a class a vtable for the interface
         refreshAnyToInterfaceCasts(genContext);
 
