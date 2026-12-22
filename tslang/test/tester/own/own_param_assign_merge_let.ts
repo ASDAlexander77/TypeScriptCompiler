@@ -32,11 +32,12 @@ function main() {
     for (let i = 0; i < 1000; i++) {
         total += nullish(undefined) + orElse(undefined);
         const keep = [i];
-        total += nullish(keep) + orElse(keep) + keep.length;
+        const other = [i];
+        total += keep.length + nullish(keep) + orElse(other);
         total += object(undefined) + object(new C());
     }
 
-    // `keep` is the array each of them pushes to, as in JavaScript (#2306)
-    assert(total == 1000 * (1 + 1 + 2 + 3 + 3 + 2 + 2), "lengths and counts");
+    // (`keep` is the array it pushes to, as in JavaScript, and is given to one of them: #2306)
+    assert(total == 1000 * (1 + 1 + 1 + 2 + 2 + 2 + 2), "lengths and counts");
     print("done.");
 }

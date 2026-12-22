@@ -253,9 +253,22 @@ namespace own_signature
                 return true;
             }
 
-            auto callOp = users.size() == 1 ? mlir::dyn_cast<mlir_ts::CallOp>(users.front()) : mlir_ts::CallOp();
-            auto caller = callOp ? callOp->getParentOfType<mlir_ts::FuncOp>() : mlir_ts::FuncOp();
-            return caller && caller != funcOp && callOp.getCallee() == funcOp.getSymName() && !mayRunAgain(callOp) && isRunOnce(caller);
+            // (a call names it itself, or by a reference to it that only the call reads)
+            auto *callOp = users.size() == 1 ? users.front() : nullptr;
+            auto calls = false;
+            if (auto symbolRefOp = mlir::dyn_cast_or_null<mlir_ts::SymbolRefOp>(callOp))
+            {
+                callOp = symbolRefOp->hasOneUse() ? *symbolRefOp->getUsers().begin() : nullptr;
+                auto indirectOp = mlir::dyn_cast_or_null<mlir_ts::CallIndirectOp>(callOp);
+                calls = indirectOp && indirectOp.getCallee() == symbolRefOp.getResult();
+            }
+            else if (auto callee = callOp ? directCallee(callOp) : mlir::FlatSymbolRefAttr())
+            {
+                calls = callee.getValue() == funcOp.getSymName();
+            }
+
+            auto caller = calls ? callOp->getParentOfType<mlir_ts::FuncOp>() : mlir_ts::FuncOp();
+            return caller && caller != funcOp && !mayRunAgain(callOp) && isRunOnce(caller);
         };
 
         // each candidate with the value its initializer gives it, and the store that does, if any

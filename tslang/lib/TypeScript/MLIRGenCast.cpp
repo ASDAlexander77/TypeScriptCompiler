@@ -5715,9 +5715,46 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 && widensFields(srcElementType, elementType);
         };
 
+        // ...and an array of a type given as an array of a union it is a member of, or of what may be undefined (`const u:
+        // (number | string)[] = names` of a `string[]`): each element is made the union's, which is laid out with its tag.
+        // It was refused when lowered, "cast from array type ... is not supported"; an `s32[]` was taken
+        auto joinsUnion = [&]() {
+            std::function<void(mlir::Type, SmallVector<mlir::Type> &)> addMembers = [&](mlir::Type type, SmallVector<mlir::Type> &members) {
+                if (auto unionType = dyn_cast<mlir_ts::UnionType>(type))
+                {
+                    for (auto member : unionType.getTypes())
+                    {
+                        addMembers(member, members);
+                    }
+                }
+                else if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(type))
+                {
+                    addMembers(optionalType.getElementType(), members);
+                    members.push_back(getUndefinedType());
+                }
+                else
+                {
+                    members.push_back(type);
+                }
+            };
+
+            // (one with no tag - classes, `T | null` of a reference - is laid out as its members are: the same array)
+            mlir::Type baseType;
+            auto unionType = dyn_cast<mlir_ts::UnionType>(elementType);
+            if (!isa<mlir_ts::OptionalType>(elementType) && !(unionType && mth.isUnionTypeNeedsTag(location, unionType, baseType)))
+            {
+                return false;
+            }
+
+            SmallVector<mlir::Type> srcMembers, members;
+            addMembers(srcElementType, srcMembers);
+            addMembers(elementType, members);
+            return llvm::all_of(srcMembers, [&](mlir::Type member) { return llvm::is_contained(members, member); });
+        };
+
         if (srcElementType == elementType
             || !((isNumericSource(srcElementType) && isNumericTarget(elementType)) || boxesElements() || narrowsElements()
-                 || adaptsFunctions() || boxesTuples() || makesInterfaces() || unboxesElements() || widensObjects()))
+                 || adaptsFunctions() || boxesTuples() || makesInterfaces() || unboxesElements() || widensObjects() || joinsUnion()))
         {
             return std::nullopt;
         }

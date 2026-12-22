@@ -66,6 +66,17 @@ let count = 1;
 count += 5;
 class Counted { static c = count; }
 
+// an array of a type given as an array of a union holding it, or of what may be undefined
+function countOf(u: (number | string)[]) { return u.length; }
+function joinsUnion() {
+    const names: string[] = ["a", "b"];
+    const numbers: number[] = [1.5, 2];
+    const both: (number | string)[] = names;
+    const more: (number | string)[] = numbers;
+    const maybe: (string | undefined)[] = names;
+    console.log(both, more, maybe, countOf(names), countOf(numbers));
+}
+
 function main() {
     lengths();
     console.log(area({ k: "c", r: 2 }), area({ k: "s", w: 3 }));
@@ -79,6 +90,7 @@ function main() {
     afterReturn({ n: 2 }); afterReturn(undefined); afterReturn(5);
     shared();
     console.log(Made.a, Made.n, Counted.c);
+    joinsUnion();
     console.log("done.");
 }
 main();
