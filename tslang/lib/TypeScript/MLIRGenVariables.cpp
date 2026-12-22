@@ -1787,8 +1787,9 @@ namespace mlirgen
         }
 
         // the rest of an `any`: the keys it has at run time and the pattern does not name, an `any` (#2238). Not under
-        // -mm=own, which reads no `any` by key
-        if (isa<mlir_ts::AnyType>(init.getType()) && compileOptions.memoryModel != MemoryModelOwn)
+        // -mm=own, which reads no `any` by key, nor without the default library, which has the dictionary it is
+        if (isa<mlir_ts::AnyType>(init.getType()) && compileOptions.memoryModel != MemoryModelOwn
+            && getGenericClassInfoByFullName(OBJECT_DICTIONARY_CLASS_NAME))
         {
             return mlirGenRestOfDictionary(location, objectBindingPattern, init, genContext);
         }

@@ -8681,6 +8681,12 @@ namespace mlirgen
                     auto ofFunction = false;
                     for (auto property : argument.as<ObjectLiteralExpression>()->properties)
                     {
+                        // (`{ w: x => x, r: () => 0 }` of `{ w: (x: T) => U; r: () => T }`: its `r` gives a T too, an integer)
+                        if (isResultInferredMember(property) && !hasUntypedParameter(property.as<PropertyAssignment>()->initializer))
+                        {
+                            return false;
+                        }
+
                         ofFunction = ofFunction || (property == SyntaxKind::PropertyAssignment
                             && property.as<PropertyAssignment>()->initializer != SyntaxKind::ObjectLiteralExpression
                             && hasUntypedParameter(property.as<PropertyAssignment>()->initializer));
