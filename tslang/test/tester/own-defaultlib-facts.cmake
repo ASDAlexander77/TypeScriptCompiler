@@ -104,6 +104,19 @@ if(NOT status EQUAL 0 OR NOT out MATCHES "done\.")
     message(FATAL_ERROR "${MODE} -mm=${MM}: exit ${status}\n${out}\n${err}")
 endif()
 
+# a test with a <test>.expected beside it: its whole output is that
+string(REGEX REPLACE "\\.ts$" ".expected" expected_file "${TEST}")
+if(EXISTS "${expected_file}")
+    file(READ "${expected_file}" expected)
+    string(REPLACE "\r" "" expected "${expected}")
+    string(REPLACE "\r" "" printed "${out}")
+    string(STRIP "${expected}" expected)
+    string(STRIP "${printed}" printed)
+    if(NOT printed STREQUAL expected)
+        message(FATAL_ERROR "${MODE} -mm=${MM}: printed\n${printed}\nnot\n${expected}")
+    endif()
+endif()
+
 # with --own-fallback=count, the program exercises it: a value is counted
 if(EXTRA MATCHES "own-fallback")
     string(FIND "${build_log}${out}${err}" "counts this object here" counted)
