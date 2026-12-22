@@ -1,0 +1,16 @@
+x
+y
+1
+2
+x+y 1+2
+3
+[ 5, 5 ]
+north
+south
+{ a: 1, b: 2 } 3
+a
+3 none
+h [ 'e', 'l', 'l', 'o' ] Word
+1 2 [ 'n', 'z', 'q' ]
+1 2 s
+done.

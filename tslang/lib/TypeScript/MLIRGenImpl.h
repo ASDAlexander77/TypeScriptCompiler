@@ -5713,6 +5713,12 @@ class MLIRGenImpl
                 isNamedByReceiver = false;
             }
 
+            // ...and a variable of a union or of a `Fn | undefined`, which holds the function and a tag (#2283)
+            if (isNamedByReceiver && type && isa<mlir_ts::UnionType, mlir_ts::OptionalType>(type))
+            {
+                isNamedByReceiver = false;
+            }
+
             // ...as is any function type the function is adapted to: one with other parameters, or with a rest parameter
             // (`const f: (...a: number[]) => number = (a, b) => a + b`, #1683)
             if (isNamedByReceiver && type && mth.isAnyFunctionType(type))
@@ -7404,6 +7410,10 @@ class MLIRGenImpl
         const FunctionPrototypeDOM::TypePtr &funcProto, const GenContext &genContext);
 
     mlir::LogicalResult mlirGen(FunctionDeclaration functionDeclarationAST, const GenContext &genContext);
+
+    void setFunctionOfUnionReceiver(Node function, GenContext &genContext);
+
+    mlir::Type functionTypeOfUnion(mlir::Type type);
 
     ValueOrLogicalResult mlirGen(FunctionExpression functionExpressionAST, const GenContext &genContext);
 
@@ -12537,6 +12547,18 @@ class MLIRGenImpl
         return true;
     }
 
+    std::optional<ValueOrLogicalResult> mlirGenCallByLiteralKey(mlir::Location location, CallExpression callExpression,
+                                                                mlir::Type funcType, const GenContext &genContext);
+
+    std::optional<ValueOrLogicalResult> mlirGenObjectValueOf(mlir::Location location, mlir::Value value, const GenContext &genContext);
+
+    // the characters of a string, as `for...of` walks them (`[...text]`, #1777)
+    static constexpr const char *UTF8_CHARS_HELPER_SOURCE = "function __utf8_chars<S>(s: S): string[] {\n"
+                                                            "const r: string[] = [];\n"
+                                                            "for (const c of s) r.push(c);\n"
+                                                            "return r;\n"
+                                                            "}\n";
+
     // `ofMember` of the member a tagged union holds, each member tested for in turn by its tag (isUnionToldApartByTag)
     ValueOrLogicalResult mlirGenOfUnionMember(mlir::Location location, mlir::Type resultType, mlir::Value unionValue,
         std::function<ValueOrLogicalResult(mlir::Value)> ofMember, const GenContext &genContext)
@@ -17025,6 +17047,30 @@ class MLIRGenImpl
                     auto primitive = mlirGenCallThisMethod(location, *operand, "valueOf", undefined, undefined, genContext);
                     EXIT_IF_FAILED_OR_NO_VALUE(primitive)
                     *operand = V(primitive);
+                }
+            }
+        }
+
+        // an object literal's valueOf where JavaScript asks for a primitive (`o + 1`, `o > 5`, `o == 5`, #2282)
+        {
+            auto isObject = [](mlir::Value operand) {
+                return isa<mlir_ts::ObjectType, mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::ClassType,
+                           mlir_ts::InterfaceType, mlir_ts::NullType, mlir_ts::UndefinedType>(operand.getType());
+            };
+            auto equality = opCode == SyntaxKind::EqualsEqualsToken || opCode == SyntaxKind::ExclamationEqualsToken;
+            auto asksForPrimitive = opCode == SyntaxKind::PlusToken || opCode == SyntaxKind::LessThanToken
+                || opCode == SyntaxKind::LessThanEqualsToken || opCode == SyntaxKind::GreaterThanToken
+                || opCode == SyntaxKind::GreaterThanEqualsToken
+                || (equality && isObject(leftExpressionValue) != isObject(rightExpressionValue));
+            if (asksForPrimitive)
+            {
+                for (auto *operand : {&leftExpressionValue, &rightExpressionValue})
+                {
+                    if (auto given = mlirGenObjectValueOf(location, *operand, genContext))
+                    {
+                        EXIT_IF_FAILED_OR_NO_VALUE((*given))
+                        *operand = V((*given));
+                    }
                 }
             }
         }
@@ -22777,6 +22823,14 @@ class MLIRGenImpl
                 applyCast = true;
             }
 
+            // `[fail()]`, an element of type never alone (`Promise.all([Promise.reject(e)])`, #2273): an array of the default
+            // type, as nothing can be stored as a never
+            if (isa_and_nonnull<mlir_ts::NeverType>(accumulatedArrayElementType) && defaultElementType)
+            {
+                accumulatedArrayElementType = mlir::Type();
+                applyCast = true;
+            }
+
             if (dataType == TypeData::Array)
             {
                 // `[[]]`: its elements are arrays of the default type, not the default type itself (an `any`
@@ -23215,11 +23269,7 @@ class MLIRGenImpl
         {
             if (!existGenericFunctionMap(".utf8_chars"))
             {
-                std::string src = "function __utf8_chars<S>(s: S): string[] {\n"
-                                  "const r: string[] = [];\n"
-                                  "for (const c of s) r.push(c);\n"
-                                  "return r;\n"
-                                  "}\n";
+                std::string src = UTF8_CHARS_HELPER_SOURCE;
                 MLIRLocationGuard vgLoc(overwriteLoc);
                 overwriteLoc = location;
                 if (mlir::failed(parsePartialStatements(stows(src))))
@@ -23457,7 +23507,8 @@ class MLIRGenImpl
         // (`[x => x]`), as a field's is (TSLANG 106); left generic, the array stored the address of a
         // function never made ('llvm.mlir.addressof' op must reference a global)
         if (item != SyntaxKind::SpreadElement && isGenericFunctionReference(itemValue)
-            && !(recevierContext.receiverElementType && mth.isAnyFunctionType(recevierContext.receiverElementType)))
+            && !(recevierContext.receiverElementType && (mth.isAnyFunctionType(recevierContext.receiverElementType)
+                                                         || functionTypeOfUnion(recevierContext.receiverElementType))))
         {
             auto instantiated = instantiateGenericFunctionWithAny(location, itemValue, genContext);
             EXIT_IF_FAILED_OR_NO_VALUE(instantiated)
@@ -23469,6 +23520,31 @@ class MLIRGenImpl
         if (item == SyntaxKind::SpreadElement)
         {
             auto firstAdded = values.size();
+            // an array spread into console.log: each element printed as an argument is, a string as it is (#2281)
+            if (auto constArrayType = dyn_cast<mlir_ts::ConstArrayType>(type); constArrayType && genContext.inspectArguments)
+            {
+                CAST(itemValue, location, getArrayType(constArrayType.getElementType()), itemValue, genContext);
+                type = itemValue.getType();
+            }
+
+            if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(type);
+                arrayType && genContext.inspectArguments && !isa<mlir_ts::StringType>(arrayType.getElementType())
+                // (-mm=own reads no `any` by key: its text, as before)
+                && !(compileOptions.memoryModel == MemoryModelOwn
+                     && isa<mlir_ts::AnyType, mlir_ts::UnknownType>(arrayType.getElementType())))
+            {
+                // (-mm=own: a copy, the text of an `any` holding a string is that string, only lent)
+                auto inspected = callInspectHelper(location, "inspect_each",
+                    "function __inspect_each<TEach>(__a: TEach[]): string[] {\n"
+                    "    const __r: string[] = [];\n"
+                    "    for (let __i = 0; __i < __a.length; __i++) __r.push(" +
+                    std::string(compileOptions.memoryModel == MemoryModelOwn ? "\"\" + " : "") + "__inspect_argument(__a[__i]));\n"
+                    "    return __r;\n"
+                    "}\n", {itemValue}, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(inspected)
+                itemValue = V(inspected);
+            }
+
             if (mlir::failed(processArrayValuesSpreadElement(location, itemValue, values, arrayInfo, genContext)))
             {
                 return mlir::failure();
@@ -24122,6 +24198,47 @@ class MLIRGenImpl
     {
         auto members = unionType.getTypes();
         SmallVector<mlir::Type> elementTypes;
+        // a union of arrays (`string[] | number[]`, #2264): an array of the elements' union, each converted to it. Read as the
+        // first member, a string was read as a number
+        if (llvm::all_of(members, llvm::IsaPred<mlir_ts::ArrayType>) && isUnionToldApartByTag(location, unionType))
+        {
+            for (auto member : members)
+            {
+                elementTypes.push_back(mlir::cast<mlir_ts::ArrayType>(member).getElementType());
+            }
+
+            // (-mm=own can't take an object out of an array: read as before)
+            if (compileOptions.memoryModel == MemoryModelOwn && llvm::any_of(elementTypes, [&](mlir::Type type) {
+                    return !mth.isNumericType(type) && !isa<mlir_ts::StringType, mlir_ts::BooleanType>(type); }))
+            {
+                return mlir::Value();
+            }
+
+            auto unionElementType = mth.getUnionTypeWithMerge(location, elementTypes);
+            return mlirGenOfUnionMember(location, getArrayType(unionElementType), unionValue, [&](mlir::Value memberValue) -> ValueOrLogicalResult {
+                auto funcRef = ensureSourceHelper(location, "elements_as",
+                    "function __elements_as<TFrom, TTo>(__a: TFrom[]): TTo[] {\n"
+                    "    const __r: TTo[] = [];\n"
+                    "    for (let __i = 0; __i < __a.length; __i++) __r.push(<TTo>__a[__i]);\n"
+                    "    return __r;\n"
+                    "}\n", genContext);
+                if (!funcRef)
+                {
+                    return mlir::failure();
+                }
+
+                NodeFactory nf(NodeFactoryFlags::None);
+                GenContext elementsGenContext(genContext);
+                elementsGenContext.typeAliasMap.insert_or_assign(".ELEMENTS_FROM", mlir::cast<mlir_ts::ArrayType>(memberValue.getType()).getElementType());
+                elementsGenContext.typeAliasMap.insert_or_assign(".ELEMENTS_TO", unionElementType);
+                NodeArray<TypeNode> typeArguments;
+                typeArguments.push_back(nf.createTypeReferenceNode(nf.createIdentifier(S(".ELEMENTS_FROM")).as<Node>()));
+                typeArguments.push_back(nf.createTypeReferenceNode(nf.createIdentifier(S(".ELEMENTS_TO")).as<Node>()));
+                SmallVector<mlir::Value, 4> operands{memberValue};
+                return mlirGenCallExpression(location, funcRef, typeArguments, operands, elementsGenContext);
+            }, genContext);
+        }
+
         for (auto member : members)
         {
             auto tupleType = dyn_cast<mlir_ts::TupleType>(mth.convertConstTupleTypeToTupleType(member));

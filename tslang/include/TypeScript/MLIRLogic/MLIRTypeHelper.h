@@ -5005,6 +5005,16 @@ class MLIRTypeHelper
             flattened.push_back(type);
         };
 
+        // `unknown | T` is `unknown` (`u ?? "none"`, #2275: a union of the two, which nothing tells apart); beside undefined or
+        // null alone it stays what it was
+        auto isUnknown = [](mlir::Type type) { return isa<mlir_ts::UnknownType>(type); };
+        auto isMissing = [](mlir::Type type) { return isa<mlir_ts::UndefinedType, mlir_ts::NullType>(type); };
+        if (llvm::any_of(types, isUnknown)
+            && llvm::any_of(types, [&](mlir::Type type) { return !isUnknown(type) && !isMissing(type); }))
+        {
+            return mlir_ts::UnknownType::get(context);
+        }
+
         for (auto type : types)
         {
             flatten(type);

@@ -2032,6 +2032,12 @@ function __table_layout<TTableLayout>(__text: TTableLayout, __header: string, __
             value = members;
         }
 
+        // (an `unknown` is a box as an `any` is: printed "[object Object]", #2281)
+        if (isa<mlir_ts::UnknownType>(value.getType()))
+        {
+            CAST(value, location, getAnyType(), value, genContext);
+        }
+
         auto type = value.getType();
         auto marked = mlirGenInspectMarked(location, value, nested, genContext);
         EXIT_IF_FAILED_OR_NO_VALUE(marked)
@@ -2556,6 +2562,14 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 CAST(text, location, stringType, text, genContext);
             }
         }
+        else if (!inspect && compileOptions.memoryModel != MemoryModelOwn)
+        {
+            // the object's own `toString`, found at run time as an `any`'s is (#2268), else "[object Object]"
+            CAST_A(box, location, getAnyType(), value, genContext);
+            auto objectText = callAnyStringHelper(location, box, false, false, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(objectText)
+            text = V(objectText);
+        }
         else if (!inspect)
         {
             // String() of an object with no toString: "[object Object]", as JavaScript's (console.log prints its fields)
@@ -2985,6 +2999,16 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             }
         }
 
+        // ...and an object literal's (`+o` of `{ n: 1, valueOf() { return this.n; } }`, #2282: its address was the number)
+        if (isa<mlir_ts::NumberType>(type) || isa<mlir::IntegerType, mlir::FloatType>(type))
+        {
+            if (auto given = mlirGenObjectValueOf(location, value, genContext))
+            {
+                EXIT_IF_FAILED_OR_NO_VALUE((*given))
+                return cast(location, type, V((*given)), genContext, disableStrictNullCheck);
+            }
+        }
+
         // a primitive given for its wrapper class (`const n: Number = 1.5`, `function f(): Boolean { return true; }`, or a
         // union holding the class but not the primitive, `string | Boolean`): a new object of the class holding it, as
         // `new Number(1.5)` makes. It was the primitive's bits taken for the object's address (an invalid cast of an f64
@@ -3333,6 +3357,16 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 }
 
                 return V(objectValue);
+            }
+        }
+
+        // ...and one given to a union with one function type in it is that one (`new N(n => n * 2)` of `(v: Fn | string)`, #2283)
+        if (isa<mlir_ts::UnionType>(type) && mth.isAnyFunctionType(valueType) && isGenericFunctionReference(value))
+        {
+            if (auto functionType = functionTypeOfUnion(type))
+            {
+                CAST_A(function, location, functionType, value, genContext);
+                return cast(location, type, function, genContext, disableStrictNullCheck);
             }
         }
 
@@ -4400,7 +4434,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             }
 
             // `{ *[Symbol.iterator]() { ... } }` given where an iterator is wanted: iterated, as a class's object is (#2212)
-            if (isa<mlir_ts::ObjectType, mlir_ts::TupleType>(valueType) && compileOptions.memoryModel != MemoryModelOwn
+            if (isa<mlir_ts::ObjectType, mlir_ts::TupleType>(valueType)
                 && iteratorElementType(interfaceType) && !withScopeHasProperty(interfaceType, SYMBOL_ITERATOR)
                 && withScopeHasProperty(valueType, SYMBOL_ITERATOR) && !withScopeHasProperty(valueType, ITERATOR_NEXT))
             {
@@ -4771,14 +4805,18 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         auto ownModel = compileOptions.memoryModel == MemoryModelOwn;
         auto ownsCopy = !isString && ownModel;
         // info, we add "_" extra as scanner append "_" in front of "__";
-        auto funcName = isClass ? ".iterable_values" : isString ? (ownModel ? ".string_values_owned" : ".string_values")
+        auto funcName = isClass ? (ownModel ? ".iterable_values_lent" : ".iterable_values") : isString ? (ownModel ? ".string_values_owned" : ".string_values")
                                  : ownsCopy ? ".array_values_owned" : ".array_values";
         auto funcRef = resolveIdentifier(location, funcName, genContext);
         if (!funcRef)
         {
             // under -mm=own declared to return the interface (I): there a generator object becomes an interface only
             // at its function's own return ("a value takes a second reference" anywhere else)
-            std::string src = isClass ? "function* __iterable_values<T, C>(c: C) {\n"
+            std::string src = isClass && ownModel ? "@borrows(\"c\")\n"
+                                        "function* __iterable_values_lent<T, C, I>(c: C): I {\n"
+                                        "for (const v of c) yield <T>v;\n"
+                                        "}\n"
+                              : isClass ? "function* __iterable_values<T, C>(c: C) {\n"
                                         "for (const v of c) yield <T>v;\n"
                                         "}\n"
                               : isString && ownModel ? "@keeps(\"s\")\n"
@@ -7303,6 +7341,36 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         return widens;
     }
 
+    // A union of object shapes where the caller gives the same shapes with their literals widened (`{ t: string; l: string } |
+    // { t: string; n: string }`, the element of an untyped array of actions, given to an `f(p: Action)`, #2277): converted by
+    // the adapter's call, as an arrow around it is
+    static bool shapesOfSameFields(mlir::Type srcInput, mlir::Type destInput)
+    {
+        auto srcUnion = dyn_cast<mlir_ts::UnionType>(srcInput);
+        auto destUnion = dyn_cast<mlir_ts::UnionType>(destInput);
+        if (!srcUnion || !destUnion || srcUnion.getTypes().size() != destUnion.getTypes().size())
+        {
+            return false;
+        }
+
+        auto fieldsOf = [](mlir::Type member) {
+            auto objectType = dyn_cast<mlir_ts::ObjectType>(member);
+            auto tupleType = dyn_cast<mlir_ts::TupleType>(objectType ? objectType.getStorageType() : member);
+            return tupleType ? tupleType.getFields() : ArrayRef<mlir_ts::FieldInfo>();
+        };
+        return llvm::all_of(destUnion.getTypes(), [&](mlir::Type destMember) {
+            auto destFields = fieldsOf(destMember);
+            return !destFields.empty() && llvm::count_if(srcUnion.getTypes(), [&](mlir::Type srcMember) {
+                auto srcFields = fieldsOf(srcMember);
+                return srcFields.size() == destFields.size() && llvm::all_of(llvm::zip(srcFields, destFields), [](auto pair) {
+                    auto &[srcField, destField] = pair;
+                    return srcField.id == destField.id
+                        && MLIRTypeHelper::literalsBaseType(srcField.type) == MLIRTypeHelper::literalsBaseType(destField.type);
+                });
+            }) == 1;
+        });
+    }
+
     // Whether a function with the parameters `srcInputs` (those a caller gives) and the results `srcResults` can be
     // given as one with `destInputs` and `destResults` through an adapter that calls it - and needs one: fewer
     // parameters ignore the rest of the arguments, as JavaScript does; more are left out when each extra one is
@@ -7356,7 +7424,8 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             if (srcInput != destInput && !isOptionalTaking(srcInput, destInput) && !MLIRTypeHelper::takesWiderType(srcInput, destInput)
                 && !(isa<mlir_ts::NumberType>(srcInput) && isa<mlir::IntegerType>(destInput))
                 && !(isa<mlir_ts::AnyType>(destInput) && !isa<mlir_ts::AnyType>(srcInput))
-                && !boxesInput && !objectNumbersWiden(srcInput, destInput) && !enumOfNumbers(srcInput, destInput))
+                && !boxesInput && !objectNumbersWiden(srcInput, destInput) && !enumOfNumbers(srcInput, destInput)
+                && !shapesOfSameFields(srcInput, destInput))
             {
                 return false;
             }
@@ -11363,7 +11432,12 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                     && llvm::any_of(unionType.getTypes(), [&](mlir::Type member) {
                            return isa<mlir_ts::ObjectType>(member) && !llvm::is_contained(targetUnion.getTypes(), member);
                        });
-                if ((hasUnsupportedType || widensIntoTarget || assertedObjects || otherObjects) && isUnionToldApartByTag(location, unionType))
+                // ...and object types asserted to be a dictionary (`o[k] as Record<string, string>`, #2271): each made one by its
+                // own fields. The function made below took the object for the dictionary
+                auto objectsAsDictionary = llvm::any_of(unionType.getTypes(), llvm::IsaPred<mlir_ts::ObjectType>)
+                    && dictionaryClassInfoOf(type, genContext);
+                if ((hasUnsupportedType || widensIntoTarget || assertedObjects || otherObjects || objectsAsDictionary)
+                    && isUnionToldApartByTag(location, unionType))
                 {
                     return mlirGenOfUnionMember(location, type, value, [&](mlir::Value memberValue) -> ValueOrLogicalResult {
                         // `{ ok: false, error: never }` is of no object: its branch is never taken

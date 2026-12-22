@@ -276,6 +276,55 @@ namespace mlirgen
         return ValueOrLogicalResult(mlir::failure());
     }
 
+    static bool hasUntypedParameter(Node node);
+
+    // An untyped arrow or function expression given to a union with one function type in it (`Fn | [Fn, string]`) takes its
+    // parameters' types from that one, as TypeScript does (#2283)
+    void MLIRGenImpl::setFunctionOfUnionReceiver(Node function, GenContext &genContext)
+    {
+        if (!hasUntypedParameter(function))
+        {
+            return;
+        }
+
+        if (auto functionType = functionTypeOfUnion(genContext.receiverFuncType ? genContext.receiverFuncType : genContext.receiverType))
+        {
+            genContext.receiverFuncType = functionType;
+            genContext.receiverType = functionType;
+            // (the variable is the union, its function another symbol)
+            genContext.receiverName = StringRef();
+            genContext.isGlobalVarReceiver = false;
+        }
+    }
+
+    // the one function type of a union, null where it has none or several
+    mlir::Type MLIRGenImpl::functionTypeOfUnion(mlir::Type type)
+    {
+        auto unionType = dyn_cast_or_null<mlir_ts::UnionType>(type ? mth.stripOptionalType(type) : type);
+        if (!unionType)
+        {
+            return mlir::Type();
+        }
+
+        mlir::Type functionType;
+        for (auto member : unionType.getTypes())
+        {
+            if (!mth.isAnyFunctionType(member))
+            {
+                continue;
+            }
+
+            if (functionType || mth.isGenericType(member))
+            {
+                return mlir::Type();
+            }
+
+            functionType = member;
+        }
+
+        return functionType;
+    }
+
     ValueOrLogicalResult MLIRGenImpl::mlirGen(FunctionExpression functionExpressionAST, const GenContext &genContext)
     {
         auto location = loc(functionExpressionAST);
@@ -291,6 +340,7 @@ namespace mlirgen
             auto funcGenContext = GenContext(genContext);
             funcGenContext.clearScopeVars();
             funcGenContext.thisType = nullptr;
+            setFunctionOfUnionReceiver(functionExpressionAST, funcGenContext);
 
             auto [result, funcOpRet, funcNameRet, isGenericRet] =
                 mlirGenFunctionLikeDeclaration(functionExpressionAST, funcGenContext);
@@ -345,6 +395,7 @@ namespace mlirgen
             // provide name for it
             auto allowFuncGenContext = GenContext(genContext);
             allowFuncGenContext.clearScopeVars();
+            setFunctionOfUnionReceiver(arrowFunctionAST, allowFuncGenContext);
             // if we set it to value we will not capture 'this' references
             // - except where `this` is the class itself (a static method, a static field's initializer): there is
             // no `this` to capture, and the arrow's `this` is the class as the code around it has it ("can't
@@ -6537,6 +6588,15 @@ namespace mlirgen
             return mlirGenInspectString(location, V(result), true, genContext);
         }
 
+        // `.inspect_argument(x)`: ...as it prints an argument of its own, a string without quotes
+        if (callExpr == SyntaxKind::Identifier && callExpression->arguments.size() == 1
+            && MLIRHelper::getName(callExpr.as<Identifier>()) == ".inspect_argument")
+        {
+            auto result = mlirGen(callExpression->arguments.front(), genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(result)
+            return mlirGenInspectString(location, V(result), false, genContext);
+        }
+
         // `.inspect_own(x)`: x of a type that holds itself, with its fields inline (callInspectOwnHelper)
         if (callExpr == SyntaxKind::Identifier && callExpression->arguments.size() == 1
             && MLIRHelper::getName(callExpr.as<Identifier>()) == ".inspect_own")
@@ -7788,6 +7848,11 @@ namespace mlirgen
                 return mlirGenAnyCall(location, funcResult, callExpression, genContext);
             }
 
+            if (auto byKey = mlirGenCallByLiteralKey(location, callExpression, funcType, genContext))
+            {
+                return *byKey;
+            }
+
             emitError(location) << TSLANG_CODE(20483) << "not a function to call: a value of type '" << to_print(funcType) << "'";
             return mlir::failure();
         }
@@ -7999,6 +8064,86 @@ namespace mlirgen
 
         return mlirGenCallExpression(location, funcResult, callExpression->typeArguments, operands,
                                      callGenContext ? *callGenContext : genContext);
+    }
+
+    // `h[k](x)` where the methods the literals of `k` name take different parameters (#2279): a call of each, chosen by the key.
+    // None where `h` or `k` is not a name (read once for every test), or `k` is not of literals
+    std::optional<ValueOrLogicalResult> MLIRGenImpl::mlirGenCallByLiteralKey(mlir::Location location, CallExpression callExpression,
+                                                                            mlir::Type funcType, const GenContext &genContext)
+    {
+        auto functionUnion = dyn_cast<mlir_ts::UnionType>(funcType);
+        if (!functionUnion || !llvm::all_of(functionUnion.getTypes(), [&](mlir::Type member) { return mth.isAnyFunctionType(member); })
+            || callExpression->expression != SyntaxKind::ElementAccessExpression)
+        {
+            return std::nullopt;
+        }
+
+        auto access = callExpression->expression.as<ElementAccessExpression>();
+        if (access->expression != SyntaxKind::Identifier && access->expression != SyntaxKind::ThisKeyword
+            || access->argumentExpression != SyntaxKind::Identifier)
+        {
+            return std::nullopt;
+        }
+
+        auto keyUnion = dyn_cast_or_null<mlir_ts::UnionType>(evaluate(access->argumentExpression, genContext));
+        SmallVector<StringRef> keys;
+        for (auto member : keyUnion ? keyUnion.getTypes() : ArrayRef<mlir::Type>())
+        {
+            auto literalType = dyn_cast<mlir_ts::LiteralType>(member);
+            auto text = literalType ? dyn_cast<mlir::StringAttr>(literalType.getValue()) : mlir::StringAttr();
+            if (!text)
+            {
+                return std::nullopt;
+            }
+
+            keys.push_back(text.getValue());
+        }
+
+        if (keys.size() < 2)
+        {
+            return std::nullopt;
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        auto callOf = [&](StringRef key) -> Expression {
+            auto member = nf.createElementAccessExpression(access->expression, nf.createStringLiteral(stows(key.str())));
+            auto call = nf.createCallExpression(member, callExpression->typeArguments, callExpression->arguments);
+            call->pos = callExpression->pos;
+            call->_end = callExpression->_end;
+            return call;
+        };
+        Expression chosen = callOf(keys.back());
+        for (auto key : llvm::reverse(ArrayRef<StringRef>(keys).drop_back()))
+        {
+            auto same = nf.createBinaryExpression(access->argumentExpression, nf.createToken(SyntaxKind::EqualsEqualsEqualsToken),
+                                                  nf.createStringLiteral(stows(key.str())));
+            chosen = nf.createConditionalExpression(same, nf.createToken(SyntaxKind::QuestionToken), callOf(key),
+                                                    nf.createToken(SyntaxKind::ColonToken), chosen);
+        }
+
+        chosen->pos = callExpression->pos;
+        chosen->_end = callExpression->_end;
+        return mlirGen(chosen, genContext);
+    }
+
+    // What the `valueOf` of an object literal gives (`{ n: 1, valueOf() { return this.n; } }`), where JavaScript asks for a
+    // primitive. None of any other value, nor of an object with a [Symbol.toPrimitive], which is asked instead
+    std::optional<ValueOrLogicalResult> MLIRGenImpl::mlirGenObjectValueOf(mlir::Location location, mlir::Value value, const GenContext &genContext)
+    {
+        auto type = value.getType();
+        auto objectType = dyn_cast<mlir_ts::ObjectType>(type);
+        if (!isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(objectType ? objectType.getStorageType() : type))
+        {
+            return std::nullopt;
+        }
+
+        auto valueOfType = mth.getFieldTypeByFieldName(type, MLIRHelper::TupleFieldName("valueOf", builder.getContext()));
+        if (!valueOfType || !mth.isAnyFunctionType(valueOfType) || evaluateProperty(location, value, SYMBOL_TO_PRIMITIVE, genContext))
+        {
+            return std::nullopt;
+        }
+
+        return mlirGenCallThisMethod(location, value, "valueOf", undefined, undefined, genContext);
     }
 
     // An object literal with a function member whose parameters are not all typed (`{ write: value => s = value }`):

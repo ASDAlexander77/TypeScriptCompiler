@@ -3149,6 +3149,24 @@ namespace mlirgen
             return functionTypeWithoutThis(mth.getFieldTypeByIndexType(type, indexType));
         }
 
+        // `(typeof t)[number]` of a tuple: any of its elements' types (#2274; it was never)
+        if (auto tupleType = dyn_cast<mlir_ts::TupleType>(type); tupleType && isa<mlir_ts::NumberType>(indexType)
+            && tupleType.size() > 0 && llvm::all_of(tupleType.getFields(), [](auto &field) { return !field.id; }))
+        {
+            SmallVector<mlir::Type> elementTypes;
+            for (auto &field : tupleType.getFields())
+            {
+                auto restType = field.isRest ? dyn_cast<mlir_ts::ArrayType>(field.type) : mlir_ts::ArrayType();
+                auto elementType = restType ? restType.getElementType() : field.type;
+                if (!llvm::is_contained(elementTypes, elementType))
+                {
+                    elementTypes.push_back(elementType);
+                }
+            }
+
+            return getUnionType(elementTypes);
+        }
+
         // TODO: sync it with mth.getFields
         if (isa<mlir_ts::TupleType, mlir_ts::ValueType>(type))
         {
@@ -4452,6 +4470,35 @@ namespace mlirgen
             if (auto dictionaryType = keyed ? recursiveAliasDictionary(indexSignature->type, genContext) : mlir::Type())
             {
                 return dictionaryType;
+            }
+        }
+
+        // `{ n: number; [k: string]: T }`: a dictionary of T too, `n` one of its keys, whose type TypeScript makes sure is a T
+        // (#2280: it was the get/set record, which no literal can be given for)
+        if (typeLiteral->members.size() > 1)
+        {
+            IndexSignatureDeclaration indexSignature;
+            auto onlyFields = true;
+            for (auto member : typeLiteral->members)
+            {
+                if (member == SyntaxKind::IndexSignature && !indexSignature)
+                {
+                    indexSignature = ts::Node(member).as<IndexSignatureDeclaration>();
+                }
+                else
+                {
+                    onlyFields = onlyFields && member == SyntaxKind::PropertySignature;
+                }
+            }
+
+            if (indexSignature && onlyFields && indexSignature->type && indexSignature->parameters.size() == 1
+                && indexSignature->parameters.front()->type && indexSignature->parameters.front()->type == SyntaxKind::StringKeyword)
+            {
+                auto valueType = getType(indexSignature->type, genContext);
+                if (auto dictionaryType = valueType ? getObjectDictionaryType(loc(typeLiteral), valueType, genContext) : mlir::Type())
+                {
+                    return dictionaryType;
+                }
             }
         }
 

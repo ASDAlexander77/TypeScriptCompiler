@@ -2091,6 +2091,11 @@ namespace mlirgen
         }
 
         mlir::Type resultType = byName ? enumType.getElementType() : mlir::Type(getStringType());
+        if (byName && isa<mlir::NoneType>(resultType))
+        {
+            resultType = getStringType();
+        }
+
         mlir::Type compareType = byName ? mlir::Type(getStringType()) : mlir::Type(getNumberType());
         // (a key of that type as it is: cast, -mm=own copied a borrowed one and refused it)
         mlir::Value keyValue = key;
@@ -2113,7 +2118,9 @@ namespace mlirgen
             }
 
             mlir::Value nameValue = builder.create<mlir_ts::ConstantOp>(location, getStringType(), member.getName());
-            mlir::Value memberValue = builder.create<mlir_ts::ConstantOp>(location, typedAttr.getType(), typedAttr);
+            // (the type of a text's attribute is none, #2269)
+            auto memberType = isa<mlir::StringAttr>(typedAttr) ? mlir::Type(getStringType()) : typedAttr.getType();
+            mlir::Value memberValue = builder.create<mlir_ts::ConstantOp>(location, memberType, typedAttr);
             mlir::Value same;
             if (byName)
             {
