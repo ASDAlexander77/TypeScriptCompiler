@@ -9654,7 +9654,11 @@ class MLIRGenImpl
                     auto memberType = inverse ? mlir::Type() : getUnionMembersOfTypeOf(expr, "tuple", genContext);
                     if (memberType && memberType != evaluate(expr, genContext))
                     {
-                        return addSafeCastStatement(expr, memberType, false, isa<mlir_ts::ObjectType>(memberType) ? nullptr : elseSafeCase,
+                        // (so may each of several, `[1, { a: 1 }, { b: "x" }]`: the else had none of them, and wrote their addresses)
+                        auto unionType = dyn_cast<mlir_ts::UnionType>(memberType);
+                        auto hasObject = isa<mlir_ts::ObjectType>(memberType)
+                            || (unionType && llvm::any_of(unionType.getTypes(), [](mlir::Type member) { return isa<mlir_ts::ObjectType>(member); }));
+                        return addSafeCastStatement(expr, memberType, false, hasObject ? nullptr : elseSafeCase,
                                                     genContext);
                     }
 

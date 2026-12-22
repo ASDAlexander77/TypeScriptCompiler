@@ -3004,6 +3004,13 @@ namespace mlirgen
         auto anyValue = false;
         for (auto &statement : statements)
         {
+            // (a file with its own dictionary class: an interface of an index signature is one only once the class is known)
+            if (statement == SyntaxKind::ClassDeclaration && statement.as<ClassDeclaration>()->name
+                && MLIRHelper::getName(statement.as<ClassDeclaration>()->name) == OBJECT_DICTIONARY_CLASS_NAME)
+            {
+                return;
+            }
+
             if (statement != SyntaxKind::InterfaceDeclaration && statement != SyntaxKind::TypeAliasDeclaration)
             {
                 anyValue = anyValue || statement == SyntaxKind::VariableStatement || statement == SyntaxKind::FunctionDeclaration
