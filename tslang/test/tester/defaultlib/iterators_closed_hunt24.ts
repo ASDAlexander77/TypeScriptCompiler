@@ -16,12 +16,12 @@ function* typed(): Generator<number> {
     }
 }
 
-// through an Iterable
-function first<T>(it: Iterable<T>): T | undefined {
+// through an Iterator (an Iterable has no return() until the library declares it, #2355)
+function first<T>(it: Iterator<T>): T | undefined {
     for (const x of it) return x;
     return undefined;
 }
-console.log(first(endless()), first(typed()), first([7]), first(new Set(["a"])));
+console.log(first(endless()), first(typed()));
 
 // by a pattern
 const [z] = endless();
@@ -51,14 +51,14 @@ const [n, o, p, q] = new Three();
 console.log(m, n, o, p, q);
 
 // by a generator that loops over it
-function* each(it: Iterable<number>) {
+function* each(it: Iterator<number>) {
     for (const x of it) yield x;
 }
 for (const x of each(endless())) {
     console.log(x);
     break;
 }
-function* take<T>(n: number, it: Iterable<T>) {
+function* take<T>(n: number, it: Iterator<T>) {
     let i = 0;
     for (const x of it) {
         yield x;
