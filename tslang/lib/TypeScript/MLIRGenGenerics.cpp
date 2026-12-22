@@ -1512,6 +1512,13 @@ namespace mlirgen
             // find typeParam
             auto typeParamName = pair.getKey();
             auto inferredType = pair.getValue();
+            // (V of `(v: T) => V` given a function that returns nothing is undefined, what a call of it gives: a variable or an
+            // element of a `void` can't be made, #2317)
+            if (isa_and_nonnull<mlir_ts::VoidType>(inferredType))
+            {
+                inferredType = getUndefinedType();
+            }
+
             auto found = std::find_if(typeParams.begin(), typeParams.end(),
                                       [&](auto &paramItem) { return paramItem->getName() == typeParamName; });
             if (found == typeParams.end())

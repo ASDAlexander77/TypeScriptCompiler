@@ -3906,6 +3906,13 @@ namespace mlirgen
             return mlir::Type();
         }
 
+        // an array of nothing (`Promise<void>[]`, `[1, 2].map(f)` of an f that returns nothing) holds undefined: `void` has no
+        // size, and storing or reading one crashed the compiler (#2317)
+        if (isa<mlir_ts::VoidType>(elementType))
+        {
+            elementType = getUndefinedType();
+        }
+
         return mlir_ts::ArrayType::get(elementType);
     }
 

@@ -14659,6 +14659,25 @@ function __gpu_sort_T(__a: T[]) {
         ObjectLiteralExpression objectLiteral, const GenContext &genContext)
     {
         auto receiverType = genContext.receiverType ? mth.stripOptionalType(genContext.receiverType) : mlir::Type();
+
+        // `const r: any = {}`, to be filled by key: a dictionary, whose keys are not fixed. Made as the object of no fields it
+        // is, `r[k] = v` threw (#2322). Not under -mm=own, which writes no `any` by key
+        if (isa_and_nonnull<mlir_ts::AnyType>(receiverType) && objectLiteral->properties.empty()
+            && compileOptions.memoryModel != MemoryModelOwn && !isInHelperSource(location, genContext))
+        {
+            if (auto anyDictionaryType = getObjectDictionaryType(location, getAnyType(), genContext))
+            {
+                GenContext dictionaryGenContext(genContext);
+                dictionaryGenContext.clearReceiverTypes();
+                dictionaryGenContext.receiverType = anyDictionaryType;
+                auto dictionary = mlirGenObjectLiteralAsDictionary(location, objectLiteral, dictionaryGenContext);
+                if (dictionary && !dictionary->failed_or_no_value())
+                {
+                    return cast(location, receiverType, V(*dictionary), genContext);
+                }
+            }
+        }
+
         // a union's one dictionary (`string | { [k: string]: T }`), when no other member takes an object literal
         if (auto unionType = dyn_cast_or_null<mlir_ts::UnionType>(receiverType))
         {
@@ -14983,6 +15002,9 @@ function __gpu_sort_T(__a: T[]) {
         auto dictionaryValueType = indexSignatureValueType(dictionary.getType(), getStringType(), genContext);
         valueGenContext.receiverType = dictionaryValueType && !isa<mlir_ts::AnyType, mlir_ts::UnknownType>(dictionaryValueType)
             ? dictionaryValueType : mlir::Type();
+        // (an arrow's parameters and result are the value type's: `(w, h) => ({ ... })` of `(...a: number[]) => Shape`, #2316)
+        valueGenContext.receiverFuncType = dictionaryValueType && mth.isAnyFunctionType(mth.stripOptionalType(dictionaryValueType))
+            ? mth.stripOptionalType(dictionaryValueType) : mlir::Type();
         for (auto [index, property] : llvm::enumerate(objectLiteral->properties))
         {
             // `...s`: a record's fields, known here, each set; a dictionary's entries, copied by the default

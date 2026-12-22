@@ -526,6 +526,15 @@ namespace mlirgen
                                          return isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType, mlir_ts::TupleType, mlir_ts::ConstTupleType>(member);
                                      })));
         MLIRValueGuard<bool> valueGuard(valueIsAsserted, isa<mlir_ts::UnionType>(typeInfo));
+        MLIRValueGuard<mlir::Operation *> programGuard(castingForProgramIn);
+        if (genContext.funcOp && typeAssertionAST->type == SyntaxKind::TypeReference
+            && typeAssertionAST->type.as<TypeReferenceNode>()->typeName == SyntaxKind::Identifier
+            && StringRef(MLIRHelper::getName(typeAssertionAST->type.as<TypeReferenceNode>()->typeName.as<Identifier>())).starts_with("TYPE_FIELD_ALIAS"))
+        {
+            mlir_ts::FuncOp funcOp = genContext.funcOp;
+            castingForProgramIn = funcOp.getOperation();
+        }
+
         CAST_A(castedValue, location, typeInfo, exprValue, genContext);
         return castedValue;
     }
@@ -5849,6 +5858,18 @@ namespace mlirgen
                               (callExpression->flags & NodeFlags::OptionalChain) != NodeFlags::OptionalChain &&
                               stripParentheses(callExpr) == SyntaxKind::PropertyAccessExpression;
 
+        // `g.return()` of a generator: TypeScript's takes a value or none (#2324)
+        MLIRValueGuard<bool> generatorReturnGuard(callsGeneratorReturn);
+        callsGeneratorReturn = false;
+        if (Node callee = stripParentheses(callExpr); callee == SyntaxKind::PropertyAccessExpression && callExpression->arguments.empty()
+            && MLIRHelper::getName(callee.as<PropertyAccessExpression>()->name) == "return")
+        {
+            auto objectType = evaluate(callee.as<PropertyAccessExpression>()->expression, genContext);
+            auto interfaceType = dyn_cast_or_null<mlir_ts::InterfaceType>(objectType ? mth.stripOptionalType(objectType) : objectType);
+            auto typeName = interfaceType ? interfaceType.getName().getValue() : StringRef();
+            callsGeneratorReturn = typeName.starts_with("Generator<") || typeName.starts_with("AsyncGenerator<");
+        }
+
         // `bytes.set([1, 2], 4)`, `bytes.set(others)` of a typed array: its elements from there on. `set` is the name of its
         // indexer (`bytes[i] = v`), which took the array for an index and wrote nothing (#2172)
         if (callExpr == SyntaxKind::PropertyAccessExpression && (callExpression->arguments.size() == 1 || callExpression->arguments.size() == 2)
@@ -8317,6 +8338,28 @@ namespace mlirgen
             || llvm::any_of(expression.as<ObjectLiteralExpression>()->properties, isResultInferredMember);
     }
 
+    // `{ v: 2, l: { v: 1 } }`, `{ v: 1, kids: [{ v: 2 }] }`: an object literal with one in it
+    static bool isNestedObjectLiteral(Expression expression)
+    {
+        if (expression != SyntaxKind::ObjectLiteralExpression)
+        {
+            return false;
+        }
+
+        return llvm::any_of(expression.as<ObjectLiteralExpression>()->properties, [](ObjectLiteralElementLike item) {
+            if (item != SyntaxKind::PropertyAssignment)
+            {
+                return false;
+            }
+
+            auto initializer = item.as<PropertyAssignment>()->initializer;
+            return initializer == SyntaxKind::ObjectLiteralExpression
+                || (initializer == SyntaxKind::ArrayLiteralExpression
+                    && llvm::any_of(initializer.as<ArrayLiteralExpression>()->elements,
+                                    [](Expression element) { return element == SyntaxKind::ObjectLiteralExpression; }));
+        });
+    }
+
     // `[c => c + 1, c => c * 2]`: an array literal of functions only, one of them with a parameter of no written type
     static bool isArrayOfUntypedFunctions(Expression expression)
     {
@@ -8647,7 +8690,7 @@ namespace mlirgen
         auto symbolOp = funcResult.getDefiningOp<mlir_ts::SymbolRefOp>();
         if (!symbolOp || !symbolOp->hasAttrOfType<mlir::BoolAttr>(GENERIC_ATTR_NAME)
             || llvm::none_of(arguments, [](Expression argument) {
-                   return isReceiverTypedObjectLiteral(argument) || isArrayOfUntypedFunctions(argument);
+                   return isReceiverTypedObjectLiteral(argument) || isArrayOfUntypedFunctions(argument) || isNestedObjectLiteral(argument);
                })
             || !genContext.postponedMessages)
         {
@@ -8669,6 +8712,24 @@ namespace mlirgen
 
         // `this` ahead of the declared parameters
         auto offset = params.size() - declarationParams.size();
+
+        // `f({ v: 2, l: { v: 1 } })` of `f<T>(t: Tree<T>)`, `type Tree<T> = { v: T; l?: Tree<T> }`: the literals in it are Trees too.
+        // Made on their own, they were objects of their fields, which the interface refused, "field "l" not matching type" (#2328)
+        auto isReceiverTyped = [&](size_t index, Expression argument) {
+            return isReceiverTypedObjectLiteral(argument)
+                || (isNestedObjectLiteral(argument) && index < declarationParams.size()
+                    && isa_and_nonnull<mlir_ts::InterfaceType>(mth.stripOptionalType(params[index + offset]->getType())));
+        };
+        auto anyReceiverTyped = false;
+        for (auto [index, argument] : enumerate(arguments))
+        {
+            anyReceiverTyped = anyReceiverTyped || isArrayOfUntypedFunctions(argument) || isReceiverTyped(index, argument);
+        }
+
+        if (!anyReceiverTyped)
+        {
+            return;
+        }
 
         // what is tried here and fails is the call's to report
         auto savedErrorMessagesCount = genContext.postponedMessages->size();
@@ -8697,7 +8758,7 @@ namespace mlirgen
             // (not a literal with a function member whose result is not declared: evaluating it makes the function,
             // whose type - the `() => s32` of `() => 44` - then stays the function's when the literal is made for
             // its receiver; its members are read one by one below, without making them)
-            if (!isReceiverTypedObjectLiteral(argument))
+            if (!isReceiverTyped(index, argument))
             {
                 // widened, as an inference from a literal is (`5` gives s32, not the literal type 5)
                 if (auto type = evaluate(argument, genContext))
@@ -8831,7 +8892,7 @@ namespace mlirgen
                     continue;
                 }
 
-                if (!isReceiverTypedObjectLiteral(argument))
+                if (!isReceiverTyped(index, argument))
                 {
                     continue;
                 }
@@ -11128,6 +11189,148 @@ namespace mlirgen
         return NewClassInstanceWithSettingFields(location, classType, classFields, values, genContext);
     }
 
+    // `const o = { d: 3 }; (o as { d: number }).d = 8`: d is an s32 (integer-literals-are-s32), so the assertion copied o, and what
+    // was written through it was lost - or, of an array of such objects of different shapes, stored as another number (#2315). A
+    // field the file asserts to be a number, of an object with the fields the asserted type has, is one.
+    void MLIRGenImpl::fieldsAssertedNumbers(ObjectLiteralExpression objectLiteral, llvm::StringSet<> &fields)
+    {
+        if (!sourceFile)
+        {
+            return;
+        }
+
+        if (assertedShapesOf != sourceFile.operator->())
+        {
+            assertedShapesOf = sourceFile.operator->();
+            assertedShapes.clear();
+
+            llvm::StringMap<Node> declared;
+            SmallVector<TypeNode> asserted;
+            ts::visitPreorder(sourceFile, [&](Node node) {
+                if (node == SyntaxKind::InterfaceDeclaration)
+                {
+                    declared[MLIRHelper::getName(node.as<InterfaceDeclaration>()->name)] = node;
+                }
+                else if (node == SyntaxKind::TypeAliasDeclaration)
+                {
+                    declared[MLIRHelper::getName(node.as<TypeAliasDeclaration>()->name)] = node;
+                }
+                else if (node == SyntaxKind::AsExpression)
+                {
+                    asserted.push_back(node.as<AsExpression>()->type);
+                }
+                else if (node == SyntaxKind::TypeAssertionExpression)
+                {
+                    asserted.push_back(node.as<TypeAssertion>()->type);
+                }
+
+                return true;
+            });
+
+            auto addShape = [&](auto members) {
+                AssertedShape shape;
+                for (auto member : members)
+                {
+                    if (member != SyntaxKind::PropertySignature)
+                    {
+                        return;
+                    }
+
+                    auto property = member.template as<PropertySignature>();
+                    if (property->name != SyntaxKind::Identifier && property->name != SyntaxKind::StringLiteral)
+                    {
+                        return;
+                    }
+
+                    auto fieldName = MLIRHelper::getName(property->name);
+                    if (!property->questionToken)
+                    {
+                        shape.fields.push_back(fieldName);
+                    }
+
+                    if (property->type && property->type == SyntaxKind::NumberKeyword)
+                    {
+                        shape.numbers.push_back(fieldName);
+                    }
+                }
+
+                if (!shape.numbers.empty())
+                {
+                    assertedShapes.push_back(shape);
+                }
+            };
+            for (auto type : asserted)
+            {
+                while (type && type == SyntaxKind::ParenthesizedType)
+                {
+                    type = type.as<ParenthesizedTypeNode>()->type;
+                }
+
+                if (type && type == SyntaxKind::TypeReference && !type.as<TypeReferenceNode>()->typeArguments
+                    && type.as<TypeReferenceNode>()->typeName == SyntaxKind::Identifier)
+                {
+                    auto found = declared.find(MLIRHelper::getName(type.as<TypeReferenceNode>()->typeName));
+                    if (found == declared.end())
+                    {
+                        continue;
+                    }
+
+                    auto declaration = found->second;
+                    if (declaration == SyntaxKind::InterfaceDeclaration)
+                    {
+                        if (!declaration.as<InterfaceDeclaration>()->heritageClauses)
+                        {
+                            addShape(declaration.as<InterfaceDeclaration>()->members);
+                        }
+
+                        continue;
+                    }
+
+                    type = declaration.as<TypeAliasDeclaration>()->type;
+                }
+
+                if (type && type == SyntaxKind::TypeLiteral)
+                {
+                    addShape(type.as<TypeLiteralNode>()->members);
+                }
+            }
+        }
+
+        if (assertedShapes.empty())
+        {
+            return;
+        }
+
+        llvm::StringSet<> given;
+        for (auto property : objectLiteral->properties)
+        {
+            if (property == SyntaxKind::PropertyAssignment
+                && (property.as<PropertyAssignment>()->name == SyntaxKind::Identifier
+                    || property.as<PropertyAssignment>()->name == SyntaxKind::StringLiteral))
+            {
+                given.insert(MLIRHelper::getName(property.as<PropertyAssignment>()->name));
+            }
+            else if (property == SyntaxKind::ShorthandPropertyAssignment)
+            {
+                given.insert(MLIRHelper::getName(property.as<ShorthandPropertyAssignment>()->name));
+            }
+        }
+
+        for (auto &shape : assertedShapes)
+        {
+            if (llvm::all_of(shape.fields, [&](auto &field) { return given.contains(field); }))
+            {
+                for (auto &field : shape.numbers)
+                {
+                    if (given.contains(field))
+                    {
+                        fields.insert(field);
+                    }
+                }
+            }
+        }
+    }
+
     // The member of a union of shapes an object literal's literal fields name: every field of the member typed by a
     // literal (`kind: "a"`) that the object literal gives (`kind: "a"`, or `kind` of `const kind = "a"`) is given that
     // literal, and at least one is given. None, or more than one member: no member.
@@ -12200,6 +12403,12 @@ namespace mlirgen
             collectFieldsNumberAtUse(objectLiteral, oli.widenFields, genContext);
         }
 
+        // (one put in an `any` too: `(xs[0] as { d: number }).d = 8` of an `any[]`)
+        if (!oli.widenIntegers && (!genContext.receiverType || isa<mlir_ts::AnyType, mlir_ts::UnknownType>(genContext.receiverType)))
+        {
+            fieldsAssertedNumbers(objectLiteral, oli.widenFields);
+        }
+
         // an object type (object-literal references) types the literal as its fields' tuple: the literal is built as
         // that tuple, and given to the object type it is cast to it (a union of them: tupleMemberFitting)
         oli.receiverType = objectTypesAsTuples(genContext.receiverType);
@@ -12461,14 +12670,19 @@ namespace mlirgen
         // update after processing all fields
         objectStorageType.setFields(oli.fieldInfos);
 
-        if (mlir::failed(mlirGenObjectLiteralMethodPrototypes(oli, genContext)))
         {
-            return mlir::failure();
-        }
+            // (its methods are added one by one: `this` given as an interface in one of them has not the others yet, #2312)
+            literalsBeingMade.push_back(oli.objThis);
+            auto made = llvm::make_scope_exit([&]() { literalsBeingMade.pop_back(); });
+            if (mlir::failed(mlirGenObjectLiteralMethodPrototypes(oli, genContext)))
+            {
+                return mlir::failure();
+            }
 
-        if (mlir::failed(mlirGenObjectLiteralCaptures(location, oli, genContext)))
-        {
-            return mlir::failure();
+            if (mlir::failed(mlirGenObjectLiteralCaptures(location, oli, genContext)))
+            {
+                return mlir::failure();
+            }
         }
 
         // If the destination has a known field order (e.g. a type-literal
@@ -12824,6 +13038,12 @@ namespace mlirgen
                 return node;
             };
             MLIRValueGuard<bool> readingGuard(readingRejectionReason, true);
+            // (how a call ended, keepRejectedCall: its value, or its exception)
+            if (auto type = evaluate(identifier, genContext); type && mth.isAnyFunctionType(type))
+            {
+                return mlirGen(placed(nf.createCallExpression(identifier, undefined, NodeArray<Expression>{})).template as<Expression>(), genContext);
+            }
+
             auto reject = placed(nf.createPropertyAccessExpression(placed(nf.createIdentifier(S("Promise"))), placed(nf.createIdentifier(S("reject")))));
             return mlirGen(placed(nf.createCallExpression(reject, undefined, NodeArray<Expression>{identifier})).template as<Expression>(), genContext);
         }

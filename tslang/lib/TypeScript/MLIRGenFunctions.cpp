@@ -85,109 +85,113 @@ namespace mlirgen
         return !expression || expression == SyntaxKind::TrueKeyword;
     }
 
-    static bool canCompleteNormally(ts::Statement statement);
-
-    static bool canCompleteNormally(ts::NodeArray<ts::Statement> statements)
+    // whether the end of a statement can be reached; `coveredSwitches`, the switches whose cases are every member of a union
+    struct NormalCompletion
     {
-        for (auto statement : statements)
+        const llvm::DenseSet<const void *> &coveredSwitches;
+
+        bool canCompleteNormally(ts::NodeArray<ts::Statement> statements)
         {
-            if (!canCompleteNormally(statement))
+            for (auto statement : statements)
             {
-                return false;
+                if (!canCompleteNormally(statement))
+                {
+                    return false;
+                }
             }
-        }
 
-        return true;
-    }
-
-    // Whether control can reach the point after `statement`: after a function's body, that is falling off its end,
-    // which returns undefined. Exact for return, throw, blocks, if/else, try/catch/finally, a switch with a
-    // default, and `while (true)` / `for (;;)` / `do .. while (true)`; any other statement is taken to complete.
-    static bool canCompleteNormally(ts::Statement statement)
-    {
-        if (!statement)
-        {
             return true;
         }
 
-        SyntaxKind kind = statement;
-        switch (kind)
+        // Whether control can reach the point after `statement`: after a function's body, that is falling off its end,
+        // which returns undefined. Exact for return, throw, blocks, if/else, try/catch/finally, a switch with a
+        // default, and `while (true)` / `for (;;)` / `do .. while (true)`; any other statement is taken to complete.
+        bool canCompleteNormally(ts::Statement statement)
         {
-        case SyntaxKind::ReturnStatement:
-        case SyntaxKind::ThrowStatement:
-            return false;
-        case SyntaxKind::Block:
-            return canCompleteNormally(statement.as<ts::Block>()->statements);
-        case SyntaxKind::IfStatement:
-        {
-            auto ifStatement = statement.as<ts::IfStatement>();
-            return !ifStatement->elseStatement || canCompleteNormally(ifStatement->thenStatement)
-                || canCompleteNormally(ifStatement->elseStatement);
-        }
-        case SyntaxKind::TryStatement:
-        {
-            auto tryStatement = statement.as<ts::TryStatement>();
-            if (tryStatement->finallyBlock && !canCompleteNormally(tryStatement->finallyBlock.as<ts::Statement>()))
-            {
-                return false;
-            }
-
-            return canCompleteNormally(tryStatement->tryBlock.as<ts::Statement>())
-                || (tryStatement->catchClause && canCompleteNormally(tryStatement->catchClause->block.as<ts::Statement>()));
-        }
-        case SyntaxKind::WhileStatement:
-        {
-            auto whileStatement = statement.as<ts::WhileStatement>();
-            return !isTrueCondition(whileStatement->expression) || hasBreakOut(whileStatement->statement);
-        }
-        case SyntaxKind::DoStatement:
-        {
-            auto doStatement = statement.as<ts::DoStatement>();
-            return !isTrueCondition(doStatement->expression) || hasBreakOut(doStatement->statement);
-        }
-        case SyntaxKind::ForStatement:
-        {
-            auto forStatement = statement.as<ts::ForStatement>();
-            return !isTrueCondition(forStatement->condition) || hasBreakOut(forStatement->statement);
-        }
-        case SyntaxKind::SwitchStatement:
-        {
-            // a clause falls through to the next one, so only the end of the last clause - or a break - leaves it;
-            // without a default no clause may run at all
-            auto clauses = statement.as<ts::SwitchStatement>()->caseBlock->clauses;
-            auto hasDefault = false;
-            for (auto clause : clauses)
-            {
-                hasDefault |= clause == SyntaxKind::DefaultClause;
-            }
-
-            if (!hasDefault || clauses.size() == 0)
+            if (!statement)
             {
                 return true;
             }
 
-            for (auto clause : clauses)
+            SyntaxKind kind = statement;
+            switch (kind)
             {
-                for (auto clauseStatement : clause->statements)
+            case SyntaxKind::ReturnStatement:
+            case SyntaxKind::ThrowStatement:
+                return false;
+            case SyntaxKind::Block:
+                return canCompleteNormally(statement.as<ts::Block>()->statements);
+            case SyntaxKind::IfStatement:
+            {
+                auto ifStatement = statement.as<ts::IfStatement>();
+                return !ifStatement->elseStatement || canCompleteNormally(ifStatement->thenStatement)
+                    || canCompleteNormally(ifStatement->elseStatement);
+            }
+            case SyntaxKind::TryStatement:
+            {
+                auto tryStatement = statement.as<ts::TryStatement>();
+                if (tryStatement->finallyBlock && !canCompleteNormally(tryStatement->finallyBlock.as<ts::Statement>()))
                 {
-                    if (hasBreakOut(clauseStatement))
+                    return false;
+                }
+
+                return canCompleteNormally(tryStatement->tryBlock.as<ts::Statement>())
+                    || (tryStatement->catchClause && canCompleteNormally(tryStatement->catchClause->block.as<ts::Statement>()));
+            }
+            case SyntaxKind::WhileStatement:
+            {
+                auto whileStatement = statement.as<ts::WhileStatement>();
+                return !isTrueCondition(whileStatement->expression) || hasBreakOut(whileStatement->statement);
+            }
+            case SyntaxKind::DoStatement:
+            {
+                auto doStatement = statement.as<ts::DoStatement>();
+                return !isTrueCondition(doStatement->expression) || hasBreakOut(doStatement->statement);
+            }
+            case SyntaxKind::ForStatement:
+            {
+                auto forStatement = statement.as<ts::ForStatement>();
+                return !isTrueCondition(forStatement->condition) || hasBreakOut(forStatement->statement);
+            }
+            case SyntaxKind::SwitchStatement:
+            {
+                // a clause falls through to the next one, so only the end of the last clause - or a break - leaves it;
+                // without a default no clause may run at all, unless the cases are every value there is (#2310)
+                auto clauses = statement.as<ts::SwitchStatement>()->caseBlock->clauses;
+                auto hasDefault = false;
+                for (auto clause : clauses)
+                {
+                    hasDefault |= clause == SyntaxKind::DefaultClause;
+                }
+
+                if ((!hasDefault && !coveredSwitches.contains(static_cast<const void *>(Node(statement).operator->()))) || clauses.size() == 0)
+                {
+                    return true;
+                }
+
+                for (auto clause : clauses)
+                {
+                    for (auto clauseStatement : clause->statements)
                     {
-                        return true;
+                        if (hasBreakOut(clauseStatement))
+                        {
+                            return true;
+                        }
                     }
                 }
-            }
 
-            return canCompleteNormally(clauses[clauses.size() - 1]->statements);
+                return canCompleteNormally(clauses[clauses.size() - 1]->statements);
+            }
+            default:
+                return true;
+            }
         }
-        default:
-            return true;
-        }
-    }
+    };
 
     // a function body whose end is reachable: falling off it returns undefined
-    static bool bodyFallsOffEnd(ts::Node body)
+    static bool bodyFallsOffEnd(ts::Node body, const llvm::DenseSet<const void *> &coveredSwitches)
     {
-        return body == SyntaxKind::Block && canCompleteNormally(body.as<ts::Statement>());
+        return body == SyntaxKind::Block && NormalCompletion{coveredSwitches}.canCompleteNormally(body.as<ts::Statement>());
     }
 
 
@@ -1199,8 +1203,8 @@ namespace mlirgen
                  && !mth.isNoneType(funcType.getResult(0)) && !genContext.funcOp && !funcProto->getIsGeneric()
                  && (functionLikeDeclarationBaseAST->internalFlags & InternalFlags::InModuleBlock) != InternalFlags::InModuleBlock
                  && (functionLikeDeclarationBaseAST->internalFlags & InternalFlags::GeneratorWrapper) != InternalFlags::GeneratorWrapper
+                 // (an async one too, `const run = async (n: number): Promise<void> => ... xs.map(run)`, #2317)
                  && !functionLikeDeclarationBaseAST->asteriskToken
-                 && !hasModifier(functionLikeDeclarationBaseAST, SyntaxKind::AsyncKeyword)
                  && llvm::all_of(functionLikeDeclarationBaseAST->parameters, [](auto parameter) { return (bool)parameter->type || (bool)parameter->initializer; })
                  && (!getFunctionMap().count(funcProto->getNameWithoutNamespace())
                      || preRegisteredFunctions.contains(funcProto->getNameWithoutNamespace())))
@@ -2175,10 +2179,10 @@ namespace mlirgen
                                  << (discoveredType ? to_print(discoveredType) : std::string("nothing"))
                                  << (passResult->hasUnresolvedReturn ? " unresolved" : "")
                                  << (passResult->hasBareReturn ? " bare-return" : "")
-                                 << (bodyFallsOffEnd(functionLikeDeclarationBaseAST->body) ? " falls-off" : "") << "\n";                }
+                                 << (bodyFallsOffEnd(functionLikeDeclarationBaseAST->body, coveredSwitches) ? " falls-off" : "") << "\n";                }
 
                 // a bare `return;` beside value returns, or an end of the body that is reachable: T | undefined
-                if ((passResult->hasBareReturn || bodyFallsOffEnd(functionLikeDeclarationBaseAST->body))
+                if ((passResult->hasBareReturn || bodyFallsOffEnd(functionLikeDeclarationBaseAST->body, coveredSwitches))
                     && !hasExplicitReturnType && discoveredType && !mth.isNoneType(discoveredType)
                     && !isa<mlir_ts::VoidType>(discoveredType))
                 {
@@ -4557,7 +4561,7 @@ namespace mlirgen
             {
                 if ((isa<mlir_ts::OptionalType>(returnType) || isa<mlir_ts::AnyType>(returnType)
                      || isa<mlir_ts::UnknownType>(returnType))
-                    && bodyFallsOffEnd(functionLikeDeclarationBaseAST->body))
+                    && bodyFallsOffEnd(functionLikeDeclarationBaseAST->body, coveredSwitches))
                 {
                     NodeFactory nf(NodeFactoryFlags::None);
                     auto undefinedReturn = nf.createReturnStatement(nf.createIdentifier(S(UNDEFINED_NAME)));

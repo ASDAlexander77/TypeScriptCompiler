@@ -1,0 +1,34 @@
+after
+caught bad
+5 g3
+true m4
+3
+2 1 Ann 3
+Ann x 1
+b a
+6
+say 1
+say 2
+2 [ undefined, undefined ]
+undefined
+undefined
+say 3
+say 4
+[ undefined, undefined ]
+say 5
+say 6
+undefined [ undefined ]
+wait 1
+wait 2
+wait 0
+wait 1
+wait 2
+3
+1 { x: 1, y: 2 }
+100 10 1
+body
+close
+{ a: 'a1', b: 'b1' } { a: 1, b: 'x' }
+[ 'a' ]
+true true
+done.

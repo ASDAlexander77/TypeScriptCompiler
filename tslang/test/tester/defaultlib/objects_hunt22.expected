@@ -1,0 +1,12 @@
+1+2
+B A
+B
+12 6
+{"c":[1,{"d":8}]} [{"d":9},{"e":"x"}] { d: 1.5 }
+[ 'number', 'string', 'null', 'undefined', 'fn', 'object' ]
+[ 1, 2 ]
+cat function
+dog 4 walks
+[ 1, 2, 3 ] [ 'a', 'b' ]
+[ 1.5, 2 ] 3
+done.

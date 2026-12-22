@@ -556,7 +556,7 @@ namespace mlirgen
         auto varDecl = variableDeclarationInfo.createVariableDeclaration(location, genContext);
         varDecl->functionName = declaredConstFunction.name;
         varDecl->functionLength = declaredConstFunction.length;
-        varDecl->rejectedPromise = declaredRejectedPromise;
+        varDecl->rejectedPromise = !declaredRejectedPromise.empty() && declaredRejectedPromise == variableDeclarationInfo.variableName;
         if (genContext.usingVars != nullptr && varDecl->getUsing())
         {
             varDecl->setDisposeGuard(variableDeclarationInfo.disposeGuard);
@@ -1957,8 +1957,14 @@ namespace mlirgen
                 && isa<mlir_ts::FunctionType, mlir_ts::HybridFunctionType, mlir_ts::BoundFunctionType>(field.type);
             return isAccessor ? name.getValue().substr(4) : StringRef();
         };
-        if (isa<mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::ObjectType>(init.getType())
-            && llvm::any_of(tupleFields, [&](auto &field) { return !accessorKey(field).empty(); }))
+        // (and the methods of an interface: each is read, bound to the object it is of. Cast to a tuple of them, the interface was
+        // refused, "can't cast", #2326)
+        auto isMethodOfInterface = [&](const mlir_ts::FieldInfo &field) {
+            return isa<mlir_ts::InterfaceType>(init.getType()) && field.type && mth.isAnyFunctionType(mth.stripOptionalType(field.type));
+        };
+        if (llvm::any_of(destTupleFields, isMethodOfInterface)
+            || (isa<mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::ObjectType>(init.getType())
+                && llvm::any_of(tupleFields, [&](auto &field) { return !accessorKey(field).empty(); })))
         {
             llvm::SmallVector<mlir_ts::FieldInfo> restFields;
             SmallVector<mlir::Value> restValues;
@@ -2397,7 +2403,8 @@ namespace mlirgen
             || (item->internalFlags & InternalFlags::ForceConstRef) == InternalFlags::ForceConstRef;
         // (a variable declared inside the initializer has its own, or none)
         MLIRValueGuard<WrittenFunction> functionGuard(declaredConstFunction, isConstVariable ? writtenFunctionOf(item) : WrittenFunction());
-        MLIRValueGuard<bool> rejectedGuard(declaredRejectedPromise, rejectedPromises.contains(item.operator->()));
+        MLIRValueGuard<std::string> rejectedGuard(declaredRejectedPromise, rejectedPromises.contains(item.operator->())
+            ? MLIRHelper::getName(item->name.as<Identifier>()) : std::string());
         // (asked before the variable is declared: in `let x = x0` the name of another one)
         auto wideningLiterals = [&]() -> unsigned {
             return !item->type && item->initializer && item->name == SyntaxKind::Identifier
@@ -3414,6 +3421,10 @@ namespace mlirgen
             if ((variableDeclarationListAST->flags & NodeFlags::Const) == NodeFlags::Const || genContext.rootStatementWasConst)
             {
                 keepRejectionReason(item);
+                if (!keepRejectedCall(item, genContext))
+                {
+                    return mlir::failure();
+                }
             }
 
             // `const walk = function* (n) { ... yield* walk(n - 1) ... }`: a generator's body is a function inside it, which finds
@@ -4837,6 +4848,124 @@ namespace mlirgen
         }
 
         return mlir::Value();
+    }
+
+    // `const p = bad(); ... try { await p } catch (e) {}` of an async function `bad` that throws: a call of it runs at once, and
+    // its rejection is an exception thrown there, before the `try` (#2309). p holds how the call ended instead - a function that
+    // gives its value, or throws what it threw - and is asked where it is read. Only where the file waits for p in a `try` the
+    // call is not in, or handles its rejection (`p.catch(f)`): anywhere else the call's value is p, as before.
+    // (not under -mm=own: the value would have two owners)
+    bool MLIRGenImpl::keepRejectedCall(VariableDeclaration item, const GenContext &genContext)
+    {
+        if (compileOptions.memoryModel == MemoryModelOwn || item->name != SyntaxKind::Identifier || !item->initializer || !sourceFile
+            || rejectedPromises.contains(item.operator->()))
+        {
+            return true;
+        }
+
+        auto initializer = stripParentheses(item->initializer);
+        if (initializer != SyntaxKind::CallExpression)
+        {
+            return true;
+        }
+
+        auto callee = initializer.as<CallExpression>()->expression;
+        auto isMethod = callee == SyntaxKind::PropertyAccessExpression;
+        if (callee != SyntaxKind::Identifier && !isMethod)
+        {
+            return true;
+        }
+
+        Node scope = genContext.funcOp ? Node(genContext.functionBody) : Node();
+        if (!scope)
+        {
+            scope = sourceFile;
+        }
+
+        auto name = MLIRHelper::getName(item->name.as<Identifier>());
+        auto isVariable = [&](Node node) { return node == SyntaxKind::Identifier && MLIRHelper::getName(node.as<Identifier>()) == name; };
+        auto isHandled = false;
+        ts::visitPreorder(scope, [&](Node node) {
+            if (node == SyntaxKind::TryStatement && node.as<TryStatement>()->catchClause)
+            {
+                auto holdsCall = false;
+                auto awaits = false;
+                ts::visitPreorder(node.as<TryStatement>()->tryBlock, [&](Node inner) {
+                    holdsCall = holdsCall || inner.operator->() == item.operator->();
+                    awaits = awaits || (inner == SyntaxKind::AwaitExpression && isVariable(inner.as<AwaitExpression>()->expression));
+                    return true;
+                });
+                isHandled = isHandled || (awaits && !holdsCall);
+            }
+            else if (node == SyntaxKind::PropertyAccessExpression && isVariable(node.as<PropertyAccessExpression>()->expression))
+            {
+                isHandled = isHandled || MLIRHelper::getName(node.as<PropertyAccessExpression>()->name) == "catch";
+            }
+
+            return !isHandled;
+        });
+        if (!isHandled)
+        {
+            return true;
+        }
+
+        auto calleeName = isMethod ? MLIRHelper::getName(callee.as<PropertyAccessExpression>()->name)
+                                   : MLIRHelper::getName(callee.as<Identifier>());
+        auto isAsync = false;
+        ts::visitPreorder(sourceFile, [&](Node node) {
+            if (!isMethod && node == SyntaxKind::FunctionDeclaration)
+            {
+                auto function = node.as<FunctionDeclaration>();
+                isAsync = isAsync || (function->name && MLIRHelper::getName(function->name) == calleeName && !function->asteriskToken
+                                      && hasModifier(function, SyntaxKind::AsyncKeyword));
+            }
+            else if (!isMethod && node == SyntaxKind::VariableDeclaration)
+            {
+                auto variable = node.as<VariableDeclaration>();
+                isAsync = isAsync || (variable->name == SyntaxKind::Identifier && variable->initializer
+                                      && variable->initializer == SyntaxKind::ArrowFunction
+                                      && MLIRHelper::getName(variable->name.as<Identifier>()) == calleeName
+                                      && hasModifier(variable->initializer.as<ArrowFunction>(), SyntaxKind::AsyncKeyword));
+            }
+            else if (isMethod && node == SyntaxKind::MethodDeclaration)
+            {
+                auto method = node.as<MethodDeclaration>();
+                isAsync = isAsync || (method->name && method->name == SyntaxKind::Identifier && !method->asteriskToken
+                                      && MLIRHelper::getName(method->name) == calleeName && hasModifier(method, SyntaxKind::AsyncKeyword));
+            }
+
+            return !isAsync;
+        });
+        if (!isAsync)
+        {
+            return true;
+        }
+
+        if (!ensureSourceHelper(loc(item), "settle_call",
+                "function __settle_call<TSettled>(__f: () => TSettled): () => TSettled {\n"
+                "    let __failed = false;\n"
+                "    let __error: any;\n"
+                "    const __values: TSettled[] = [];\n"
+                "    try { __values.push(__f()); } catch (__e) { __failed = true; __error = __e; }\n"
+                "    return () => { if (__failed) throw __error; return __values[0]; };\n"
+                "}\n", genContext))
+        {
+            return false;
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        auto placed = [&](auto node) {
+            node->pos = initializer->pos;
+            node->_end = initializer->_end;
+            return node;
+        };
+        rejectedPromises.insert(item.operator->());
+        auto arrow = placed(nf.createArrowFunction(undefined, undefined, NodeArray<ParameterDeclaration>(), undefined,
+                                                   nf.createToken(SyntaxKind::EqualsGreaterThanToken), initializer));
+        item->initializer = placed(nf.createCallExpression(placed(nf.createIdentifier(S(".settle_call"))), undefined,
+                                                           NodeArray<Expression>{arrow}));
+        item->type = undefined;
+        return true;
     }
 
     void MLIRGenImpl::keepRejectionReason(VariableDeclaration item)
