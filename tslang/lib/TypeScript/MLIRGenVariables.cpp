@@ -138,8 +138,9 @@ namespace mlirgen
     //   let .rest_n = .rest_src.length - index; if (.rest_n < 0) .rest_n = 0;
     //   .rest = new array(.rest_n); for (let .rest_i = 0; .rest_i < .rest_n; ++.rest_i) .rest[.rest_i] = .rest_src[.rest_i + index];
     // the elements are written into the new array in place, so no second variable holds the same storage
+    // (`first`: values the array begins with, before the slice)
     ValueOrLogicalResult MLIRGenImpl::mlirGenArrayRestCopy(mlir::Location location, mlir_ts::ArrayType arrayType, mlir::Value source,
-                                                  int64_t index, const GenContext &genContext)
+                                                  int64_t index, const GenContext &genContext, mlir::ArrayRef<mlir::Value> first)
     {
         SymbolTableScopeT varScope(symbolTable);
 
@@ -177,9 +178,31 @@ namespace mlirgen
         auto countAsIndex = cast(location, builder.getIndexType(), count, genContext);
         EXIT_IF_FAILED_OR_NO_VALUE(countAsIndex)
 
-        auto newArray = builder.create<mlir_ts::NewArrayOp>(location, arrayType, countAsIndex);
+        mlir::Value size = countAsIndex;
+        if (!first.empty())
+        {
+            auto firstCount = builder.create<mlir_ts::ConstantOp>(location, builder.getIndexType(), builder.getIndexAttr((int64_t)first.size()));
+            size = builder.create<mlir_ts::ArithmeticBinaryOp>(location, builder.getIndexType(),
+                                                               builder.getI32IntegerAttr((int)SyntaxKind::PlusToken), size, firstCount);
+        }
+
+        auto newArray = builder.create<mlir_ts::NewArrayOp>(location, arrayType, size);
         auto dstVarDecl = std::make_shared<VariableDeclarationDOM>(".rest", arrayType, location);
         DECLARE(dstVarDecl, newArray);
+
+        for (auto [position, value] : llvm::enumerate(first))
+        {
+            auto name = ".rest_first" + std::to_string(position);
+            auto firstVarDecl = std::make_shared<VariableDeclarationDOM>(name, value.getType(), location);
+            DECLARE(firstVarDecl, value);
+            auto store = nf.createExpressionStatement(nf.createBinaryExpression(
+                nf.createElementAccessExpression(_dst, nf.createNumericLiteral(stows(std::to_string(position)))),
+                nf.createToken(SyntaxKind::EqualsToken), nf.createIdentifier(stows(name))));
+            if (mlir::failed(mlirGen(store, genContext)))
+            {
+                return mlir::failure();
+            }
+        }
 
         // for (let .rest_i = 0; .rest_i < .rest_n; ++.rest_i) .rest[.rest_i] = .rest_src[.rest_i + index];
         NodeArray<VariableDeclaration> declarations;
@@ -188,7 +211,11 @@ namespace mlirgen
         auto cond = nf.createBinaryExpression(_i, nf.createToken(SyntaxKind::LessThanToken), _n);
         auto incr = nf.createPrefixUnaryExpression(nf.createToken(SyntaxKind::PlusPlusToken), _i);
         auto assign = nf.createExpressionStatement(nf.createBinaryExpression(
-            nf.createElementAccessExpression(_dst, _i), nf.createToken(SyntaxKind::EqualsToken),
+            nf.createElementAccessExpression(_dst, first.empty()
+                ? _i.as<Expression>()
+                : nf.createBinaryExpression(_i, nf.createToken(SyntaxKind::PlusToken),
+                                            nf.createNumericLiteral(stows(std::to_string(first.size())))).as<Expression>()),
+            nf.createToken(SyntaxKind::EqualsToken),
             nf.createElementAccessExpression(_src, nf.createBinaryExpression(_i, nf.createToken(SyntaxKind::PlusToken), _index()))));
 
         if (mlir::failed(mlirGen(nf.createForStatement(initVars, cond, incr, assign), genContext)))
@@ -1325,6 +1352,11 @@ namespace mlirgen
             }
         }        
 
+        MLIRValueGuard<mlir::Value> doneGuard(lastIteratorDone, mlir::Value());
+        MLIRValueGuard<mlir::Value> resultGuard(lastIteratorResult, mlir::Value());
+        mlir::Value patternDone;
+        mlir::Value patternResult;
+        auto takesRest = false;
         for (auto [index, element] : enumerate(arrayBindingPattern->elements))
         {
             if (element == SyntaxKind::OmittedExpression)
@@ -1335,6 +1367,8 @@ namespace mlirgen
                     return mlir::failure();
                 }
 
+                patternDone = lastIteratorDone;
+                patternResult = lastIteratorResult;
                 continue;
             }
 
@@ -1350,6 +1384,10 @@ namespace mlirgen
                 auto result = processDeclarationArrayBindingPatternSubPath(
                     location, index, type, init, !!arrayBindingElement->dotDotDotToken, isIterator, isSourceArrayLike, arrayLikeLengthValue, arrayLikeElementType,
                     arrayBindingElement->initializer, arrayBindingElement->name == SyntaxKind::Identifier, iteratorSource, genContext);
+                // (a pattern nested in it reads an iterator of its own)
+                patternDone = lastIteratorDone;
+                patternResult = lastIteratorResult;
+                takesRest |= !!arrayBindingElement->dotDotDotToken;
                 if (result.failed_or_no_value()) 
                 {
                     return std::make_tuple(mlir::Type(), mlir::Value(), TypeProvided::No); 
@@ -1366,7 +1404,64 @@ namespace mlirgen
             }
         }
 
+        if (isIterator && iteratorSource && patternDone && !takesRest)
+        {
+            lastIteratorDone = patternDone;
+            lastIteratorResult = patternResult;
+            return closeDestructuredIterator(location, iteratorSource, genContext);
+        }
+
         return mlir::success();
+    }
+
+    mlir::LogicalResult MLIRGenImpl::closeDestructuredIterator(mlir::Location location, mlir::Value iterator, const GenContext &genContext)
+    {
+        auto returnType = evaluateProperty(location, iterator, "return", genContext);
+        if (!returnType || lastIteratorDone.getParentBlock() != builder.getInsertionBlock())
+        {
+            return mlir::success();
+        }
+
+        SymbolTableScopeT varScope(symbolTable);
+        for (auto [name, value] : {std::make_pair(".closed_it", iterator), std::make_pair(".closed_done", lastIteratorDone),
+                                   std::make_pair(".closed_result", lastIteratorResult)})
+        {
+            auto varDecl = std::make_shared<VariableDeclarationDOM>(name, value.getType(), location);
+            varDecl->setIgnoreCapturing();
+            GenContext declareGenContext(genContext);
+            declareGenContext.insertIntoParentScope = false;
+            declareGenContext.declareIntoScope = nullptr;
+            if (mlir::failed(declare(location, varDecl, value, declareGenContext)))
+            {
+                return mlir::failure();
+            }
+        }
+
+        // `if (!done) it.return?.(value)`, as mlirGenES2015 closes the iterator of a loop left early
+        NodeFactory nf(NodeFactoryFlags::None);
+        NodeArray<Expression> returnArgs;
+        auto returnFuncType = mth.stripOptionalType(returnType);
+        auto returnParams = mth.getParamsFromFuncRef(returnFuncType);
+        auto returnParamsCount = returnParams.size()
+            - (!returnParams.empty()
+                       && (isa<mlir_ts::BoundFunctionType>(returnFuncType) || isa<mlir_ts::OpaqueType>(returnParams.front()))
+                   ? 1 : 0);
+        if (!mth.isAnyFunctionType(returnFuncType) || returnParamsCount > 0)
+        {
+            returnArgs.push_back(nf.createPropertyAccessExpression(nf.createIdentifier(S(".closed_result")), nf.createIdentifier(S("value"))));
+        }
+
+        auto returnAccess = nf.createPropertyAccessExpression(nf.createIdentifier(S(".closed_it")), nf.createIdentifier(S("return")));
+        auto close = nf.createExpressionStatement(
+            isa<mlir_ts::OptionalType>(returnType)
+                ? (Expression)nf.createCallChain(returnAccess, nf.createToken(SyntaxKind::QuestionDotToken), undefined, returnArgs)
+                : (Expression)nf.createCallExpression(returnAccess, undefined, returnArgs));
+        auto closing = nf.createIfStatement(
+            nf.createPrefixUnaryExpression(nf.createToken(SyntaxKind::ExclamationToken), nf.createIdentifier(S(".closed_done"))), close,
+            undefined);
+        MLIRLocationGuard vgLoc(overwriteLoc);
+        overwriteLoc = location;
+        return mlirGen(closing.as<Statement>(), genContext);
     }
 
     // The type a narrowing gave the field a binding element reads, where the pattern destructures a variable's

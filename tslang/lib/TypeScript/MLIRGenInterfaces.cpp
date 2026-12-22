@@ -1385,9 +1385,35 @@ namespace mlirgen
                 }
             }
 
-            auto result = mlirGen(extendsType, genContext);
-            EXIT_IF_FAILED_OR_NO_VALUE(result);
-            auto ifaceType = V(result);
+            // `extends Partial<P>`, `extends Record<"a" | "b", number>`: a type of the language's own, no value to be made of
+            // its name (#2359)
+            mlir::Value ifaceType;
+            if (extendsType->expression == SyntaxKind::Identifier && extendsType->typeArguments.size())
+            {
+                auto baseName = MLIRHelper::getName(extendsType->expression.as<Identifier>());
+                static const llvm::StringSet<> utilityTypes{"Record", "Partial", "Required", "Readonly", "Pick", "Omit"};
+                if (utilityTypes.contains(baseName) && !getInterfaceInfoByFullName(baseName) && !getGenericInterfaceInfoByFullName(baseName))
+                {
+                    NodeFactory nf(NodeFactoryFlags::None);
+                    auto typeReference = nf.createTypeReferenceNode(extendsType->expression.as<Identifier>(), extendsType->typeArguments);
+                    typeReference->pos = extendsType->pos;
+                    typeReference->_end = extendsType->_end;
+                    auto baseType = getType(typeReference, genContext);
+                    if (!baseType)
+                    {
+                        return mlir::failure();
+                    }
+
+                    ifaceType = builder.create<mlir_ts::TypeRefOp>(loc(extendsType), baseType);
+                }
+            }
+
+            if (!ifaceType)
+            {
+                auto result = mlirGen(extendsType, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(result);
+                ifaceType = V(result);
+            }
 
             // ...and where the function, given the type arguments, is a function value (`function Tag<T>(x: T): T`):
             // the base is still the type of that name, when it has one ("interface cannot extend type: (p0: K) => K",
@@ -1597,6 +1623,133 @@ namespace mlirgen
         return !decorated;
     }
 
+    // Do two types say the same in the same words? (`number` and `number`, `Item[]` and `Item[]`)
+    bool MLIRGenImpl::isSameTypeNode(Node left, Node right)
+    {
+        if (!left || !right || (SyntaxKind)left != (SyntaxKind)right)
+        {
+            return false;
+        }
+
+        switch ((SyntaxKind)left)
+        {
+        case SyntaxKind::NumberKeyword:
+        case SyntaxKind::StringKeyword:
+        case SyntaxKind::BooleanKeyword:
+        case SyntaxKind::BigIntKeyword:
+            return true;
+        case SyntaxKind::ArrayType:
+            return isSameTypeNode(left.as<ArrayTypeNode>()->elementType, right.as<ArrayTypeNode>()->elementType);
+        case SyntaxKind::TypeReference:
+        {
+            auto leftReference = left.as<TypeReferenceNode>();
+            auto rightReference = right.as<TypeReferenceNode>();
+            return leftReference->typeName == SyntaxKind::Identifier && rightReference->typeName == SyntaxKind::Identifier
+                && leftReference->typeArguments.size() == 0 && rightReference->typeArguments.size() == 0
+                && MLIRHelper::getName(leftReference->typeName.as<Identifier>()) == MLIRHelper::getName(rightReference->typeName.as<Identifier>());
+        }
+        default:
+            return false;
+        }
+    }
+
+    // `type P = Record<string, number>`: is the alias one of a dictionary? (its type may be made only where it is asked for)
+    bool MLIRGenImpl::isDictionaryAlias(StringRef name, const GenContext &genContext)
+    {
+        auto [type, typeNode] = getTypeAliasMap().lookup(name);
+        auto aliasedType = type ? type : typeNode ? getType(typeNode, genContext) : mlir::Type();
+        return aliasedType && dictionaryClassInfoOf(aliasedType, genContext);
+    }
+
+    // `interface E extends Record<string, T> { a: T }`, `interface E { a: T; [k: string]: T }`: a dictionary, its named members
+    // keys of it (#2359), as the type literal of the same members is. The type of what it holds: T where each member's is T
+    // too, else `any`, which a member's own type is read from at run time. No type for any other interface.
+    TypeNode MLIRGenImpl::dictionaryValueOfInterface(InterfaceDeclaration interfaceDeclarationAST, const GenContext &genContext)
+    {
+        if (!getGenericClassInfoByFullName(OBJECT_DICTIONARY_CLASS_NAME) || interfaceDeclarationAST->heritageClauses.size() > 1)
+        {
+            return undefined;
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        TypeNode valueType;
+        if (interfaceDeclarationAST->heritageClauses.size() == 1)
+        {
+            auto heritageClause = interfaceDeclarationAST->heritageClauses.front();
+            if (heritageClause->token != SyntaxKind::ExtendsKeyword || heritageClause->types.size() != 1)
+            {
+                return undefined;
+            }
+
+            auto extended = heritageClause->types.front();
+            if (extended->expression != SyntaxKind::Identifier)
+            {
+                return undefined;
+            }
+
+            auto baseName = MLIRHelper::getName(extended->expression.as<Identifier>());
+            if (baseName == "Record" && extended->typeArguments.size() == 2 && extended->typeArguments.front() == SyntaxKind::StringKeyword
+                && !getInterfaceInfoByFullName(baseName) && !getGenericInterfaceInfoByFullName(baseName))
+            {
+                valueType = extended->typeArguments[1];
+            }
+            // (`type P = Record<string, number>; interface E extends P { ... }`, and a dictionary interface)
+            else if (extended->typeArguments.size() == 0
+                     && (dictionaryInterfaces.contains(baseName)
+                         || (getTypeAliasMap().count(baseName) && isDictionaryAlias(baseName, genContext))))
+            {
+                valueType = nf.createToken(SyntaxKind::AnyKeyword).as<TypeNode>();
+            }
+            else
+            {
+                return undefined;
+            }
+        }
+
+        SmallVector<TypeNode> memberTypes;
+        auto onlyData = true;
+        for (auto &member : interfaceDeclarationAST->members)
+        {
+            if (member == SyntaxKind::IndexSignature)
+            {
+                auto indexSignature = member.as<IndexSignatureDeclaration>();
+                if (indexSignature->parameters.size() != 1 || !indexSignature->type || !indexSignature->parameters.front()->type
+                    || indexSignature->parameters.front()->type != SyntaxKind::StringKeyword)
+                {
+                    return undefined;
+                }
+
+                valueType = valueType ? valueType : indexSignature->type;
+            }
+            else if (member == SyntaxKind::PropertySignature && member.as<PropertySignature>()->type)
+            {
+                memberTypes.push_back(member.as<PropertySignature>()->type);
+            }
+            else if (member == SyntaxKind::MethodSignature)
+            {
+                onlyData = false;
+            }
+            else
+            {
+                return undefined;
+            }
+        }
+
+        auto decorated = false;
+        iterateDecorators(interfaceDeclarationAST, genContext, [&](StringRef, SmallVector<StringRef>) { decorated = true; });
+        if (!valueType || decorated)
+        {
+            return undefined;
+        }
+
+        if (!onlyData || llvm::any_of(memberTypes, [&](TypeNode memberType) { return !isSameTypeNode(memberType, valueType); }))
+        {
+            return nf.createToken(SyntaxKind::AnyKeyword).as<TypeNode>();
+        }
+
+        return valueType;
+    }
+
     mlir::LogicalResult MLIRGenImpl::mlirGen(InterfaceDeclaration interfaceDeclarationAST, const GenContext &genContext)
     {
         // `interface I2 extends D {}` of a dictionary interface D, adding nothing: that dictionary, `type I2 = D`
@@ -1622,6 +1775,26 @@ namespace mlirgen
                     return mlirGen(typeAlias, genContext);
                 }
             }
+        }
+
+        if (auto valueType = isStringIndexSignatureOnly(interfaceDeclarationAST, genContext)
+                ? TypeNode() : dictionaryValueOfInterface(interfaceDeclarationAST, genContext))
+        {
+            dictionaryInterfaces.insert(MLIRHelper::getName(interfaceDeclarationAST->name));
+            NodeFactory nf(NodeFactoryFlags::None);
+            auto placed = [&](auto node) {
+                node->pos = interfaceDeclarationAST->pos;
+                node->_end = interfaceDeclarationAST->_end;
+                return node;
+            };
+            NodeArray<TypeNode> typeArguments;
+            typeArguments.push_back(placed(nf.createToken(SyntaxKind::StringKeyword)).as<TypeNode>());
+            typeArguments.push_back(valueType->pos.pos > 0 ? valueType : placed(valueType));
+            auto typeAlias = placed(nf.createTypeAliasDeclaration(
+                interfaceDeclarationAST->modifiers, interfaceDeclarationAST->name, interfaceDeclarationAST->typeParameters,
+                placed(nf.createTypeReferenceNode(placed(nf.createIdentifier(S("Record"))), typeArguments))));
+            typeAlias->parent = interfaceDeclarationAST->parent;
+            return mlirGen(typeAlias, genContext);
         }
 
         if (isStringIndexSignatureOnly(interfaceDeclarationAST, genContext))

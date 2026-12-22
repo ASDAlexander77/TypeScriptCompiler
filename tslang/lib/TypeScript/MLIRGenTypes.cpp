@@ -4538,6 +4538,12 @@ namespace mlirgen
                 && indexSignature->parameters.front()->type && indexSignature->parameters.front()->type == SyntaxKind::StringKeyword)
             {
                 auto valueType = getType(indexSignature->type, genContext);
+                // (`{ id: number; [k: string]: unknown }`: `x.id` is a number, read from an `any` at run time, #2359)
+                if (valueType && isa<mlir_ts::UnknownType>(valueType))
+                {
+                    valueType = getAnyType();
+                }
+
                 if (auto dictionaryType = valueType ? getObjectDictionaryType(loc(typeLiteral), valueType, genContext) : mlir::Type())
                 {
                     return dictionaryType;

@@ -1930,6 +1930,54 @@ void mlir_ts::LogicalBinaryOp::getCanonicalizationPatterns(RewritePatternSet &re
     results.insert<SimplifyStaticExpression>(context);
 }
 
+bool mlir_ts::GlobalOp::canDiscardOnUseEmpty()
+{
+    if (getVisibility() == mlir::SymbolTable::Visibility::Public)
+    {
+        return false;
+    }
+
+    // a store into what the initializer itself makes is its own business
+    auto isOwnPlace = [](mlir::Value place) {
+        while (auto *op = place.getDefiningOp())
+        {
+            if (isa<mlir_ts::VariableOp, mlir_ts::AllocaOp, mlir_ts::NewOp, mlir_ts::NewArrayOp, mlir_ts::NewEmptyArrayOp,
+                    mlir_ts::CreateArrayOp>(op))
+            {
+                return true;
+            }
+
+            if (op->getNumOperands() == 0 || isa<mlir_ts::LoadOp>(op))
+            {
+                return false;
+            }
+
+            place = op->getOperand(0);
+        }
+
+        return false;
+    };
+
+    auto result = getInitializerRegion().walk([&](mlir::Operation *op) {
+        if (isa<mlir::CallOpInterface, mlir_ts::CallOp, mlir_ts::CallIndirectOp, mlir_ts::CallInternalOp, mlir_ts::CallHybridInternalOp,
+                mlir_ts::SymbolCallInternalOp, mlir_ts::InvokeOp, mlir_ts::InvokeHybridOp, mlir_ts::ThrowOp, mlir_ts::DeleteOp,
+                mlir_ts::ArrayPushOp, mlir_ts::ArrayPopOp, mlir_ts::ArrayShiftOp, mlir_ts::ArrayUnshiftOp, mlir_ts::ArraySpliceOp,
+                mlir_ts::SetLengthOfOp, mlir_ts::LoadLibraryPermanentlyOp, mlir_ts::PrintOp, mlir_ts::AssertOp>(op))
+        {
+            return mlir::WalkResult::interrupt();
+        }
+
+        if (auto storeOp = dyn_cast<mlir_ts::StoreOp>(op); storeOp && !isOwnPlace(storeOp.getReference()))
+        {
+            return mlir::WalkResult::interrupt();
+        }
+
+        return mlir::WalkResult::advance();
+    });
+
+    return !result.wasInterrupted();
+}
+
 void mlir_ts::GlobalOp::build(OpBuilder &builder, OperationState &result, Type type, bool isConstant, StringRef name, LLVM::Linkage linkage)
 {
     mlir_ts::GlobalOp::build(builder, result, type, isConstant, name, linkage, Attribute{});

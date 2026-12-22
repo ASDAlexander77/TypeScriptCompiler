@@ -2480,6 +2480,9 @@ def TypeScript_GlobalOp : TypeScript_Op<"Global",
       return getInitializerRegion().empty() ?
         nullptr : &getInitializerRegion().front();
     }
+    /// A variable nothing reads goes, unless its initializer does something besides making its value
+    /// (`const t = setTimeout(f, 1)`, #2354).
+    bool canDiscardOnUseEmpty();
   }];
 }
 

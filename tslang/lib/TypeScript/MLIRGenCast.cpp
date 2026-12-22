@@ -3006,6 +3006,19 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
 
         auto valueType = value.getType();
 
+        // `o as { b: [number, string] }` of an `o` whose `b` is an array: its first elements, as `a as [number, string]` is (#2361)
+        if (arraysAssertedAsTuples && isa<mlir_ts::ArrayType>(valueType))
+        {
+            if (auto tupleType = dyn_cast<mlir_ts::TupleType>(type);
+                tupleType)
+            {
+                if (auto asTuple = arrayAssertedAsTuple(location, tupleType, value, genContext))
+                {
+                    return *asTuple;
+                }
+            }
+        }
+
         // `this` of a literal whose methods are still being found, given as an interface: its type is all that is asked (#2312)
         if (isa<mlir_ts::InterfaceType>(type) && genContext.allowPartialResolve && llvm::is_contained(literalsBeingMade, valueType))
         {
@@ -4519,6 +4532,19 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 }
             }
 
+            // a generator with no type written given where an iterator is wanted: its return() takes and gives an `any`, the
+            // interface's the element, so the interface had none and a loop left early did not close the generator (#2356)
+            if (isa<mlir_ts::ObjectType>(valueType) && compileOptions.memoryModel != MemoryModelOwn
+                && iteratorElementType(interfaceType) && withScopeHasProperty(valueType, ITERATOR_NEXT)
+                && withScopeHasProperty(valueType, "return") && withScopeHasProperty(valueType, GENERATOR_STEP)
+                && returnTakesAny(location, value, genContext) && !withScopeHasProperty(interfaceType, "throw"))
+            {
+                if (auto iterated = castIteratorToIterator(location, value, valueType, interfaceType, genContext))
+                {
+                    return *iterated;
+                }
+            }
+
             // A class object is a pointer that may be null (`C | null` is stored as `C`), and null
             // stays null: an interface over a null `this`. The vtable may be read through the object,
             // so it is chosen by a test for null: a null object is seen through the interface's null
@@ -4845,16 +4871,24 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         return elementType;
     }
 
+    // is it `return(value: any)`, a generator's with no type written? (one of a `Generator<T>` takes a T)
+    bool MLIRGenImpl::returnTakesAny(mlir::Location location, mlir::Value iterator, const GenContext &genContext)
+    {
+        auto parameters = mth.getParamsFromFuncRef(evaluateProperty(location, iterator, "return", genContext));
+        return !parameters.empty() && isa<mlir_ts::AnyType>(parameters.back());
+    }
+
     // `sum(g)` of `sum(v: Iterable<number>)` and a `g: Generator<number, void, number>`: its `next` takes a value,
     // `(value?: number) =>`, the Iterable's none, `() =>` - one function type can't be read as the other (wasm's
     // "function signature mismatch"; natively a yield read a value never given). A generator over its values is
     // given instead, as for an array (castIterableToIterator): `__iterator_values`, made from source once a module.
     // Under -mm=own it keeps the iterator it is given, as a generator over a copy of an array keeps that copy.
     std::optional<ValueOrLogicalResult> MLIRGenImpl::castIteratorToIterator(mlir::Location location, mlir::Value value,
-        mlir_ts::InterfaceType srcInterfaceType, mlir_ts::InterfaceType interfaceType, const GenContext &genContext)
+        mlir::Type srcType, mlir_ts::InterfaceType interfaceType, const GenContext &genContext)
     {
+        auto srcInterfaceType = dyn_cast<mlir_ts::InterfaceType>(srcType);
         auto elementType = iteratorElementType(interfaceType);
-        if (!elementType || !iteratorElementType(srcInterfaceType))
+        if (!elementType || (srcInterfaceType && !iteratorElementType(srcInterfaceType)))
         {
             return std::nullopt;
         }
@@ -4866,18 +4900,29 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             auto interfaceInfo = getInterfaceInfoByFullName(type.getName().getValue());
             return interfaceInfo && interfaceInfo->findField(builder.getStringAttr("return"));
         };
-        auto closing = compileOptions.memoryModel != MemoryModelOwn && closes(srcInterfaceType) && closes(interfaceType);
-        auto funcName = closing ? ".iterator_values_closing" : ".iterator_values";
+        auto closing = compileOptions.memoryModel != MemoryModelOwn && (!srcInterfaceType || closes(srcInterfaceType))
+                       && closes(interfaceType);
+        // (a generator with no type written, an object: its return() takes an `any`, #2356)
+        auto closingObject = closing && !srcInterfaceType;
+        if (!closing && !srcInterfaceType)
+        {
+            return std::nullopt;
+        }
+
+        auto funcName = closingObject ? ".object_iterator_values_closing" : closing ? ".iterator_values_closing" : ".iterator_values";
         auto funcRef = resolveIdentifier(location, funcName, genContext);
         if (!funcRef)
         {
             // (a while over next(), not a for...of: under -mm=own the for...of's read of the kept iterator was "a
             // value that borrows a field ... may be released" across the yield)
             std::string src = closing
-                            ? "function __iterator_values_closing<T, S, I>(g: S): I {\n"
+                            ? std::string("function ") + (closingObject ? "__object_iterator_values_closing" : "__iterator_values_closing")
+                              + "<T, S, I>(g: S): I {\n"
                               "return <I>{\n"
                               "next: (): { value: T, done: boolean } => { const r = g.next(); return { value: <T>r.value, done: r.done }; },\n"
-                              "return: (v?: T): { value: T, done: boolean } => { g.return?.(<T>v); return { value: <T>v, done: true }; }\n"
+                              "return: (v?: T): { value: T, done: boolean } => { "
+                              + (closingObject ? "g.return(<any>v);" : "g.return?.(<T>v);")
+                              + " return { value: <T>v, done: true }; }\n"
                               "};\n"
                               "}\n"
                             : "@keeps(\"g\")\n"
@@ -4907,7 +4952,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         NodeArray<TypeNode> typeArguments;
         iterGenContext.typeAliasMap.insert_or_assign(".ITER_T", elementType);
         typeArguments.push_back(nf.createTypeReferenceNode(nf.createIdentifier(S(".ITER_T")).as<Node>()));
-        iterGenContext.typeAliasMap.insert_or_assign(".ITER_S", srcInterfaceType);
+        iterGenContext.typeAliasMap.insert_or_assign(".ITER_S", srcType);
         typeArguments.push_back(nf.createTypeReferenceNode(nf.createIdentifier(S(".ITER_S")).as<Node>()));
         iterGenContext.typeAliasMap.insert_or_assign(".ITER_I", interfaceType);
         typeArguments.push_back(nf.createTypeReferenceNode(nf.createIdentifier(S(".ITER_I")).as<Node>()));
@@ -4939,15 +4984,28 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         // info, we add "_" extra as scanner append "_" in front of "__";
         auto funcName = isClass ? (ownModel ? ".iterable_values_lent" : ".iterable_values") : isString ? (ownModel ? ".string_values_owned" : ".string_values")
                                  : ownsCopy ? ".array_values_owned" : ".array_values";
-        auto funcRef = resolveIdentifier(location, funcName, genContext);
+        // one with a return() is another function than one without; and so is one of a source that has a return(), a generator
+        // with a `try`, which is called where the reading ends early (#2356)
+        auto closes = false;
+        auto closesSource = false;
+        std::string closingSuffix;
+        if (!ownModel)
+        {
+            auto interfaceInfo = getInterfaceInfoByFullName(interfaceType.getName().getValue());
+            closes = interfaceInfo && interfaceInfo->findField(builder.getStringAttr("return"));
+            closesSource = closes && isClass && !!evaluateProperty(location, value, "return", genContext);
+            closingSuffix = closesSource ? "_closing_source" : closes ? "_closing" : "";
+        }
+
+        auto funcFullName = funcName + closingSuffix;
+        auto funcRef = resolveIdentifier(location, funcFullName, genContext);
         if (!funcRef)
         {
             // An Iterable is read from its start by each `for...of` and spread of it, and the library's is an object with
             // `next`: when it has given its last value, or is left early, the next read of it starts again (`[...i], [...i]`
             // had nothing the second time, #2287). Not under -mm=own, whose generator lends or keeps what it reads
             auto againSource = [&](std::string name, std::string parameters, std::string arguments, std::string type) {
-                auto interfaceInfo = getInterfaceInfoByFullName(interfaceType.getName().getValue());
-                auto closes = interfaceInfo && interfaceInfo->findField(builder.getStringAttr("return"));
+                name += closingSuffix;
                 return "function __" + name + parameters + "(c: " + type + "): I {\n"
                        "let g = __" + name + "_once" + arguments + "(c);\n"
                        "return <I>{\n"
@@ -4956,6 +5014,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                        "if (r.done) g = __" + name + "_once" + arguments + "(c);\n"
                        "return { value: <T>r.value, done: r.done };\n"
                        "}" + (closes ? ",\nreturn: (v?: T): { value: T, done: boolean } => {\n"
+                                       + std::string(closesSource ? "g.return(<any>v);\n" : "") +
                                        "g = __" + name + "_once" + arguments + "(c);\n"
                                        "return { value: <T>v, done: true };\n"
                                        "}\n" : "\n") +
@@ -4968,7 +5027,11 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                                         "function* __iterable_values_lent<T, C, I>(c: C): I {\n"
                                         "for (const v of c) yield <T>v;\n"
                                         "}\n"
-                              : isClass ? "function* __iterable_values_once<T, C>(c: C) {\n"
+                              : closesSource ? "function* __iterable_values" + closingSuffix + "_once<T, C>(c: C) {\n"
+                                        "try { for (const v of c) yield <T>v; } finally { }\n"
+                                        "}\n" +
+                                        againSource("iterable_values", "<T, C, I>", "<T, C>", "C")
+                              : isClass ? "function* __iterable_values" + closingSuffix + "_once<T, C>(c: C) {\n"
                                         "for (const v of c) yield <T>v;\n"
                                         "}\n" +
                                         againSource("iterable_values", "<T, C, I>", "<T, C>", "C")
@@ -4977,7 +5040,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                                                      "for (const c of s) yield <T><string>c;\n"
                                                      "}\n"
                               : isString ? "@borrows(\"s\")\n"
-                                         "function* __string_values_once<T>(s: string) {\n"
+                                         "function* __string_values" + closingSuffix + "_once<T>(s: string) {\n"
                                          "for (const c of s) yield <T><string>c;\n"
                                          "}\n" +
                                          againSource("string_values", "<T, I>", "<T>", "string")
@@ -4991,7 +5054,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                                            "return __array_values_of_copy<T, I>(c);\n"
                                            "}\n"
                                          : "@borrows(\"a\")\n"
-                                           "function* __array_values_once<T>(a: T[]) {\n"
+                                           "function* __array_values" + closingSuffix + "_once<T>(a: T[]) {\n"
                                            "for (const v of a) yield v;\n"
                                            "}\n" +
                                            againSource("array_values", "<T, I>", "<T>", "T[]");
@@ -5002,7 +5065,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 return ValueOrLogicalResult(mlir::failure());
             }
 
-            funcRef = resolveIdentifier(location, funcName, genContext);
+            funcRef = resolveIdentifier(location, funcFullName, genContext);
             if (!funcRef)
             {
                 return ValueOrLogicalResult(mlir::failure());
@@ -7756,9 +7819,18 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                                     mlir::Type sourceRest, mlir::Type restArray, bool &dropResult, size_t &fixedCount)
     {
         dropResult = false;
-        if (!sourceRest || sourceRest != restArray || !isa<mlir_ts::ArrayType>(restArray) || srcInputs.size() <= destInputs.size())
+        if (!sourceRest || sourceRest != restArray || !isa<mlir_ts::ArrayType>(restArray) || srcInputs.size() == destInputs.size())
         {
             return false;
+        }
+
+        // ...and one with fewer parameters before it than the type has (`(...xs) => ...` as `(a: number, ...r: number[]) =>
+        // number`, #2362): those are the first elements of its rest, before the type's own
+        if (srcInputs.size() < destInputs.size())
+        {
+            fixedCount = destInputs.size() - 1;
+            SmallVector<mlir::Type> srcExpanded;
+            return adaptableFromRest(srcInputs, srcResults, destInputs.drop_back(), destResults, sourceRest, dropResult, srcExpanded);
         }
 
         return adaptableToRestArray(srcInputs.drop_back(), srcResults, destInputs, destResults, restArray, dropResult, fixedCount);
@@ -7861,8 +7933,17 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             genContext.funcOp = dyn_cast<mlir_ts::FuncOp>(builder.getInsertionBlock()->getParentOp());
         }
 
+        // (the type's own parameters the function takes in its rest: its first elements)
+        auto srcFixed = srcInputs.size() - 1;
+        SmallVector<mlir::Value> first;
+        if (srcFixed < fixedCount)
+        {
+            first.append(expandedArgs.begin() + srcFixed, expandedArgs.end());
+            expandedArgs.truncate(srcFixed);
+        }
+
         auto tail = mlirGenArrayRestCopy(location, mlir::cast<mlir_ts::ArrayType>(srcInputs.back()), rest,
-                                         (int64_t)(srcInputs.size() - 1 - fixedCount), genContext);
+                                         srcFixed < fixedCount ? 0 : (int64_t)(srcFixed - fixedCount), genContext, first);
         EXIT_IF_FAILED_OR_NO_VALUE(tail)
         expandedArgs.push_back(V(tail));
         return mlir::success();
@@ -8175,7 +8256,8 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             // parameter given to a callee that keeps it as one this function keeps (its callers then
             // give it, or a copy of a string they lend), where a bare argument is given without being owned
             SmallVector<mlir::Value> passed;
-            auto passedCount = std::min(entryBlock.getNumArguments(), (unsigned)srcInputs.size() + (boundOp ? 1u : 0u));
+            auto passedCount = restToRest ? entryBlock.getNumArguments()
+                                          : std::min(entryBlock.getNumArguments(), (unsigned)srcInputs.size() + (boundOp ? 1u : 0u));
             for (auto [index, argument] : llvm::enumerate(entryBlock.getArguments().take_front(passedCount)))
             {
                 auto paramOp = builder.create<mlir_ts::ParamOp>(noLocation, mlir_ts::RefType::get(argument.getType()), argument,

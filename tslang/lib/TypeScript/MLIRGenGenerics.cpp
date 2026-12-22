@@ -280,8 +280,16 @@ namespace mlirgen
             return getFunctionType(funcType.getInputs().drop_front(), funcType.getResults(), funcType.isVarArg());
         };
 
+        auto ofIterator = !!iteratorElementType(tempInterface);
         for (auto &concreteField : concreteFields)
         {
+            // (what an iterator gives is what its next() does: a generator's return() takes and gives an `any`, #2355)
+            if (auto name = dyn_cast_or_null<mlir::StringAttr>(concreteField.id);
+                ofIterator && name && (name.getValue() == "return" || name.getValue() == "throw"))
+            {
+                continue;
+            }
+
             int vtableOffset = 0;
             if (auto *fieldInfo = tempInterfaceInfo->findField(concreteField.id, vtableOffset))
             {
@@ -588,6 +596,23 @@ namespace mlirgen
             // With none it did not, and V was `any` (#1550). Its parameters do not: they are what it can take (`unknown`,
             // a T of its own), not what it is given
             {
+                // `(...xs: number[]) => R` given for `(a: T, ...r: T[]) => R` (`partial(Math.max, 5)`): its rest gives each of the
+                // parameters the template has more, and the template's own rest (#2362)
+                SmallVector<mlir::Type> restExpanded;
+                auto restArrayType = concreteIsVarArg && funcType.size() < tempfuncType.size() ? dyn_cast<mlir_ts::ArrayType>(funcType.back())
+                                                                                              : mlir_ts::ArrayType();
+                if (restArrayType)
+                {
+                    restExpanded.append(funcType.begin(), funcType.end() - 1);
+                    while (restExpanded.size() < tempfuncType.size())
+                    {
+                        restExpanded.push_back(templateIsVarArg && restExpanded.size() + 1 == tempfuncType.size()
+                                                   ? mlir::Type(restArrayType) : restArrayType.getElementType());
+                    }
+
+                    funcType = restExpanded;
+                }
+
                 inferTypeFuncType(location, tempfuncType, funcType, results, genContext);
 
                 // lambda(return) -> lambda(return)

@@ -926,7 +926,8 @@ namespace mlirgen
         }
 
         // (fields of one type give it as it is: merged, a `"a" | "b"` was a string)
-        auto resultType = llvm::all_equal(types) ? types.front() : mth.getUnionTypeWithMerge(location, types);
+        auto resultType = llvm::all_equal(types) ? types.front()
+                          : mayMiss ? mth.getUnionTypeWithMerge(location, types) : unionOfFieldTypes(location, types);
         if (mayMiss && !isa<mlir_ts::OptionalType, mlir_ts::AnyType>(resultType))
         {
             resultType = mlir_ts::OptionalType::get(mth.stripLiteralType(resultType));
