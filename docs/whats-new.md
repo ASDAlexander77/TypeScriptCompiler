@@ -1,5 +1,10 @@
 # What's new
 
+- Under `-mm=rc` a program with a generator, a function that only throws, an abstract member of a class, or a class
+  imported from another module gives back the result of every call through a function value, an interface or an
+  override. One such function kept them all: `JSON.stringify` of an interface value lost about 1.7 KB a call (#2402).
+- `<number>a` of an `any` that holds a number is inlined again, and an `any` made and read back in a loop is no block on
+  the heap: 693 ms -> 87 ms under gc (#2403).
 - A write to a tuple's element that would be lost is a compile error (#2395). A tuple is a value: `const r = v; r[0] = 2`
   changed `r`'s copy only, and said nothing. Write to the place that holds the tuple, or make a copy that is meant to be
   one: `[...v]`. Tuples a function made, and a `reduce`'s accumulator, are written as before.

@@ -8033,6 +8033,11 @@ genContext);
 
         if (funcOp)
         {
+            if (classMethodMemberInfo.isAbstract)
+            {
+                funcOp->setAttr(ABSTRACT_MEMBER_ATTR_NAME, builder.getUnitAttr());
+            }
+
             classMethodMemberInfo.setFuncOp(funcOp);
             if (classMethodMemberInfo.registerClassMethodMember(loc(funcLikeDeclaration), orderWeight, accessLevel))
             {

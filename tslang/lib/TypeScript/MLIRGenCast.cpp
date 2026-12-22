@@ -9491,7 +9491,33 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
 
         StringMap<boolean> typeOfs;
         SmallVector<mlir::Type> classInstances;
-        ss << S("function __") << stows(helperName) << S("<T>(a: any) : T {\nconst b = a;\n");
+
+        // A number of an `any` is asked for in loops, and the helper that answers for every type is far too long to be
+        // inlined there: each `any` a program made and read back was a box on the heap (7 times slower under gc). So the
+        // helper called answers for a number and an s32, and leaves the rest to another (`_rest`), never inlined into it
+        auto isSplit = withObjectValueOf;
+        auto restName = helperName + UNBOX_REST_SUFFIX;
+        if (isSplit)
+        {
+            removeGenericFunctionMap("." + restName);
+        }
+
+        // An object literal's valueOf (below), in a function of its own. What it gives is narrowed by `typeof`, not cast
+        // (a cast of an `any` to a number is this helper, made again while it is being made; one made inside it leaves
+        // this out: unboxObjectValueOfDepth)
+        if (withObjectValueOf)
+        {
+            removeGenericFunctionMap(".unbox_object_value");
+            ss << S("function __unbox_object_value<T>(a: any) : T {\nconst vo = a.valueOf();");
+            for (auto kind : {"number", "s32", "i32", "u32", "f64", "f32", "s64", "i64", "u64"})
+            {
+                ss << "\nif (typeof vo == '" << kind << "') return <number>vo;";
+            }
+
+            ss << S("\nthrow \"Can't cast from any type\";\n}\n");
+        }
+
+        ss << S("function __") << stows(isSplit ? restName : helperName) << S("<T>(a: any) : T {\nconst b = a;\n");
         auto subType = type;
         auto hasUnsupportedType = false;
         mlir::TypeSwitch<mlir::Type>(subType)
@@ -9662,19 +9688,10 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                     ss << "\n}";
                 }
 
-                // an object literal's (`const o: any = { valueOf() { return 1; } }`, #1902): its valueOf, read through
-                // the `any`'s keys; what it gives is narrowed by `typeof`, not cast (a cast of an `any` to a number
-                // is this helper, made again while it is being made; one made inside it leaves this out:
-                // unboxObjectValueOfDepth)
+                // an object literal's (`const o: any = { valueOf() { return 1; } }`, #1902)
                 if (withObjectValueOf)
                 {
-                    ss << "\nif (typeof a == 'object') { const vo = b.valueOf();";
-                    for (auto kind : {"number", "s32", "i32", "u32", "f64", "f32", "s64", "i64", "u64"})
-                    {
-                        ss << "\nif (typeof vo == '" << kind << "') return <number>vo;";
-                    }
-
-                    ss << "\n}";
+                    ss << "\nif (typeof a == 'object') return __unbox_object_value<T>(b);";
                 }
             }
 
@@ -9707,6 +9724,13 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         }
 
         ss << S("}\n");
+
+        if (isSplit)
+        {
+            ss << S("function __") << stows(helperName) << S("<T>(a: any) : T {\nconst b = a;\n");
+            ss << S("if (typeof a == 'number') return a;\nif (typeof a == 's32') return a;\nreturn __");
+            ss << stows(restName) << S("<T>(b);\n}\n");
+        }
 
         auto src = ss.str();
 

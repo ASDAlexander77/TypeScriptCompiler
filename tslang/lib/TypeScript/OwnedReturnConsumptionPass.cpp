@@ -127,6 +127,14 @@ class OwnedReturnConsumptionPass
                 return;
             }
 
+            // An abstract member's is never run: what a call finds in the slot is an override. Counted as one that
+            // hands back what it does not own, one abstract getter of a string kept the result of every call through a
+            // function value, and of every override's (#2402). -mm=own decides by a member's own facts.
+            if (compileOptions.isRefCounted() && funcOp->hasAttr(ABSTRACT_MEMBER_ATTR_NAME))
+            {
+                return;
+            }
+
             auto name = funcOp.getName();
             auto classified = functionReturnsOwned(mth, funcOp, compileOptions.isRefCounted(),
                                                    compileOptions.memoryModel == MemoryModelOwn);
@@ -161,12 +169,7 @@ class OwnedReturnConsumptionPass
             auto inputs = funcOp.getFunctionType().getInputs();
             auto isClassMethod = !inputs.empty() && mlir::isa<mlir_ts::ClassType, mlir_ts::ClassStorageType>(inputs.front());
             auto dot = name.rfind('.');
-            // (not an abstract member's: a private function with no body, never run - `abstract name: string`'s
-            // `get_name`. Counted, every override of `name`'s getter was taken to return a borrow: under -mm=rc the
-            // string each one returned with a count was never given back. Under -mm=own a getter's result is decided by
-            // its @lends facts, and the read stays a borrow, copied where it must be)
-            auto abstractMember = compileOptions.isRefCounted() && funcOp.getBody().empty() && funcOp.isPrivate();
-            if (isClassMethod && !abstractMember && dot != mlir::StringRef::npos && dot + 1 < name.size())
+            if (isClassMethod && dot != mlir::StringRef::npos && dot + 1 < name.size())
             {
                 methodsByMemberName[name.substr(dot + 1)].push_back({name, inputs.front()});
             }
@@ -6286,7 +6289,11 @@ class OwnedReturnConsumptionPass
         // count to give back.
         auto declaredOwned = funcOp->hasAttr(DECLARED_OWNED_RESULT_ATTR_NAME) &&
                              (refCounted || (own && !funcOp->hasAttr(OWN_DECLARED_LENDS_ATTR_NAME)));
-        if (!funcOp->hasAttr("export") && !declaredOwned)
+        // `C..new` of a class from another module: made by this compiler, the block it returns is its caller's
+        // (NewClassInstanceAsMethodCallOp marks each call so). It carries no `export`: one imported class kept every
+        // result of a call through a function value in the program (#2402).
+        auto allocator = refCounted && funcOp.getName().ends_with("." NEW_METHOD_NAME) && funcOp.getFunctionType().getInputs().empty();
+        if (!funcOp->hasAttr("export") && !declaredOwned && !allocator)
         {
             return false;
         }
@@ -6350,7 +6357,40 @@ class OwnedReturnConsumptionPass
             }
         });
 
-        return sawOwningReturn && everyReturnRetains;
+        // one that only throws hands back nothing its caller could give back twice: a generator's `throw`, there in
+        // every module with a generator, `fail(m): string { throw new Error(m); }`, a base class's method written to be
+        // overridden. Counted as one that keeps what it returns, it kept the result of every call through a function
+        // value and of every override's, in the whole program (#2402)
+        return sawOwningReturn ? everyReturnRetains : onlyThrows(funcOp);
+    }
+
+    // Does control never come back from this function: no return in it, and its end is out of reach? (One that may
+    // run off its end hands back what was never set.)
+    static bool onlyThrows(mlir_ts::FuncOp funcOp)
+    {
+        auto returns = false;
+        funcOp.walk([&](mlir::Operation *op) {
+            if (mlir::isa<mlir_ts::ReturnOp, mlir_ts::ReturnValOp, mlir_ts::YieldReturnValOp>(op))
+            {
+                returns = true;
+            }
+        });
+
+        return !returns && endsInThrow(funcOp.getBody().front());
+    }
+
+    static bool endsInThrow(mlir::Block &block)
+    {
+        return llvm::any_of(block, [](mlir::Operation &op) {
+            if (mlir::isa<mlir_ts::ThrowOp>(op))
+            {
+                return true;
+            }
+
+            auto ifOp = mlir::dyn_cast<mlir_ts::IfOp>(op);
+            return ifOp && !ifOp.getElseRegion().empty() && endsInThrow(ifOp.getThenRegion().front()) &&
+                   endsInThrow(ifOp.getElseRegion().front());
+        });
     }
 
     // Is there a `ts.Retain` of `value` ahead of `op` in its own block? The scope-exit releases

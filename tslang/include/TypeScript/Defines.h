@@ -62,6 +62,8 @@
 // an adapter for calls through `any` (MLIRGenImpl::ensureAnyCallAdapter), and the call of one in `__any_invoke`:
 // the call returns what the adapter returns, owned when every adapter here returns owned (OwnedReturnConsumptionPass)
 #define ANY_CALL_ADAPTER_ATTR_NAME "__any_call_adapter"
+// the helper that reads any kind of value of an `any` as a number, called by the short one that is inlined
+#define UNBOX_REST_SUFFIX "_rest"
 #define ANY_CALL_ADAPTER_CALL_ATTR_NAME "__any_call_adapter_call"
 // the call reading `x[k]` of `x: any` (MLIRGenImpl::mlirGenAnyKey): a value, not a place to write
 #define ANY_KEY_READ_ATTR_NAME "__any_key_read"
@@ -377,6 +379,8 @@
 // on the global of an interface's null vtable (mlirGenNullInterfaceVTable): a null interface is seen
 // through it, and nothing implements the interface by it
 #define NULL_INTERFACE_VTABLE_ATTR_NAME "__null_interface_vtable"
+// on the function of a class's abstract member: it has no body and never runs (OwnedReturnConsumptionPass)
+#define ABSTRACT_MEMBER_ATTR_NAME "__abstract_member"
 // `@final interface I`: on a vtable made for I and on a read of one of I's methods, the name of I.
 // Every vtable an I can have is a global of this module that carries it.
 #define FINAL_INTERFACE_ATTR_NAME "__final_interface"
