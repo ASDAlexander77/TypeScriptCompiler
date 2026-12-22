@@ -167,7 +167,18 @@ namespace mlirgen
         }
         else if (kind == SyntaxKind::MappedType)
         {
-            return getMappedType(typeReferenceAST.as<MappedTypeNode>(), genContext);
+            // an object type as `{ ... }` is: a reference to the object (`Partial<T>`; it was a value, and `const q = p` of
+            // one a copy, #2197)
+            auto type = getMappedType(typeReferenceAST.as<MappedTypeNode>(), genContext);
+            if (auto tupleType = dyn_cast_or_null<mlir_ts::TupleType>(type);
+                tupleType && objectTypesAreReferences && !tupleType.getFields().empty()
+                && !isIteratorResultShape(tupleType.getFields()) && !hasConstructSignature(tupleType.getFields())
+                && llvm::all_of(tupleType.getFields(), [](auto &field) { return isa_and_nonnull<mlir::StringAttr>(field.id); }))
+            {
+                return getObjectType(type);
+            }
+
+            return type;
         }
         else if (kind == SyntaxKind::TemplateLiteralType)
         {
@@ -3178,6 +3189,33 @@ namespace mlirgen
                         memberGenContext.typeParamsWithArgs.insert_or_assign(paramName, std::make_pair(givenParam, member));
                         return getMappedType(mappedTypeNode, memberGenContext);
                     };
+                    // `Readonly<T>`, `{ readonly [K in keyof T]: T[K] }`: every member as T has it, so T itself - the same
+                    // object, class or interface. Made of its members, it was a type of another layout, and what was given
+                    // for it a copy: a field written in the object later was not seen in it (#2197)
+                    auto isMemberItself = [&](TypeNode node) {
+                        if (node != SyntaxKind::IndexedAccessType)
+                        {
+                            return false;
+                        }
+
+                        auto access = node.as<IndexedAccessTypeNode>();
+                        if (access->objectType != SyntaxKind::TypeReference)
+                        {
+                            return false;
+                        }
+
+                        auto objectName = access->objectType.as<TypeReferenceNode>()->typeName;
+                        return objectName == SyntaxKind::Identifier
+                               && MLIRHelper::getName(objectName.as<Identifier>(), stringAllocator) == paramName
+                               && isKeyItself(access->indexType);
+                    };
+                    if (!questionToken && !hasNameType
+                        && isa_and_nonnull<mlir_ts::ObjectType, mlir_ts::InterfaceType, mlir_ts::ClassType>(givenType)
+                        && isMemberItself(mappedTypeNode->type))
+                    {
+                        return givenType;
+                    }
+
                     if (auto optionalType = dyn_cast_or_null<mlir_ts::OptionalType>(givenType))
                     {
                         auto type = mappedOf(optionalType.getElementType());

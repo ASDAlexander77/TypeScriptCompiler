@@ -97,6 +97,7 @@ class TypeOfOpHelper
             .Case("symbol", TYPE_KIND_SYMBOL)
             .Case(UNDEFINED_NAME, TYPE_KIND_UNDEFINED)
             .Case("null", TYPE_KIND_NULL)
+            .Case("bigint", TYPE_KIND_BIGINT)
             .Default(TYPE_KIND_UNKNOWN);
     }
 

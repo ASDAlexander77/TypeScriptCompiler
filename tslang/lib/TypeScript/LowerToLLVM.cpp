@@ -2763,10 +2763,15 @@ class AnyCompareOpLowering : public TsLlvmPattern<mlir_ts::AnyCompareOp>
             return compareAsString(coercedStr, strVal);
         };
 
-        auto tag1IsNumber = isKind(tag1, TYPE_KIND_NUMBER);
+        // (a bigint is compared by its value too, `5n == "5"`)
+        auto isNumeric = [&](mlir::Value tag) {
+            return (mlir::Value)rewriter.create<LLVM::OrOp>(loc, isKind(tag, TYPE_KIND_NUMBER), isKind(tag, TYPE_KIND_BIGINT));
+        };
+
+        auto tag1IsNumber = isNumeric(tag1);
         auto tag1IsString = isKind(tag1, TYPE_KIND_STRING);
         auto tag1IsBoolean = isKind(tag1, TYPE_KIND_BOOLEAN);
-        auto tag2IsNumber = isKind(tag2, TYPE_KIND_NUMBER);
+        auto tag2IsNumber = isNumeric(tag2);
         auto tag2IsString = isKind(tag2, TYPE_KIND_STRING);
         auto tag2IsBoolean = isKind(tag2, TYPE_KIND_BOOLEAN);
 
@@ -2854,8 +2859,18 @@ class AnyCompareOpLowering : public TsLlvmPattern<mlir_ts::AnyCompareOp>
 
             // two numbers compare by value for every operator, whichever widths they were boxed with
             TypeDescriptorLogic tdl(rewriter, tch, loc, tsLlvmContext->compileOptions);
-            auto bothNumbers = rewriter.create<LLVM::AndOp>(loc, tdl.isKind(tag1, TYPE_KIND_NUMBER),
-                                                            tdl.isKind(tag2, TYPE_KIND_NUMBER));
+            auto isNumber1 = tdl.isKind(tag1, TYPE_KIND_NUMBER);
+            auto isNumber2 = tdl.isKind(tag2, TYPE_KIND_NUMBER);
+            mlir::Value bothNumbers = rewriter.create<LLVM::AndOp>(loc, isNumber1, isNumber2);
+            // ...and a number and a bigint, for every operator but === and !==: `5n == 5` is true (it was false, their
+            // kinds differ, #2189)
+            if (code != SyntaxKind::EqualsEqualsEqualsToken && code != SyntaxKind::ExclamationEqualsEqualsToken)
+            {
+                auto numberAndBigint = rewriter.create<LLVM::AndOp>(loc, isNumber1, tdl.isKind(tag2, TYPE_KIND_BIGINT));
+                auto bigintAndNumber = rewriter.create<LLVM::AndOp>(loc, tdl.isKind(tag1, TYPE_KIND_BIGINT), isNumber2);
+                bothNumbers = rewriter.create<LLVM::OrOp>(loc, bothNumbers,
+                                                          rewriter.create<LLVM::OrOp>(loc, numberAndBigint, bigintAndNumber));
+            }
             return clh.conditionalExpressionLowering(
                 loc, th.getLLVMBoolType(), bothNumbers,
                 [&](OpBuilder &, Location loc) {

@@ -5053,6 +5053,15 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                     return true;
                 }
 
+                // (a closure's own type has its captures first, which no caller gives: `[1, 2].map(n => () => n * 2)`
+                // given as `(() => number)[]`, #2179)
+                if (auto boundFuncType = dyn_cast<mlir_ts::BoundFunctionType>(type); boundFuncType && !boundFuncType.getInputs().empty())
+                {
+                    inputs = boundFuncType.getInputs().drop_front();
+                    results = boundFuncType.getResults();
+                    return true;
+                }
+
                 return false;
             };
 
@@ -5066,7 +5075,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
 
             // (and functions of the same signature given as closures, `[(x: number) => x + 1]` as `F[]` of a `type F =
             // (x: number) => number`: each element made one, as a function given for a closure is)
-            if (isa<mlir_ts::FunctionType>(srcElementType) && isa<mlir_ts::HybridFunctionType>(elementType)
+            if (isa<mlir_ts::FunctionType, mlir_ts::BoundFunctionType>(srcElementType) && isa<mlir_ts::HybridFunctionType>(elementType)
                 && srcInputs == destInputs && llvm::equal(srcResults, destResults))
             {
                 return true;

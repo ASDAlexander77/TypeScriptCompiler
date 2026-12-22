@@ -6033,6 +6033,32 @@ class MLIRGenImpl
         BooleanLiterals = 4
     };
 
+    // ...and of a call given a callback, what the callback returns, as it is written: `Array.from(x, (_, i) => i ? "#" :
+    // ".")` is an array of strings (#2180). None with a type written for the callback's result or the call's
+    unsigned wideningLiteralsOfCallback(CallExpression call)
+    {
+        if (call->typeArguments.size() > 0 || call->arguments.size() == 0)
+        {
+            return NoLiterals;
+        }
+
+        auto last = stripParentheses(call->arguments.back());
+        if (last != SyntaxKind::ArrowFunction)
+        {
+            return NoLiterals;
+        }
+
+        auto arrow = last.as<ArrowFunction>();
+        if (arrow->type || arrow->body == SyntaxKind::Block)
+        {
+            return NoLiterals;
+        }
+
+        // (a parameter's own type may be of literals: `xs.map(x => x)`)
+        auto body = stripParentheses(arrow->body.as<Expression>());
+        return body == SyntaxKind::Identifier ? NoLiterals : wideningLiteralsOf(body);
+    }
+
     unsigned wideningLiteralsOf(Expression expressionIn)
     {
         auto expression = stripParentheses(expressionIn);
@@ -6072,6 +6098,8 @@ class MLIRGenImpl
             auto declaration = declarationOfVariable(MLIRHelper::getName(expression.as<Identifier>()));
             return declaration ? declaration->getWideningLiterals() : NoLiterals;
         }
+        case SyntaxKind::CallExpression:
+            return wideningLiteralsOfCallback(expression.as<CallExpression>());
         default:
             return NoLiterals;
         }
@@ -6089,11 +6117,19 @@ class MLIRGenImpl
     }
 
     // `type`, a union of literals or one that may be missing, with its literals of these kinds as the types they are of
+    // (or an array of them)
     mlir::Type widenLiterals(mlir::Location location, mlir::Type type, unsigned kinds)
     {
         if (!type || kinds == NoLiterals)
         {
             return type;
+        }
+
+        if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(type))
+        {
+            auto elementType = arrayType.getElementType();
+            auto widened = widenLiterals(location, elementType, kinds);
+            return widened == elementType ? type : mlir::Type(getArrayType(widened));
         }
 
         if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(type))
@@ -8446,6 +8482,11 @@ class MLIRGenImpl
 
             type = mth.wideStorageType(type);
 
+            // an object made right here (`return { ...s, c: 0 }`), which no other name holds
+            auto madeOf = expressionValue.getDefiningOp<mlir_ts::CastOp>();
+            genContext.passResult->returnsOnlyNewObjects &=
+                isa<mlir_ts::ObjectType>(type) && madeOf && madeOf.getIn().getDefiningOp<mlir_ts::NewOp>();
+
             // if return type is not detected, take first and exit
             if (!genContext.passResult->functionReturnType)
             {
@@ -8459,6 +8500,17 @@ class MLIRGenImpl
             if (iteratorResult && (isa<mlir_ts::UndefinedType>(type) || isa<mlir_ts::NullType>(type)))
             {
                 return mlir::failure();
+            }
+
+            // new objects of the same fields, a number in one and an integer in the other: one type, not a union of the two
+            // (which a reducer returning them was not taken with, #2190)
+            if (genContext.passResult->returnsOnlyNewObjects)
+            {
+                if (auto objectType = mth.mergeObjectNumbers(genContext.passResult->functionReturnType, type))
+                {
+                    genContext.passResult->functionReturnType = objectType;
+                    return mlir::success();
+                }
             }
 
             // otherwise `return undefined` / `return null` are part of the union too (mergeReturnType)
