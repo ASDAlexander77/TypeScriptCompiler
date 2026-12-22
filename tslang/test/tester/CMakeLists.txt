@@ -4563,7 +4563,8 @@ if (WIN32)
                      # (+2 each since a generator with no type written has return() and throw() of its own, #1874)
                      "-DEXPECT_RETURN_DRY_RUNS_MAX=14"
                      "-DEXPECT_DISCOVERY_BODIES_MAX=12"
-                     "-DEXPECT_LOOP_WRITE_WALKS_MAX=22"
+                     # (+5: an `if`, a `switch` and a `try` are walked too, each node once, #2091)
+                     "-DEXPECT_LOOP_WRITE_WALKS_MAX=27"
                      "-DEXPECT_LOC_COMPUTED_MAX=280"
                      "-DEXPECT_LOC_CACHE_HITS_MIN=1500"
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/mlirgen-stats.cmake")
