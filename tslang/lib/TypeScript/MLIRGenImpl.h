@@ -6794,6 +6794,15 @@ class MLIRGenImpl
             writtenThisOfMethods[fullName] = params.front()->getWrittenThisType();
         }
 
+        if (params.empty() || params.front()->getName() != THIS_NAME)
+        {
+            plainFunctionNames.insert(fullName);
+        }
+        else
+        {
+            plainFunctionNames.erase(fullName);
+        }
+
         funcProto->setNameWithoutNamespace(name);
         funcProto->setIsGeneric(isGenericType);
 
@@ -7876,7 +7885,15 @@ class MLIRGenImpl
         mlir::Value defaultValue;
         if (defaultExpr)
         {
-            auto result = mlirGen(defaultExpr, genContext);
+            // `m: Map<string, number> = new Map()`: a Map of what the parameter's type says (#2365)
+            GenContext defaultGenContext(genContext);
+            if (stripParentheses(defaultExpr) == SyntaxKind::NewExpression)
+            {
+                defaultGenContext.clearReceiverTypes();
+                defaultGenContext.receiverType = dataType;
+            }
+
+            auto result = mlirGen(defaultExpr, defaultGenContext);
             EXIT_IF_FAILED(result);
             // a default of no value (`x = (() => { throw e; })()`, a call of a function returning nothing): undefined,
             // after the call ("can't resolve name: x" of the parameter, with nothing said, #1911)
@@ -18435,10 +18452,50 @@ class MLIRGenImpl
     mlir::Value extensionFunctionLogic(mlir::Location location, mlir::Value funcRef, mlir::Value thisValue, StringRef name,
                                   const GenContext &genContext);
 
-    mlir::Value extensionFunction(mlir::Location location, mlir::Value thisValue, StringRef name,
-                                  const GenContext &genContext)
+    // Is it a function with no `this` parameter? In TypeScript no value has it as a member: `const join = (xs: number[]) =>
+    // xs.join()` called itself (#2351)
+    bool isPlainFunctionReference(mlir::Value funcRef)
     {
-        if (auto funcRef = resolveIdentifier(location, name, genContext))
+        auto symbolOp = funcRef.getDefiningOp<mlir_ts::SymbolRefOp>();
+        if (!symbolOp)
+        {
+            return false;
+        }
+
+        auto fullName = symbolOp.getIdentifierAttr().getValue();
+        if (symbolOp->hasAttrOfType<mlir::BoolAttr>(GENERIC_ATTR_NAME))
+        {
+            auto info = getGenericFunctionInfoByFullName(fullName);
+            if (!info || !info->functionDeclaration)
+            {
+                return false;
+            }
+
+            auto parameters = info->functionDeclaration->parameters;
+            return parameters.size() == 0 || parameters.front()->name != SyntaxKind::Identifier
+                || MLIRHelper::getName(parameters.front()->name) != THIS_NAME;
+        }
+
+        return plainFunctionNames.contains(fullName);
+    }
+
+    // `name` as a member of `thisValue`: a function that declares `this` first; one that does not only where `plainToo`
+    // allows it, when nothing else gives the value such a member
+    mlir::Value extensionFunction(mlir::Location location, mlir::Value thisValue, StringRef name,
+                                  const GenContext &genContext, bool plainToo = false)
+    {
+        auto funcRef = resolveIdentifier(location, name, genContext);
+        if (funcRef && !plainToo && isPlainFunctionReference(funcRef))
+        {
+            if (funcRef.use_empty())
+            {
+                funcRef.getDefiningOp()->erase();
+            }
+
+            funcRef = mlir::Value();
+        }
+
+        if (funcRef)
         {
             auto result = extensionFunctionLogic(location, funcRef, thisValue, name, genContext);
             if (result)
@@ -18484,7 +18541,8 @@ class MLIRGenImpl
                     }
 
                     currentNamespace = selectedNamespace.getValue();
-                    if (auto funcRef = resolveIdentifierInNamespace(location, name, genContext))
+                    if (auto funcRef = resolveIdentifierInNamespace(location, name, genContext);
+                        funcRef && (plainToo || !isPlainFunctionReference(funcRef)))
                     {
                         auto result = extensionFunctionLogic(location, funcRef, thisValue, name, genContext);
                         if (result)
@@ -19518,6 +19576,7 @@ class MLIRGenImpl
     ValueOrLogicalResult mlirGen(CallExpression callExpression, const GenContext &genContext);
     // mlirGen(CallExpression) after its `new Array(n).fill(v)` hint (#1980)
     ValueOrLogicalResult mlirGenCallExpressionBody(CallExpression callExpression, const GenContext &genContext);
+    bool isOwnPrototype(NodeArray<Expression> arguments, const GenContext &genContext);
     std::optional<ValueOrLogicalResult> mlirGenFunctionBind(CallExpression callExpression, const GenContext &genContext);
     std::optional<ValueOrLogicalResult> mlirGenPrototypeCall(CallExpression callExpression, const GenContext &genContext);
 
@@ -20585,6 +20644,18 @@ class MLIRGenImpl
 
     ValueOrLogicalResult callIteratorNext(mlir::Location location, mlir::Value nextProperty, 
         OperandsProcessingInfo* operandsProcessingInfo, const GenContext &genContext);
+
+    // what the last `next()` callIteratorNext called gave: whether it was done, and its result
+    mlir::Value lastIteratorDone;
+    mlir::Value lastIteratorResult;
+    // a cast of an assertion: an array in it is read as a tuple the asserted type has there (`o as { b: [number, string] }`)
+    bool arraysAssertedAsTuples = false;
+
+    // `const [z] = g()`: the iterator is closed when the pattern has its values, if it was not done (#2355)
+    mlir::LogicalResult closeDestructuredIterator(mlir::Location location, mlir::Value iterator, const GenContext &genContext);
+    // an array asserted to a tuple: a tuple of its first elements, each cast to its field's type. No value: not done here
+    std::optional<ValueOrLogicalResult> arrayAssertedAsTuple(mlir::Location location, mlir_ts::TupleType tupleType, mlir::Value value,
+                                                             const GenContext &genContext);
 
     bool hasIterator(mlir::Location location, mlir::Value source, const GenContext &genContext) 
     {
@@ -22917,6 +22988,10 @@ class MLIRGenImpl
             insideExpression |= parentOp->getNumResults() > 0;
         }
 
+        // (and in a `case` of a switch, whose variables are made in front of it and given back after it: the loop's own are
+        // made here, #2360)
+        insideExpression |= outerContext.allocateVarsOutsideOfOperation;
+
         if (insideExpression && genContext.ownedVars)
         {
             genContext.ownedVars = &loopOwnedVars;
@@ -23529,6 +23604,13 @@ class MLIRGenImpl
         if (auto constArray = dyn_cast<mlir_ts::ConstArrayType>(type))
         {
             auto constantOp = itemValue.getDefiningOp<mlir_ts::ConstantOp>();
+            if (!constantOp)
+            {
+                // (one a branch gives, `[...(f() ?? [])]`: no constant to read; it crashed, #2370)
+                CAST_A(asArray, location, mlir_ts::ArrayType::get(mth.wideStorageType(constArray.getElementType())), itemValue, genContext);
+                return processArrayValuesSpreadElement(location, asArray, values, arrayInfo, genContext);
+            }
+
             auto arrayAttr = mlir::cast<mlir::ArrayAttr>(constantOp.getValue());
             // TODO: improve it with using array concat
             for (auto [index, val] : enumerate(arrayAttr))
@@ -23794,7 +23876,10 @@ class MLIRGenImpl
 
         // a class named as an element (`[A, B]`) is its value, of `typeof A`: an array of them makes
         // what it holds (`[A, B].map(c => new c())`)
-        if (item != SyntaxKind::SpreadElement)
+        // (not one given to a constructor type, `const cs: (new () => S)[] = [A, B]`: a function that makes one, #2368)
+        if (item != SyntaxKind::SpreadElement
+            && !(recevierContext.receiverElementType
+                 && isa<mlir_ts::ConstructFunctionType>(mth.stripOptionalType(recevierContext.receiverElementType))))
         {
             auto classValue = classRefAsValue(location, itemValue, genContext);
             EXIT_IF_FAILED_OR_NO_VALUE(classValue)
@@ -25389,7 +25474,9 @@ class MLIRGenImpl
 
         if (receiverElementType)
         {
-            if (type != receiverElementType)
+            // (the literal's own type kept, #2363: the constant is what it is)
+            auto keptLiteral = isConstValue && itemValue.getType() == receiverElementType && isa<mlir_ts::LiteralType>(receiverElementType);
+            if (type != receiverElementType && !keptLiteral)
             {
                 value = builder.getUnitAttr();
                 // a field that cannot be the receiver's (`kind: "ci"` for a `kind: "sq"`) is an error: its
@@ -25994,6 +26081,70 @@ class MLIRGenImpl
     }
 
     // pass 1: add all data fields; engaged result = early exit (failure or partial-resolve no-value)
+    // Whether a type names a string literal (`"a" | "b"`, `{ type: "a" }`, `Record<string, "a" | "b">`): an object literal
+    // given where a type parameter is constrained to it keeps the literal types of its fields there (#2352)
+    bool holdsStringLiteral(mlir::Type type, const GenContext &genContext, int depth = 0)
+    {
+        if (!type || depth > 8)
+        {
+            return false;
+        }
+
+        type = objectTypesAsTuples(mth.stripOptionalType(type));
+        if (auto literalType = dyn_cast<mlir_ts::LiteralType>(type))
+        {
+            return isa<mlir_ts::StringType>(literalType.getElementType());
+        }
+
+        if (auto unionType = dyn_cast<mlir_ts::UnionType>(type))
+        {
+            return llvm::any_of(unionType.getTypes(), [&](mlir::Type member) { return holdsStringLiteral(member, genContext, depth + 1); });
+        }
+
+        if (auto tupleType = dyn_cast<mlir_ts::TupleType>(type))
+        {
+            return llvm::any_of(tupleType.getFields(), [&](const mlir_ts::FieldInfo &field) {
+                return field.id && holdsStringLiteral(field.type, genContext, depth + 1); });
+        }
+
+        if (auto interfaceType = dyn_cast<mlir_ts::InterfaceType>(type))
+        {
+            auto interfaceInfo = getInterfaceInfoByFullName(interfaceType.getName().getValue());
+            return interfaceInfo && llvm::any_of(interfaceInfo->fields, [&](auto &field) {
+                return holdsStringLiteral(field.type, genContext, depth + 1); });
+        }
+
+        return isa<mlir_ts::ClassType>(type) && holdsStringLiteral(dictionaryValueTypeOf(type, genContext), genContext, depth + 1);
+    }
+
+    // the union of the types of an object's fields: string literals stay the literals they are, `"a" | "b"` and not the string
+    // they merge to (`s = next[s]` of a `next` that is `as const`, #2363)
+    mlir::Type unionOfFieldTypes(mlir::Location location, ArrayRef<mlir::Type> types)
+    {
+        auto literals = llvm::all_of(types, [](mlir::Type type) {
+            auto literalType = dyn_cast<mlir_ts::LiteralType>(type);
+            return literalType && isa<mlir_ts::StringType>(literalType.getElementType());
+        });
+        return literals ? mth.getUnionTypeWithMerge(location, types, false, false) : mth.getUnionTypeWithMerge(location, types);
+    }
+
+    // what a constraint an object literal is given for says of its field (ObjectLiteralInfo::memberReceiverType)
+    mlir::Type constraintOfField(mlir::Type constraintType, mlir::Attribute fieldId, const GenContext &genContext)
+    {
+        if (!constraintType || !fieldId)
+        {
+            return mlir::Type();
+        }
+
+        if (auto valueType = isa<mlir_ts::ClassType>(constraintType) ? dictionaryValueTypeOf(constraintType, genContext) : mlir::Type())
+        {
+            return valueType;
+        }
+
+        return isa<mlir_ts::TupleType, mlir_ts::InterfaceType>(constraintType)
+            ? getTypeByFieldNameFromReceiverType(fieldId, constraintType) : mlir::Type();
+    }
+
     std::optional<ValueOrLogicalResult> mlirGenObjectLiteralFields(mlir::Location location, ObjectLiteralInfo &oli,
                                                                    const GenContext &genContext)
     {
@@ -26075,9 +26226,29 @@ class MLIRGenImpl
                     propertyAssignment->initializer->parent = propertyAssignment;
                 }
 
+                // `{ mode: "dark", n: { k: "a" } } as const`, and a literal given for a type parameter whose constraint names
+                // literals at the field: the field's type is the literal's, not `string` (#2363, #2352)
+                auto valueNode = stripParentheses(propertyAssignment->initializer);
+                auto assertedConst = isa_and_nonnull<mlir_ts::ConstType>(oli.receiverType);
+                auto fieldConstraint = !oli.receiverType && !closureMember
+                    ? constraintOfField(oli.memberReceiverType, fieldId, genContext) : mlir::Type();
+                auto keepsLiteral = !receiverElementType && (assertedConst || holdsStringLiteral(fieldConstraint, genContext));
+                if (keepsLiteral && valueNode == SyntaxKind::ObjectLiteralExpression)
+                {
+                    (assertedConst ? receiverTypeGenContext.receiverType : receiverTypeGenContext.receiverFuncType) =
+                        assertedConst ? oli.receiverType : fieldConstraint;
+                }
+
                 auto result = mlirGen(propertyAssignment->initializer, receiverTypeGenContext);
                 EXIT_IF_FAILED_OR_NO_VALUE(result)
                 itemValue = V(result);
+                if (auto literalType = dyn_cast<mlir_ts::LiteralType>(itemValue.getType());
+                    literalType && !receiverElementType && isa<mlir_ts::StringType>(literalType.getElementType())
+                    && (keepsLiteral || valueNode == SyntaxKind::AsExpression || valueNode == SyntaxKind::TypeAssertionExpression))
+                {
+                    receiverElementType = literalType;
+                }
+
                 if (mlir::failed(checkLiteralField(propertyAssignment->initializer, itemValue, receiverElementType)))
                 {
                     return mlir::failure();
@@ -29096,6 +29267,10 @@ class MLIRGenImpl
                                                               const GenContext &genContext);
 
     bool isStringIndexSignatureOnly(InterfaceDeclaration interfaceDeclarationAST, const GenContext &genContext);
+    static bool isSameTypeNode(Node left, Node right);
+    TypeNode dictionaryValueOfInterface(InterfaceDeclaration interfaceDeclarationAST, const GenContext &genContext);
+
+    bool isDictionaryAlias(StringRef name, const GenContext &genContext);
     // the interfaces that are dictionaries (isStringIndexSignatureOnly), by name: one extending one of them and adding
     // nothing is that dictionary too
     llvm::StringSet<> dictionaryInterfaces;
@@ -29145,6 +29320,8 @@ class MLIRGenImpl
 
     // the functions declared `async`, by their full names: what a call of one gives is a promise (#2032)
     llvm::StringSet<> asyncFunctionNames;
+    // the functions made with no `this` parameter (isPlainFunctionReference)
+    llvm::StringSet<> plainFunctionNames;
 
     // a type whose values are copied, and own nothing
     bool isPlainValueType(mlir::Type type)
@@ -29983,8 +30160,9 @@ class MLIRGenImpl
     ValueOrLogicalResult castLengthToInterface(mlir::Location location, mlir::Value value, mlir::Type baseValueType,
         mlir_ts::InterfaceType interfaceType, const GenContext &genContext);
     mlir::Type elementTypeOfIterated(mlir::Type type);
+    bool returnTakesAny(mlir::Location location, mlir::Value iterator, const GenContext &genContext);
     std::optional<ValueOrLogicalResult> castIteratorToIterator(mlir::Location location, mlir::Value value,
-        mlir_ts::InterfaceType srcInterfaceType, mlir_ts::InterfaceType interfaceType, const GenContext &genContext);
+        mlir::Type srcType, mlir_ts::InterfaceType interfaceType, const GenContext &genContext);
     ValueOrLogicalResult castTupleToDictionary(mlir::Location location, mlir::Value value, mlir_ts::TupleType srcTupleType,
         mlir_ts::ClassType classType, const GenContext &genContext);
     std::optional<ValueOrLogicalResult> mlirGenObjectLiteralAsDictionary(mlir::Location location,
@@ -30204,7 +30382,8 @@ class MLIRGenImpl
     std::optional<ValueOrLogicalResult> castArrayElementwise(mlir::Location location, mlir_ts::ArrayType arrayType, mlir::Value value, mlir_ts::ArrayType srcArrayType, const GenContext &genContext);
 
     // `[a, ...rest] = src`: rest as a new array of the slice's length, filled element by element (#477)
-    ValueOrLogicalResult mlirGenArrayRestCopy(mlir::Location location, mlir_ts::ArrayType arrayType, mlir::Value source, int64_t index, const GenContext &genContext);
+    ValueOrLogicalResult mlirGenArrayRestCopy(mlir::Location location, mlir_ts::ArrayType arrayType, mlir::Value source, int64_t index, const GenContext &genContext,
+                                              mlir::ArrayRef<mlir::Value> first = {});
 
     // reports which part of a function signature does not match the one it is assigned to
     void emitFunctionTypeMismatch(mlir::Location location, mlir::Type valueType, mlir::Type type, MatchResult match,

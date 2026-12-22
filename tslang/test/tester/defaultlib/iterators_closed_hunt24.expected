@@ -1,0 +1,20 @@
+closed
+typed closed
+1 1
+closed
+1
+typed closed
+1 2
+typed closed
+1 2 undefined
+typed closed
+1 [ 2 ]
+returned
+1 1 2 3 undefined
+1
+closed
+closed
+[ 1, 1, 1 ]
+typed closed
+[ 1, 2 ]
+done.

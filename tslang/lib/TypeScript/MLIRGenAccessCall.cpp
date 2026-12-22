@@ -979,6 +979,16 @@ namespace mlirgen
             }
         }
 
+        // a function with no `this` parameter called as a member, `x.twice()` of `function twice(x: number)`: TypeScript
+        // refuses it, and it is taken where the value has no such member
+        if (!value && !declaredFurtherDown)
+        {
+            if (auto funcRef = extensionFunction(location, objectValue, name, genContext, /*plainToo=*/true))
+            {
+                return funcRef;
+            }
+        }
+
         if (!value)
         {
             // -mm=own: a generator with no type written has no return() and throw() (the value given to return() is
@@ -2083,12 +2093,17 @@ namespace mlirgen
         }
 
         // a reverse mapping is of a numeric enum's members only
+        // (an enum with texts too: those have none, #2367)
         auto members = llvm::to_vector(values.getValue());
-        if (byValue && !llvm::all_of(members, [](mlir::NamedAttribute member) {
-                return isa<mlir::IntegerAttr, mlir::FloatAttr>(member.getValue());
-            }))
+        if (byValue)
         {
-            return std::nullopt;
+            llvm::erase_if(members, [](mlir::NamedAttribute member) {
+                return !isa<mlir::IntegerAttr, mlir::FloatAttr>(member.getValue());
+            });
+            if (members.empty())
+            {
+                return std::nullopt;
+            }
         }
 
         mlir::Type resultType = byName ? enumType.getElementType() : mlir::Type(getStringType());
@@ -13638,6 +13653,9 @@ function __gpu_sort_T(__a: T[]) {
 
         auto doneProperty = mlirGenPropertyAccessExpression(location, callResult, "done", false, genContext);
         EXIT_IF_FAILED_OR_NO_VALUE(doneProperty)
+
+        lastIteratorDone = V(doneProperty);
+        lastIteratorResult = V(callResult);
 
         auto doneInvValue =  V(builder.create<mlir_ts::ArithmeticUnaryOp>(location, getBooleanType(),
             builder.getI32IntegerAttr((int)SyntaxKind::ExclamationToken), doneProperty));

@@ -2777,7 +2777,10 @@ namespace mlirgen
         }
 
         // with the value return() was given (kept in `.thrown`)
-        auto finish = nf.createReturnStatement(thisProp(GENERATOR_THROWN_NAME));
+        // (not where the type of next() is being found: an `any`, it made every value of a generator with no type written an
+        // `any`, #2356)
+        auto finish = nf.createReturnStatement(genContext.passResult
+            ? nf.createIdentifier(S(UNDEFINED_NAME)).as<Expression>() : thisProp(GENERATOR_THROWN_NAME).as<Expression>());
         finish->internalFlags |= InternalFlags::GeneratorReturn;
         NodeArray<Statement> returnStatements;
         returnStatements.push_back(resetMode());
@@ -3141,6 +3144,12 @@ namespace mlirgen
                 needsResume |= !!yieldExpression->asteriskToken;
             });
             yieldStarVisitor.visit(functionLikeDeclarationBaseAST->body);
+            // a loop left at a yield in it closes what it iterates, another generator with a `finally` (#2106)
+            FilterVisitorSkipFuncsAST<ForOfStatement> loopVisitor(SyntaxKind::ForOfStatement, [&](auto forOfStatement) {
+                FilterVisitorSkipFuncsAST<YieldExpression> yieldInLoop(SyntaxKind::YieldExpression, [&](auto) { needsResume = true; });
+                yieldInLoop.visit(forOfStatement->statement);
+            });
+            loopVisitor.visit(functionLikeDeclarationBaseAST->body);
             if (!needsResume)
             {
                 addGeneratorFinishMethods(nf, functionLikeDeclarationBaseAST, generatorObjectProperties);

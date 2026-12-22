@@ -606,25 +606,16 @@ namespace mlirgen
         // `[a[0], a[1]] as [string, string]` is; TypeScript allows the assertion (#1791). A read past the end is
         // what a read of the array there gives.
         // (under -mm=own only of plain values: anything else would be owned by the array and by the tuple, #2291)
-        if (auto tupleType = dyn_cast<mlir_ts::TupleType>(typeInfo);
-            tupleType && isa<mlir_ts::ArrayType>(exprValue.getType())
-            && (compileOptions.memoryModel != MemoryModelOwn
-                || (isPlainValueType(mlir::cast<mlir_ts::ArrayType>(exprValue.getType()).getElementType())
-                    && llvm::all_of(tupleType.getFields(), [&](const mlir_ts::FieldInfo &field) { return isPlainValueType(field.type); }))))
+        if (auto tupleType = dyn_cast<mlir_ts::TupleType>(typeInfo))
         {
-            SmallVector<mlir::Value> values;
-            for (auto [index, field] : llvm::enumerate(tupleType.getFields()))
+            if (auto asTuple = arrayAssertedAsTuple(location, tupleType, exprValue, genContext))
             {
-                auto indexValue = builder.create<mlir_ts::ConstantOp>(location, builder.getI32Type(),
-                                                                      builder.getI32IntegerAttr((int)index));
-                auto element = mlirGenElementAccess(location, exprValue, indexValue, false, genContext);
-                EXIT_IF_FAILED_OR_NO_VALUE(element)
-                CAST_A(fieldValue, location, field.type, V(element), genContext);
-                values.push_back(fieldValue);
+                return *asTuple;
             }
-
-            return V(builder.create<mlir_ts::CreateTupleOp>(location, tupleType, values));
         }
+
+        // (and an array in it, `o as { b: [number, number, string] }`: cast does so there, #2361)
+        MLIRValueGuard<bool> nestedGuard(arraysAssertedAsTuples, true);
 
         // (asserted: an array of a union may be read as an array of members of it, castArrayElementwise)
         MLIRValueGuard<bool> assertionGuard(castIsAssertion);
@@ -637,6 +628,35 @@ namespace mlirgen
         MLIRValueGuard<bool> valueGuard(valueIsAsserted, isa<mlir_ts::UnionType>(typeInfo));
         CAST_A(castedValue, location, typeInfo, exprValue, genContext);
         return castedValue;
+    }
+
+    std::optional<ValueOrLogicalResult> MLIRGenImpl::arrayAssertedAsTuple(mlir::Location location, mlir_ts::TupleType tupleType,
+                                                                          mlir::Value value, const GenContext &genContext)
+    {
+        auto arrayType = dyn_cast<mlir_ts::ArrayType>(value.getType());
+        if (!arrayType
+            || (compileOptions.memoryModel == MemoryModelOwn
+                && (!isPlainValueType(arrayType.getElementType())
+                    || !llvm::all_of(tupleType.getFields(), [&](const mlir_ts::FieldInfo &field) { return isPlainValueType(field.type); }))))
+        {
+            return std::nullopt;
+        }
+
+        auto elementsOf = [&]() -> ValueOrLogicalResult {
+            SmallVector<mlir::Value> values;
+            for (auto [index, field] : llvm::enumerate(tupleType.getFields()))
+            {
+                auto indexValue = builder.create<mlir_ts::ConstantOp>(location, builder.getI32Type(),
+                                                                      builder.getI32IntegerAttr((int)index));
+                auto element = mlirGenElementAccess(location, value, indexValue, false, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(element)
+                CAST_A(fieldValue, location, field.type, V(element), genContext);
+                values.push_back(fieldValue);
+            }
+
+            return V(builder.create<mlir_ts::CreateTupleOp>(location, tupleType, values));
+        };
+        return elementsOf();
     }
 
     ValueOrLogicalResult MLIRGenImpl::mlirGen(ComputedPropertyName computedPropertyNameAST, const GenContext &genContext)
@@ -3024,7 +3044,9 @@ namespace mlirgen
                 inner = object.as<TypeAssertion>()->expression;
             }
 
-            if (inner && !conditinalAccess)
+            // (a literal is no `any`, and found out about without the type it is asserted to, its functions were made as an
+            // object's methods: `({ x: () => a } as Record<string, () => number>)[op]`, #2357)
+            if (inner && !conditinalAccess && stripParentheses(inner) != SyntaxKind::ObjectLiteralExpression)
             {
                 auto innerType = evaluate(inner, noReceiverGenContext);
                 auto saidType = innerType && isa<mlir_ts::AnyType, mlir_ts::UnknownType>(innerType)
@@ -4375,7 +4397,17 @@ namespace mlirgen
         GenContext arrayGenContext(genContext);
         arrayGenContext.receiverType = mlir::Type();
         auto anyOptional = llvm::any_of(keys, [&](StringRef key) { return isOptionalField(objectValue.getType(), key); });
-        if ((method == "entries" || (method == "values" && anyOptional)) && !keys.empty())
+        // the values of an `as const` object keep their literal types, `const all: C[] = Object.values(COLORS)` (#2363)
+        auto literalValues = false;
+        if (method == "values" && !anyOptional && !keys.empty())
+        {
+            literalValues = llvm::all_of(reads, [&](Expression read) {
+                auto literalType = dyn_cast_or_null<mlir_ts::LiteralType>(evaluate(read, genContext));
+                return literalType && isa<mlir_ts::StringType>(literalType.getElementType());
+            });
+        }
+
+        if ((method == "entries" || (method == "values" && (anyOptional || literalValues))) && !keys.empty())
         {
             // `[string, T][]`, T of every value: a pair made on its own is an array of keys and values both (#1609). And `T[]`
             // of the values, some of which are there or not: an array of each one's own otherwise
@@ -4393,14 +4425,40 @@ namespace mlirgen
                     valueType = mth.stripOptionalType(valueType);
                 }
 
-                valueType = mth.wideStorageType(mth.stripLiteralType(valueType));
+                auto keptLiteral = false;
+                if (auto literalType = dyn_cast<mlir_ts::LiteralType>(valueType))
+                {
+                    keptLiteral = isa<mlir_ts::StringType>(literalType.getElementType());
+                }
+
+                if (!keptLiteral)
+                {
+                    valueType = mth.wideStorageType(mth.stripLiteralType(valueType));
+                }
+
                 if (!llvm::is_contained(valueTypes, valueType))
                 {
                     valueTypes.push_back(valueType);
                 }
             }
 
-            auto valueType = valueTypes.size() == 1 ? valueTypes.front() : mth.getUnionTypeWithMerge(location, valueTypes);
+            // (literal types only where every value has one)
+            if (!llvm::all_of(valueTypes, [](mlir::Type type) { return isa<mlir_ts::LiteralType>(type); }))
+            {
+                SmallVector<mlir::Type> wideTypes;
+                for (auto type : valueTypes)
+                {
+                    auto wideType = mth.wideStorageType(mth.stripLiteralType(type));
+                    if (!llvm::is_contained(wideTypes, wideType))
+                    {
+                        wideTypes.push_back(wideType);
+                    }
+                }
+
+                valueTypes = wideTypes;
+            }
+
+            auto valueType = valueTypes.size() == 1 ? valueTypes.front() : unionOfFieldTypes(location, valueTypes);
             SmallVector<mlir_ts::FieldInfo> pairFields{{mlir::Attribute(), getStringType(), false, mlir_ts::AccessLevel::Public}, {mlir::Attribute(), valueType, false, mlir_ts::AccessLevel::Public}};
             arrayGenContext.receiverType = getArrayType(method == "values" ? valueType : mlir::Type(getTupleType(pairFields)));
         }
@@ -5394,6 +5452,32 @@ namespace mlirgen
         return false;
     }
 
+    // `(this, C.prototype)` in a member of class C, or `(this, new.target.prototype)`
+    bool MLIRGenImpl::isOwnPrototype(NodeArray<Expression> arguments, const GenContext &genContext)
+    {
+        if (arguments.size() != 2 || stripParentheses(arguments[0]) != SyntaxKind::ThisKeyword
+            || stripParentheses(arguments[1]) != SyntaxKind::PropertyAccessExpression)
+        {
+            return false;
+        }
+
+        auto access = stripParentheses(arguments[1]).as<PropertyAccessExpression>();
+        if (MLIRHelper::getName(access->name) != "prototype")
+        {
+            return false;
+        }
+
+        if (access->expression == SyntaxKind::MetaProperty)
+        {
+            return true;
+        }
+
+        auto classType = dyn_cast_or_null<mlir_ts::ClassType>(genContext.thisType);
+        auto classInfo = classType ? getClassInfoByFullName(classType.getName().getValue()) : ClassInfo::TypePtr();
+        return classInfo && access->expression == SyntaxKind::Identifier
+            && StringRef(MLIRHelper::getName(access->expression.as<Identifier>())) == classInfo->name;
+    }
+
     // `f.bind(obj)` of a function value (#1970): a function that declares `this` is bound to `obj`, as a method value is
     // to its object - a call of it gives `obj` as its `this`; any other function ignores it, as JavaScript's does that
     // reads no `this`, and is the function itself. `bind` with arguments to give as well is refused: an arrow says it.
@@ -5454,12 +5538,27 @@ namespace mlirgen
 
         auto functionType = dyn_cast_or_null<mlir_ts::FunctionType>(calleeType);
         auto boundType = dyn_cast_or_null<mlir_ts::BoundFunctionType>(calleeType);
+        auto location = loc(callExpression);
+        // a function a field or an element holds (`c.inc.bind(c)` of `inc = () => ++this.n`): an arrow has the `this` it was
+        // written with and a method value its object's, so it is the function itself (#2366)
+        if (isa_and_nonnull<mlir_ts::HybridFunctionType>(calleeType) && callExpression->arguments.size() <= 1)
+        {
+            auto function = mlirGen(access->expression, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(function)
+            if (!callExpression->arguments.empty())
+            {
+                auto ignored = mlirGen(callExpression->arguments[0], genContext);
+                EXIT_IF_FAILED(ignored)
+            }
+
+            return ValueOrLogicalResult(V(function));
+        }
+
         if (!functionType && !boundType)
         {
             return std::nullopt;
         }
 
-        auto location = loc(callExpression);
         // `m.times.bind(o)` of a method (#2019): its function bound to `o` in place of `m` (`m.times.bind(m)`, the common
         // one, is the method value itself)
         if (boundType)
@@ -7824,6 +7923,13 @@ namespace mlirgen
                         rollbackPostponedErrorMessages(genContext.postponedMessages, savedErrorMessagesCount);
                     }
 
+                    // `Object.setPrototypeOf(this, E.prototype)` in E's constructor, `new.target.prototype`: what older
+                    // JavaScript needs of a subclass of Error. The object is one of its class here: nothing to do (#2369)
+                    if (!declared && method == "setPrototypeOf" && isOwnPrototype(callExpression->arguments, genContext))
+                    {
+                        return mlirGen(callExpression->arguments[0], genContext);
+                    }
+
                     if (!declared)
                     {
                         if (isPrototypeMethod)
@@ -8582,6 +8688,15 @@ namespace mlirgen
             if (hasUntypedParameter(argument))
             {
                 receivers[index] = constraintOfGenericParameter(funcResult, index, genContext, arguments);
+            }
+            // (one whose constraint names string literals: they are the types of the literal's fields there, #2352)
+            else if (stripParentheses(argument) == SyntaxKind::ObjectLiteralExpression)
+            {
+                auto constraintType = constraintOfGenericParameter(funcResult, index, genContext, arguments);
+                if (holdsStringLiteral(constraintType, genContext))
+                {
+                    receivers[index] = constraintType;
+                }
             }
         }
     }
