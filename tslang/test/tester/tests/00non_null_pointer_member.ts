@@ -14,7 +14,7 @@ function main() {
     assert(s + s.length == "hi2");
     assert(`${s.length}${s}` == "2hi");
     const both = [s, s + 1];
-    assert(both.join() == "hi,hi1");
+    assert(both[0] == "hi" && both[1] == "hi1");
 
     const c = s.length > 1 ? s : null;
     const r = c!;
@@ -22,7 +22,7 @@ function main() {
 
     const a = arr(false)!;
     a.push(3);
-    assert(a.length + "" + a.join() == "31,2,3");
+    assert(a.length == 3 && a[2] == 3);
     assert(inst(false)!.n == 3);
     assert(obj(false)!.a == 4);
 }

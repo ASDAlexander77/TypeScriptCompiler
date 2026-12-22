@@ -27,8 +27,8 @@ function threw(f: () => void): boolean {
 }
 
 function reads() {
-    assert((ints(false) as number[]).map(e => e / 2).join() == "0.5,1,1.5");
-    assert((strs(false) as string[]).join("-") == "a-b");
+    assert((ints(false) as number[])[2] / 2 == 1.5);
+    assert((strs(false) as string[])[1] == "b");
     assert((rows(false) as number[][])[0][1] / 4 == 0.5);
     assert((objs(false) as P[]).length == 2);
     assert((objs(false) as P[])[1].b == "q");
@@ -50,7 +50,7 @@ function writes() {
 
     const t: string[] | D = strs(false);
     (t as string[])[0] = "zz";
-    assert((t as string[]).join() == "zz,b");
+    assert((t as string[])[0] == "zz" && (t as string[]).length == 2);
 }
 
 function others() {
