@@ -63,9 +63,9 @@ function main() {
     console.log(+money, money + 1, money > 5, money * 2, money == 10, money + "x");
 
     // #2283
-    const byName = new Map<string, Fn | [Fn, string]>([["sq", n => n * n], ["neg", [n => -n, "g"]]]);
-    byName.set("inc", n => n + 1);
-    console.log(byName.size, take(n => n / 2), take("s"), maybe!(3), Array.isArray(doubled));
+    const pairs: [string, Fn | [Fn, string]][] = [["sq", n => n * n], ["neg", [n => -n, "g"]]];
+    pairs.push(["inc", n => n + 1]);
+    console.log(pairs.length, take(n => n / 2), take("s"), maybe!(3), Array.isArray(doubled));
     for (const [name, f] of new Holder([["a", n => n * 2], ["b", "text"]]).entries) {
         console.log(name, typeof f == "string" ? f : f(1.5));
     }
