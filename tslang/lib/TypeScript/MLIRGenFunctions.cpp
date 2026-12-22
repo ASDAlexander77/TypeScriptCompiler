@@ -3263,6 +3263,14 @@ namespace mlirgen
 
         auto instantiateSpecializedFunction = funcDeclGenContext.instantiateSpecializedFunction;
                 
+        // `xs.sort(by<Item, "n">("n"))` of `by = <T, K extends keyof T>(k: K) => (a: T, b: T) => ...`: what is asked for is
+        // what the call returns, not the function called - it was made one that returns sort's number (#2206)
+        if (instantiateSpecializedFunction && functionLikeDeclarationBaseAST->typeParameters.size() > 0
+            && llvm::all_of(functionLikeDeclarationBaseAST->parameters, [](auto parameter) { return !!parameter->type; }))
+        {
+            funcDeclGenContext.clearReceiverTypes();
+        }
+
         // A field of an object literal holds one function, not a generic one: `{ f: (a) => 0 }` and `{ f(a) {} }`
         // take an untyped parameter as `any`, as a global variable's function does. Made generic, they crashed
         // in getNameOfFunction or failed with "can't find type by name: TGenParam_a".
@@ -4516,6 +4524,8 @@ namespace mlirgen
             {
                 return mlir::failure();
             }
+
+            markNewTargets(functionLikeDeclarationBaseAST);
 
             // we need it to skip lexical block
             functionLikeDeclarationBaseAST->body->parent = functionLikeDeclarationBaseAST->body;

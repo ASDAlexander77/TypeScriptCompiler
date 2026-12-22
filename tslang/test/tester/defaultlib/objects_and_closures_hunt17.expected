@@ -1,0 +1,18 @@
+{ h: 'z', t: { on: false, port: 1 } } { h: 'h', t: { on: true, port: 1 } }
+{ x: 1, y: 2, z: 1 } 7
+[ 'b', 'a' ]
+log 1
+first 1
+held 1
+made 11
+cb 106
+log 3
+done
+i 1 1
+i 2 2
+{ m: 1, i: 4, s: 4, p: 2 }
+2 b
+1 a
+3 3
+[ 1, 2 ]
+done.

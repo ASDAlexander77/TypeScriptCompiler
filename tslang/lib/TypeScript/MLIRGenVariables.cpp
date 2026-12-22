@@ -1244,6 +1244,18 @@ namespace mlirgen
                     arrayLikeElementType = elementType;
                 }
             }
+            else if (isa<mlir_ts::AnyType>(init.getType())
+                     && llvm::none_of(arrayBindingPattern->elements, [](auto element) {
+                            return element == SyntaxKind::BindingElement
+                                && !!element.template as<BindingElement>()->dotDotDotToken; }))
+            {
+                // `const [d, n] = cur` of an `any`: the elements of the array it holds, read by index (#2211)
+                // (one past its end is undefined, as `cur[n]` reads it)
+                arrayLikeLengthValue = builder.create<mlir_ts::ConstantOp>(
+                    location, builder.getIndexType(), builder.getIndexAttr(std::numeric_limits<int32_t>::max()));
+                isSourceArrayLike = true;
+                arrayLikeElementType = getAnyType();
+            }
             else if (auto iteratorType = evaluateProperty(location, init, SYMBOL_ITERATOR, genContext))
             {
                 if (auto iteratorResult = mlirGenCallThisMethod(location, init, SYMBOL_ITERATOR, undefined, undefined, genContext))

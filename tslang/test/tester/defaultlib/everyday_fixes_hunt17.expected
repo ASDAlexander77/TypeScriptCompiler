@@ -1,0 +1,18 @@
+0
+2
+true false
+{ '0': 'Red', '5': 'Green', '6': 'Blue', Red: 0, Green: 5, Blue: 6 }
+{ Low: 'low', High: 'high' } [ '0', '5', '6', 'Red', 'Green', 'Blue' ]
+[object Object] [object Error]
+[ 1, 6 ]
+4
+1
+log 1
+plain 2
+counter 4
+13 cm undefined
+[ 'run 4' ]
+4 n5 6
+[ 'A', 'B' ] A B true
+9 1
+done.

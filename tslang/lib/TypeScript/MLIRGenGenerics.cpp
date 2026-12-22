@@ -8,7 +8,7 @@ namespace mlirgen
 {
 
     bool MLIRGenImpl::tryInferNamedGeneric(mlir::Location location, mlir::Type templateType, mlir::Type concreteType,
-                              StringMap<mlir::Type> &results)
+                              StringMap<mlir::Type> &results, const GenContext &genContext)
     {
         auto namedGenType = dyn_cast<mlir_ts::NamedGenericType>(templateType);
         if (!namedGenType)
@@ -40,6 +40,13 @@ namespace mlirgen
             // `apply([[1, 2], [3]], (x: number[]) => x.length)`: the literal's integers are numbers, as TypeScript has
             // them. T was `s32[] | number[]`, which the function given did not take (20368, #2090)
             currentType = mth.arrayIntegersWiden(existType, currentType) ? currentType : existType;
+            results[name] = currentType;
+        }
+        else if (existType && (isEmptyObject(existType) || isEmptyObject(currentType))
+                 && (dictionaryClassInfoOf(existType, genContext) || dictionaryClassInfoOf(currentType, genContext)))
+        {
+            // `reduce((o: Record<string, number>, c) => ..., {})`: an empty literal is an empty dictionary (#2210)
+            currentType = isEmptyObject(existType) ? currentType : existType;
             results[name] = currentType;
         }
         else if (existType)
@@ -624,7 +631,7 @@ namespace mlirgen
             return;
         }
 
-        if (tryInferNamedGeneric(location, templateType, concreteType, results))
+        if (tryInferNamedGeneric(location, templateType, concreteType, results, genContext))
         {
             return;
         }

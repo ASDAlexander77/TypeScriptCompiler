@@ -43,6 +43,12 @@ function run2(options: { something?(b?: string): void }, c: C) {
     something("y");
 }
 
+// the same of a field of function type
+function run3(options: { something?: (b?: string) => void }, c: C) {
+    const something = options.something ?? c.something;
+    something("z");
+}
+
 function apply(f: (a: number, b: number) => void) {
     f(1, 2);
 }
@@ -54,16 +60,18 @@ function main() {
         run({}, v);
         run2({}, c);
         run2({}, new C());
+        run3({}, c);
+        run3({}, new C());
     }
 
     assert(calls == 100);
-    assert(c.n == 100);
+    assert(c.n == 200);
 
     run({ something(b?: string) { seen = b; } }, v);
     assert(seen == "x");
 
     apply(c.something);
-    assert(c.n == 101);
+    assert(c.n == 201);
 
     // a method returning a value given as one returning `void`: the adapter drops the result
     const g = new G();

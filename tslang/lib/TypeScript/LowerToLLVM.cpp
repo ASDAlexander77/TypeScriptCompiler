@@ -10307,7 +10307,10 @@ struct ActualClassTextOpLowering : public TsLlvmPattern<mlir_ts::ActualClassText
         auto ptrType = th.getPtrType();
         auto i32Type = th.getI32Type();
 
-        auto vtable = rewriter.create<LLVM::LoadOp>(loc, ptrType, transformed.getObject());
+        // (a class value has the vtable itself)
+        mlir::Value vtable = isa<mlir_ts::ClassValueType>(op.getObject().getType())
+            ? mlir::Value(rewriter.create<LLVM::ExtractValueOp>(loc, ptrType, transformed.getObject(), ArrayRef<int64_t>{0}))
+            : mlir::Value(rewriter.create<LLVM::LoadOp>(loc, ptrType, transformed.getObject()));
         auto slot = rewriter.create<LLVM::GEPOp>(loc, ptrType, ptrType, vtable,
                                                  ArrayRef<LLVM::GEPArg>{CLASS_VTABLE_MEMBERS_SLOT});
         auto table = rewriter.create<LLVM::LoadOp>(loc, ptrType, slot);

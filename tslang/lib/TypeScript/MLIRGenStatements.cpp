@@ -681,16 +681,40 @@ namespace mlirgen
             // [1, "x"]` was made an array, #1548). Not an object literal, which is cast to it once made: made as it, the
             // parameters it holds are borrows -mm=own refuses (own_fallback_returned_record_loop.ts). Except one returned
             // as an interface (`x => ({ x })` of a `map` given as a `P[]`), made as given to it: with a place for each
-            // optional field it leaves out (#1819)
+            // optional field it leaves out (#1819). And except one with methods, whose untyped parameters the type says -
+            // of other types it was copied, and the copy's methods had lost the variables around them (#2213)
+            auto hasMethods = [&](Expression literal) {
+                return literal == SyntaxKind::ObjectLiteralExpression
+                    && llvm::any_of(literal.as<ObjectLiteralExpression>()->properties, [](auto property) {
+                           return property == SyntaxKind::MethodDeclaration
+                               || (property == SyntaxKind::PropertyAssignment
+                                   && (property.template as<PropertyAssignment>()->initializer == SyntaxKind::ArrowFunction
+                                       || property.template as<PropertyAssignment>()->initializer == SyntaxKind::FunctionExpression));
+                       });
+            };
             GenContext receiverTypeGenContext(genContext);
             if (auto exactReturnType = getExplicitReturnTypeOfCurrentFunction(genContext);
                 exactReturnType
                 && (stripParentheses(body.as<Expression>()) != SyntaxKind::ObjectLiteralExpression
+                    || hasMethods(stripParentheses(body.as<Expression>()))
                     || (compileOptions.memoryModel != MemoryModelOwn
                         && isa<mlir_ts::InterfaceType>(mth.stripOptionalType(exactReturnType)))))
             {
                 receiverTypeGenContext.clearReceiverTypes();
                 receiverTypeGenContext.receiverType = exactReturnType;
+            }
+            // (made while the function's result is found out: the type it declares, as the return statement's below)
+            else if (!exactReturnType && genContext.dryRunReturnTypeOf && genContext.funcOp
+                     && hasMethods(stripParentheses(body.as<Expression>()))
+                     && genContext.dryRunReturnTypeOf == mlir_ts::FuncOp(genContext.funcOp).getOperation())
+            {
+                auto declaredType = getType(genContext.dryRunReturnType, genContext);
+                if (declaredType && !mth.isGenericType(declaredType)
+                    && isa<mlir_ts::ObjectType, mlir_ts::InterfaceType, mlir_ts::TupleType>(declaredType))
+                {
+                    receiverTypeGenContext.clearReceiverTypes();
+                    receiverTypeGenContext.receiverType = declaredType;
+                }
             }
 
             auto result = mlirGen(body.as<Expression>(), receiverTypeGenContext);

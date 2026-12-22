@@ -171,10 +171,43 @@ namespace mlirgen
         return name.substr(name.rfind('.') + 1).str();
     }
 
+    // Each `new.target` of a function's body, in its arrows too, says that function for its parent: nodes don't in general
+    void MLIRGenImpl::markNewTargets(FunctionLikeDeclarationBase function)
+    {
+        if (function == SyntaxKind::ArrowFunction || !function->body)
+        {
+            return;
+        }
+
+        FilterVisitorSkipOwnThisAST<Node> newTargets(SyntaxKind::MetaProperty, [&](Node node) { node->parent = function; });
+        newTargets.visit(function->body);
+    }
+
+    bool MLIRGenImpl::isNewTargetOfFunction(Expression expression)
+    {
+        return expression == SyntaxKind::MetaProperty && expression.as<MetaProperty>()->keywordToken == SyntaxKind::NewKeyword
+            && expression->parent && expression->parent != SyntaxKind::Constructor;
+    }
+
     // `x` of `x.constructor`, x an object of a class with no member of that name; undefined for anything else
     Expression MLIRGenImpl::objectOfConstructor(Expression expression, const GenContext &genContext)
     {
         auto access = stripParentheses(expression);
+        // `new.target` in a constructor (an arrow in one too): `this.constructor` (#2217)
+        if (access == SyntaxKind::MetaProperty && access.as<MetaProperty>()->keywordToken == SyntaxKind::NewKeyword)
+        {
+            if (!access->parent || access->parent != SyntaxKind::Constructor)
+            {
+                return undefined;
+            }
+
+            NodeFactory nf(NodeFactoryFlags::None);
+            Expression thisObject = nf.createToken(SyntaxKind::ThisKeyword);
+            thisObject->pos = access->pos;
+            thisObject->_end = access->_end;
+            return isa_and_nonnull<mlir_ts::ClassType>(evaluate(thisObject, genContext)) ? thisObject : Expression(undefined);
+        }
+
         if (access != SyntaxKind::PropertyAccessExpression)
         {
             return undefined;

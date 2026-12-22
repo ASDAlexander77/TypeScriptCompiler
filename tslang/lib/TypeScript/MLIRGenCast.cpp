@@ -479,7 +479,10 @@ namespace mlirgen
         };
         auto isMethod = [](mlir_ts::FieldInfo field) {
             auto funcType = dyn_cast<mlir_ts::FunctionType>(field.type);
-            return funcType && funcType.getNumInputs() > 0 && isa<mlir_ts::OpaqueType>(funcType.getInput(0));
+            auto thisType = funcType && funcType.getNumInputs() > 0 ? funcType.getInput(0) : mlir::Type();
+            auto objectType = dyn_cast_or_null<mlir_ts::ObjectType>(thisType);
+            return isa_and_nonnull<mlir_ts::OpaqueType>(thisType)
+                || (objectType && isa<mlir_ts::ObjectStorageType>(objectType.getStorageType()));
         };
         if (llvm::any_of(srcTupleType.getFields(), [&](auto field) { return isNamed(field, CAPTURED_NAME); })
             && llvm::none_of(fields, [&](auto field) { return isNamed(field, CAPTURED_NAME); })
@@ -1481,116 +1484,6 @@ namespace mlirgen
         return callOwnHelper(isList ? "[" + fields + "]" : "{ " + fields + " }");
     }
 
-    // `console.table(rows)`'s text (#2148): a row for each element of an array, a column for each field of its elements, or for
-    // each index of an array's, or `Values`. Anything else is printed as console.log prints it.
-    ValueOrLogicalResult MLIRGenImpl::mlirGenTableText(mlir::Location location, mlir::Value value, const GenContext &genContext)
-    {
-        if (auto constArrayType = dyn_cast<mlir_ts::ConstArrayType>(value.getType()))
-        {
-            CAST(value, location, getArrayType(constArrayType.getElementType()), value, genContext);
-        }
-
-        auto arrayType = dyn_cast<mlir_ts::ArrayType>(value.getType());
-        if (!arrayType)
-        {
-            return mlirGenInspectString(location, value, false, genContext);
-        }
-
-        if (!ensureSourceHelper(location, "table_text", R"TS(
-function __table_width<TTableText>(__t: TTableText): number {
-    let __w = 0;
-    for (let __i = 0; __i < __t.length; __i++) {
-        const __b = <int>__t[__i] & 255;
-        if (__b >= 128 && __b < 192) continue;
-        __w += __b >= 227 ? 2 : 1;
-    }
-    return __w;
-}
-function __table_text<TCells>(__cells: TCells[], __columns: number): string {
-    const __widths: number[] = [];
-    for (let __c = 0; __c < __columns; __c++) {
-        let __w = 0;
-        for (let __i = __c; __i < __cells.length; __i += __columns) {
-            const __one = __table_width(__cells[__i]);
-            if (__one > __w) __w = __one;
-        }
-        __widths.push(__w + 2);
-    }
-    let __top = "";
-    let __middle = "";
-    let __bottom = "";
-    for (let __c = 0; __c < __columns; __c++) {
-        let __line = "";
-        for (let __i = 0; __i < __widths[__c]; __i++) __line += "\u2500";
-        __top += (__c == 0 ? "\u250c" : "\u252c") + __line;
-        __middle += (__c == 0 ? "\u251c" : "\u253c") + __line;
-        __bottom += (__c == 0 ? "\u2514" : "\u2534") + __line;
-    }
-    let __s = __top + "\u2510\n";
-    for (let __i = 0; __i < __cells.length; __i++) {
-        const __c = __i % __columns;
-        const __cell = __cells[__i];
-        __s += "\u2502 " + __cell;
-        for (let __k = __table_width(__cell) + 1; __k < __widths[__c]; __k++) __s += " ";
-        if (__c == __columns - 1) {
-            __s += "\u2502\n";
-            if (__i == __columns - 1) __s += __middle + "\u2524\n";
-        }
-    }
-    return __s + __bottom + "\u2518";
-}
-)TS", genContext))
-        {
-            return mlir::failure();
-        }
-
-        auto elementType = arrayType.getElementType();
-        SmallVector<std::string> names;
-        SmallVector<std::string> methods;
-        std::string header;
-        std::string cells;
-        std::string columns;
-        if (isa<mlir_ts::ArrayType>(elementType))
-        {
-            columns = "    let __n = 0;\n"
-                      "    for (let __i = 0; __i < __rows.length; __i++) if (__rows[__i].length > __n) __n = __rows[__i].length;\n";
-            header = "    for (let __c = 0; __c < __n; __c++) __cells.push(\"\" + __c);\n";
-            cells = "        for (let __c = 0; __c < __n; __c++) __cells.push(__c < __rows[__i].length ? __inspect_whole(__rows[__i][__c]) : \"\");\n";
-        }
-        else if (isa<mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::ObjectType, mlir_ts::InterfaceType>(elementType)
-                 && anyKeysOfType(elementType, names, methods) && !names.empty())
-        {
-            columns = "    const __n = " + std::to_string(names.size()) + ";\n";
-            for (auto &name : names)
-            {
-                std::string quoted;
-                for (auto c : name)
-                {
-                    quoted += c == '"' || c == '\\' ? std::string("\\") + c : std::string(1, c);
-                }
-
-                header += "    __cells.push(\"" + quoted + "\");\n";
-                cells += "        __cells.push(__inspect_whole(__rows[__i][\"" + quoted + "\"]));\n";
-            }
-        }
-        else
-        {
-            columns = "    const __n = 1;\n";
-            header = "    __cells.push(\"Values\");\n";
-            cells = "        __cells.push(__inspect_whole(__rows[__i]));\n";
-        }
-
-        auto helperName = "table_" + std::to_string(MLIRHelper::hashOfType(value.getType()));
-        return callInspectHelper(location, helperName,
-            "function __" + helperName + "<TTable>(__rows: TTable): string {\n"
-            "    const __cells: string[] = [\"(index)\"];\n" + columns + header +
-            "    for (let __i = 0; __i < __rows.length; __i++) {\n"
-            "        __cells.push(\"\" + __i);\n" + cells +
-            "    }\n"
-            "    return __table_text(__cells, __n + 1);\n"
-            "}\n", value, genContext);
-    }
-
     // The text of a value with its arrays and objects marked (mlirGenInspectMarked) laid out as Node's util.inspect lays it
     // out (#2145, #2146): what is inside three others is `[Array]` or `[Object]`, one of up to 72 characters is on a line, a
     // longer one has a line for each element, and an array of more than six elements is in columns. The marks:
@@ -1746,12 +1639,385 @@ function __inspect_layout<TLayout>(__t: TLayout, __level: number, __indent: numb
 }
 )TS";
 
+    // The names of the fields `console.table` has columns for: of an object, an interface, and a class's public ones, its base's
+    // first. `optionals`: those that may be left out. False for a type without
+    bool MLIRGenImpl::tableFieldsOf(mlir::Type type, SmallVector<std::string> &names, llvm::StringSet<> &optionals)
+    {
+        SmallVector<std::string> methods;
+        if (isa<mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::ObjectType, mlir_ts::InterfaceType>(type))
+        {
+            return anyKeysOfType(type, names, methods, &optionals) && !names.empty();
+        }
+
+        auto classType = dyn_cast<mlir_ts::ClassType>(type);
+        auto classInfo = classType ? getClassInfoByFullName(classType.getName().getValue()) : ClassInfo::TypePtr();
+        if (!classInfo || defaultLibClassNames.contains(classType.getName().getValue().split('<').first))
+        {
+            return false;
+        }
+
+        std::function<void(ClassInfo::TypePtr)> walk = [&](ClassInfo::TypePtr info) {
+            for (auto &baseClass : info->baseClasses)
+            {
+                walk(baseClass);
+            }
+
+            auto storageType = mlir::cast<mlir_ts::ClassStorageType>(info->classType.getStorageType());
+            for (auto &field : storageType.getFields())
+            {
+                auto name = dyn_cast_or_null<mlir::StringAttr>(field.id);
+                if (!name || field.accessLevel != mlir_ts::AccessLevel::Public || name.getValue().starts_with(".")
+                    || name.getValue().starts_with("#") || llvm::is_contained(names, name.getValue())
+                    || llvm::any_of(info->baseClasses, [&](auto &base) { return base->fullName == name.getValue(); }))
+                {
+                    continue;
+                }
+
+                names.push_back(name.getValue().str());
+                if (field.isConditional || isa<mlir_ts::OptionalType>(field.type))
+                {
+                    optionals.insert(name.getValue());
+                }
+            }
+        };
+
+        walk(classInfo);
+        return !names.empty();
+    }
+
+    // a name as a string of a helper's source
+    static std::string quotedName(StringRef name)
+    {
+        std::string quoted = "\"";
+        for (auto c : name)
+        {
+            quoted += c == '"' || c == '\\' ? std::string("\\") + c : std::string(1, c);
+        }
+
+        return quoted + "\"";
+    }
+
+    // A value as a cell of `console.table` has it: laid out by itself, an object in it `[Object]`, itself too when it has more than
+    // two fields
+    ValueOrLogicalResult MLIRGenImpl::mlirGenTableCell(mlir::Location location, mlir::Value value, const GenContext &genContext)
+    {
+        auto type = value.getType();
+        auto marked = mlirGenInspectMarked(location, value, true, genContext);
+        EXIT_IF_FAILED_OR_NO_VALUE(marked)
+        if (!isInspectedWithMarks(type, genContext) && !isa<mlir_ts::StringType, mlir_ts::CharType>(mth.stripLiteralType(type)))
+        {
+            return marked;
+        }
+
+        if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(type))
+        {
+            type = optionalType.getElementType();
+        }
+
+        SmallVector<std::string> names;
+        llvm::StringSet<> optionals;
+        auto isDeep = tableFieldsOf(type, names, optionals) && names.size() > 2;
+        auto number = [&](double value) -> mlir::Value {
+            return builder.create<mlir_ts::ConstantOp>(location, getNumberType(), builder.getF64FloatAttr(value));
+        };
+        return callInspectHelper(location, "inspect_layout", INSPECT_LAYOUT_SOURCE, {V(marked), number(isDeep ? 3 : 2), number(0)}, genContext);
+    }
+
+    // The cells of one row of `console.table`: for each its column, \x01, its text and \x02. A value with no fields has one of
+    // the column \x03, which is `Values`
+    ValueOrLogicalResult MLIRGenImpl::mlirGenTableRow(mlir::Location location, mlir::Value value, const GenContext &genContext)
+    {
+        if (auto constArrayType = dyn_cast<mlir_ts::ConstArrayType>(value.getType()))
+        {
+            CAST(value, location, getArrayType(constArrayType.getElementType()), value, genContext);
+        }
+
+        auto type = value.getType();
+        if (auto unionType = dyn_cast<mlir_ts::UnionType>(type); unionType && isUnionToldApartByTag(location, unionType, true, true))
+        {
+            return mlirGenOfUnionMember(location, getStringType(), value, [&](mlir::Value memberValue) -> ValueOrLogicalResult {
+                return mlirGenTableRow(location, memberValue, genContext);
+            }, genContext);
+        }
+
+        if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(type))
+        {
+            auto hasValue = builder.create<mlir_ts::HasValueOp>(location, getBooleanType(), value);
+            return conditionalValue(location, hasValue,
+                [&]() -> ValueOrLogicalResult {
+                    auto present = builder.create<mlir_ts::ValueOp>(location, optionalType.getElementType(), value);
+                    return mlirGenTableRow(location, present, genContext);
+                },
+                [&](mlir::Type) -> ValueOrLogicalResult {
+                    return V(builder.create<mlir_ts::ConstantOp>(location, getStringType(), getStringAttr("\x03\x01undefined\x02")));
+                });
+        }
+
+        auto helperName = "table_row_" + std::to_string(MLIRHelper::hashOfType(type));
+        auto start = "function __" + helperName + "<TTableRow>(__row: TTableRow): string {\n    let __s = \"\";\n";
+        auto end = std::string("    return __s;\n}\n");
+        if (isa<mlir_ts::ArrayType>(type))
+        {
+            return callInspectHelper(location, helperName, start +
+                "    for (let __i = 0; __i < __row.length; __i++) __s += \"\" + __i + \"\\x01\" + __inspect_whole(__row[__i]) + \"\\x02\";\n" + end,
+                value, genContext);
+        }
+
+        if (dictionaryClassInfoOf(type, genContext))
+        {
+            return callInspectHelper(location, helperName, start +
+                "    for (const __k in __row) __s += __k + \"\\x01\" + __inspect_whole(__row[__k]!) + \"\\x02\";\n" + end, value, genContext);
+        }
+
+        SmallVector<std::string> names;
+        llvm::StringSet<> optionals;
+        if (tableFieldsOf(type, names, optionals))
+        {
+            std::string cells;
+            for (auto &name : names)
+            {
+                auto quoted = quotedName(name);
+                auto field = "__row[" + quoted + "]";
+                cells += "    " + (optionals.contains(name) ? "if (" + field + " !== undefined) " : std::string()) + "__s += " + quoted
+                       + " + \"\\x01\" + __inspect_whole(" + field + ") + \"\\x02\";\n";
+            }
+
+            return callInspectHelper(location, helperName, start + cells + end, value, genContext);
+        }
+
+        return callInspectHelper(location, helperName, start + "    __s += \"\\x03\\x01\" + __inspect_whole(__row) + \"\\x02\";\n" + end,
+                                 value, genContext);
+    }
+
+    // `console.table(rows)`'s text (#2148, #2218): a row for each element of an array, a Map or a Set, each field of an object or
+    // key of a record, and a column for each field of those. `columns`: the ones to show. Anything else is printed as console.log
+    // prints it.
+    ValueOrLogicalResult MLIRGenImpl::mlirGenTableText(mlir::Location location, mlir::Value value, mlir::Value columns,
+                                                       const GenContext &genContext)
+    {
+        if (auto constArrayType = dyn_cast<mlir_ts::ConstArrayType>(value.getType()))
+        {
+            CAST(value, location, getArrayType(constArrayType.getElementType()), value, genContext);
+        }
+
+        // each row its name, \x04, its cells and \x05
+        auto type = value.getType();
+        std::string rows;
+        std::string header = "(index)";
+        SmallVector<std::string> names;
+        llvm::StringSet<> optionals;
+        auto classType = dyn_cast<mlir_ts::ClassType>(type);
+        auto libraryClass = classType ? inspectedLibraryClass(classType) : std::string();
+        if (isa<mlir_ts::ArrayType>(type))
+        {
+            rows = "    for (let __i = 0; __i < __rows.length; __i++) __s += \"\" + __i + \"\\x04\" + __table_row(__rows[__i]) + \"\\x05\";\n";
+        }
+        else if (libraryClass == "Map")
+        {
+            header = "(iteration index)";
+            rows = "    let __i = 0;\n"
+                   "    for (const __e of __rows) { __s += \"\" + __i + \"\\x04Key\\x01\" + __inspect_whole(__e[0]) + \"\\x02\\x03\\x01\" + "
+                   "__inspect_whole(__e[1]) + \"\\x02\\x05\"; __i++; }\n";
+        }
+        else if (libraryClass == "Set")
+        {
+            header = "(iteration index)";
+            rows = "    let __i = 0;\n"
+                   "    for (const __e of __rows) { __s += \"\" + __i + \"\\x04\\x03\\x01\" + __inspect_whole(__e) + \"\\x02\\x05\"; __i++; }\n";
+        }
+        else if (dictionaryClassInfoOf(type, genContext))
+        {
+            rows = "    for (const __k in __rows) __s += __k + \"\\x04\" + __table_row(__rows[__k]!) + \"\\x05\";\n";
+        }
+        else if (tableFieldsOf(type, names, optionals))
+        {
+            for (auto &name : names)
+            {
+                auto quoted = quotedName(name);
+                auto field = "__rows[" + quoted + "]";
+                rows += "    " + (optionals.contains(name) ? "if (" + field + " !== undefined) " : std::string()) + "__s += " + quoted
+                      + " + \"\\x04\" + __table_row(" + field + ") + \"\\x05\";\n";
+            }
+        }
+        else
+        {
+            return mlirGenInspectString(location, value, false, genContext);
+        }
+
+        if (!ensureSourceHelper(location, "table_width", R"TS(
+function __table_width<TTableText>(__t: TTableText): number {
+    let __w = 0;
+    for (let __i = 0; __i < __t.length; __i++) {
+        const __b = <int>__t[__i] & 255;
+        if (__b >= 128 && __b < 192) continue;
+        __w += __b >= 227 ? 2 : 1;
+    }
+    return __w;
+}
+)TS", genContext))
+        {
+            return mlir::failure();
+        }
+
+        auto textOf = [&](StringRef text) -> mlir::Value {
+            return builder.create<mlir_ts::ConstantOp>(location, getStringType(), getStringAttr(text.str()));
+        };
+        auto helperName = "table_" + std::to_string(MLIRHelper::hashOfType(type));
+        auto rowsText = callInspectHelper(location, helperName,
+            "function __" + helperName + "<TTable>(__rows: TTable): string {\n    let __s = \"\";\n" + rows + "    return __s;\n}\n",
+            value, genContext);
+        EXIT_IF_FAILED_OR_NO_VALUE(rowsText)
+
+        // the columns asked for, each after a \x02
+        auto shown = textOf("");
+        if (columns)
+        {
+            CAST(columns, location, getArrayType(getStringType()), columns, genContext);
+            auto columnsText = callInspectHelper(location, "table_shown",
+                "function __table_shown<TShown>(__names: TShown): string {\n"
+                "    let __s = \"\\x01\";\n"
+                "    for (let __i = 0; __i < __names.length; __i++) __s += __names[__i] + \"\\x02\";\n"
+                "    return __s;\n"
+                "}\n", columns, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(columnsText)
+            shown = V(columnsText);
+        }
+
+        return callInspectHelper(location, "table_layout", R"TS(
+function __table_layout<TTableLayout>(__text: TTableLayout, __header: string, __shown: string): string {
+    const __columns: string[] = [];
+    const __names: string[] = [];
+    const __rowOf: number[] = [];
+    const __columnOf: string[] = [];
+    const __cells: string[] = [];
+    let __piece = "";
+    let __column = "";
+    for (let __i = 1; __i < __shown.length; __i++) {
+        const __c = __shown[__i];
+        if (__c != "\x02") { __piece += __c; continue; }
+        __columns.push(__piece);
+        __piece = "";
+    }
+    let __hasValues = false;
+    for (let __i = 0; __i < __text.length; __i++) {
+        const __c = __text[__i];
+        if (__c == "\x04") { __names.push(__piece); __piece = ""; }
+        else if (__c == "\x01") { __column = __piece; __piece = ""; }
+        else if (__c == "\x02") {
+            __rowOf.push(__names.length - 1);
+            __columnOf.push(__column + "");
+            __cells.push(__piece);
+            __piece = "";
+            if (__column == "\x03") __hasValues = true;
+            else if (__shown.length == 0) {
+                let __known = false;
+                for (let __k = 0; __k < __columns.length; __k++) if (__columns[__k] == __column) __known = true;
+                if (!__known) __columns.push(__column + "");
+            }
+        }
+        else if (__c != "\x05") __piece += __c;
+    }
+    if (__hasValues) __columns.push("\x03");
+    const __count = __columns.length + 1;
+    const __all: string[] = [];
+    __all.push(__header + "");
+    for (let __k = 0; __k < __columns.length; __k++) __all.push((__columns[__k] == "\x03" ? "Values" : __columns[__k]) + "");
+    let __at = 0;
+    for (let __r = 0; __r < __names.length; __r++) {
+        __all.push(__names[__r] + "");
+        let __end = __at;
+        while (__end < __cells.length && __rowOf[__end] == __r) __end++;
+        for (let __k = 0; __k < __columns.length; __k++) {
+            let __cell = "";
+            for (let __i = __at; __i < __end; __i++) if (__columnOf[__i] == __columns[__k]) __cell = __cells[__i] + "";
+            __all.push(__cell + "");
+        }
+        __at = __end;
+    }
+    const __widths: number[] = [];
+    for (let __k = 0; __k < __count; __k++) {
+        let __w = 0;
+        for (let __i = __k; __i < __all.length; __i += __count) {
+            const __one = __table_width(__all[__i]);
+            if (__one > __w) __w = __one;
+        }
+        __widths.push(__w + 2);
+    }
+    let __top = "";
+    let __middle = "";
+    let __bottom = "";
+    for (let __k = 0; __k < __count; __k++) {
+        let __line = "";
+        for (let __i = 0; __i < __widths[__k]; __i++) __line += "\u2500";
+        __top += (__k == 0 ? "\u250c" : "\u252c") + __line;
+        __middle += (__k == 0 ? "\u251c" : "\u253c") + __line;
+        __bottom += (__k == 0 ? "\u2514" : "\u2534") + __line;
+    }
+    let __s = __top + "\u2510\n";
+    for (let __i = 0; __i < __all.length; __i++) {
+        const __k = __i % __count;
+        const __cell = __all[__i];
+        __s += "\u2502 " + __cell;
+        for (let __n = __table_width(__cell) + 1; __n < __widths[__k]; __n++) __s += " ";
+        if (__k == __count - 1) {
+            __s += "\u2502\n";
+            if (__i == __count - 1) __s += __middle + "\u2524\n";
+        }
+    }
+    return __s + __bottom + "\u2518";
+}
+)TS", {V(rowsText), textOf(header), shown}, genContext);
+    }
+
     // A value made a string as console.log prints it, Node's util.inspect: an array is `[ 1, 'a' ]`, an object literal
     // `{ a: 1 }`, -0 is "-0". `nested`: it is a part of a text that is laid out as a whole (`.inspect` in the helpers), a
     // string in quotes and arrays and objects with their marks
+    mlir::Value MLIRGenImpl::enumAsObject(mlir::Location location, mlir::Value value)
+    {
+        auto enumType = dyn_cast<mlir_ts::EnumType>(value.getType());
+        auto constantOp = value.getDefiningOp<mlir_ts::ConstantOp>();
+        if (!enumType || !constantOp || !isa<mlir::DictionaryAttr>(constantOp.getValue()))
+        {
+            return mlir::Value();
+        }
+
+        SmallVector<std::pair<std::string, mlir::Attribute>> entries;
+        enumKeysAndValues(enumType, entries);
+        SmallVector<mlir_ts::FieldInfo> fields;
+        SmallVector<mlir::Value> values;
+        for (auto &[key, attribute] : entries)
+        {
+            mlir::Type type = getStringType();
+            auto fieldValue = attribute;
+            if (auto text = dyn_cast<mlir::StringAttr>(attribute))
+            {
+                fieldValue = getStringAttr(text.getValue());
+            }
+            else if (auto number = dyn_cast<mlir::IntegerAttr>(attribute))
+            {
+                type = number.getType();
+            }
+            else
+            {
+                type = getNumberType();
+            }
+
+            fields.push_back({MLIRHelper::TupleFieldName(key, builder.getContext()), type, false, mlir_ts::AccessLevel::Public});
+            values.push_back(builder.create<mlir_ts::ConstantOp>(location, type, fieldValue));
+        }
+
+        return builder.create<mlir_ts::CreateTupleOp>(location, getTupleType(fields), values);
+    }
+
     ValueOrLogicalResult MLIRGenImpl::mlirGenInspectString(mlir::Location location, mlir::Value value, bool nested,
         const GenContext &genContext)
     {
+        // `console.log(Color)` (#2204)
+        if (auto members = enumAsObject(location, value))
+        {
+            value = members;
+        }
+
         auto type = value.getType();
         auto marked = mlirGenInspectMarked(location, value, nested, genContext);
         EXIT_IF_FAILED_OR_NO_VALUE(marked)
@@ -2666,6 +2932,25 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
 
         auto valueType = value.getType();
 
+        // a function value where a method is stored, whose `this` is the object (`const y: G = z` of a `z = { next }`,
+        // `k.next = next`): called so, it read its arguments one off (#2209)
+        if (auto methodType = dyn_cast<mlir_ts::FunctionType>(type); methodType && isa<mlir_ts::HybridFunctionType>(valueType)
+            && methodType.getNumInputs() == mlir::cast<mlir_ts::HybridFunctionType>(valueType).getNumInputs() + 1
+            && isa<mlir_ts::OpaqueType>(methodType.getInput(0)))
+        {
+            emitFunctionValueAsMethodError(location, valueType);
+            return mlir::failure();
+        }
+
+        // an enum itself, given as a value: an object of its members (#2204)
+        if (isa<mlir_ts::AnyType, mlir_ts::UnknownType, mlir_ts::StringType>(type))
+        {
+            if (auto members = enumAsObject(location, value))
+            {
+                return cast(location, type, members, genContext, disableStrictNullCheck);
+            }
+        }
+
         LLVM_DEBUG(llvm::dbgs() << "\n!! cast " << valueType << "\n -> " << type
                                 << "\n";);
 
@@ -2896,7 +3181,10 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                     // (the type's method takes an opaque `this`, the literal's its own object: a first parameter of an
                     // object type, `(o: { a: number }) => o.a`, is not a `this`)
                     auto valueThis = dyn_cast<mlir_ts::ObjectType>(valueFuncType.getInput(0));
-                    return isa<mlir_ts::OpaqueType>(funcType.getInput(0)) && valueThis
+                    // (or, in the type of another literal, `typeof w`, that literal: #2202)
+                    auto typeThis = dyn_cast<mlir_ts::ObjectType>(funcType.getInput(0));
+                    return (isa<mlir_ts::OpaqueType>(funcType.getInput(0))
+                            || (typeThis && isa<mlir_ts::ObjectStorageType>(typeThis.getStorageType()))) && valueThis
                            && isa<mlir_ts::ObjectStorageType>(valueThis.getStorageType())
                            && funcType.getInputs().drop_front() == valueFuncType.getInputs().drop_front();
                 };
@@ -2909,6 +3197,11 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 if (isPrefix)
                 {
                     return V(builder.create<mlir_ts::CastOp>(location, type, value));
+                }
+
+                if (auto made = objectOfFunctionValues(location, value, mlir::cast<mlir_ts::ObjectType>(type), genContext))
+                {
+                    return *made;
                 }
 
                 // (not for a literal boxed right here, `ps.push({ x: 1, bump() {...} })` of a type whose `bump` is a function
@@ -2957,6 +3250,11 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         if (auto objectType = dyn_cast<mlir_ts::ObjectType>(type); objectType
             && isa<mlir_ts::TupleType>(objectType.getStorageType()) && isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(valueType))
         {
+            if (auto made = objectOfFunctionValues(location, value, objectType, genContext))
+            {
+                return *made;
+            }
+
             CAST_A(tupleValue, location, objectType.getStorageType(), value, genContext);
             // -mm=own: a @value's fields (`const tl: { start: Vec } = mk(...)`) given to the block as a literal's are, field
             // by field, so the block is a borrowing record of what the value borrows (spec 32); a whole tuple stored
@@ -4083,6 +4381,17 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 }
             }
 
+            // `{ *[Symbol.iterator]() { ... } }` given where an iterator is wanted: iterated, as a class's object is (#2212)
+            if (isa<mlir_ts::ObjectType, mlir_ts::TupleType>(valueType) && compileOptions.memoryModel != MemoryModelOwn
+                && iteratorElementType(interfaceType) && !withScopeHasProperty(interfaceType, SYMBOL_ITERATOR)
+                && withScopeHasProperty(valueType, SYMBOL_ITERATOR) && !withScopeHasProperty(valueType, ITERATOR_NEXT))
+            {
+                if (auto iterated = castIterableToIterator(location, value, valueType, interfaceType, genContext))
+                {
+                    return *iterated;
+                }
+            }
+
             // A class object is a pointer that may be null (`C | null` is stored as `C`), and null
             // stays null: an interface over a null `this`. The vtable may be read through the object,
             // so it is chosen by a test for null: a null object is seen through the interface's null
@@ -4426,7 +4735,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         }
 
         auto isString = isa<mlir_ts::StringType>(baseValueType);
-        auto isClass = isa<mlir_ts::ClassType>(baseValueType);
+        auto isClass = isa<mlir_ts::ClassType, mlir_ts::ObjectType, mlir_ts::TupleType>(baseValueType);
         auto ownModel = compileOptions.memoryModel == MemoryModelOwn;
         auto ownsCopy = !isString && ownModel;
         // info, we add "_" extra as scanner append "_" in front of "__";
@@ -6859,6 +7168,12 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             return true;
         }
 
+        // a literal, or one of several (`(a, b) => a < b ? -1 : a > b ? 1 : 0`), is its type (#2206)
+        if (auto baseType = MLIRTypeHelper::literalsBaseType(from); baseType != from)
+        {
+            return baseType == to || resultWidensTo(baseType, to);
+        }
+
         // an `any` result is whatever the caller reads it as (`(v: any) => any` given as `(v: any) => string`, as
         // TypeScript allows): the adapter casts it, checked at run time
         if (isa<mlir_ts::AnyType>(from) && !isa<mlir_ts::VoidType>(to))
@@ -6908,6 +7223,14 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             && (optionalType.getElementType() == valueType
                 || (isa<mlir_ts::NumberType>(optionalType.getElementType()) && isa<mlir::IntegerType>(valueType))
                 || (isa<mlir::IntegerType>(optionalType.getElementType()) && isa<mlir_ts::NumberType>(valueType)));
+    }
+
+    // `[0, 5].map(f)` of an `f(c: Color)`: a number given where the function takes an enum of numbers (#2207)
+    static bool enumOfNumbers(mlir::Type srcInput, mlir::Type destInput)
+    {
+        auto enumType = dyn_cast<mlir_ts::EnumType>(srcInput);
+        return enumType && isa<mlir::IntegerType, mlir_ts::NumberType>(destInput)
+            && isa<mlir::IntegerType, mlir_ts::NumberType>(MLIRTypeHelper::literalsBaseType(enumType.getElementType()));
     }
 
     // An object of the same fields whose numbers are integers in what the caller gives (`{ x: s32 }`, an untyped literal's
@@ -7001,7 +7324,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             if (srcInput != destInput && !isOptionalTaking(srcInput, destInput) && !MLIRTypeHelper::takesWiderType(srcInput, destInput)
                 && !(isa<mlir_ts::NumberType>(srcInput) && isa<mlir::IntegerType>(destInput))
                 && !(isa<mlir_ts::AnyType>(destInput) && !isa<mlir_ts::AnyType>(srcInput))
-                && !boxesInput && !objectNumbersWiden(srcInput, destInput))
+                && !boxesInput && !objectNumbersWiden(srcInput, destInput) && !enumOfNumbers(srcInput, destInput))
             {
                 return false;
             }
