@@ -501,6 +501,22 @@ namespace mlirgen
             return reinterpreted;
         }
 
+        // `<string>v` of an object with a `get [Symbol.toStringTag]()` is the tag itself; `String(v)`, `${v}` and `"" + v` are
+        // JavaScript's "[object tag]" (castToStringSpecialCases, #2294)
+        if (auto classType = dyn_cast<mlir_ts::ClassType>(exprValue.getType());
+            classType && isa<mlir_ts::StringType>(typeInfo) && !exprValue.getDefiningOp<mlir_ts::ClassRefOp>()
+            && !isInHelperSource(location, genContext))
+        {
+            auto classInfo = getClassInfoByFullName(classType.getName().getValue());
+            if (classInfo && classInfo->findMethod("get_" SYMBOL_TO_STRING_TAG) && !classInfo->findMethod(TO_STRING))
+            {
+                auto tagResult = mlirGenCallThisMethod(location, exprValue, "get_" SYMBOL_TO_STRING_TAG, undefined, undefined, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(tagResult)
+                CAST_A(tag, location, typeInfo, V(tagResult), genContext);
+                return tag;
+            }
+        }
+
         // (asserted: an array of a union may be read as an array of members of it, castArrayElementwise)
         MLIRValueGuard<bool> assertionGuard(castIsAssertion);
         castIsAssertion = isa<mlir_ts::ArrayType>(typeInfo)
