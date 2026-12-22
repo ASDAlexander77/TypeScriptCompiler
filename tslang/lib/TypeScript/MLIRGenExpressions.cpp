@@ -2271,6 +2271,7 @@ namespace mlirgen
 
         // `a + 1` of an `any`: joined or added by what it holds, as two `any`s are - it was read as a number, "a" + 1 gave
         // NaN (#2117)
+        auto besideNumber = false;
         if (opCode == SyntaxKind::PlusToken && leftExpressionValue && rightExpressionValue)
         {
             auto isNumber = [&](mlir::Type type) { return mth.isNumericType(mth.stripLiteralType(type)); };
@@ -2278,11 +2279,13 @@ namespace mlirgen
             {
                 CAST_A(rightAny, location, getAnyType(), rightExpressionValue, genContext);
                 rightExpressionValue = rightAny;
+                besideNumber = true;
             }
             else if (isa<mlir_ts::AnyType>(rightExpressionValue.getType()) && isNumber(leftExpressionValue.getType()))
             {
                 CAST_A(leftAny, location, getAnyType(), leftExpressionValue, genContext);
                 leftExpressionValue = leftAny;
+                besideNumber = true;
             }
         }
 
@@ -2291,7 +2294,7 @@ namespace mlirgen
             isa<mlir_ts::AnyType>(leftExpressionValue.getType())
             && isa<mlir_ts::AnyType>(rightExpressionValue.getType()))
         {
-            auto resultAny = mlirGenAnyPlusAny(location, leftExpressionValue, rightExpressionValue, genContext);
+            auto resultAny = mlirGenAnyPlusAny(location, leftExpressionValue, rightExpressionValue, genContext, besideNumber);
             EXIT_IF_FAILED_OR_NO_VALUE(resultAny)
             if (saveResult)
             {

@@ -105,7 +105,7 @@ if(NOT status EQUAL 0 OR NOT out MATCHES "done\.")
 endif()
 
 # a test with a <test>.expected beside it: its whole output is that
-string(REGEX REPLACE "\\.ts$" ".expected" expected_file "${TEST}")
+string(REGEX REPLACE "\\.tsx?$" ".expected" expected_file "${TEST}")
 if(EXISTS "${expected_file}")
     file(READ "${expected_file}" expected)
     string(REPLACE "\r" "" expected "${expected}")

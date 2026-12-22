@@ -16473,9 +16473,10 @@ class MLIRGenImpl
     // both hold bigints, their sum as a bigint; otherwise their sum as numbers, a null being 0 and an
     // undefined NaN. A bigint with anything else is a TypeError, as in JavaScript, and so is an object of
     // any kind (a tuple, an array, a class's, a function): what text it has is not known at run time.
-    // The result is an `any`.
+    // The result is an `any`. `besideNumber`: one side is written as a number, and an object on the other is its valueOf's
+    // number (`o + 1`, #1902).
     ValueOrLogicalResult mlirGenAnyPlusAny(mlir::Location location, mlir::Value left, mlir::Value right,
-                                           const GenContext &genContext)
+                                           const GenContext &genContext, bool besideNumber = false)
     {
         auto typeIs = [&](mlir::Value value, StringRef typeName) -> mlir::Value {
             auto typeOfValue = builder.create<mlir_ts::TypeOfAnyOp>(location, getStringType(), value);
@@ -16579,6 +16580,11 @@ class MLIRGenImpl
         return mclh.conditionalValue(
             anyOf({isObject(left), isObject(right)}),
             [&]() {
+                if (besideNumber)
+                {
+                    return addAs(getNumberType(), left, right);
+                }
+
                 return typeError("__any_add_object_error",
                                  "'+' of an object held in a value of type any is not supported: its text is not known at run time");
             },
