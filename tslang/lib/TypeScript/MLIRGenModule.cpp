@@ -873,6 +873,40 @@ namespace mlirgen
             declareVoid(declaration, SyntaxKind::PropertyAccessExpression);
         });
         methods.visit(sourceFile);
+
+        // ...and an arrow a `const` holds that gives itself to a call, `const visit = (n) => { ...; kids.forEach(visit); }`: its name
+        // has no type yet there, "can't resolve name: visit" (#2128)
+        FilterVisitorAST<VariableDeclaration> variables(SyntaxKind::VariableDeclaration, [&](auto variable) {
+            ts::Node nameNode = variable->name;
+            if (variable->type || !variable->initializer || !nameNode || nameNode != SyntaxKind::Identifier
+                || variable->initializer != SyntaxKind::ArrowFunction)
+            {
+                return;
+            }
+
+            auto arrow = variable->initializer.template as<ArrowFunction>();
+            if (arrow->type || arrow->body != SyntaxKind::Block || hasModifier(arrow, SyntaxKind::AsyncKeyword))
+            {
+                return;
+            }
+
+            auto returnsValue = false;
+            FilterVisitorSkipFuncsAST<ReturnStatement> returns(SyntaxKind::ReturnStatement, [&](auto returnStatement) {
+                returnsValue |= !!returnStatement->expression;
+            });
+            returns.visit(arrow->body);
+            auto name = MLIRHelper::getName(nameNode);
+            auto namesItself = false;
+            VisitorAST names([&](Node node) { namesItself |= node == SyntaxKind::Identifier && MLIRHelper::getName(node) == name; });
+            names.visit(arrow->body);
+            if (namesItself && !returnsValue)
+            {
+                arrow->type = nf.createToken(SyntaxKind::VoidKeyword);
+                arrow->type->pos = nameNode->pos;
+                arrow->type->_end = nameNode->_end;
+            }
+        });
+        variables.visit(sourceFile);
     }
 
     void MLIRGenImpl::lowerDefaultExports(SourceFile sourceFile, StringRef filePath)

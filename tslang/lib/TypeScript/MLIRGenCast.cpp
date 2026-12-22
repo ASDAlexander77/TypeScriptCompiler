@@ -1502,6 +1502,31 @@ namespace mlirgen
                 value, genContext);
         }
 
+        // the library's Map and Set: their keys and values as an array's elements are (`Map(1) { 'k' => [ 1, 2 ] }`); their
+        // toString gave a string without its quotes and an object as "[object Object]" (#2134)
+        if (auto classType = dyn_cast<mlir_ts::ClassType>(type))
+        {
+            auto name = classType.getName().getValue();
+            auto isMap = name.starts_with("Map<");
+            if ((isMap && defaultLibClassNames.contains("Map")) || (name.starts_with("Set<") && defaultLibClassNames.contains("Set")))
+            {
+                return isMap ? callInspectHelper(location, "inspect_map",
+                    "function __inspect_map<TInspectMap>(__m: TInspectMap): string {\n"
+                    "    let __s = \"\";\n"
+                    "    __m.forEach((__v, __k) => { __s += (__s.length > 0 ? \", \" : \"\") + __inspect(__k) + \" => \" + __inspect(__v); });\n"
+                    "    return \"Map(\" + __m.size + (__s.length > 0 ? \") { \" + __s + \" }\" : \") {}\");\n"
+                    "}\n",
+                    value, genContext)
+                    : callInspectHelper(location, "inspect_set",
+                    "function __inspect_set<TInspectSet>(__m: TInspectSet): string {\n"
+                    "    let __s = \"\";\n"
+                    "    __m.forEach((__v) => { __s += (__s.length > 0 ? \", \" : \"\") + __inspect(__v); });\n"
+                    "    return \"Set(\" + __m.size + (__s.length > 0 ? \") { \" + __s + \" }\" : \") {}\");\n"
+                    "}\n",
+                    value, genContext);
+            }
+        }
+
         if (isa<mlir_ts::ArrayType>(type))
         {
             return callInspectHelper(location, "inspect_array",
@@ -5866,6 +5891,56 @@ namespace mlirgen
                 return V(ifOp.getResults().front());
             }
 
+            // `JSON.parse('[["a", 1]]') as [string, number][]`: a box that holds an any[], its elements read as the tuple's, each
+            // by its type - it was "not an object of type '[string, number]'" (#2122)
+            if (auto tupleType = dyn_cast<mlir_ts::TupleType>(type);
+                tupleType && tupleType.size() > 0 && !genContext.allowPartialResolve && !castingAnyHoldingBoxes
+                && compileOptions.memoryModel != MemoryModelOwn && !isInHelperSource(location, genContext)
+                && llvm::all_of(tupleType.getFields(), [](auto &field) { return !field.id && !field.isRest; }))
+            {
+                auto boxesType = getArrayType(getAnyType());
+                auto holdsBoxes = builder.create<mlir_ts::IsTupleOfLayoutOp>(location, getBooleanType(), value,
+                                                                             mlir::TypeAttr::get(boxesType));
+                return conditionalValue(location, holdsBoxes,
+                    [&]() -> ValueOrLogicalResult {
+                        mlir::Value boxes = builder.create<mlir_ts::CastOp>(location, boxesType, value);
+                        SmallVector<mlir::Value> fields;
+                        for (auto [index, field] : enumerate(tupleType.getFields()))
+                        {
+                            auto position = builder.create<mlir_ts::ConstantOp>(location, mth.getIndexType(), mth.getIndexAttrValue(index));
+                            auto element = [&]() -> ValueOrLogicalResult {
+                                auto box = mlirGenElementAccess(location, boxes, position, false, genContext);
+                                EXIT_IF_FAILED_OR_NO_VALUE(box)
+                                return cast(location, field.type, V(box), genContext);
+                            };
+
+                            if (!isa<mlir_ts::OptionalType>(field.type))
+                            {
+                                auto fieldValue = element();
+                                EXIT_IF_FAILED_OR_NO_VALUE(fieldValue)
+                                fields.push_back(V(fieldValue));
+                                continue;
+                            }
+
+                            // (an optional one the array does not reach)
+                            auto length = mlirGenPropertyAccessExpression(location, boxes, LENGTH_FIELD_NAME, false, genContext);
+                            EXIT_IF_FAILED_OR_NO_VALUE(length)
+                            CAST_A(lengthValue, location, mth.getIndexType(), V(length), genContext);
+                            auto present = builder.create<mlir_ts::LogicalBinaryOp>(location, getBooleanType(),
+                                builder.getI32IntegerAttr((int)SyntaxKind::GreaterThanToken), lengthValue, position);
+                            auto fieldValue = conditionalValue(location, present, element, [&](mlir::Type) -> ValueOrLogicalResult {
+                                return V(builder.create<mlir_ts::OptionalUndefOp>(location, field.type)); });
+                            EXIT_IF_FAILED_OR_NO_VALUE(fieldValue)
+                            fields.push_back(V(fieldValue));
+                        }
+
+                        return V(builder.create<mlir_ts::CreateTupleOp>(location, tupleType, fields));
+                    },
+                    [&](mlir::Type) -> ValueOrLogicalResult {
+                        return castAnyToTupleOfNumbers(location, type, value, genContext);
+                    });
+            }
+
             if (isa<mlir_ts::TupleType>(type) && !genContext.allowPartialResolve)
             {
                 return castAnyToTupleOfNumbers(location, type, value, genContext);
@@ -8525,10 +8600,113 @@ namespace mlirgen
         return castOf(0);
     }
 
+    // castAnyToUnionOfTuples of a box that may hold what JSON.parse makes of an object; none where the union or the memory
+    // model is not one a dictionary is read as
+    std::optional<ValueOrLogicalResult> MLIRGenImpl::castAnyDictionaryToUnionOfTuples(
+        mlir::Location location, mlir_ts::UnionType unionType, mlir::Value value, const GenContext &genContext)
+    {
+        auto members = unionType.getTypes();
+        if (castingAnyNotDictionary || genContext.allowPartialResolve || compileOptions.memoryModel == MemoryModelOwn
+            || isInHelperSource(location, genContext) || !getGenericClassInfoByFullName("ObjectDictionary"))
+        {
+            return std::nullopt;
+        }
+
+        std::string conditions;
+        std::string anyShape;
+        for (auto [index, member] : enumerate(members))
+        {
+            auto objectType = dyn_cast<mlir_ts::ObjectType>(member);
+            auto storage = objectType ? dyn_cast<mlir_ts::TupleType>(objectType.getStorageType()) : mlir_ts::TupleType();
+            if (!storage || storage.size() == 0
+                || !llvm::all_of(storage.getFields(), [](auto &field) { return isa_and_nonnull<mlir::StringAttr>(field.id); }))
+            {
+                return std::nullopt;
+            }
+
+            // the literals first: they say which member it is, a field left out or not
+            std::string literals;
+            std::string present;
+            for (auto &field : storage.getFields())
+            {
+                auto read = "d[\"" + wstos(nameInGeneratedString(mlir::cast<mlir::StringAttr>(field.id).getValue())) + "\"]";
+                auto literal = dyn_cast<mlir_ts::LiteralType>(field.type);
+                auto text = literal ? dyn_cast<mlir::StringAttr>(literal.getValue()) : mlir::StringAttr();
+                if (text)
+                {
+                    literals += " && " + read + " === \"" + wstos(nameInGeneratedString(text.getValue())) + "\"";
+                }
+                else if (!isa<mlir_ts::OptionalType, mlir_ts::UndefinedType>(field.type))
+                {
+                    present += " && " + read + " !== undefined";
+                }
+            }
+
+            auto number = std::to_string(index);
+            conditions += "if (true" + literals + present + ") return " + number + ";\n";
+            if (!literals.empty())
+            {
+                anyShape += "if (true" + literals + ") return " + number + ";\n";
+            }
+        }
+
+        auto name = "shape_of_dictionary_" + std::to_string(MLIRHelper::hashOfType(unionType));
+        auto source = "function __" + name + "(__v: any): number {\n"
+                      "if (!(__v instanceof ObjectDictionary)) return -1;\n"
+                      "const d = <ObjectDictionary<any>>__v;\n" + conditions + anyShape +
+                      "return " + std::to_string(members.size() - 1) + ";\n}\n";
+        auto shape = callInspectHelper(location, name, source, {value}, genContext);
+        if (shape.failed_or_no_value())
+        {
+            return ValueOrLogicalResult(mlir::failure());
+        }
+
+        auto isShape = [&](int index) -> mlir::Value {
+            auto number = builder.create<mlir_ts::ConstantOp>(location, getNumberType(), builder.getF64FloatAttr(index));
+            return builder.create<mlir_ts::LogicalBinaryOp>(location, getBooleanType(),
+                                                            builder.getI32IntegerAttr((int)SyntaxKind::EqualsEqualsEqualsToken),
+                                                            V(shape), number);
+        };
+
+        std::function<ValueOrLogicalResult(size_t)> castOf = [&](size_t index) -> ValueOrLogicalResult {
+            if (index == members.size())
+            {
+                MLIRValueGuard<bool> guard(castingAnyNotDictionary);
+                castingAnyNotDictionary = true;
+                return castAnyToUnionOfTuples(location, unionType, value, genContext);
+            }
+
+            auto ifOp = builder.create<mlir_ts::IfOp>(location, mlir::TypeRange{unionType}, isShape(index), true);
+            builder.setInsertionPointToStart(&ifOp.getThenRegion().front());
+            auto memberValue = cast(location, members[index], value, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(memberValue)
+            auto inUnion = cast(location, unionType, V(memberValue), genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(inUnion)
+            builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{V(inUnion)});
+
+            builder.setInsertionPointToStart(&ifOp.getElseRegion().front());
+            auto elseValue = castOf(index + 1);
+            EXIT_IF_FAILED_OR_NO_VALUE(elseValue)
+            builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{V(elseValue)});
+            builder.setInsertionPointAfter(ifOp);
+            return V(ifOp.getResults().front());
+        };
+
+        return castOf(0);
+    }
+
     ValueOrLogicalResult MLIRGenImpl::castAnyToUnionOfTuples(mlir::Location location, mlir_ts::UnionType unionType,
                                                              mlir::Value value, const GenContext &genContext)
     {
         auto members = unionType.getTypes();
+
+        // a box of a dictionary (`JSON.parse(t) as { kind: "c"; r: number } | { kind: "s"; w: number }`): the member whose
+        // literal fields its entries are and whose other fields it has, read as an object of that member alone is
+        // (castAnyToObjectOfTuple) - it was read as the last one's tuple, and refused (#2121)
+        if (auto fromDictionary = castAnyDictionaryToUnionOfTuples(location, unionType, value, genContext))
+        {
+            return *fromDictionary;
+        }
 
         // (a member of an object type, object-literal references: a box of the object is the object, a box of a tuple
         // is read as its tuple and made an object)
@@ -9643,7 +9821,10 @@ namespace mlirgen
                         .Case<mlir_ts::BoundFunctionType>([&](auto _) { typeOfs["function"] = true; })
                         .Case<mlir_ts::HybridFunctionType>([&](auto _) { typeOfs["function"] = true; })
                         .Case<mlir_ts::ExtensionFunctionType>([&](auto _) { typeOfs["function"] = true; })
-                        .Case<mlir_ts::ClassType>([&](auto classType_) { typeOfs["class"] = true; classInstances.push_back(classType_); })
+                        .Case<mlir_ts::ClassType>([&](auto classType_) {
+                            typeOfs["class"] = true;
+                            classInstances.push_back(classType_);
+                        })
                         .Case<mlir_ts::InterfaceType>([&](auto _) { typeOfs["interface"] = true; })
                         .Case<mlir_ts::ArrayType>([&](auto _) { typeOfs["array"] = true; })
                         .Case<mlir_ts::ConstArrayType>([&](auto _) { typeOfs["array"] = true; })
@@ -9756,7 +9937,9 @@ namespace mlirgen
                 // Otherwise only the other classes are tested.
                 auto writeClassTests = [&]() {
                     auto hasCppClass = llvm::any_of(classInstances, [&](mlir::Type classType) { return isCppVTableClass(classType); });
-                    if (hasCppClass && (toBoolean || classInstances.size() == 1))
+                    // (nor is a dictionary told by `instanceof`: the only class of the union, it is the one)
+                    auto onlyDictionary = classInstances.size() == 1 && dictionaryClassInfoOf(classInstances.front(), genContext) != nullptr;
+                    if (onlyDictionary || (hasCppClass && (toBoolean || classInstances.size() == 1)))
                     {
                         ss << S("return t;\n");
                         return;
@@ -9873,6 +10056,14 @@ namespace mlirgen
                             // `<number>x` of an `x: number | null` (TypeScript's assertion): its number, and a null there is
                             // no number - `return t` was the compile error "can't cast from 'null' to 'number'" (#1890: the
                             // library's reduce over a `(number | null)[]` with a `number` accumulator)
+                            ss << S("throw \"Can't cast from union type\";\n");
+                        }
+                        else if (isa<mlir_ts::ClassType>(type) && llvm::is_contained(unionType.getTypes(), type)
+                                 && pair.getKey() != "null" && pair.getKey() != "undefined" && pair.getKey() != "object"
+                                 && pair.getKey() != "interface")
+                        {
+                            // `<A>v` of a `v: string | A`: a string, or an array, is no A - "invalid cast from string to A"
+                            // (#2118: a dictionary among other members, for JSON.stringify)
                             ss << S("throw \"Can't cast from union type\";\n");
                         }
                         else if (isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType>(type) && pair.getKey() != "array"
@@ -10285,13 +10476,21 @@ namespace mlirgen
         {
             inputs = functionType.getInputs();
             results = functionType.getResults();
-            isVarArg = functionType.isVarArg() || functionType.isCVarArg();
+            isVarArg = functionType.isVarArg();
+            if (functionType.isCVarArg())
+            {
+                return;
+            }
         }
         else if (auto hybridFunctionType = dyn_cast<mlir_ts::HybridFunctionType>(funcType))
         {
             inputs = hybridFunctionType.getInputs();
             results = hybridFunctionType.getResults();
-            isVarArg = hybridFunctionType.isVarArg() || hybridFunctionType.isCVarArg();
+            isVarArg = hybridFunctionType.isVarArg();
+            if (hybridFunctionType.isCVarArg())
+            {
+                return;
+            }
         }
         else if (auto boundFunctionType = dyn_cast<mlir_ts::BoundFunctionType>(funcType))
         {
@@ -10310,10 +10509,22 @@ namespace mlirgen
             return;
         }
 
-        if (isVarArg || (!isa<mlir_ts::BoundFunctionType>(funcType) && !inputs.empty()
-                         && mth.isThisParamType(inputs.front())))
+        if (!isa<mlir_ts::BoundFunctionType>(funcType) && !inputs.empty() && mth.isThisParamType(inputs.front()))
         {
             return;
+        }
+
+        // a rest parameter takes the arguments from its place on, each cast to its element's type (#2130)
+        mlir::Type restElementType;
+        if (isVarArg)
+        {
+            auto restType = inputs.empty() ? mlir_ts::ArrayType() : dyn_cast<mlir_ts::ArrayType>(inputs.back());
+            if (!restType || isa<mlir_ts::UnionType>(mth.stripOptionalType(restType.getElementType())))
+            {
+                return;
+            }
+
+            restElementType = restType.getElementType();
         }
 
         // a value of type any is not cast to a union: a function taking one (`pattern: string | RegExp`) is not called
@@ -10336,14 +10547,14 @@ namespace mlirgen
         size_t required = 0;
         for (auto [index, input] : enumerate(inputs))
         {
-            if (!isa<mlir_ts::OptionalType>(input))
+            if (!isa<mlir_ts::OptionalType>(input) && !(isVarArg && index + 1 == count))
             {
                 required = index + 1;
             }
         }
 
         auto isVoid = results.empty() || isa<mlir_ts::VoidType>(results.front());
-        auto name = "__any_call_" + std::to_string(count) + "_" + std::to_string(required) + (isVoid ? "_v" : "");
+        auto name = "__any_call_" + std::to_string(count) + "_" + std::to_string(required) + (isVarArg ? "_r" : "") + (isVoid ? "_v" : "");
 
         // nothing said while it is made reaches the program: what fails only leaves the type without one
         mlir::ScopedDiagnosticHandler diagHandler(builder.getContext(), [&](mlir::Diagnostic &) {});
@@ -10373,8 +10584,20 @@ namespace mlirgen
 
             src += "const f = <F>box;\n";
             std::string call = "f(";
+            if (isVarArg)
+            {
+                auto first = std::to_string(count - 1);
+                src += "const r: P" + first + "[] = [];\nfor (let i = " + first + "; i < args.length; i++) r.push(<P" + first + ">args[i]);\n";
+            }
+
             for (size_t index = 0; index < count; index++)
             {
+                if (isVarArg && index + 1 == count)
+                {
+                    call += index ? ", ...r" : "...r";
+                    continue;
+                }
+
                 auto argument = "<P" + std::to_string(index) + ">args[" + std::to_string(index) + "]";
                 call += (index ? ", " : "") +
                         (index < required ? argument
@@ -10405,7 +10628,7 @@ namespace mlirgen
         for (auto [index, input] : enumerate(inputs))
         {
             auto alias = ".ANY_CALL_P" + std::to_string(index);
-            adapterGenContext.typeAliasMap.insert_or_assign(alias, input);
+            adapterGenContext.typeAliasMap.insert_or_assign(alias, isVarArg && index + 1 == count ? restElementType : input);
             typeArguments.push_back(nf.createTypeReferenceNode(nf.createIdentifier(stows(alias)).as<Node>()));
         }
 

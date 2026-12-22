@@ -5598,10 +5598,12 @@ class MLIRGenImpl
             // example: const seq = f( (x) => x + 1 ); 
             // seq will become name of function
             // a generator function expression is rewritten into a wrapper (mlirGenFunctionGenerator),
-            // which must not take the receiver's name
+            // which must not take the receiver's name - but a generic one, registered by the name and rewritten only when it is
+            // instantiated (`const map = function* <T>(it: T[]) {...}`: called with T itself, #2131)
             auto isNamedByReceiver = initializer == SyntaxKind::ArrowFunction
                 || (initializer == SyntaxKind::FunctionExpression
-                    && !initializer.template as<FunctionLikeDeclarationBase>()->asteriskToken);
+                    && (!initializer.template as<FunctionLikeDeclarationBase>()->asteriskToken
+                        || initializer.template as<FunctionLikeDeclarationBase>()->typeParameters.size() > 0));
             // (`const f: Function = () => {}` holds an adapter of the arrow, which is another function: both were the symbol
             // `f`, #1652)
             if (isNamedByReceiver && item->type && item->type == SyntaxKind::TypeReference)
@@ -7351,6 +7353,13 @@ class MLIRGenImpl
         newGenericFunctionPtr->functionDeclaration = functionLikeDeclarationBaseAST;
         newGenericFunctionPtr->elementNamespace = currentNamespace;
         newGenericFunctionPtr->typeParamsWithArgs = genContext.typeParamsWithArgs;
+        // (its own are given by each call: registered while an instance of it was made, `*vals<T>(a: T[]): Generator<T>` kept
+        // the first call's T for all the others, #2120)
+        for (auto &typeParameter : typeParameters)
+        {
+            newGenericFunctionPtr->typeParamsWithArgs.erase(typeParameter->getName());
+        }
+
         newGenericFunctionPtr->thisType = genContext.thisType;
         newGenericFunctionPtr->thisClassType = genContext.thisClassType;
         newGenericFunctionPtr->sourceFile = sourceFile;
@@ -8958,6 +8967,16 @@ class MLIRGenImpl
         return result.failed_or_no_value() ? mlir::Value() : V(result);
     }
 
+    // a union of more than one kind besides null, and `type` one of them
+    bool isTaggedMemberBesidesNull(mlir::Location location, mlir_ts::UnionType unionType, mlir::Type type)
+    {
+        auto valueMembers = llvm::count_if(unionType.getTypes(), [](mlir::Type member) {
+            return !isa<mlir_ts::NullType, mlir_ts::UndefinedType>(member); });
+        mlir::Type baseType;
+        return valueMembers > 1 && !isa<mlir_ts::NullType>(type) && llvm::is_contained(unionType.getTypes(), type)
+            && mth.isUnionTypeNeedsTag(location, unionType, baseType);
+    }
+
     mlir::LogicalResult addSafeCastStatement(mlir::Location location, StringRef parameterName, mlir::Value exprValue, mlir::Type safeType, bool inverse, ElseSafeCase* elseSafeCase, const GenContext &genContext)
     {
         // the narrowing is an `instanceof` test's: taken here, for its cast below only
@@ -9101,9 +9120,12 @@ class MLIRGenImpl
         else if (auto optType = dyn_cast<mlir_ts::OptionalType>(exprValue.getType());
                  optType && !inverse && isa<mlir_ts::UnionType>(optType.getElementType())
                  && !isa<mlir_ts::UndefinedType, mlir_ts::OptionalType, mlir_ts::OpaqueType>(safeType)
-                 // not one holding null (`v?: Hit | null` of a @value Hit, narrowed by `!== null`): read as before
-                 && llvm::none_of(mlir::cast<mlir_ts::UnionType>(optType.getElementType()).getTypes(),
-                                  [](mlir::Type member) { return isa<mlir_ts::NullType, mlir_ts::UndefinedType>(member); }))
+                 // not one holding null (`v?: Hit | null` of a @value Hit, narrowed by `!== null`): read as before - but
+                 // where the union has a tag and is narrowed to a member that is no null (`typeof v === "string"` of a
+                 // `string | number | null | undefined`: v kept its whole type, #2126)
+                 && (llvm::none_of(mlir::cast<mlir_ts::UnionType>(optType.getElementType()).getTypes(),
+                                   [](mlir::Type member) { return isa<mlir_ts::NullType, mlir_ts::UndefinedType>(member); })
+                     || isTaggedMemberBesidesNull(location, mlir::cast<mlir_ts::UnionType>(optType.getElementType()), safeType)))
         {
             auto unionValue = builder.create<mlir_ts::ValueOp>(location, optType.getElementType(), exprValue);
             return addSafeCastStatement(location, parameterName, unionValue, safeType, false, nullptr, genContext);
@@ -10698,7 +10720,20 @@ class MLIRGenImpl
             return place && mlir::isa<mlir_ts::PropertyRefOp, mlir_ts::ElementRefOp, mlir_ts::InterfaceSymbolRefOp>(place);
         };
         // (under every memory model: gc iterates the array the loop began with too, as JavaScript does, #1418)
-        auto heldByLoop = isa<mlir_ts::ArrayType>(exprValue.getType()) && !forOfStatementAST->awaitModifier && readFromObject();
+        // (and a variable the body assigns, `for (const v of b) { b = []; }`, #2119)
+        auto assignedInBody = [&]() {
+            auto iterated = stripParentheses(forOfStatementAST->expression);
+            if (iterated != SyntaxKind::Identifier)
+            {
+                return false;
+            }
+
+            llvm::StringSet<> assignedNames;
+            assignedNamesOf(forOfStatementAST->statement, assignedNames, nullptr);
+            return assignedNames.contains(MLIRHelper::getName(iterated.as<Identifier>()));
+        };
+        auto heldByLoop = isa<mlir_ts::ArrayType>(exprValue.getType()) && !forOfStatementAST->awaitModifier
+            && (readFromObject() || assignedInBody());
         if (!heldByLoop)
         {
             arrayVar->internalFlags |= InternalFlags::ForceConstRef;
@@ -15203,6 +15238,74 @@ class MLIRGenImpl
         return target == SyntaxKind::ArrayLiteralExpression || target == SyntaxKind::ObjectLiteralExpression;
     }
 
+    ValueOrLogicalResult mlirGenSaveLogicIterable(mlir::Location location, ArrayLiteralExpression arrayLiteralExpression,
+                                                  mlir::Value iterable, const GenContext &genContext)
+    {
+        SymbolTableScopeT varScope(symbolTable);
+        auto iterableDecl = std::make_shared<VariableDeclarationDOM>(EXPR_TEMPVAR_NAME, iterable.getType(), location);
+        iterableDecl->setIgnoreCapturing();
+        DECLARE(iterableDecl, iterable);
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        auto placed = [&](auto made) {
+            made->pos = arrayLiteralExpression->pos;
+            made->_end = arrayLiteralExpression->_end;
+            return made;
+        };
+
+        NodeArray<ArrayBindingElement> elements;
+        SmallVector<ExpressionStatement> assignments;
+        auto index = 0;
+        for (auto item : arrayLiteralExpression->elements)
+        {
+            if (item == SyntaxKind::OmittedExpression)
+            {
+                elements.push_back(placed(nf.createOmittedExpression()));
+                continue;
+            }
+
+            Expression target = item;
+            DotDotDotToken rest = undefined;
+            Expression byDefault = undefined;
+            if (item == SyntaxKind::SpreadElement)
+            {
+                target = item.as<SpreadElement>()->expression;
+                rest = nf.createToken(SyntaxKind::DotDotDotToken);
+            }
+            else if (item == SyntaxKind::BinaryExpression
+                     && (SyntaxKind)item.as<BinaryExpression>()->operatorToken == SyntaxKind::EqualsToken)
+            {
+                target = item.as<BinaryExpression>()->left;
+                byDefault = item.as<BinaryExpression>()->right;
+            }
+
+            auto name = nf.createIdentifier(stows(".taken" + std::to_string((int)arrayLiteralExpression->pos) + "_" + std::to_string(index++)));
+            elements.push_back(placed(nf.createBindingElement(rest, undefined, name, byDefault)));
+            assignments.push_back(placed(nf.createExpressionStatement(
+                placed(nf.createBinaryExpression(target, nf.createToken(SyntaxKind::EqualsToken), name)))));
+        }
+
+        NodeArray<VariableDeclaration> declarations;
+        declarations.push_back(placed(nf.createVariableDeclaration(placed(nf.createArrayBindingPattern(elements)), undefined, undefined,
+                                                                   nf.createIdentifier(S(EXPR_TEMPVAR_NAME)))));
+        auto declaration = placed(nf.createVariableStatement(
+            undefined, placed(nf.createVariableDeclarationList(declarations, NodeFlags::Const))));
+        if (mlir::failed(mlirGen(declaration.as<Statement>(), genContext)))
+        {
+            return mlir::failure();
+        }
+
+        for (auto assignment : assignments)
+        {
+            if (mlir::failed(mlirGen(assignment.as<Statement>(), genContext)))
+            {
+                return mlir::failure();
+            }
+        }
+
+        return iterable;
+    }
+
     ValueOrLogicalResult mlirGenSaveLogicArray(mlir::Location location, ArrayLiteralExpression arrayLiteralExpression,
                                                mlir::Value rightExpressionValue, const GenContext &genContext)
     {
@@ -15239,6 +15342,14 @@ class MLIRGenImpl
                 auto taken = builder.create<mlir_ts::CreateTupleOp>(location, getTupleType(fields), elements);
                 return mlirGenSaveLogicArray(location, arrayLiteralExpression, V(taken), genContext);
             }
+        }
+
+        // `[x, , z] = new Set(...)`, `[a, b] = "hi"`: taken apart as a declaration does, `const [t0, , t1] = ...`, whose names
+        // are then given to the targets (#2116)
+        if (isa<mlir_ts::ClassType, mlir_ts::InterfaceType, mlir_ts::ObjectType, mlir_ts::StringType>(
+                mth.stripLiteralType(rightExpressionValue.getType())))
+        {
+            return mlirGenSaveLogicIterable(location, arrayLiteralExpression, rightExpressionValue, genContext);
         }
 
         auto isTuple = false;
@@ -19429,7 +19540,10 @@ class MLIRGenImpl
                             elements.push_back(builder.create<mlir_ts::CreateArrayOp>(location, restArrayType, restOperands));
                             operands.push_back(builder.create<mlir_ts::CreateTupleOp>(location, tupleType, elements));
                         }
-                        else if (varArgOperands.size() != tupleType.size())
+                        // (the ones after the arguments may be left out, `...args: [number, string?]`, #2124)
+                        else if (varArgOperands.size() > tupleType.size()
+                                 || llvm::any_of(tupleType.getFields().drop_front(std::min(varArgOperands.size(), (size_t)tupleType.size())),
+                                                 [](auto &field) { return !isa<mlir_ts::OptionalType>(field.type); }))
                         {
                             emitError(location) << TSLANG_CODE(20608) << "expected " << tupleType.size() << " arguments for the rest parameter, but got "
                                                 << varArgOperands.size();
@@ -19443,6 +19557,11 @@ class MLIRGenImpl
                                 auto fieldType = tupleType.getFieldInfo(index).type;
                                 CAST_A(castElement, location, fieldType, element, genContext);
                                 elements.push_back(castElement);
+                            }
+
+                            for (auto index = elements.size(); index < tupleType.size(); index++)
+                            {
+                                elements.push_back(builder.create<mlir_ts::OptionalUndefOp>(location, tupleType.getFieldInfo(index).type));
                             }
 
                             operands.push_back(builder.create<mlir_ts::CreateTupleOp>(location, tupleType, elements));
@@ -20587,11 +20706,87 @@ class MLIRGenImpl
     }
 
     // TODO: rewrite code (do as clean as ArrayLiteral)
+    // the tuple type of `...t` where t ends in a rest element (`[string, ...number[]]`), else null
+    mlir_ts::TupleType spreadTupleWithRest(Expression argument, const GenContext &genContext)
+    {
+        if (argument != SyntaxKind::SpreadElement)
+        {
+            return mlir_ts::TupleType();
+        }
+
+        auto tupleType = dyn_cast_or_null<mlir_ts::TupleType>(evaluate(argument.as<SpreadElement>()->expression, genContext));
+        return tupleType && tupleType.size() > 0 && tupleType.getFields().back().isRest ? tupleType : mlir_ts::TupleType();
+    }
+
+    // `f(...t)` of a `t: [string, ...number[]]`: `f(t0, ...r)`, its elements and then its array, each a hidden name here. The
+    // array was one argument (#2135)
+    mlir::LogicalResult mlirGenSpreadTuplesWithRest(NodeArray<Expression> arguments, NodeArray<Expression> &expanded,
+                                                    const GenContext &genContext)
+    {
+        NodeFactory nf(NodeFactoryFlags::None);
+        for (auto argument : arguments)
+        {
+            auto tupleType = spreadTupleWithRest(argument, genContext);
+            if (!tupleType)
+            {
+                expanded.push_back(argument);
+                continue;
+            }
+
+            auto location = loc(argument);
+            auto spread = argument.as<SpreadElement>()->expression;
+            auto result = mlirGen(spread, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(result)
+            auto tupleValue = V(result);
+            for (auto index = 0U; index < tupleType.size(); index++)
+            {
+                auto fieldType = tupleType.getFieldInfo(index).type;
+                auto element = V(builder.create<mlir_ts::ExtractPropertyOp>(location, fieldType, tupleValue,
+                                                                             builder.getDenseI64ArrayAttr({(int64_t)index})));
+                auto name = ".spread" + std::to_string((int)argument->pos) + "_" + std::to_string(index);
+                auto elementDecl = std::make_shared<VariableDeclarationDOM>(StringRef(name).copy(stringAllocator), fieldType, location);
+                elementDecl->setIgnoreCapturing();
+                DECLARE(elementDecl, element);
+
+                Expression named = nf.createIdentifier(stows(name));
+                named->pos = argument->pos;
+                named->_end = argument->_end;
+                if (index + 1 == tupleType.size())
+                {
+                    named = nf.createSpreadElement(named);
+                    named->pos = argument->pos;
+                    named->_end = argument->_end;
+                }
+
+                expanded.push_back(named);
+            }
+        }
+
+        return mlir::success();
+    }
+
     mlir::LogicalResult mlirGenOperands(NodeArray<Expression> arguments, SmallVector<mlir::Value, 4> &operands,
                                         mlir::Type funcType, const GenContext &genContext, int offsetArgs = 0, bool noReceiverTypesForGenericCall = false,
                                         ArrayRef<mlir::Type> argumentReceivers = {},
                                         ArrayRef<mlir::Type> constraintReceivers = {})
     {
+        // (a rest parameter typed as such a tuple takes the tuple itself)
+        auto parameters = funcType && mth.isAnyFunctionType(funcType) ? mth.getParamsFromFuncRef(funcType) : mlir::ArrayRef<mlir::Type>();
+        auto takesTuple = !parameters.empty() && isa_and_nonnull<mlir_ts::TupleType>(parameters.back());
+        if (!takesTuple && llvm::any_of(arguments, [&](auto argument) { return !!spreadTupleWithRest(argument, genContext); }))
+        {
+            SymbolTableScopeT varScope(symbolTable);
+            NodeArray<Expression> expanded;
+            if (mlir::failed(mlirGenSpreadTuplesWithRest(arguments, expanded, genContext)))
+            {
+                return mlir::failure();
+            }
+
+            expanded.pos = arguments.pos;
+            expanded._end = arguments._end;
+            return mlirGenOperands(expanded, operands, funcType, genContext, offsetArgs, noReceiverTypesForGenericCall);
+        }
+
         OperandsProcessingInfo operandsProcessingInfo(funcType, operands, offsetArgs, noReceiverTypesForGenericCall, mth, genContext.disableSpreadParams);
 
         for (auto it = arguments.begin(); it != arguments.end(); ++it)
@@ -29080,6 +29275,9 @@ class MLIRGenImpl
                                                     const GenContext &genContext);
     ValueOrLogicalResult castAnyToObjectOfTupleOtherwise(mlir::Location location, mlir_ts::ObjectType objectType, mlir::Value value,
                                                     const GenContext &genContext);
+    std::optional<ValueOrLogicalResult> castAnyDictionaryToUnionOfTuples(mlir::Location location, mlir_ts::UnionType unionType,
+        mlir::Value value, const GenContext &genContext);
+
     ValueOrLogicalResult castAnyToUnionOfTuples(mlir::Location location, mlir_ts::UnionType unionType, mlir::Value value,
                                                 const GenContext &genContext);
     std::optional<ValueOrLogicalResult> castAnyToRetypedDictionary(mlir::Location location, mlir_ts::ClassType classType,

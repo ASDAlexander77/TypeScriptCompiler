@@ -2935,7 +2935,10 @@ namespace mlirgen
                 break;
             }
 
-            argumentTypes.push_back(argument == SyntaxKind::ArrowFunction || argument == SyntaxKind::FunctionExpression
+            // (one with no parameters says what it returns: `new Lazy(() => { return "v"; })` of `f: () => T`, #2133)
+            auto isFunctionWithParameters = argument == SyntaxKind::ArrowFunction && !argument.as<ArrowFunction>()->parameters.empty()
+                || argument == SyntaxKind::FunctionExpression;
+            argumentTypes.push_back(isFunctionWithParameters
                                         ? mlir::Type()
                                         : evaluate(argument, genContext));
 

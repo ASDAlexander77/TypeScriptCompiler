@@ -4023,6 +4023,22 @@ class MLIRTypeHelper
         return isTrue(result) ? ExtendsResult::True : result;
     }
 
+    // false of a union with a member that does not extend the type: an element's union is not distributed. True of any other
+    // type, and where the type has an `infer`: extendsType answers
+    bool allOfUnionExtends(mlir::Location location, mlir::Type srcType, mlir::Type extendType, llvm::StringMap<std::pair<ts::TypeParameterDOM::TypePtr,mlir::Type>> &typeParamsWithArgs)
+    {
+        auto unionType = dyn_cast_or_null<mlir_ts::UnionType>(srcType);
+        if (!unionType || srcType == extendType)
+        {
+            return true;
+        }
+
+        SmallVector<mlir_ts::InferType> inferTypes;
+        getAllInferTypes(extendType, inferTypes);
+        return !inferTypes.empty() || llvm::all_of(unionType.getTypes(), [&](mlir::Type member) {
+            return isTrue(extendsType(location, member, extendType, typeParamsWithArgs)); });
+    }
+
     ExtendsResult extendsType(mlir::Location location, mlir::Type srcType, mlir::Type extendType, llvm::StringMap<std::pair<ts::TypeParameterDOM::TypePtr,mlir::Type>> &typeParamsWithArgs, bool useTupleWhenMergeTypes = false)
     {
         LLVM_DEBUG(llvm::dbgs() << "\n!! is extending type: [ " << srcType << " ] extend type: [ " << extendType
@@ -4167,6 +4183,13 @@ class MLIRTypeHelper
                     return false;
                 }
 
+                // (a union in a tuple is not distributed: all of it extends the element's type, `[string | string[]] extends
+                // [string[]]` is false - one member of it was enough, #2123)
+                if (!item.id && !allOfUnionExtends(location, fieldType, item.type, typeParamsWithArgs))
+                {
+                    return false;
+                }
+
                 auto fieldExtResult = extendsType(location, fieldType, item.type, typeParamsWithArgs);
                 if (fieldExtResult == ExtendsResult::Never)
                 {
@@ -4197,6 +4220,13 @@ class MLIRTypeHelper
                     return false;
                 }
 
+                // (a union in a tuple is not distributed: all of it extends the element's type, `[string | string[]] extends
+                // [string[]]` is false - one member of it was enough, #2123)
+                if (!item.id && !allOfUnionExtends(location, fieldType, item.type, typeParamsWithArgs))
+                {
+                    return false;
+                }
+
                 auto fieldExtResult = extendsType(location, fieldType, item.type, typeParamsWithArgs);
                 if (fieldExtResult == ExtendsResult::Never)
                 {
@@ -4222,6 +4252,12 @@ class MLIRTypeHelper
         {
             if (auto extArray = dyn_cast<mlir_ts::ArrayType>(extendType))
             {
+                // (a tuple of one element is held as an array: `[T] extends [string]`)
+                if (!allOfUnionExtends(location, srcArray.getElementType(), extArray.getElementType(), typeParamsWithArgs))
+                {
+                    return ExtendsResult::False;
+                }
+
                 return extendsType(location, srcArray.getElementType(), extArray.getElementType(), typeParamsWithArgs);
             }
         }
@@ -4230,6 +4266,12 @@ class MLIRTypeHelper
         {
             if (auto extArray = dyn_cast<mlir_ts::ArrayType>(extendType))
             {
+                // (a tuple of one element is held as an array: `[T] extends [string]`)
+                if (!allOfUnionExtends(location, srcArray.getElementType(), extArray.getElementType(), typeParamsWithArgs))
+                {
+                    return ExtendsResult::False;
+                }
+
                 return extendsType(location, srcArray.getElementType(), extArray.getElementType(), typeParamsWithArgs);
             }
         }
