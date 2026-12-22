@@ -20344,7 +20344,7 @@ class MLIRGenImpl
             auto access = expression.as<PropertyAccessExpression>();
             isPrint = access->expression == SyntaxKind::Identifier
                 && MLIRHelper::getName(access->expression.as<Identifier>()) == "console"
-                && llvm::is_contained({"log", "info", "warn", "error", "debug"}, MLIRHelper::getName(access->name));
+                && llvm::is_contained({"log", "info", "warn", "error", "debug", "group", "groupCollapsed"}, MLIRHelper::getName(access->name));
         }
 
         auto functionType = isPrint && receiverType ? mth.stripOptionalType(receiverType) : mlir::Type();
@@ -28828,6 +28828,51 @@ class MLIRGenImpl
     ValueOrLogicalResult mlirGenInspectString(mlir::Location location, mlir::Value value, bool nested,
         const GenContext &genContext);
 
+    ValueOrLogicalResult mlirGenInspectMarked(mlir::Location location, mlir::Value value, bool nested,
+        const GenContext &genContext);
+
+    ValueOrLogicalResult mlirGenTableText(mlir::Location location, mlir::Value value, const GenContext &genContext);
+
+    ValueOrLogicalResult callInspectOwnHelper(mlir::Location location, mlir::Value value, const GenContext &genContext);
+
+    mlir::Value mlirGenInspectEnter(mlir::Location location, mlir::Value by, const GenContext &genContext);
+
+    // A field declared as one that may be missing (`a?: T`, `Partial`'s): its type says only that it may be undefined, as that of
+    // `a: T | undefined` does. By its name and its type: enough to print one that is missing (fieldsToString)
+    void declareOptionalField(mlir::Attribute name, mlir::Type type)
+    {
+        if (name && type)
+        {
+            declaredOptionalFields.insert({name, mth.stripOptionalType(type)});
+        }
+    }
+
+    bool isDeclaredOptionalField(mlir::Attribute name, mlir::Type type)
+    {
+        return name && declaredOptionalFields.contains({name, mth.stripOptionalType(type)});
+    }
+
+    bool isInspectedWithMarks(mlir::Type type, const GenContext &genContext);
+
+    std::string inspectedLibraryClass(mlir_ts::ClassType classType);
+
+    // the class a value is (`console.log(Q)`), not an object of one: a reference to it, or what holds one
+    ClassInfo::TypePtr inspectedClassItself(mlir::Value value)
+    {
+        auto type = value.getType();
+        if (auto classValueType = dyn_cast<mlir_ts::ClassValueType>(type))
+        {
+            type = classValueType.getClassType();
+        }
+        else if (!value.getDefiningOp<mlir_ts::ClassRefOp>())
+        {
+            return ClassInfo::TypePtr();
+        }
+
+        auto classType = dyn_cast<mlir_ts::ClassType>(type);
+        return classType ? getClassInfoByFullName(classType.getName().getValue()) : ClassInfo::TypePtr();
+    }
+
     mlir::Value ensureSourceHelper(mlir::Location location, StringRef helperName, StringRef source,
         const GenContext &genContext);
 
@@ -29663,6 +29708,8 @@ class MLIRGenImpl
     mlir::Type getArrayType(mlir::Type elementType);
 
     mlir::Type recursiveAliasArrayElement(TypeNode elementType, const GenContext &genContext);
+
+    std::optional<mlir::Type> getArrayOfRecursiveElement(ArrayTypeNode arrayTypeAST, const GenContext &genContext);
 
     mlir::Type recursiveAliasDictionary(TypeNode valueType, const GenContext &genContext);
 
@@ -32887,6 +32934,8 @@ class MLIRGenImpl
     llvm::StringSet<> recursiveTypeAliases;
     // ...and as the values of a dictionary inside themselves (recursiveAliasDictionary)
     llvm::StringSet<> recursiveDictionaryAliases;
+    // ...and the aliases that are arrays of themselves, while they are expanded: their elements (getArrayOfRecursiveElement)
+    llvm::StringMap<mlir_ts::RecursiveAliasType> arrayAliasElements;
     llvm::DenseMap<mlir::Type, mlir::Type> recursiveAliasOfBody;
 
     // how many levels of a generic alias are being expanded, each naming the next (expandGenericTypeAlias)
@@ -33156,8 +33205,11 @@ class MLIRGenImpl
     // every class this module made, its imported sources' too (devirtualizeClosedMethods)
     llvm::SmallVector<ClassInfo::TypePtr> moduleClasses;
 
-    // the interfaces whose text castInterfaceToString is making, outermost first
-    llvm::SmallVector<mlir_ts::InterfaceType> interfacesBeingPrinted;
+    // the interfaces and object types whose text castInterfaceToString and mlirGenInspectMarked are making, outermost first
+    llvm::SmallVector<mlir::Type> typesBeingPrinted;
+
+    // see declareOptionalField
+    llvm::DenseSet<std::pair<mlir::Attribute, mlir::Type>> declaredOptionalFields;
 
     // the vtables of classes for interfaces they don't declare that casts ask for
     // (interfaceVTableNameForClass), from the discovery pass on: see castAnyToInterface

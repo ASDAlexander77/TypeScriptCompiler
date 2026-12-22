@@ -3900,7 +3900,24 @@ namespace mlirgen
                 // an object whose fields are fixed (an object literal's, a class's): Object.freeze registers it with the
                 // default library (__object_freeze), Object.isFrozen asks it, and a write to a field of it in a program that
                 // freezes throws (frozenFieldWriteCheck; #1787, USER RULING 2026-12-18)
-                auto fixedObject = isa<mlir_ts::ObjectType, mlir_ts::ClassType>(objectValue.getType());
+                // (an `as const` object is held by its fields, with no address to know it by: frozen, it is an object, #2138.
+                // An array is known by its elements)
+                if (closeLevel == 3 && isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(objectValue.getType()))
+                {
+                    auto tupleType = mth.convertConstTupleTypeToTupleType(objectValue.getType());
+                    auto fields = mlir::cast<mlir_ts::TupleType>(tupleType).getFields();
+                    if (!fields.empty() && llvm::all_of(fields, [](auto &field) { return !!field.id; }))
+                    {
+                        CAST(objectValue, location, mlir_ts::ObjectType::get(tupleType), objectValue, genContext);
+                    }
+                }
+
+                if (isa<mlir_ts::ConstArrayType>(objectValue.getType()))
+                {
+                    CAST(objectValue, location, getArrayType(mlir::cast<mlir_ts::ConstArrayType>(objectValue.getType()).getElementType()), objectValue, genContext);
+                }
+
+                auto fixedObject = isa<mlir_ts::ObjectType, mlir_ts::ClassType, mlir_ts::ArrayType>(objectValue.getType());
                 if (fixedObject && (closeLevel == 3 || method == "isFrozen"))
                 {
                     if (auto registryCall = mlirGenFrozenRegistryCall(location, closeLevel == 3 ? "__object_freeze" : "__object_is_frozen",
@@ -5648,6 +5665,64 @@ namespace mlirgen
             return mlirGenInspectString(location, V(result), true, genContext);
         }
 
+        // `.inspect_own(x)`: x of a type that holds itself, with its fields inline (callInspectOwnHelper)
+        if (callExpr == SyntaxKind::Identifier && callExpression->arguments.size() == 1
+            && MLIRHelper::getName(callExpr.as<Identifier>()) == ".inspect_own")
+        {
+            auto result = mlirGen(callExpression->arguments.front(), genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(result)
+            llvm::SmallVector<mlir::Type> outerTypes;
+            std::swap(outerTypes, typesBeingPrinted);
+            auto restoreTypes = llvm::make_scope_exit([&]() { std::swap(outerTypes, typesBeingPrinted); });
+            return mlirGenInspectString(location, V(result), true, genContext);
+        }
+
+        if (callExpr == SyntaxKind::Identifier && callExpression->arguments.size() == 1
+            && MLIRHelper::getName(callExpr.as<Identifier>()) == ".inspect_enter")
+        {
+            auto result = mlirGen(callExpression->arguments.front(), genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(result)
+            CAST_A(by, location, getNumberType(), V(result), genContext);
+            return mlirGenInspectEnter(location, by, genContext);
+        }
+
+        // `.table(rows)`: console.table's text; `.inspect_whole(x)`: x as it is in a cell of it, laid out by itself
+        if (callExpr == SyntaxKind::Identifier && callExpression->arguments.size() == 1
+            && MLIRHelper::getName(callExpr.as<Identifier>()) == ".table")
+        {
+            GenContext rowsGenContext(genContext);
+            rowsGenContext.inspectArguments = false;
+            auto result = mlirGen(callExpression->arguments.front(), rowsGenContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(result)
+            return mlirGenTableText(location, V(result), rowsGenContext);
+        }
+
+        if (callExpr == SyntaxKind::Identifier && callExpression->arguments.size() == 1
+            && MLIRHelper::getName(callExpr.as<Identifier>()) == ".inspect_whole")
+        {
+            auto result = mlirGen(callExpression->arguments.front(), genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(result)
+            auto isText = isa<mlir_ts::StringType, mlir_ts::CharType>(mth.stripLiteralType(V(result).getType()));
+            return mlirGenInspectString(location, V(result), isText, genContext);
+        }
+
+        // `.inspect_key(k)`: a key as console.log prints it: a name as it is, any other in quotes
+        if (callExpr == SyntaxKind::Identifier && callExpression->arguments.size() == 1
+            && MLIRHelper::getName(callExpr.as<Identifier>()) == ".inspect_key")
+        {
+            auto result = mlirGen(callExpression->arguments.front(), genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(result)
+            return callInspectHelper(location, "inspected_key",
+                "function __inspected_key<TKey>(__k: TKey): string {\n"
+                "    let __plain = __k.length > 0 && !(__k[0] >= \"0\" && __k[0] <= \"9\");\n"
+                "    for (let __i = 0; __i < __k.length; __i++) {\n"
+                "        const __c = __k[__i];\n"
+                "        if (!((__c >= \"a\" && __c <= \"z\") || (__c >= \"A\" && __c <= \"Z\") || (__c >= \"0\" && __c <= \"9\") || __c == \"_\")) __plain = false;\n"
+                "    }\n"
+                "    return __plain ? __k : __inspect(__k);\n"
+                "}\n", V(result), genContext);
+        }
+
         // `.inspect_top(x)`: x as print gives it, a string as it is (`__print_spread` below)
         if (callExpr == SyntaxKind::Identifier && callExpression->arguments.size() == 1
             && MLIRHelper::getName(callExpr.as<Identifier>()) == ".inspect_top")
@@ -5738,11 +5813,33 @@ namespace mlirgen
             return mlirGen(printCall.as<CallExpression>(), genContext);
         }
 
+        // `console.table(rows)`: `console.log(.table(rows))`, its text made for the type of the rows (#2148)
+        if (callExpr == SyntaxKind::PropertyAccessExpression && callExpression->arguments.size() == 1
+            && callExpr.as<PropertyAccessExpression>()->expression == SyntaxKind::Identifier
+            && MLIRHelper::getName(callExpr.as<PropertyAccessExpression>()->expression.as<Identifier>()) == "console"
+            && MLIRHelper::getName(callExpr.as<PropertyAccessExpression>()->name) == "table")
+        {
+            NodeFactory nf(NodeFactoryFlags::None);
+            auto placed = [&](auto made, Node source) {
+                made->pos = source->pos;
+                made->_end = source->_end;
+                return made;
+            };
+            NodeArray<Expression> tableArguments;
+            tableArguments.push_back(callExpression->arguments.front());
+            auto text = placed(nf.createCallExpression(nf.createIdentifier(S(".table")), undefined, tableArguments), callExpression);
+            NodeArray<Expression> logArguments;
+            logArguments.push_back(text);
+            auto log = placed(nf.createPropertyAccessExpression(callExpr.as<PropertyAccessExpression>()->expression, nf.createIdentifier(S("log"))), callExpression);
+            auto logCall = placed(nf.createCallExpression(log, undefined, logArguments), callExpression);
+            return mlirGen(logCall.as<CallExpression>(), genContext);
+        }
+
         // `console.log(x)`: its arguments are printed as Node prints them (`[ 1, 'a' ]`), not as String() makes them
         auto isConsoleOutput = callExpr == SyntaxKind::PropertyAccessExpression
             && callExpr.as<PropertyAccessExpression>()->expression == SyntaxKind::Identifier
             && MLIRHelper::getName(callExpr.as<PropertyAccessExpression>()->expression.as<Identifier>()) == "console"
-            && llvm::is_contained({"log", "info", "warn", "error", "debug", "trace"},
+            && llvm::is_contained({"log", "info", "warn", "error", "debug", "trace", "group", "groupCollapsed"},
                                   MLIRHelper::getName(callExpr.as<PropertyAccessExpression>()->name));
 
         // `s.replace(/a/g, m => m + m)`: a function in place of the text (#1635), the default library's `__replaceWith`

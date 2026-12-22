@@ -1937,6 +1937,11 @@ namespace mlirgen
                 return mlir::failure();
             }
 
+            if (isConditional)
+            {
+                declareOptionalField(fieldId, type);
+            }
+
             if (mlir::failed(mlirGenInterfaceAddFieldMember(newInterfacePtr, fieldId, type, isConditional, orderWeight, declareInterface)))
             {
                 return mlir::failure();

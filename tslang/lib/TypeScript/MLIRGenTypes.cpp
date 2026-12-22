@@ -1198,6 +1198,16 @@ namespace mlirgen
         // check utility types
         auto name = MLIRHelper::getName(typeReferenceAST->typeName);
 
+        // the alias in the element of the array it is (getArrayOfRecursiveElement)
+        if (!arrayAliasElements.empty() && typeReferenceAST->typeName == SyntaxKind::Identifier && typeReferenceAST->typeArguments.empty()
+            && !genContext.typeParamsWithArgs.count(name))
+        {
+            if (auto entry = arrayAliasElements.find(getFullNamespaceName(name)); entry != arrayAliasElements.end())
+            {
+                return getArrayType(entry->second);
+            }
+        }
+
         // `Array<J>` and `Record<string, J>` inside J, as `J[]` and `{ [k: string]: J }`
         if (!typeAliasStack.empty() && typeReferenceAST->typeName == SyntaxKind::Identifier)
         {
@@ -3320,6 +3330,11 @@ namespace mlirgen
             if (auto literalType = dyn_cast<mlir_ts::LiteralType>(nameType))
             {
                 LLVM_DEBUG(llvm::dbgs() << "\n!! mapped type... name: " << literalType << " type: " << type << "\n";);
+                if (questionToken && questionToken != SyntaxKind::MinusToken)
+                {
+                    declareOptionalField(literalType.getValue(), type);
+                }
+
                 fields.push_back({literalType.getValue(), type, false, mlir_ts::AccessLevel::Public});
             }
             else
@@ -3516,8 +3531,71 @@ namespace mlirgen
             return getArrayType(alias);
         }
 
+        if (auto type = getArrayOfRecursiveElement(arrayTypeAST, genContext))
+        {
+            return *type;
+        }
+
         auto type = getType(arrayTypeAST->elementType, genContext);
         return getArrayType(type);
+    }
+
+    // `type Nested = (number | Nested)[]` (#2154): an alias that is an array whose element names it. Its element E is what holds
+    // itself, `number | E[]`, as `type J = number | J[]` does: made with the alias read as an array of E by its name. None for
+    // any other array.
+    std::optional<mlir::Type> MLIRGenImpl::getArrayOfRecursiveElement(ArrayTypeNode arrayTypeAST, const GenContext &genContext)
+    {
+        auto body = typeAliasStack.empty() ? TypeNode(undefined) : typeAliasStack.back().second;
+        while (body && body == SyntaxKind::ParenthesizedType)
+        {
+            body = body.as<ParenthesizedTypeNode>()->type;
+        }
+
+        auto element = arrayTypeAST->elementType;
+        while (element == SyntaxKind::ParenthesizedType)
+        {
+            element = element.as<ParenthesizedTypeNode>()->type;
+        }
+
+        if (!body || body != SyntaxKind::ArrayType || body.as<ArrayTypeNode>().operator->() != arrayTypeAST.operator->()
+            || element != SyntaxKind::UnionType)
+        {
+            return std::nullopt;
+        }
+
+        auto aliasName = typeAliasStack.back().first;
+        auto named = false;
+        for (auto member : element.as<UnionTypeNode>()->types)
+        {
+            named = named || (member == SyntaxKind::TypeReference && member.as<TypeReferenceNode>()->typeName == SyntaxKind::Identifier
+                              && getFullNamespaceName(MLIRHelper::getName(member.as<TypeReferenceNode>()->typeName.as<ts::Identifier>())).str() == aliasName);
+        }
+
+        if (!named)
+        {
+            return std::nullopt;
+        }
+
+        auto elementAlias = mlir_ts::RecursiveAliasType::get(builder.getContext(), builder.getStringAttr(aliasName + "[number]"));
+        auto [entry, inserted] = arrayAliasElements.try_emplace(aliasName, elementAlias);
+        auto elementType = getType(element, genContext);
+        if (inserted)
+        {
+            arrayAliasElements.erase(aliasName);
+        }
+
+        if (!elementType)
+        {
+            return mlir::Type();
+        }
+
+        if (mlir::failed(elementAlias.setBody(elementType)))
+        {
+            return std::nullopt;
+        }
+
+        recursiveAliasOfBody[elementType] = elementAlias;
+        return mlir::Type(getArrayType(elementAlias));
     }
 
     // `J[]` inside `type J = string | number | J[]` (USER RULING 2026-12-16, #1616): an array is a pointer to its
@@ -3927,7 +4005,13 @@ namespace mlirgen
                     type = getUnionType(loc(propertySignature), type, getUndefinedType());
                 }
 
-                types.push_back({TupleFieldName(propertySignature->name, genContext), type, false, mlir_ts::AccessLevel::Public});
+                auto fieldName = TupleFieldName(propertySignature->name, genContext);
+                if (propertySignature->questionToken)
+                {
+                    declareOptionalField(fieldName, type);
+                }
+
+                types.push_back({fieldName, type, false, mlir_ts::AccessLevel::Public});
             }
             else if (kind == SyntaxKind::MethodSignature)
             {

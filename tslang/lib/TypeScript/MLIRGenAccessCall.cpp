@@ -798,6 +798,18 @@ namespace mlirgen
 
                     mlir::Value access = mlirGenPropertyAccessExpression(location, casted, name, false, genContext);
 
+                    // ...but a function of any T (`function then<T, R>(this: T, f: (value: T) => R)`) is of the union, not of its
+                    // first member: `f().then(x => ...)` of a `number | string` read its text as a number (#2136), and of a
+                    // discriminated union gave the callback one shape (#2150)
+                    if (auto extensionOp = access ? access.getDefiningOp<mlir_ts::CreateExtensionFunctionOp>() : mlir_ts::CreateExtensionFunctionOp();
+                        extensionOp && isa_and_nonnull<mlir_ts::NamedGenericType>(mth.getFirstParamFromFuncRef(extensionOp.getFunc().getType())))
+                    {
+                        if (auto ofUnion = extensionFunctionLogic(location, extensionOp.getFunc(), objectValue, name, genContext))
+                        {
+                            return ofUnion;
+                        }
+                    }
+
                     // ...but of the type it has in all of them: `r.ok` of `{ ok: false ... } | { ok: true ... }` read as the
                     // first's literal, `false`, was a constant to an `if` and to `m[u.kind]` (#1604)
                     access = unionLiteralFieldAsDeclared(access, unionType, name);
@@ -13477,6 +13489,9 @@ function __gpu_sort_T(__a: T[]) {
                                                : name == "String"  ? mlir::Type(getStringType())
                                                : name == "Boolean" ? mlir::Type(getBooleanType())
                                                                    : mlir::Type();
+                    // (a null among a union's members is its text too, #2153)
+                    MLIRValueGuard<bool> textGuard(inTextConversion, inTextConversion || name == "String");
+
                     // `String(null)`: the text, which is no null cast to a string (#1549)
                     if (name == "String" && isa<mlir_ts::NullType>(operands.front().getType()))
                     {
