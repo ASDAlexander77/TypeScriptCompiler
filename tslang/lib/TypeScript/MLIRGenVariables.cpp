@@ -554,6 +554,8 @@ namespace mlirgen
         takeOwnershipOfLocal(location, variableDeclarationInfo, genContext);
 
         auto varDecl = variableDeclarationInfo.createVariableDeclaration(location, genContext);
+        varDecl->functionName = declaredConstFunction.name;
+        varDecl->functionLength = declaredConstFunction.length;
         if (genContext.usingVars != nullptr && varDecl->getUsing())
         {
             varDecl->setDisposeGuard(variableDeclarationInfo.disposeGuard);
@@ -2316,6 +2318,8 @@ namespace mlirgen
         auto isConstVariable = varClass.type == VariableType::Const || varClass.type == VariableType::ConstRef
             || (item->internalFlags & InternalFlags::ForceConst) == InternalFlags::ForceConst
             || (item->internalFlags & InternalFlags::ForceConstRef) == InternalFlags::ForceConstRef;
+        // (a variable declared inside the initializer has its own, or none)
+        MLIRValueGuard<WrittenFunction> functionGuard(declaredConstFunction, isConstVariable ? writtenFunctionOf(item) : WrittenFunction());
         // (asked before the variable is declared: in `let x = x0` the name of another one)
         auto wideningLiterals = [&]() -> unsigned {
             return !item->type && item->initializer && item->name == SyntaxKind::Identifier

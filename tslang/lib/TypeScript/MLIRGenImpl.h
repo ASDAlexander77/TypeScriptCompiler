@@ -1478,6 +1478,64 @@ class MLIRGenImpl
     // `f.p` of a local function's property: the hidden `let` that holds it (lowerLocalExpandoProperties), by where the
     // access is written - the wrapper of an AST node has no address of its own to go by - and checked by its names
     std::map<std::pair<int64_t, int64_t>, std::string> expandoAccessNames;
+
+    // The `name` and the `length` of a function written in the source, as JavaScript gives them: the length is the count of
+    // the parameters before the first with a value of its own, or the rest one (#2161). A type tells neither.
+    struct WrittenFunction
+    {
+        std::string name;
+        int length = -1;
+    };
+
+    // of the functions made, by their symbols' names
+    llvm::StringMap<int> functionLengths;
+    // of the `const` being declared, whose initializer is a function
+    WrittenFunction declaredConstFunction;
+
+    static int functionLengthOf(NodeArray<ParameterDeclaration> parameters)
+    {
+        auto length = 0;
+        for (auto parameter : parameters)
+        {
+            if (!!parameter->initializer || !!parameter->dotDotDotToken)
+            {
+                break;
+            }
+
+            if (parameter->name == SyntaxKind::Identifier && MLIRHelper::getName(parameter->name) == THIS_NAME)
+            {
+                continue;
+            }
+
+            length++;
+        }
+
+        return length;
+    }
+
+    WrittenFunction writtenFunctionOf(VariableDeclaration item)
+    {
+        WrittenFunction written;
+        if (!item->initializer || item->name != SyntaxKind::Identifier)
+        {
+            return written;
+        }
+
+        auto function = stripParentheses(item->initializer);
+        if (function == SyntaxKind::FunctionExpression || function == SyntaxKind::ArrowFunction)
+        {
+            auto functionLike = function.as<FunctionLikeDeclarationBase>();
+            written.name = functionLike->name ? MLIRHelper::getName(functionLike->name) : std::string();
+            if (written.name.empty())
+            {
+                written.name = MLIRHelper::getName(item->name);
+            }
+
+            written.length = functionLengthOf(functionLike->parameters);
+        }
+
+        return written;
+    }
     // the any-to-number helpers being made that read an object literal's valueOf (castPrimitiveTypeFromAny): one
     // made inside them leaves it out, else it would be made again inside itself (#1902)
     int unboxObjectValueOfDepth = 0;
@@ -4947,6 +5005,8 @@ class MLIRGenImpl
         {
             provisional = std::make_shared<VariableDeclarationDOM>(variableDeclarationInfo.fullName,
                                                                    genContext.globalWrittenType, location);
+            provisional->functionName = declaredConstFunction.name;
+            provisional->functionLength = declaredConstFunction.length;
             if (!variableDeclarationInfo.isConst)
             {
                 provisional->setReadWriteAccess();

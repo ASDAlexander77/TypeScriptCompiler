@@ -427,7 +427,12 @@ namespace mlirgen
 
         // (asserted: an array of a union may be read as an array of members of it, castArrayElementwise)
         MLIRValueGuard<bool> assertionGuard(castIsAssertion);
-        castIsAssertion = isa<mlir_ts::ArrayType>(typeInfo) && isa<mlir_ts::ArrayType>(exprValue.getType());
+        castIsAssertion = isa<mlir_ts::ArrayType>(typeInfo)
+                          && (isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType>(exprValue.getType())
+                              || (isa<mlir_ts::UnionType>(exprValue.getType())
+                                  && llvm::all_of(mlir::cast<mlir_ts::UnionType>(exprValue.getType()).getTypes(), [](mlir::Type member) {
+                                         return isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType, mlir_ts::TupleType, mlir_ts::ConstTupleType>(member);
+                                     })));
         MLIRValueGuard<bool> valueGuard(valueIsAsserted, isa<mlir_ts::UnionType>(typeInfo));
         CAST_A(castedValue, location, typeInfo, exprValue, genContext);
         return castedValue;
@@ -518,7 +523,12 @@ namespace mlirgen
 
         // (asserted: an array of a union may be read as an array of members of it, castArrayElementwise)
         MLIRValueGuard<bool> assertionGuard(castIsAssertion);
-        castIsAssertion = isa<mlir_ts::ArrayType>(typeInfo) && isa<mlir_ts::ArrayType>(exprValue.getType());
+        castIsAssertion = isa<mlir_ts::ArrayType>(typeInfo)
+                          && (isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType>(exprValue.getType())
+                              || (isa<mlir_ts::UnionType>(exprValue.getType())
+                                  && llvm::all_of(mlir::cast<mlir_ts::UnionType>(exprValue.getType()).getTypes(), [](mlir::Type member) {
+                                         return isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType, mlir_ts::TupleType, mlir_ts::ConstTupleType>(member);
+                                     })));
         MLIRValueGuard<bool> valueGuard(valueIsAsserted, isa<mlir_ts::UnionType>(typeInfo));
         CAST_A(castedValue, location, typeInfo, exprValue, genContext);
         return castedValue;
@@ -2730,6 +2740,43 @@ namespace mlirgen
                 {
                     return V(builder.create<mlir_ts::ConstantOp>(location, getStringType(), builder.getStringAttr(functionName)));
                 }
+            }
+        }
+
+        // `f.length` of one, and both of a function a const holds that reads itself or its variables (#2161)
+        if ((namePtr == "length" || namePtr == "name") && mth.isAnyFunctionType(expressionValue.getType()))
+        {
+            auto length = -1;
+            StringRef writtenName;
+            if (auto symbolRefOp = expressionValue.getDefiningOp<mlir_ts::SymbolRefOp>())
+            {
+                auto found = functionLengths.find(symbolRefOp.getIdentifier());
+                length = found != functionLengths.end() ? found->second : -1;
+            }
+            else if (expression == SyntaxKind::Identifier)
+            {
+                auto variableName = MLIRHelper::getName(expression.as<Identifier>());
+                auto variable = symbolTable.lookup(variableName).second;
+                if (!variable && getGlobalsMap().count(variableName))
+                {
+                    variable = getGlobalsMap().lookup(variableName);
+                }
+
+                if (variable)
+                {
+                    length = variable->functionLength;
+                    writtenName = StringRef(variable->functionName).copy(stringAllocator);
+                }
+            }
+
+            if (namePtr == "length" && length >= 0)
+            {
+                return V(builder.create<mlir_ts::ConstantOp>(location, builder.getIntegerType(32, true), builder.getSI32IntegerAttr(length)));
+            }
+
+            if (namePtr == "name" && !writtenName.empty())
+            {
+                return V(builder.create<mlir_ts::ConstantOp>(location, getStringType(), builder.getStringAttr(writtenName)));
             }
         }
 

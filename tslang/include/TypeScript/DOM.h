@@ -49,6 +49,10 @@ class VariableDeclarationDOM
   public:
     using TypePtr = std::shared_ptr<VariableDeclarationDOM>;
 
+    // a `const` that holds a function written there: its `name` and `length` (MLIRGenImpl::WrittenFunction, #2161)
+    std::string functionName;
+    int functionLength = -1;
+
     VariableDeclarationDOM(StringRef name, mlir::Type type, mlir::Location loc, Expression initValue = undefined)
         : name(name), type(type), loc(loc), initValue(initValue), captured(false), ignoreCapturing(false), _using(false),
         captureByValue(false), readWrite(false),

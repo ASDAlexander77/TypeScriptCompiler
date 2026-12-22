@@ -8380,6 +8380,8 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         // valueOf's (#1837). The helper is named by how many there are, so a later cast, which knows more of them,
         // makes its own
         SmallVector<mlir::Type> valueOfClasses;
+        // (of them, by index, those asked by their [Symbol.toPrimitive]("number"): a cast to a number)
+        llvm::SmallDenseSet<size_t> toPrimitiveClasses;
         if (mlir::isa<mlir_ts::NumberType>(type))
         {
             for (auto &classInfo : moduleClasses)
@@ -8387,6 +8389,28 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 if (!classInfo || !classInfo->classType || !classInfo->hasRTTI || classInfo->isValue || classInfo->isCppVTable
                     || classInfo->isDynamicImport || !fullNameGlobalsMap.count(concat(classInfo->fullName, RTTI_NAME)))
                 {
+                    continue;
+                }
+
+                // ([Symbol.toPrimitive] is asked before it, where a number is among what it gives, #2174)
+                if (auto toPrimitiveIndex = classInfo->getMethodIndex(SYMBOL_TO_PRIMITIVE); toPrimitiveIndex >= 0)
+                {
+                    auto &toPrimitive = classInfo->methods[toPrimitiveIndex];
+                    auto givesNumber = [&](mlir::Type given) {
+                        return isa<mlir_ts::NumberType, mlir::IntegerType, mlir::FloatType>(mth.stripLiteralType(given));
+                    };
+                    if (!toPrimitive.isStatic && toPrimitive.funcType && toPrimitive.funcType.getNumResults() == 1
+                        && !llvm::is_contained(valueOfClasses, classInfo->classType))
+                    {
+                        auto given = toPrimitive.funcType.getResult(0);
+                        auto unionType = dyn_cast<mlir_ts::UnionType>(given);
+                        if (unionType ? llvm::any_of(unionType.getTypes(), givesNumber) : givesNumber(given))
+                        {
+                            toPrimitiveClasses.insert(valueOfClasses.size());
+                            valueOfClasses.push_back(classInfo->classType);
+                        }
+                    }
+
                     continue;
                 }
 
@@ -8592,7 +8616,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                     for (auto [index, _] : enumerate(valueOfClasses))
                     {
                         ss << "\nif (a instanceof TYPE_VALUE_OF_ALIAS" << index << ") return <number>(<TYPE_VALUE_OF_ALIAS" << index
-                           << ">a).valueOf();";
+                           << (toPrimitiveClasses.contains(index) ? ">a);" : ">a).valueOf();");
                     }
 
                     ss << "\n}";
@@ -10622,6 +10646,13 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                     auto hasCppClass = llvm::any_of(classInstances, [&](mlir::Type classType) { return isCppVTableClass(classType); });
                     // (nor is a dictionary told by `instanceof`: the only class of the union, it is the one)
                     auto onlyDictionary = classInstances.size() == 1 && dictionaryClassInfoOf(classInstances.front(), genContext) != nullptr;
+                    // (nor a number: `reduce<number>` over a `Json[]`, whose elements may be dictionaries, #2173)
+                    if (onlyDictionary && isa<mlir_ts::NumberType, mlir::IntegerType, mlir::FloatType, mlir_ts::BigIntType>(type))
+                    {
+                        ss << S("throw \"Can't cast from union type\";\n");
+                        return;
+                    }
+
                     if (onlyDictionary || (hasCppClass && (toBoolean || classInstances.size() == 1)))
                     {
                         ss << S("return t;\n");
