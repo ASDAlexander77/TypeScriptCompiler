@@ -52,7 +52,20 @@ class Service {
     }
 }
 
+// ...and of a block of the module's code
+const blockValues: number[] = [];
+for (let i = 0; i < 3; i++) {
+    class InBlock {
+        f = i;
+        tens() { return i * 10; }
+    }
+
+    const made = new InBlock();
+    blockValues.push(made.f + made.tens());
+}
+
 function main() {
+    assert(blockValues[0] == 0 && blockValues[1] == 11 && blockValues[2] == 22, "a class in a block of the module");
     const service = new Service("p");
     const Job = service.build();
     assert(new Job().go(1) == "p1", "private member of the class around");
