@@ -36,6 +36,8 @@ function main() {
     // #2250
     const list = { *[Symbol.iterator]() { yield 1; yield 2; } };
     console.log(new Set(list).size, new Set<number>(list).has(2));
+    const byName = new Map([["a", 1], ["b", 2]]);
+    console.log(new Set(byName.keys()).size, new Set(byName.values()).has(2), new Map(byName.entries()).get("b"));
 
     console.log(tag`x${"1"}\n`, String.raw({ raw: ["a", "b", "c"] }, 1, true));
     console.log(certOf(), certOf({ cert: "c" }));

@@ -9045,9 +9045,8 @@ namespace mlirgen
             auto ofIterableClass = [&]() {
                 auto classType = argumentType ? dyn_cast<mlir_ts::ClassType>(argumentType) : mlir_ts::ClassType();
                 auto name = classType ? classType.getName().getValue() : StringRef();
-                // (and an object literal with a `[Symbol.iterator]`, #2250)
-                auto isIterableObject = argumentType && isa<mlir_ts::ObjectType>(argumentType)
-                    && (bool)evaluateProperty(newExpression->arguments[0], SYMBOL_ITERATOR, genContext);
+                // (and an object literal with a `[Symbol.iterator]`, or an iterator: `new Set(map.keys())`, #2250)
+                auto isIterableObject = argumentType && isa<mlir_ts::ObjectType>(argumentType) && isIterable();
                 return isIterableObject || (classType && !name.starts_with("Set<") && !name.starts_with("Map<") && isIterable());
             };
             if (!isTypedArray && argumentType

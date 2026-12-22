@@ -2,6 +2,7 @@ a 1
 b undefined
 [ '0', '1', '2' ] []
 2 true
+2 true 2
 x1\n a1btruec
 -1 1
 true false y
