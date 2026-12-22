@@ -29367,7 +29367,10 @@ class MLIRGenImpl
     ValueOrLogicalResult mlirGenInspectMarked(mlir::Location location, mlir::Value value, bool nested,
         const GenContext &genContext);
 
-    ValueOrLogicalResult mlirGenTableText(mlir::Location location, mlir::Value value, const GenContext &genContext);
+    ValueOrLogicalResult mlirGenTableText(mlir::Location location, mlir::Value value, mlir::Value columns, const GenContext &genContext);
+    ValueOrLogicalResult mlirGenTableCell(mlir::Location location, mlir::Value value, const GenContext &genContext);
+    ValueOrLogicalResult mlirGenTableRow(mlir::Location location, mlir::Value value, const GenContext &genContext);
+    bool tableFieldsOf(mlir::Type type, SmallVector<std::string> &names, llvm::StringSet<> &optionals);
 
     ValueOrLogicalResult callInspectOwnHelper(mlir::Location location, mlir::Value value, const GenContext &genContext);
 

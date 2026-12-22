@@ -6347,14 +6347,31 @@ namespace mlirgen
         }
 
         // `.table(rows)`: console.table's text; `.inspect_whole(x)`: x as it is in a cell of it, laid out by itself
-        if (callExpr == SyntaxKind::Identifier && callExpression->arguments.size() == 1
+        if (callExpr == SyntaxKind::Identifier && (callExpression->arguments.size() == 1 || callExpression->arguments.size() == 2)
             && MLIRHelper::getName(callExpr.as<Identifier>()) == ".table")
         {
             GenContext rowsGenContext(genContext);
             rowsGenContext.inspectArguments = false;
             auto result = mlirGen(callExpression->arguments.front(), rowsGenContext);
             EXIT_IF_FAILED_OR_NO_VALUE(result)
-            return mlirGenTableText(location, V(result), rowsGenContext);
+            mlir::Value columns;
+            if (callExpression->arguments.size() == 2)
+            {
+                auto columnsResult = mlirGen(callExpression->arguments.back(), rowsGenContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(columnsResult)
+                columns = V(columnsResult);
+            }
+
+            return mlirGenTableText(location, V(result), columns, rowsGenContext);
+        }
+
+        // `.table_row(x)`: the cells of a row of it
+        if (callExpr == SyntaxKind::Identifier && callExpression->arguments.size() == 1
+            && MLIRHelper::getName(callExpr.as<Identifier>()) == ".table_row")
+        {
+            auto result = mlirGen(callExpression->arguments.front(), genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(result)
+            return mlirGenTableRow(location, V(result), genContext);
         }
 
         if (callExpr == SyntaxKind::Identifier && callExpression->arguments.size() == 1
@@ -6362,8 +6379,7 @@ namespace mlirgen
         {
             auto result = mlirGen(callExpression->arguments.front(), genContext);
             EXIT_IF_FAILED_OR_NO_VALUE(result)
-            auto isText = isa<mlir_ts::StringType, mlir_ts::CharType>(mth.stripLiteralType(V(result).getType()));
-            return mlirGenInspectString(location, V(result), isText, genContext);
+            return mlirGenTableCell(location, V(result), genContext);
         }
 
         // `.inspect_key(k)`: a key as console.log prints it: a name as it is, any other in quotes
@@ -6474,7 +6490,7 @@ namespace mlirgen
         }
 
         // `console.table(rows)`: `console.log(.table(rows))`, its text made for the type of the rows (#2148)
-        if (callExpr == SyntaxKind::PropertyAccessExpression && callExpression->arguments.size() == 1
+        if (callExpr == SyntaxKind::PropertyAccessExpression && (callExpression->arguments.size() == 1 || callExpression->arguments.size() == 2)
             && callExpr.as<PropertyAccessExpression>()->expression == SyntaxKind::Identifier
             && MLIRHelper::getName(callExpr.as<PropertyAccessExpression>()->expression.as<Identifier>()) == "console"
             && MLIRHelper::getName(callExpr.as<PropertyAccessExpression>()->name) == "table")
@@ -6486,7 +6502,11 @@ namespace mlirgen
                 return made;
             };
             NodeArray<Expression> tableArguments;
-            tableArguments.push_back(callExpression->arguments.front());
+            for (auto argument : callExpression->arguments)
+            {
+                tableArguments.push_back(argument);
+            }
+
             auto text = placed(nf.createCallExpression(nf.createIdentifier(S(".table")), undefined, tableArguments), callExpression);
             NodeArray<Expression> logArguments;
             logArguments.push_back(text);
