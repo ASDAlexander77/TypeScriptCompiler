@@ -128,13 +128,14 @@ function main() {
     strs[1] = "b" + arr.length;
     assert(strs.length == 2 && strs[1] == "b4", "a string array");
 
-    // a tuple and an object literal are values: the `any` holds a copy
+    // a tuple is a value, of which the `any` holds a copy; an object literal is an object (#2330)
     const t: [number, string] = [1, "a"];
     const w: any = t;
     assert(throws(() => { w[0] = 11; }), "a tuple");
     const lit: any = { a: 1 };
     assert(lit.a == 1, "an object literal's key");
-    assert(throws(() => { lit.a = 2; }), "an object literal");
+    lit.a = 2;
+    assert(lit.a == 2, "an object literal");
 
     // a string, null
     const s: any = "str";
