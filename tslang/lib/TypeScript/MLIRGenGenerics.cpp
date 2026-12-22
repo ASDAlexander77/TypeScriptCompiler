@@ -2412,6 +2412,8 @@ namespace mlirgen
                                 << "'): an element has to be a value, a string, an any or a Shared<T> handle; use 'Shared<"
                                 << to_print(type) << ">'";
 
+            // the program's own class refused (not one the library's code made, refused for a reason of its own)
+            anySharedElementsRefused = anySharedElementsRefused || !isLocationInDefaultLib(location);
             result = mlir::failure();
         }
 

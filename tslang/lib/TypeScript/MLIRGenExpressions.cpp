@@ -4776,6 +4776,21 @@ namespace mlirgen
     {
         auto callExpr = callExpression->expression.as<Expression>();
 
+        // a generic function given by its name (`[1, 2].map(twice)`): `(a) => twice(a)`, made for what it is called with.
+        // Given as it is, it was no instance, and nothing told the call what it gives back (#2076)
+        // (not to a compiler builtin, `__read_held_object<string>(value, ofValue)`, which takes the function's name)
+        auto calleeName = callExpr == SyntaxKind::Identifier ? MLIRHelper::getName(callExpr.as<Identifier>()) : std::string();
+        if (!StringRef(calleeName).starts_with("__"))
+        {
+            for (auto &argument : callExpression->arguments)
+            {
+                if (auto wrapped = genericFunctionAsCallback(argument, genContext))
+                {
+                    argument = wrapped;
+                }
+            }
+        }
+
         // `p.init()` of an optional method, no `?.` in it: JavaScript calls what is there and throws a TypeError where
         // nothing is (plainCallOfOptional). (Not `f(42)` of an optional function parameter or local: still called only
         // when it is there, which tests of the tsc suite rely on - logicalAssignment5_2)
@@ -6221,22 +6236,55 @@ namespace mlirgen
             // JavaScript; it was converted to one first (`Number.isNaN("x")` was true, #1822)
             if (access->expression == SyntaxKind::Identifier
                 && MLIRHelper::getName(access->expression.as<Identifier>()) == "Number"
-                && callExpression->arguments.size() == 1 && compileOptions.memoryModel != MemoryModelOwn)
+                && callExpression->arguments.size() == 1)
             {
                 auto method = MLIRHelper::getName(access->name);
                 auto argument = callExpression->arguments[0];
                 auto argumentType = (method == "isNaN" || method == "isFinite") ? evaluate(argument, genContext) : mlir::Type();
+                // made here: whether the value is a number of any type (#1553's `typeof x === "number"`), then `n != n` for
+                // isNaN, `n - n == 0` for isFinite. A helper's generic box is no value -mm=own passes on (it was converted,
+                // `Number.isNaN("x")` true, #2082), and a helper's `typeof` is the box's own: an `any` holding 5 was no number
                 if (argumentType && isa<mlir_ts::AnyType, mlir_ts::UnknownType>(argumentType))
                 {
                     auto argumentResult = mlirGen(argument, genContext);
                     EXIT_IF_FAILED_OR_NO_VALUE(argumentResult)
-                    CAST_A(box, location, getAnyType(), V(argumentResult), genContext);
-                    auto helper = "number_" + method;
-                    return callInspectHelper(location, helper,
-                        "function __" + helper + "<TBox>(__b: TBox): boolean {\n"
-                        "    if (typeof __b == 'number') return Number." + method + "(<number>__b);\n"
-                        "    return false;\n"
-                        "}\n", {box}, genContext);
+                    // (an `unknown` as it is: cast to an `any`, it took a second reference)
+                    auto box = V(argumentResult);
+
+                    TypeOfOpHelper toh(builder);
+                    auto typeOfValue = toh.typeOfLogic(location, box, box.getType(), compileOptions, /*asksNull*/ false);
+                    auto isNumber = isTagOfName(location, typeOfValue, "number");
+                    CAST_A(condition, location, getBooleanType(), isNumber, genContext);
+
+                    auto ifOp = builder.create<mlir_ts::IfOp>(location, getBooleanType(), condition, true);
+                    builder.setInsertionPointToStart(&ifOp.getThenRegion().front());
+                    CAST_A(number, location, getNumberType(), box, genContext);
+                    mlir::Value answer;
+                    if (method == "isNaN")
+                    {
+                        auto notSelf = mlirGenBinaryValues(location, SyntaxKind::ExclamationEqualsToken, number, number, genContext);
+                        EXIT_IF_FAILED_OR_NO_VALUE(notSelf)
+                        answer = V(notSelf);
+                    }
+                    else
+                    {
+                        auto difference = mlirGenBinaryValues(location, SyntaxKind::MinusToken, number, number, genContext);
+                        EXIT_IF_FAILED_OR_NO_VALUE(difference)
+                        auto zero = builder.create<mlir_ts::ConstantOp>(location, getNumberType(), builder.getF64FloatAttr(0.0));
+                        auto isZero = mlirGenBinaryValues(location, SyntaxKind::EqualsEqualsToken, V(difference), zero, genContext);
+                        EXIT_IF_FAILED_OR_NO_VALUE(isZero)
+                        answer = V(isZero);
+                    }
+
+                    CAST_A(answerBoolean, location, getBooleanType(), answer, genContext);
+                    builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{answerBoolean});
+
+                    builder.setInsertionPointToStart(&ifOp.getElseRegion().front());
+                    auto falseValue = builder.create<mlir_ts::ConstantOp>(location, getBooleanType(), builder.getBoolAttr(false));
+                    builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{falseValue});
+
+                    builder.setInsertionPointAfter(ifOp);
+                    return V(ifOp.getResult(0));
                 }
             }
 
@@ -6322,6 +6370,13 @@ namespace mlirgen
 
         GenContext calleeGenContext(genContext);
         if (immediateCallee == SyntaxKind::FunctionExpression || immediateCallee == SyntaxKind::ArrowFunction)
+        {
+            calleeGenContext.clearReceiverTypes();
+        }
+
+        // ...nor is it print's, called (`p.then(v => print("a", v))`): the callback's type the arrow's body was made
+        // with made `print` a function of its one parameter (printFunctionAsCallback): "Expected 1 arguments" (#2074)
+        if (printFunctionAsCallback(immediateCallee, mlir::Type(getAnyType()), genContext))
         {
             calleeGenContext.clearReceiverTypes();
         }

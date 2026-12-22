@@ -1416,6 +1416,26 @@ namespace own_inference
             return;
         }
 
+        // an element of a class array pushed into the array a spread makes (`[...bodies]`): the same copy as `slice`, and the
+        // same error, which says what to change (#2085)
+        if (auto pushOp = mlir::dyn_cast<mlir_ts::ArrayPushOp>(op))
+        {
+            auto varOp = pushOp->getOperand(0).getDefiningOp<mlir_ts::VariableOp>();
+            auto spread = varOp && llvm::any_of(varOp->getUsers(), [](mlir::Operation *user) {
+                return user->hasAttr(SPREAD_ARRAY_LITERAL_ATTR_NAME);
+            });
+            auto arrayType = varOp ? mlir::dyn_cast<mlir_ts::ArrayType>(varOp.getType().getElementType()) : mlir_ts::ArrayType();
+            auto classType = arrayType ? mlir::dyn_cast<mlir_ts::ClassType>(arrayType.getElementType()) : mlir_ts::ClassType();
+            if (spread && classType)
+            {
+                auto className = classType.getName().getValue();
+                op->emitError() << TSLANG_CODE(20773) << "a spread would give an element of type '" << className
+                                << "' a second owner, which -mm=own cannot do; hold the elements as 'Shared<" << className << ">'";
+                signalPassFailure();
+                return;
+            }
+        }
+
         auto diag = name == "this value"
                         ? op->emitError() << TSLANG_CODE(20806) << "a value that borrows " << place << " cannot be stored, returned or captured"
                         : op->emitError() << TSLANG_CODE(20807) << "'" << name << "' borrows " << place << " and cannot be stored, returned or captured";

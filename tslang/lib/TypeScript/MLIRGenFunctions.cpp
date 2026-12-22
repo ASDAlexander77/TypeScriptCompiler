@@ -4122,6 +4122,17 @@ namespace mlirgen
             loopLabelAliases = std::move(outerLoopLabelAliases);
         });
 
+        // the names this body assigns, anywhere in it (closureWidenedNarrowing)
+        assignedNamesStack.push_back(assignedNamesIn(functionLikeDeclarationBaseAST->body));
+        auto popAssignedNames = llvm::make_scope_exit([&]() {
+            assignedNamesStack.pop_back();
+            // (the values narrowed in bodies no longer being made: their ops may be gone, their addresses reused)
+            if (assignedNamesStack.empty())
+            {
+                narrowedOrigins.clear();
+            }
+        });
+
         // nor are the locals of the function a generic is instantiated from this body's: it starts a new
         // lexical root, and a function generated within it joins it (isolateGeneratedBodies)
         auto outerLexicalFuncOps = lexicalFuncOps;
@@ -4601,6 +4612,14 @@ namespace mlirgen
             if (!varValue)
             {
                 return mlir::failure();
+            }
+
+            // the variable a narrowed name views, where the closure took the variable itself (closureWidenedNarrowing)
+            if (auto origin = narrowedOrigins.find(varValue); origin != narrowedOrigins.end() && item.second
+                && item.second->getType() == origin->second.second->getType())
+            {
+                auto refType = mlir::cast<mlir_ts::RefType>(origin->second.first.getType());
+                varValue = builder.create<mlir_ts::LoadOp>(location, refType.getElementType(), origin->second.first);
             }
 
             // How the box will store this variable decides which reference has to be taken, and

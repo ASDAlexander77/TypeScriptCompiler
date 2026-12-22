@@ -1551,7 +1551,8 @@ namespace own_signature
                     continue;
                 }
 
-                if (!funcOp.isDeclaration() && !factsLocal.lookup(funcOp).itself)
+                if (auto local = factsLocal.lookup(funcOp);
+                    !funcOp.isDeclaration() && (!local.itself || local.borrows.size() != 1 || local.borrows.front() != 0))
                 {
                     funcOp.emitError() << TSLANG_CODE(20851) << "'" << funcOp.getSymName()
                                           << "' has the result type 'this', but its body returns something else than the "
@@ -1933,6 +1934,17 @@ namespace own_signature
         {
             return argument.getOwner()->isEntryBlock() && mlir::isa<mlir_ts::FuncOp>(argument.getOwner()->getParentOp()) &&
                    static_cast<int32_t>(argument.getArgNumber()) == index;
+        }
+
+        // a call of a method whose result type is `this` on the parameter (`return this.add(p)`, #2084): that object,
+        // as the method's own check (20851) says
+        if (auto *def = root.getDefiningOp(); def && isCall(def) && def->getNumResults() == 1)
+        {
+            auto args = callArgs(def);
+            if (!args.empty() && calleesDeclare(resolve(def), OWN_DECLARED_RETURNS_THIS_ATTR_NAME))
+            {
+                return isParameterItself(args.front(), index);
+            }
         }
 
         auto loadOp = root.getDefiningOp<mlir_ts::LoadOp>();

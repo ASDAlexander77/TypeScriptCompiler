@@ -3564,6 +3564,9 @@ class MLIRGenImpl
             func = func_;
         }
 
+        // MLIRGenImpl::anySharedElementsRefused: no "Can't resolve variable" after a class refused for its type arguments
+        const bool *classRefused = nullptr;
+
         void setName(StringRef name_)
         {
             variableName = name_;
@@ -4073,7 +4076,8 @@ class MLIRGenImpl
             auto [type, init, typeProvided] = func(location, genContext);
             if (!type)
             {
-                if (!genContext.allowPartialResolve && errorsSaid(genContext) == errorsBefore)
+                // (or one of a class refused for its type arguments, reported there, #2078)
+                if (!genContext.allowPartialResolve && errorsSaid(genContext) == errorsBefore && !(classRefused && *classRefused))
                 {
                     emitError(location) << TSLANG_CODE(20548) << "Can't resolve variable '" << variableName << "' type";
                 }
@@ -6666,14 +6670,29 @@ class MLIRGenImpl
             // `@sharesElements` names nothing: made for an element type that owns a block of its own,
             // the function is marked with it (spec 73). `@sharesElements("inner")` is for one that shares the elements of
             // the elements that are arrays, not those arrays (`flat`): each member of the element type is asked about,
-            // an array as what it holds
+            // an array as what it holds. `@sharesElements("V")` names the type parameters whose elements it shares, the
+            // others it does not (`flatMap` puts the elements of the arrays its callback gives, V, not its own T, #2083)
             if (name == SHARES_ELEMENTS_DECORATOR)
             {
                 MLIRTypeHelper mth(builder.getContext(), compileOptions);
                 auto inner = !args.empty() && args.front() == "inner";
+                SmallVector<StringRef> named;
+                for (auto arg : args)
+                {
+                    if (arg != "inner")
+                    {
+                        named.push_back(arg.trim("\"'"));
+                    }
+                }
+
                 SmallVector<mlir::Type> sharedTypes;
                 for (auto &entry : genContext.typeParamsWithArgs)
                 {
+                    if (!named.empty() && !llvm::is_contained(named, entry.getKey()))
+                    {
+                        continue;
+                    }
+
                     auto type = std::get<1>(entry.getValue());
                     auto unionType = inner ? mlir::dyn_cast_or_null<mlir_ts::UnionType>(type) : mlir_ts::UnionType();
                     for (auto member : unionType ? unionType.getTypes() : mlir::ArrayRef<mlir::Type>(type))
@@ -9156,6 +9175,21 @@ class MLIRGenImpl
             view->setReadWriteAccess();
             view->setNarrowedType(safeType);
             return declare(location, view, loadOp.getReference(), narrowingGenContext);
+        }
+
+        // a mutable variable narrowed: where its name came from, for a closure that reads it (closureWidenedNarrowing)
+        if (auto current = symbolTable.lookup(parameterName); current.first && current.second)
+        {
+            if (auto origin = narrowedOrigins.find(current.first); origin != narrowedOrigins.end())
+            {
+                narrowedOrigins[wrappedValue] = origin->second;
+            }
+            else if (current.second->getReadWriteAccess() && current.first.getDefiningOp<mlir_ts::VariableOp>()
+                     && exprValue.getDefiningOp<mlir_ts::LoadOp>()
+                     && exprValue.getDefiningOp<mlir_ts::LoadOp>().getReference() == current.first)
+            {
+                narrowedOrigins[wrappedValue] = {current.first, current.second};
+            }
         }
 
         return
@@ -14354,6 +14388,29 @@ class MLIRGenImpl
         auto safeCastOp = narrowedValue.getDefiningOp<mlir_ts::SafeCastOp>();
         if (!safeCastOp)
         {
+            // a union local no test narrowed, given one of its members (`let x: number | string = 5; x = "five";
+            // x.length`): that member from here on, as TypeScript narrows it; `x.length` was a number's (#2073)
+            auto plainLoad = narrowedValue.getDefiningOp<mlir_ts::LoadOp>();
+            auto unionType = plainLoad ? dyn_cast<mlir_ts::UnionType>(plainLoad.getType()) : mlir_ts::UnionType();
+            auto givenType = mth.wideStorageType(assignedType);
+            // (an integer, `z = i` of a `let i = 0`, is stored as the union's number)
+            if (unionType && mth.isNumericType(givenType) && !llvm::is_contained(unionType.getTypes(), givenType) &&
+                llvm::is_contained(unionType.getTypes(), mlir::Type(getNumberType())))
+            {
+                givenType = getNumberType();
+            }
+
+            // (not null or undefined: `hn = null; if (hn) hn()` tests the variable as before, which a null type could
+            // not be tested for truth)
+            if (!unionType || genContext.allocateVarsInContextThis || !plainLoad.getReference().getDefiningOp<mlir_ts::VariableOp>() ||
+                !llvm::is_contained(unionType.getTypes(), givenType) ||
+                isa<mlir_ts::NullType, mlir_ts::UndefinedType>(givenType))
+            {
+                return;
+            }
+
+            auto fresh = builder.create<mlir_ts::LoadOp>(location, plainLoad.getType(), plainLoad.getReference());
+            (void)addSafeCastStatement(location, name, fresh, givenType, false, nullptr, genContext);
             return;
         }
 
@@ -19999,6 +20056,180 @@ class MLIRGenImpl
         return arrow.as<Expression>();
     }
 
+    // The names a function body assigns (`x = `, `x += `, `x++`, a destructuring or a for-of/for-in target), its closures'
+    // included: a narrowed `let` one of them names is no longer narrowed in a closure (closureWidenedNarrowing)
+    std::shared_ptr<llvm::StringSet<>> assignedNamesIn(Node body)
+    {
+        // (work lists, not recursion: a body's long binary expression, `0 + 1 + ... + 999`, is as deep as it is long, #1439)
+        auto names = std::make_shared<llvm::StringSet<>>();
+        auto namesIn = [&](Node target) {
+            SmallVector<Node> targets{target};
+            while (!targets.empty())
+            {
+                auto node = targets.pop_back_val();
+                node = node == SyntaxKind::ParenthesizedExpression ? node.as<ParenthesizedExpression>()->expression.as<Node>() : node;
+                if (!node)
+                {
+                    continue;
+                }
+
+                if (node == SyntaxKind::Identifier)
+                {
+                    names->insert(MLIRHelper::getName(node.as<Identifier>()));
+                    continue;
+                }
+
+                if (node == SyntaxKind::ArrayLiteralExpression || node == SyntaxKind::ObjectLiteralExpression
+                    || node == SyntaxKind::PropertyAssignment || node == SyntaxKind::ShorthandPropertyAssignment
+                    || node == SyntaxKind::SpreadElement || node == SyntaxKind::SpreadAssignment
+                    || node == SyntaxKind::BinaryExpression)
+                {
+                    ts::FuncT<> visitNode = [&](Node child) -> Node { targets.push_back(child); return undefined; };
+                    ts::ArrayFuncT<> visitArray = [&](NodeArray<Node> children) -> Node {
+                        for (auto child : children) targets.push_back(child);
+                        return undefined;
+                    };
+                    ts::forEachChild(node, visitNode, visitArray);
+                }
+            }
+        };
+
+        SmallVector<Node> work{body};
+        while (!work.empty())
+        {
+            auto node = work.pop_back_val();
+            if (!node)
+            {
+                continue;
+            }
+
+            if (node == SyntaxKind::BinaryExpression)
+            {
+                auto binary = node.as<BinaryExpression>();
+                if (ts::isAssignmentOperator(binary->operatorToken))
+                {
+                    namesIn(binary->left);
+                }
+            }
+            else if (node == SyntaxKind::PrefixUnaryExpression)
+            {
+                auto unary = node.as<PrefixUnaryExpression>();
+                if (unary->_operator == SyntaxKind::PlusPlusToken || unary->_operator == SyntaxKind::MinusMinusToken)
+                {
+                    namesIn(unary->operand);
+                }
+            }
+            else if (node == SyntaxKind::PostfixUnaryExpression)
+            {
+                namesIn(node.as<PostfixUnaryExpression>()->operand);
+            }
+            else if (node == SyntaxKind::ForOfStatement || node == SyntaxKind::ForInStatement)
+            {
+                auto initializer = node == SyntaxKind::ForOfStatement ? node.as<ForOfStatement>()->initializer
+                                                                      : node.as<ForInStatement>()->initializer;
+                if (initializer != SyntaxKind::VariableDeclarationList)
+                {
+                    namesIn(initializer);
+                }
+            }
+
+            ts::FuncT<> visitNode = [&](Node child) -> Node { work.push_back(child); return undefined; };
+            ts::ArrayFuncT<> visitArray = [&](NodeArray<Node> children) -> Node {
+                for (auto child : children) work.push_back(child);
+                return undefined;
+            };
+            ts::forEachChild(node, visitNode, visitArray);
+        }
+
+        return names;
+    }
+
+    // the bodies being made, outer first: the names each assigns (assignedNamesIn)
+    SmallVector<std::shared_ptr<llvm::StringSet<>>> assignedNamesStack;
+
+    // a narrowed name's value (addSafeCastStatement's SafeCastOp) -> the variable it narrows, as the name was registered
+    llvm::DenseMap<mlir::Value, std::pair<mlir::Value, VariableDeclarationDOM::TypePtr>> narrowedOrigins;
+
+    // A closure reads a narrowed `let` of the code around it that is assigned somewhere (`q = 1; const g = () => q;
+    // q = "late"`): as TypeScript types it there, the variable as declared, captured - not the narrowed value, which a
+    // later assignment left behind (`g()` was 1, #2073). None for anything else.
+    std::optional<std::pair<mlir::Value, VariableDeclarationDOM::TypePtr>> closureWidenedNarrowing(StringRef name, mlir::Value value)
+    {
+        auto found = narrowedOrigins.find(value);
+        if (found == narrowedOrigins.end())
+        {
+            return std::nullopt;
+        }
+
+        auto assigned = llvm::any_of(assignedNamesStack, [&](auto &names) { return names && names->contains(name); });
+        if (!assigned)
+        {
+            return std::nullopt;
+        }
+
+        return found->second;
+    }
+
+    // a generic function named as an argument, not a variable of that name: an arrow of its parameters that calls it,
+    // `(__generic0) => twice(__generic0)`. Null for anything else, and for one with a rest parameter
+    Expression genericFunctionAsCallback(Expression expression, const GenContext &genContext)
+    {
+        if (expression != SyntaxKind::Identifier)
+        {
+            return undefined;
+        }
+
+        auto name = MLIRHelper::getName(expression.as<Identifier>());
+        if (name.empty() || symbolTable.lookup(name).first)
+        {
+            return undefined;
+        }
+
+        // the nearest namespace that names it, this function's out to the root (resolveIdentifier)
+        GenericFunctionInfo::TypePtr genericFunction;
+        for (auto namespaceInfo = currentNamespace; namespaceInfo; namespaceInfo = namespaceInfo->parentNamespace)
+        {
+            if (namespaceInfo->genericFunctionMap.count(name))
+            {
+                genericFunction = namespaceInfo->genericFunctionMap.lookup(name);
+                break;
+            }
+
+            if (namespaceInfo->functionMap.count(name) || namespaceInfo->globalsMap.count(name))
+            {
+                break;
+            }
+        }
+
+        if (!genericFunction)
+        {
+            return undefined;
+        }
+
+        auto declaration = genericFunction->functionDeclaration;
+        if (!declaration || llvm::any_of(declaration->parameters, [](auto parameter) { return !!parameter->dotDotDotToken; }))
+        {
+            return undefined;
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        NodeArray<ParameterDeclaration> parameters;
+        NodeArray<Expression> callArguments;
+        for (size_t index = 0; index < declaration->parameters.size(); index++)
+        {
+            auto parameterName = convertUTF8toWide("__generic" + std::to_string(index));
+            parameters.push_back(nf.createParameterDeclaration(undefined, undefined, nf.createIdentifier(parameterName), undefined, undefined));
+            callArguments.push_back(nf.createIdentifier(parameterName));
+        }
+
+        auto arrow = nf.createArrowFunction(undefined, undefined, parameters, undefined,
+                                            nf.createToken(SyntaxKind::EqualsGreaterThanToken),
+                                            nf.createBlock({nf.createReturnStatement(nf.createCallExpression(expression, undefined, callArguments))}, false));
+        arrow->pos = expression->pos;
+        arrow->_end = expression->_end;
+        return arrow.as<Expression>();
+    }
+
     mlir::LogicalResult mlirGenOperand(Expression expression, OperandsProcessingInfo &operandsProcessingInfo, const GenContext &genContext,
                                        mlir::Type receiverType = mlir::Type(), mlir::Type constraintType = mlir::Type())
     {
@@ -20989,6 +21220,25 @@ class MLIRGenImpl
         auto isLoose = opCode == SyntaxKind::EqualsEqualsToken || opCode == SyntaxKind::ExclamationEqualsToken;
         auto isNullish = [](mlir::Type type) { return isa<mlir_ts::NullType>(type) || isa<mlir_ts::UndefinedType>(type); };
 
+        // an object strictly compared with a number, a string or a boolean is never the same value (`v === 3` of a
+        // `v: C | number` given an object, which the assignment narrows to C, #2073): no comparison of a pointer
+        // with a number to make
+        if (!isLoose)
+        {
+            auto isObject = [](mlir::Type type) {
+                return isa<mlir_ts::ClassType, mlir_ts::ObjectType, mlir_ts::ArrayType, mlir_ts::InterfaceType>(type);
+            };
+            auto isPrimitive = [&](mlir::Type type) {
+                type = mth.stripLiteralType(type);
+                return mth.isNumericType(type) || isa<mlir_ts::StringType, mlir_ts::BooleanType, mlir_ts::CharType>(type);
+            };
+            if ((isObject(leftValue.getType()) && isPrimitive(rightValue.getType())) ||
+                (isPrimitive(leftValue.getType()) && isObject(rightValue.getType())))
+            {
+                return mlirGenBooleanValue(location, isNotEquals);
+            }
+        }
+
         mlir::Value otherValue;
         mlir::Type nullishType;
         if (isNullish(rightValue.getType()) && !isNullish(leftValue.getType()))
@@ -21010,6 +21260,19 @@ class MLIRGenImpl
         if (isNeverNullish(otherType))
         {
             return mlirGenBooleanValue(location, isNotEquals);
+        }
+
+        // a method of a primitive read as a value (`(1.5).toLocaleString === undefined`) is always there; made, it
+        // reached the lowering, which makes no such value ("failed to legalize ts.CreateExtensionFunction", #2081)
+        if (auto makeOp = otherValue.getDefiningOp<mlir_ts::CreateExtensionFunctionOp>())
+        {
+            auto folded = mlirGenBooleanValue(location, isNotEquals);
+            if (makeOp->use_empty())
+            {
+                makeOp->erase();
+            }
+
+            return folded;
         }
 
         auto optType = dyn_cast<mlir_ts::OptionalType>(otherType);
@@ -32257,6 +32520,9 @@ class MLIRGenImpl
     // set when checkSharedElements refuses a type argument: a `new` whose inferred type arguments
     // were refused does not go on to the defaults (`any`), which would only be refused again
     bool sharedElementsRefused = false;
+    // ...ever, in this module: a class refused so stands for one of `any`s, whose every use -mm=own refuses again
+    // (20382, #2078); those errors are not reported, as they point away from the fix
+    bool anySharedElementsRefused = false;
     // the program's call of a generic library function being made (`Map.groupBy(...)`, #2025): a type argument
     // checkSharedElements refuses inside the library is reported there, once, rather than at the library's line
     std::optional<mlir::Location> libraryCallLocation;

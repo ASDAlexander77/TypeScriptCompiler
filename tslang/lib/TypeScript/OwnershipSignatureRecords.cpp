@@ -431,6 +431,76 @@ namespace own_signature
         return false;
     }
 
+    // `h = { v: i, next: h }`: a local's value given to a field of the record the local is then given, nothing else read
+    // of the local in between. The record takes the value (TypeScriptCompiler#2072): it is moved, as `h = new N(i, h)`
+    // moves it into the object it makes. Taken for a borrow, the local was assigned while the record borrowed it.
+    static bool slotMovedIntoItsRecord(mlir::Value value, mlir_ts::NewOp newOp)
+    {
+        auto load = slotLoadOf(value);
+        auto varOp = load ? load.getReference().getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
+        if (!varOp || varOp.getCaptured().value_or(false) || load->getBlock() != newOp->getBlock())
+        {
+            return false;
+        }
+
+        // the store into the local of what the record is made into, after it, in the same block
+        mlir_ts::StoreOp given;
+        for (auto *user : varOp->getUsers())
+        {
+            auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
+            if (!storeOp || storeOp.getReference() != varOp.getResult() || storeOp->getBlock() != newOp->getBlock() ||
+                !newOp->isBeforeInBlock(storeOp))
+            {
+                continue;
+            }
+
+            auto stored = storeOp.getValue();
+            for (auto step = 0; step < 8 && stored != newOp.getResult(); step++)
+            {
+                auto *def = stored.getDefiningOp();
+                if (auto newInterfaceOp = mlir::dyn_cast_or_null<mlir_ts::NewInterfaceOp>(def))
+                {
+                    stored = newInterfaceOp.getThisVal();
+                }
+                else if (def && mlir::isa<mlir_ts::CastOp, mlir_ts::OptionalValueOp>(def))
+                {
+                    stored = def->getOperand(0);
+                }
+                else
+                {
+                    break;
+                }
+            }
+
+            if (stored == newOp.getResult() && (!given || storeOp->isBeforeInBlock(given)))
+            {
+                given = storeOp;
+            }
+        }
+
+        if (!given || !load->isBeforeInBlock(given))
+        {
+            return false;
+        }
+
+        // nothing else of the local between the read and that store: its old value is released there, which the move
+        // takes over
+        for (auto *user : varOp->getUsers())
+        {
+            if (user == load || user == given || user->getBlock() != load->getBlock())
+            {
+                continue;
+            }
+
+            if (load->isBeforeInBlock(user) && user->isBeforeInBlock(given) && !mlir::isa<mlir_ts::ReleaseSlotOp>(user))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     void OwnershipSignaturePass::classifyRecordBox(mlir_ts::NewOp newOp)
     {
         auto boxOp = recordBoxOf(newOp.getResult());
@@ -588,6 +658,15 @@ namespace own_signature
                     borrows = true;
                     continue;
                 case RecordFieldSource::Slot:
+                    if (slotMovedIntoItsRecord(value, newOp))
+                    {
+                        owns = true;
+                        continue;
+                    }
+
+                    info.returnable = false;
+                    borrows = true;
+                    continue;
                 case RecordFieldSource::Cell:
                     info.returnable = false;
                     borrows = true;

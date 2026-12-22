@@ -1325,6 +1325,14 @@ namespace own_inference
     bool OwnershipInferencePass::readsStableFieldsOfHeldRoot(mlir::Operation *read, const Chain &chain)
     {
         auto loadOp = mlir::dyn_cast<mlir_ts::LoadOp>(read);
+        // a copy a closure's own box holds (`seen` of `xs.filter(x => ... seen.has(k) ...)`): MLIRGen captures by copy
+        // only what nothing assigns, and the box is the closure's for as long as it runs - no call it makes writes it
+        // (`key(x)` of a callback parameter, #2077)
+        if (loadOp && isOwnCaptureRead(loadOp.getResult()))
+        {
+            return true;
+        }
+
         auto ref = loadOp ? loadOp.getReference() : mlir::Value();
         auto stableFields = 0;
         while (ref)

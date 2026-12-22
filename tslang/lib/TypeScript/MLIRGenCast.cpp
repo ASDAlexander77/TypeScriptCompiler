@@ -2404,6 +2404,25 @@ namespace mlirgen
             }
         }
 
+        // `null | undefined` (an optional of null) as text: "null" or "undefined". Its value cast to a string was a null
+        // cast to one, which strict null checks refuse (`"" + a`, `[null, undefined].join()`, #2080)
+        if (isa<mlir_ts::StringType>(type))
+        {
+            if (auto optType = dyn_cast<mlir_ts::OptionalType>(valueType); optType && isa<mlir_ts::NullType>(optType.getElementType()))
+            {
+                auto hasValue = builder.create<mlir_ts::HasValueOp>(location, getBooleanType(), value);
+                auto ifOp = builder.create<mlir_ts::IfOp>(location, getStringType(), hasValue, true);
+                builder.setInsertionPointToStart(&ifOp.getThenRegion().front());
+                auto nullText = builder.create<mlir_ts::ConstantOp>(location, getStringType(), builder.getStringAttr(NULL_NAME));
+                builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{nullText});
+                builder.setInsertionPointToStart(&ifOp.getElseRegion().front());
+                auto undefinedText = builder.create<mlir_ts::ConstantOp>(location, getStringType(), builder.getStringAttr(UNDEFINED_NAME));
+                builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{undefinedText});
+                builder.setInsertionPointAfter(ifOp);
+                return V(ifOp.getResult(0));
+            }
+        }
+
         // `String(k)` of a symbol known here is its text, `Symbol(d)`: what is read of it (`.length`) is
         // that text's, not the name the symbol is known by
         if (isa<mlir_ts::StringType>(type) && isa<mlir_ts::SymbolType>(mth.stripLiteralType(valueType)))
@@ -9674,6 +9693,15 @@ namespace mlirgen
                             // (`return t` there was the compile error "cast from 'string' to array type")
                             ss << S("throw \"Can't cast from union type\";\n");
                         }
+                        else if (isa<mlir_ts::ObjectType>(type) &&
+                                 (pair.getKey() == "number" || pair.getKey() == "string" || pair.getKey() == "boolean" ||
+                                  pair.getKey() == "bigint" || pair.getKey() == "symbol"))
+                        {
+                            // ...nor an object of a type literal: `v as { d: string }` of a `number | { d: string }`
+                            // cast the number's bits to an object (-mm=own: "returns a borrow of its argument on some
+                            // paths and another value on others", 20780, #2075)
+                            ss << S("throw \"Can't cast from union type\";\n");
+                        }
                         else
                         {
                             ss << S("return t;\n");
@@ -11350,6 +11378,11 @@ namespace mlirgen
     {
         if (compileOptions.memoryModel == MemoryModelOwn)
         {
+            if (anySharedElementsRefused)
+            {
+                return mlir::failure();
+            }
+
             emitError(location) << TSLANG_CODE(20382) << (op == ANY_KEYS_OP_HAS      ? "'k in x' of a value of type 'any'"
                                     : op == ANY_KEYS_OP_KEYS   ? "'for...in' or Object.keys of a value of type 'any'"
                                     : op == ANY_KEYS_OP_DELETE ? "'delete x[k]' of a value of type 'any'"

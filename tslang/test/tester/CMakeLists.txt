@@ -5893,6 +5893,39 @@ add_test(NAME test-compile-debug-info-glue
                  -DTESTS_DIR=${PROJECT_SOURCE_DIR}/test/tester/tests
                  -P ${CMAKE_CURRENT_SOURCE_DIR}/debug-info-glue.cmake)
 
+# `@sharesElements("V")` names the type parameter whose elements a function shares (#2083)
+foreach(shares_mm gc rc own)
+    tslang_add_test(NAME test-compile-${shares_mm}-shares-elements-names-type-param COMMAND test-runner -mm=${shares_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/shares_elements_names_type_param.ts")
+    tslang_add_test(NAME test-jit-${shares_mm}-shares-elements-names-type-param COMMAND test-runner -jit -mm=${shares_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/shares_elements_names_type_param.ts")
+endforeach()
+
+# A union cast to its object member (#2075)
+foreach(ucast_mm gc rc own)
+    tslang_add_test(NAME test-compile-${ucast_mm}-union-cast-to-object-member COMMAND test-runner -mm=${ucast_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/union_cast_to_object_member.ts")
+    tslang_add_test(NAME test-jit-${ucast_mm}-union-cast-to-object-member COMMAND test-runner -jit -mm=${ucast_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/union_cast_to_object_member.ts")
+endforeach()
+
+# A ': this' method returning another one's call on this (#2084)
+foreach(chain_mm gc rc own)
+    tslang_add_test(NAME test-compile-${chain_mm}-this-result-chains-to-base COMMAND test-runner -mm=${chain_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/this_result_chains_to_base.ts")
+    tslang_add_test(NAME test-jit-${chain_mm}-this-result-chains-to-base COMMAND test-runner -jit -mm=${chain_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/this_result_chains_to_base.ts")
+endforeach()
+# ...and one returning another parameter is refused
+add_test(NAME test-compile-own-this-result-other-param-error COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00own_this_result_other_param_error.ts")
+set_tests_properties(test-compile-own-this-result-other-param-error PROPERTIES PASS_REGULAR_EXPRESSION "tslang\\(20851\\)" FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+
+# A list built from its head with an object literal: the record takes the local's value (#2072)
+foreach(moves_mm gc rc own)
+    tslang_add_test(NAME test-compile-${moves_mm}-record-field-moves-local COMMAND test-runner -mm=${moves_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/record_field_moves_local.ts")
+    tslang_add_test(NAME test-jit-${moves_mm}-record-field-moves-local COMMAND test-runner -jit -mm=${moves_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/record_field_moves_local.ts")
+endforeach()
+
+# A union local given one of its members is that member from there on (#2073)
+foreach(narrowed_mm gc rc own)
+    tslang_add_test(NAME test-compile-${narrowed_mm}-union-local-narrowed-by-assignment COMMAND test-runner -mm=${narrowed_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/union_local_narrowed_by_assignment.ts")
+    tslang_add_test(NAME test-jit-${narrowed_mm}-union-local-narrowed-by-assignment COMMAND test-runner -jit -mm=${narrowed_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/union_local_narrowed_by_assignment.ts")
+endforeach()
+
 # A throw under the JIT without TypeScriptRuntime (which test-runner always passes), under every
 # model but gc - see jit-throw-without-runtime.cmake. Windows only: the symbol is MSVC's type_info vtable.
 if (WIN32)
@@ -6678,8 +6711,8 @@ foreach(hunt9_mm gc rc own)
 endforeach()
 endforeach()
 
-# hunt 10 (#2038-#2057): delete of an optional property (#2055), null narrowing, text of a union with null (#2053), f.call/f.apply (#2047), new Array(n).fill of every kind of value (#2057), fill of one object (not own), one-element tuple union literal (#2050), spread of a class instance (#2051), object array field widened (#2054), generic generator over a generator (#2052), mixin of new () => object (#2045), nested function calls a later capturing one (#2049), queueMicrotask (#2038), String of an any holding an Error (#2039), optional chain read used after an optional call (#2043), text of a class with no toString (#2036, #2056), sort of a spread literal (#2041), object literal keys in written order (#2035), global for-of over any values printed (#2039), library method call keeps a global borrow (#2062), JSON.parse object cast to an object type (#2061), JSON.parse object cast to a Record (#2060), generator of integers as an Iterable<number> (#2058)
-foreach(hunt10_test delete_optional_property null_union_text_and_narrowing function_call_apply new_array_fill_values new_array_fill_shared one_element_tuple_union_literal spread_class_instance object_array_field_widened generic_generator_over_generator mixin_object_constraint nested_function_calls_later_capturing queue_microtask any_error_to_string optional_chain_read_then_optional_call class_without_to_string_text spread_literal_sorted object_literal_member_order any_values_printed_at_global_scope library_method_call_keeps_global_borrow json_parse_cast_to_object_type json_parse_cast_to_record generator_of_integers_as_iterable_number)
+# hunt 10 (#2038-#2057): delete of an optional property (#2055), null narrowing, text of a union with null (#2053), f.call/f.apply (#2047), new Array(n).fill of every kind of value (#2057), fill of one object (not own), one-element tuple union literal (#2050), spread of a class instance (#2051), object array field widened (#2054), generic generator over a generator (#2052), mixin of new () => object (#2045), nested function calls a later capturing one (#2049), queueMicrotask (#2038), String of an any holding an Error (#2039), optional chain read used after an optional call (#2043), text of a class with no toString (#2036, #2056), sort of a spread literal (#2041), object literal keys in written order (#2035), global for-of over any values printed (#2039), library method call keeps a global borrow (#2062), JSON.parse object cast to an object type (#2061), JSON.parse object cast to a Record (#2060), generator of integers as an Iterable<number> (#2058), a callback that calls print with more values (#2074), null | undefined as text (#2080), a method reference compared with undefined (#2081), a generic function given by name as a callback (#2076), Number.isNaN/isFinite of an any (#2082, #2086), a closure's captured local used after a call of a callback parameter (#2077)
+foreach(hunt10_test delete_optional_property null_union_text_and_narrowing function_call_apply new_array_fill_values new_array_fill_shared one_element_tuple_union_literal spread_class_instance object_array_field_widened generic_generator_over_generator mixin_object_constraint nested_function_calls_later_capturing queue_microtask any_error_to_string optional_chain_read_then_optional_call class_without_to_string_text spread_literal_sorted object_literal_member_order any_values_printed_at_global_scope library_method_call_keeps_global_borrow json_parse_cast_to_object_type json_parse_cast_to_record generator_of_integers_as_iterable_number then_callback_calls_print join_null_undefined method_reference_compared_with_undefined generic_function_as_callback number_isnan_isfinite_of_any closure_capture_across_callback_call)
 foreach(hunt10_mm gc rc own)
     if(";${hunt10_test};" MATCHES ";(new_array_fill_shared);" AND hunt10_mm STREQUAL "own")
         continue()
