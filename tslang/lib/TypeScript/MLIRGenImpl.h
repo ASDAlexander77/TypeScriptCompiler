@@ -30902,6 +30902,16 @@ class MLIRGenImpl
                                                  const GenContext &genContext);
 
     // TODO: remove using typeof for Union types as it can't handle types such as 2 tuples in union etc
+    // whether a `from` can be made a `to`, tried in a module of its own with nothing said
+    bool castCompiles(mlir::Location location, mlir::Type from, mlir::Type to, const GenContext &genContext);
+
+    // one or several of a union's members asked of it, when another of its members can't be made one (#2394)
+    std::optional<ValueOrLogicalResult> castUnionToItsMembers(mlir::Location location, mlir::Type type, mlir::Value value,
+                                                              const GenContext &genContext);
+
+    // throws a TypeError where a value of `type` is wanted
+    ValueOrLogicalResult mlirGenThrowTypeError(mlir::Location location, mlir::Type type, StringRef message, const GenContext &genContext);
+
     ValueOrLogicalResult castFromUnion(mlir::Location location, mlir::Type type, mlir::Value value, const GenContext &genContext);
     // the union casts whose helper is being made: the same one met again in it (its `return t` not narrowed, a
     // member that failed) is an error, not a helper that instantiates itself until the stack overflows

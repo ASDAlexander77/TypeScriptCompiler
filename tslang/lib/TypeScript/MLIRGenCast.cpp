@@ -2833,6 +2833,14 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
     ValueOrLogicalResult MLIRGenImpl::castClassToTuple(mlir::Location location, mlir::Value value, mlir_ts::ClassType classType, 
         ::llvm::ArrayRef<::mlir::typescript::FieldInfo> fields, const GenContext &genContext)
     {
+        // (a tuple's elements have no names to find in it)
+        if (llvm::any_of(fields, [](auto &field) { return !field.id; }))
+        {
+            emitError(location) << TSLANG_CODE(20375) << "Cast from " << to_print(value.getType()) << " to "
+                                << to_print(mlir_ts::TupleType::get(builder.getContext(), fields)) << " is not supported";
+            return mlir::failure();
+        }
+
         auto classInfo = getClassInfoByFullName(classType.getName().getValue());
         assert(classInfo);
 
@@ -3049,6 +3057,14 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
     ValueOrLogicalResult MLIRGenImpl::castInterfaceToTuple(mlir::Location location, mlir::Value value, mlir_ts::InterfaceType interfaceType, 
         ::llvm::ArrayRef<::mlir::typescript::FieldInfo> fields, const GenContext &genContext)
     {
+        // (a tuple's elements have no names to find in it)
+        if (llvm::any_of(fields, [](auto &field) { return !field.id; }))
+        {
+            emitError(location) << TSLANG_CODE(20375) << "Cast from " << to_print(value.getType()) << " to "
+                                << to_print(mlir_ts::TupleType::get(builder.getContext(), fields)) << " is not supported";
+            return mlir::failure();
+        }
+
         auto interfaceInfo = getInterfaceInfoByFullName(interfaceType.getName().getValue());
         assert(interfaceInfo);            
 
@@ -6590,6 +6606,15 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             mlir::Type baseType;
             if (mth.isUnionTypeNeedsTag(location, unionType, baseType))
             {
+                // some of a union's members, asserted (`x as T` of a `T | Date`, T a union): the rest are none of them
+                if (valueIsAsserted)
+                {
+                    if (auto members = castUnionToItsMembers(location, type, value, genContext))
+                    {
+                        return *members;
+                    }
+                }
+
                 auto types = unionType.getTypes();
                 if (std::find(types.begin(), types.end(), valueType) == types.end())
                 {
@@ -11800,10 +11825,150 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         return true;
     }
 
+    bool MLIRGenImpl::castCompiles(mlir::Location location, mlir::Type from, mlir::Type to, const GenContext &genContext)
+    {
+        mlir::ScopedDiagnosticHandler diagHandler(builder.getContext(), [&](mlir::Diagnostic &) {});
+        TempModuleScope tempModuleScope(*this);
+        mlir::SmallVector<std::unique_ptr<mlir::Diagnostic>> postponedMessages;
+        GenContext evalGenContext(genContext);
+        evalGenContext.allowPartialResolve = true;
+        evalGenContext.funcOp = tempFuncOp;
+        evalGenContext.postponedMessages = &postponedMessages;
+        auto source = builder.create<mlir_ts::UndefOp>(location, from);
+        auto result = cast(location, to, source, evalGenContext);
+        if (result.failed() || !V(result))
+        {
+            return false;
+        }
+
+        // (a plain cast of one kind of object to another - a class to an array, an array to a class - is what is made when
+        // no conversion is known: it is refused, or crashes, only when it is lowered)
+        enum class Kind { Other, Array, Class, Tuple };
+        auto kindOf = [](mlir::Type type) {
+            return isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType>(type) ? Kind::Array
+                   : isa<mlir_ts::ClassType>(type)                        ? Kind::Class
+                   : isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(type) ? Kind::Tuple
+                                                                          : Kind::Other;
+        };
+        auto castOp = V(result).getDefiningOp<mlir_ts::CastOp>();
+        if (!castOp)
+        {
+            return true;
+        }
+
+        auto kindFrom = kindOf(castOp.getIn().getType());
+        auto kindTo = kindOf(to);
+        return kindFrom == Kind::Other || kindTo == Kind::Other || kindFrom == kindTo;
+    }
+
+    // One or several of a union's members asked of it (`x as number[]` of a `number[] | Date`, `x as A | B` of an `A | B |
+    // Date`): the one its tag names, given as it is. A member that can't be made one of them is none: a TypeError when the
+    // union holds it, where the cast of every member made the whole refused, whatever the union held (#2394). Nothing
+    // when every member can be cast: it is cast as any union is.
+    std::optional<ValueOrLogicalResult> MLIRGenImpl::castUnionToItsMembers(mlir::Location location, mlir::Type type, mlir::Value value,
+                                                                          const GenContext &genContext)
+    {
+        auto unionType = dyn_cast<mlir_ts::UnionType>(value.getType());
+        if (!unionType || unionType == type)
+        {
+            return std::nullopt;
+        }
+
+        auto targetUnion = dyn_cast<mlir_ts::UnionType>(type);
+        auto isAsked = [&](mlir::Type member) {
+            return member == type || (targetUnion && llvm::is_contained(targetUnion.getTypes(), member));
+        };
+        auto allThere = targetUnion ? llvm::all_of(targetUnion.getTypes(), [&](mlir::Type member) {
+                                          return llvm::is_contained(unionType.getTypes(), member); })
+                                    : llvm::is_contained(unionType.getTypes(), type);
+        if (!allThere || !isUnionToldApartByTag(location, unionType, true))
+        {
+            return std::nullopt;
+        }
+
+        MLIRValueGuard<bool> valueGuard(valueIsAsserted, false);
+        llvm::SmallDenseSet<mlir::Type> others;
+        auto hasOtherObject = false;
+        for (auto member : unionType.getTypes())
+        {
+            // (a class instance is made of a literal's fields, castTupleToClass: a tuple's elements are no class's)
+            auto tupleType = dyn_cast<mlir_ts::TupleType>(mth.convertConstTupleTypeToTupleType(member));
+            auto noClass = tupleType && isa<mlir_ts::ClassType>(type)
+                && llvm::any_of(tupleType.getFields(), [](auto &field) { return !field.id; });
+            if (!isAsked(member) && (noClass || !castCompiles(location, member, type, genContext)))
+            {
+                others.insert(member);
+                hasOtherObject |= isa<mlir_ts::ArrayType, mlir_ts::ClassType, mlir_ts::InterfaceType, mlir_ts::ObjectType,
+                                      mlir_ts::TupleType, mlir_ts::ConstTupleType>(member);
+            }
+        }
+
+        if (!hasOtherObject)
+        {
+            return std::nullopt;
+        }
+
+        return mlirGenOfUnionMember(location, type, value, [&](mlir::Value memberValue) -> ValueOrLogicalResult {
+            auto memberType = memberValue.getType();
+            if (memberType == type)
+            {
+                return memberValue;
+            }
+
+            // (null and undefined are none of its other members, as in the function castFromUnion makes)
+            if (!isAsked(memberType)
+                && (others.contains(memberType) || isa<mlir_ts::NullType, mlir_ts::UndefinedType>(memberType)))
+            {
+                return mlirGenThrowTypeError(location, type, "Can't cast from union type", genContext);
+            }
+
+            return cast(location, type, memberValue, genContext);
+        }, genContext);
+    }
+
+    ValueOrLogicalResult MLIRGenImpl::mlirGenThrowTypeError(mlir::Location location, mlir::Type type, StringRef message,
+                                                            const GenContext &genContext)
+    {
+        // (thrown by a function made for the message: a throw ends a block, which an expression's value can't be in)
+        auto name = "throw_" + std::to_string(static_cast<uint32_t>(llvm::xxh3_64bits(message)));
+        auto funcName = "." + name;
+        auto funcRef = resolveIdentifier(location, funcName, genContext);
+        if (!funcRef)
+        {
+            MLIRLocationGuard vgLoc(overwriteLoc);
+            overwriteLoc = location;
+            if (mlir::failed(parsePartialStatements(stows("function __" + name + "<T>(): void {\n" + throwTypeErrorSource(message) + "\n}\n"))))
+            {
+                return mlir::failure();
+            }
+
+            funcRef = resolveIdentifier(location, funcName, genContext);
+            if (!funcRef)
+            {
+                return mlir::failure();
+            }
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        GenContext errorGenContext(genContext);
+        errorGenContext.typeAliasMap.insert({".THROWN_T", getAnyType()});
+        SmallVector<mlir::Value, 4> operands;
+        auto result = mlirGenCallExpression(location, funcRef,
+                                            {nf.createTypeReferenceNode(nf.createIdentifier(S(".THROWN_T")).as<Node>())}, operands,
+                                            errorGenContext);
+        EXIT_IF_FAILED(result)
+        return V(builder.create<mlir_ts::DefaultOp>(location, type));
+    }
+
     ValueOrLogicalResult MLIRGenImpl::castFromUnion(mlir::Location location, mlir::Type type, mlir::Value value, const GenContext &genContext)
     {
         if (auto unionType = dyn_cast<mlir_ts::UnionType>(value.getType()))
         {
+            if (auto member = castUnionToItsMembers(location, type, value, genContext))
+            {
+                return *member;
+            }
+
             // a union of object shapes only, tested for truth (`if (u)`, the test of `u?.kind`): an object is true, and
             // null or undefined would be members of their own. (Shapes with the same fields merge into one below, which
             // is no union: the cast failed with nothing said - "failed statement".)
@@ -12101,7 +12266,8 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 auto objectsAsDictionary = llvm::any_of(unionType.getTypes(), llvm::IsaPred<mlir_ts::ObjectType>)
                     && dictionaryClassInfoOf(type, genContext);
                 if ((hasUnsupportedType || widensIntoTarget || assertedObjects || otherObjects || objectsAsDictionary)
-                    && isUnionToldApartByTag(location, unionType))
+                    // (one class beside the shapes, `D | { k: "a" }` given as `D | A | B`, is what is none of them)
+                    && isUnionToldApartByTag(location, unionType, hasUnsupportedType))
                 {
                     return mlirGenOfUnionMember(location, type, value, [&](mlir::Value memberValue) -> ValueOrLogicalResult {
                         // `{ ok: false, error: never }` is of no object: its branch is never taken
@@ -12155,6 +12321,12 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                     for (auto [index, classType] : enumerate(classInstances))
                     {
                         if (isCppVTableClass(classType))
+                        {
+                            continue;
+                        }
+
+                        // (a class that can't be made the target is none: thrown below, #2394)
+                        if (isa<mlir_ts::ClassType>(type) && classType != type && !castCompiles(location, classType, type, genContext))
                         {
                             continue;
                         }
