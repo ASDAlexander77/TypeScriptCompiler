@@ -7317,10 +7317,10 @@ set(crash_error_cases
     # an `any` cast to an object type of 676 x 676 fields: its name went into the check made for the cast. Since TSLANG
     # 227 the mapped type stops past 100,000 members (it took 300 s and more in a Debug compiler)
     "huge_object_type_from_any.ts|huge_object_type_from_any\\.ts:4:27: error: Type instantiation is excessively deep and possibly infinite"
-    # what tslang does not do, said as it is (user ruling 11-18): dynamic import(), `new.target`;
+    # what tslang does not do, said as it is (user ruling 11-18): dynamic import(), `import.meta`;
     # and a symbol is known at compile time, so its description is a constant
     "dynamic_import.ts|dynamic_import\\.ts:2:12: error: dynamic 'import\\(\\)' is not supported"
-    "new_target.ts|new_target\\.ts:2:12: error: 'new.target' and 'import.meta' are not supported"
+    "import_meta.ts|import_meta\\.ts:2:12: error: 'new.target' and 'import.meta' are not supported"
     # an `object` holds no type information, so which class it is can't be asked (it said false for every object)
     "instanceof_object.ts|instanceof_object\\.ts:2:32: error: 'instanceof' of a value of type 'object' is not supported"
     # a class object, or a class itself, given for a union it is none of the types of: the cast was refused

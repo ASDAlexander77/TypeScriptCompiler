@@ -99,7 +99,9 @@ endif()
 
 execute_process(COMMAND ${CMAKE_COMMAND} -E env "${run_env}" ${command}
     WORKING_DIRECTORY "${WORK_DIR}"
-    OUTPUT_VARIABLE out ERROR_VARIABLE err RESULT_VARIABLE status)
+    OUTPUT_VARIABLE out ERROR_VARIABLE err RESULT_VARIABLE status
+    # (what a program prints is UTF-8, whatever the console's code page)
+    ENCODING UTF8)
 if(NOT status EQUAL 0 OR NOT out MATCHES "done\.")
     message(FATAL_ERROR "${MODE} -mm=${MM}: exit ${status}\n${out}\n${err}")
 endif()

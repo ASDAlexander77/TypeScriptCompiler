@@ -3914,8 +3914,10 @@ class OwnedReturnConsumptionPass
                                    (mlir::isa<mlir_ts::ValueType>(castOp.getType()) &&
                                     mlir::isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(castOp.getIn().getType())) ||
                                    // a bound function retyped as another (an adapter bound over its box, given
-                                   // as the method type it stands for): the same value, the same reference
-                                   (mlir::isa<mlir_ts::BoundFunctionType>(castOp.getType()) &&
+                                   // as the method type it stands for): the same value, the same reference. So is one given
+                                   // as a function value (`o.f ?? c.m` of a `f?: (b?: string) => void`): not seen, its
+                                   // branch gave it back and the call read it freed
+                                   (mlir::isa<mlir_ts::BoundFunctionType, mlir_ts::HybridFunctionType>(castOp.getType()) &&
                                     mlir::isa<mlir_ts::BoundFunctionType>(castOp.getIn().getType()))))
                     {
                         value = castOp.getIn();
