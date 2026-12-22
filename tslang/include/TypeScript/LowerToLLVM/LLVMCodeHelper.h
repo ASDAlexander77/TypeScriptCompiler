@@ -446,6 +446,16 @@ class LLVMCodeHelper : public LLVMCodeHelperBase
         return rewriter.create<LLVM::GEPOp>(loc, th.getPtrType(), descriptorType, globalPtr, ArrayRef<LLVM::GEPArg>{0, 1, 0});
     }
 
+    // a symbol: the address of what String(symbol) gives, and behind its end the name that tells it from another
+    // (ConstantOpLowering)
+    mlir::Value getOrCreateGlobalSymbol(StringRef name)
+    {
+        auto text = MLIRHelper::symbolText(name);
+        text.push_back('\0');
+        text.append(name.str());
+        return getOrCreateGlobalString(text);
+    }
+
     // the name of the global holding a constant array's data
     std::string getGlobalArrayName(mlir::Type originalElementType, unsigned size, ArrayAttr arrayAttr)
     {
@@ -503,13 +513,14 @@ class LLVMCodeHelper : public LLVMCodeHelperBase
         {
             llvm_unreachable("it should be process in constant with denseattr value");
         }
-        else if (isa<mlir_ts::StringType>(originalElementType))
+        else if (isa<mlir_ts::StringType, mlir_ts::SymbolType>(originalElementType))
         {
             auto position = 0;
             for (auto item : arrayAttr.getValue())
             {
                 auto strValue = mlir::cast<StringAttr>(item).getValue().str();
-                auto itemVal = getOrCreateGlobalString(strValue);
+                auto itemVal = isa<mlir_ts::SymbolType>(originalElementType) ? getOrCreateGlobalSymbol(strValue)
+                                                                             : getOrCreateGlobalString(strValue);
 
                 arrayVal = rewriter.create<LLVM::InsertValueOp>(loc, arrayVal, itemVal, MLIRHelper::getStructIndex(rewriter, position++));
             }
@@ -770,8 +781,10 @@ class LLVMCodeHelper : public LLVMCodeHelperBase
             {
                 OpBuilder::InsertionGuard guard(rewriter);
 
-                auto strValue = stringAttr.getValue().str();
-                auto itemVal = getOrCreateGlobalString(strValue);
+                // (`{ i: Symbol("q") }`: a symbol, not its name's text, #2258)
+                auto itemVal = isa<mlir_ts::SymbolType>(MLIRHelper::stripLiteralType(type))
+                                   ? getOrCreateGlobalSymbol(stringAttr.getValue())
+                                   : getOrCreateGlobalString(stringAttr.getValue().str());
 
                 tupleVal = rewriter.create<LLVM::InsertValueOp>(loc, tupleVal, itemVal, MLIRHelper::getStructIndex(rewriter, position++));
             }

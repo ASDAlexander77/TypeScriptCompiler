@@ -720,6 +720,8 @@
 #define GENERATOR_MODE_NAME ".mode"
 #define GENERATOR_THROWN_NAME ".thrown"
 #define OBJECT_DICTIONARY_CLASS_NAME "ObjectDictionary"
+// in the name of a class expression whose name another class has: what follows the name written (renameClassExpressionsOfOneName)
+#define CLASS_EXPRESSION_COPY_MARK "$ce"
 // the default library's function a spread of a dictionary into a new one calls
 #define OBJECT_DICTIONARY_ASSIGN_NAME "objectDictionaryAssign"
 // the default library's functions Object.values, Object.entries and Object.fromEntries of a dictionary call

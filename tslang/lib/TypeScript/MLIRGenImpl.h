@@ -1745,6 +1745,9 @@ class MLIRGenImpl
         }
     }
 
+    // set by an `if` whose test is true in this instance of a generic function, and whose branch leaves
+    bool instanceNeverGoesOn = false;
+
     mlir::LogicalResult mlirGenNoScopeVarsAndDisposable(ts::Block blockAST, const GenContext &genContext, int skipStatements = 0)
     {
         auto location = loc(blockAST);
@@ -1898,6 +1901,13 @@ class MLIRGenImpl
             }
 
             statement->processed = true;
+
+            // (a function declared below may have been called above)
+            if (statement == SyntaxKind::IfStatement && instanceNeverGoesOn
+                && llvm::none_of(blockAST->statements, [](Statement other) { return other == SyntaxKind::FunctionDeclaration; }))
+            {
+                break;
+            }
         }
 
         if (npuGroupLast >= 0)
@@ -3157,7 +3167,9 @@ class MLIRGenImpl
         // (an arrow the function calls where it is written runs inside it)
         auto funcOp = genContext.funcOp;
         auto writer = !genContext.immediatelyCalledIn.empty() ? StringRef(genContext.immediatelyCalledIn) : funcOp.getSymName();
-        if (writer.starts_with((declaring->fullName + "." CONSTRUCTOR_NAME).str()))
+        // (...and `readonly` is not there at run time: a key written through an `any` writes it, as JavaScript's does. Refused in
+        // the adapter that reads and writes a class's keys, the class had none, and no key of it was read, #2246)
+        if (writer.starts_with((declaring->fullName + "." CONSTRUCTOR_NAME).str()) || writer.starts_with(".any_keys_"))
         {
             return mlir::success();
         }
@@ -9729,7 +9741,7 @@ class MLIRGenImpl
     // in an instance of a generic function, `typeof v == "array"` of a `v` whose type is a union with no array in it: false,
     // as it is of a type that is no array - its branch is not made. It was, for an array of nothing known:
     // JSON.stringify of `[1, { d: "x" }]` (#1559)
-    bool isTypeOfTestOfNoMember(Expression condition, const GenContext &genContext)
+    bool isTypeOfTestOfNoMember(Expression condition, const GenContext &genContext, bool negated = false)
     {
         auto test = stripParentheses(condition);
         if (genContext.typeParamsWithArgs.empty() || test != SyntaxKind::BinaryExpression)
@@ -9741,7 +9753,9 @@ class MLIRGenImpl
         auto opCode = (SyntaxKind)binary->operatorToken;
         auto left = stripParentheses(binary->left);
         auto right = stripParentheses(binary->right);
-        if ((opCode != SyntaxKind::EqualsEqualsToken && opCode != SyntaxKind::EqualsEqualsEqualsToken)
+        // (negated: `typeof v !== "object"` of a union with no object in it, always true, #2253)
+        if ((negated ? opCode != SyntaxKind::ExclamationEqualsToken && opCode != SyntaxKind::ExclamationEqualsEqualsToken
+                     : opCode != SyntaxKind::EqualsEqualsToken && opCode != SyntaxKind::EqualsEqualsEqualsToken)
             || left != SyntaxKind::TypeOfExpression || right != SyntaxKind::StringLiteral)
         {
             return false;
@@ -9934,6 +9948,40 @@ class MLIRGenImpl
     mlir::LogicalResult checkSafeCastBoolean(Expression exprVal, bool inverse, ElseSafeCase *elseSafeCase, const GenContext &genContext)
     {
         auto exprEval = evaluate(exprVal, genContext);
+
+        // `{ cert: string } | false`, and an optional one: what is truthy is neither its `false`, nor null or undefined
+        // (`tls ? tls.cert : ""`, #2254)
+        auto optionalType = dyn_cast_or_null<mlir_ts::OptionalType>(exprEval);
+        if (auto unionType = dyn_cast_or_null<mlir_ts::UnionType>(optionalType ? optionalType.getElementType() : exprEval))
+        {
+            auto isFalse = [](mlir::Type member) {
+                auto literalType = dyn_cast<mlir_ts::LiteralType>(member);
+                auto value = literalType ? dyn_cast_or_null<mlir::BoolAttr>(literalType.getValue()) : mlir::BoolAttr();
+                return value && !value.getValue();
+            };
+            SmallVector<mlir::Type> members;
+            llvm::copy_if(unionType.getTypes(), std::back_inserter(members), [&](mlir::Type member) {
+                return !isFalse(member) && !isa<mlir_ts::NullType, mlir_ts::UndefinedType>(member);
+            });
+            if (!members.empty() && llvm::any_of(unionType.getTypes(), isFalse))
+            {
+                auto truthyType = members.size() == 1 ? members.front() : getUnionType(members);
+                if (!inverse)
+                {
+                    return addSafeCastStatement(exprVal, truthyType, false, nullptr, genContext);
+                }
+
+                if (elseSafeCase)
+                {
+                    elseSafeCase->expr = stripParenthesesAndUntangleEquals(exprVal);
+                    elseSafeCase->safeType = truthyType;
+                    return mlir::success();
+                }
+
+                return mlir::failure();
+            }
+        }
+
         if (auto optType = dyn_cast_or_null<mlir_ts::OptionalType>(exprEval))
         {
             return addSafeCastStatement(exprVal, optType.getElementType(), inverse, elseSafeCase, genContext);
@@ -10887,10 +10935,16 @@ class MLIRGenImpl
         }
 
         // (in a generator each loop's is told from another's by its place: a field of its own where their types differ)
+        // (its name's place too: the pass that lays the generator's fields out may hold the array where the one that makes the
+        // body does not - `for (const r of rows) for (const x of r) yield x;` - and each looked for the inner loop's field by
+        // another place: the inner loop took the outer one's array, #2245)
         if (genContext.allocateVarsInContextThis && !heldByLoop)
         {
-            arrayVar->pos = forOfStatementAST->expression->pos;
-            arrayVar->_end = forOfStatementAST->expression->_end;
+            for (auto node : std::initializer_list<ts::Node>{_a, arrayVar})
+            {
+                node->pos = forOfStatementAST->expression->pos;
+                node->_end = forOfStatementAST->expression->_end;
+            }
         }
 
         declarations.push_back(arrayVar);
@@ -19191,6 +19245,10 @@ class MLIRGenImpl
     llvm::DenseMap<std::pair<void *, int>, Expression> functionValueMethods;
     llvm::DenseSet<void *> literalsOfFunctionValues;
     bool isConverterName(Expression expression, const GenContext &genContext);
+    bool isTrueByTypeOf(Expression test, const GenContext &genContext);
+
+    Expression replacerOfTexts(Expression pattern, Expression replacer, const GenContext &genContext);
+
     Expression converterAsArrow(Expression argument, TypeNode parameterType);
     void convertersAsFunctions(NodeArray<Expression> &items, mlir::Type functionType, const GenContext &genContext);
     // `{}`: an object of no fields
@@ -22777,6 +22835,96 @@ class MLIRGenImpl
 
     // two shapes that differ only in a number field being an integer in one, a number in the other (`{ u: 3 }`, `{ u: 12.5 }`,
     // `[1]` and `[2.5]` inside): the one shape with `number` there; else none
+    // ...of fields: `[{ t: ["x"] }, { t: [] }]`, where a `[]` written there is an array of what the other element's is, as
+    // `[["x"], []]` is (emptyArrayFieldsOf, #2255: a row's `t` was `any[] | string[]`, read as the first of them)
+    mlir::Type mergeFieldTypes(mlir::Attribute fieldId, mlir::Type left, mlir::Type right)
+    {
+        auto name = dyn_cast_or_null<mlir::StringAttr>(fieldId);
+        auto leftArray = dyn_cast<mlir_ts::ArrayType>(left);
+        auto rightArray = dyn_cast<mlir_ts::ArrayType>(right);
+        if (name && leftArray && rightArray && left != right && emptyArrayFields.contains(name.getValue()))
+        {
+            if (isa<mlir_ts::AnyType>(leftArray.getElementType()))
+            {
+                return right;
+            }
+
+            if (isa<mlir_ts::AnyType>(rightArray.getElementType()))
+            {
+                return left;
+            }
+        }
+
+        return mergeNumericShapes(left, right);
+    }
+
+    // the fields an array literal's objects give as `[]`; not one that another of them gives an `any[]` of its own
+    llvm::StringSet<> emptyArrayFields;
+
+    void emptyArrayFieldsOf(const NodeArray<Expression> &elements, llvm::StringSet<> &names, llvm::StringSet<> &excluded,
+                            const GenContext &genContext)
+    {
+        for (auto element : elements)
+        {
+            auto object = stripParentheses(element);
+            if (object != SyntaxKind::ObjectLiteralExpression)
+            {
+                continue;
+            }
+
+            for (auto property : object.as<ObjectLiteralExpression>()->properties)
+            {
+                if (property == SyntaxKind::ShorthandPropertyAssignment)
+                {
+                    auto shorthand = property.as<ShorthandPropertyAssignment>()->name;
+                    auto type = evaluate(shorthand.as<Expression>(), genContext);
+                    if (auto arrayType = dyn_cast_or_null<mlir_ts::ArrayType>(type); arrayType && isa<mlir_ts::AnyType>(arrayType.getElementType()))
+                    {
+                        excluded.insert(MLIRHelper::getName(shorthand));
+                    }
+
+                    continue;
+                }
+
+                if (property != SyntaxKind::PropertyAssignment)
+                {
+                    continue;
+                }
+
+                auto assignment = property.as<PropertyAssignment>();
+                auto name = MLIRHelper::getName(assignment->name);
+                auto initializer = stripParentheses(assignment->initializer);
+                if (name.empty())
+                {
+                    continue;
+                }
+
+                if (initializer == SyntaxKind::ArrayLiteralExpression)
+                {
+                    if (initializer.as<ArrayLiteralExpression>()->elements.empty())
+                    {
+                        names.insert(name);
+                    }
+                }
+                else if (initializer == SyntaxKind::ObjectLiteralExpression)
+                {
+                    NodeArray<Expression> inner;
+                    inner.push_back(initializer);
+                    emptyArrayFieldsOf(inner, names, excluded, genContext);
+                }
+                else if (initializer == SyntaxKind::Identifier || initializer == SyntaxKind::PropertyAccessExpression
+                         || initializer == SyntaxKind::CallExpression || initializer == SyntaxKind::AsExpression)
+                {
+                    auto type = evaluate(initializer, genContext);
+                    if (auto arrayType = dyn_cast_or_null<mlir_ts::ArrayType>(type); arrayType && isa<mlir_ts::AnyType>(arrayType.getElementType()))
+                    {
+                        excluded.insert(name);
+                    }
+                }
+            }
+        }
+    }
+
     mlir::Type mergeNumericShapes(mlir::Type left, mlir::Type right, bool ofObjects = false)
     {
         if (left == right)
@@ -22866,7 +23014,7 @@ class MLIRGenImpl
                     return mlir::Type();
                 }
 
-                auto fieldType = mergeNumericShapes(field.type, inSmaller->type);
+                auto fieldType = mergeFieldTypes(field.id, field.type, inSmaller->type);
                 if (!fieldType)
                 {
                     return mlir::Type();
@@ -22898,7 +23046,7 @@ class MLIRGenImpl
                 return mlir::Type();
             }
 
-            auto fieldType = mergeNumericShapes(leftField.type, rightField.type);
+            auto fieldType = mergeFieldTypes(leftField.id, leftField.type, rightField.type);
             // a field made optional by the elements before (`[{ name: "a" }, {}, { name: "b" }]`: `{ name?: string }`
             // so far, then `{ name: string }`) stays optional: the shape was a union of the two, and the field read
             // undefined given for `{ name?: string }` (#1851)
@@ -23430,6 +23578,20 @@ class MLIRGenImpl
 
     mlir::LogicalResult processArrayValues(NodeArray<Expression> arrayElements, SmallVector<ArrayElement> &values, struct ArrayInfo &arrayInfo, const GenContext &genContext)
     {
+        llvm::StringSet<> emptyFields;
+        if (!genContext.receiverType && arrayElements.size() > 1)
+        {
+            llvm::StringSet<> excludedFields;
+            emptyArrayFieldsOf(arrayElements, emptyFields, excludedFields, genContext);
+            for (auto &excluded : excludedFields)
+            {
+                emptyFields.erase(excluded.getKey());
+            }
+        }
+
+        std::swap(emptyArrayFields, emptyFields);
+        auto restoreFields = llvm::make_scope_exit([&]() { std::swap(emptyArrayFields, emptyFields); });
+
         // check receiverType
         if (genContext.receiverType)
         {
@@ -30189,6 +30351,8 @@ class MLIRGenImpl
     mlir::Type processConditionalForType(ConditionalTypeNode conditionalTypeNode, mlir::Type checkType, mlir::Type extendsType, mlir::Type inferType, GenContext &genContext);
 
     mlir::Type getConditionalType(ConditionalTypeNode conditionalTypeNode, const GenContext &genContext);
+
+    mlir::Type getConditionalTypeOfTemplate(ConditionalTypeNode conditionalTypeNode, mlir::Type checkType, const GenContext &genContext);
 
     mlir::Type getKeyOf(TypeOperatorNode typeOperatorNode, const GenContext &genContext);
 

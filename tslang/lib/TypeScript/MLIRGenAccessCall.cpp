@@ -14731,10 +14731,27 @@ function __gpu_sort_T(__a: T[]) {
             auto name = nameOf(property);
             return name && name == SyntaxKind::ComputedPropertyName;
         });
+        // `{ [k()]: v(), [k()]: w() }`: JavaScript makes a key, then its value, then the next key. A key that does something,
+        // after a property that does, is made here only to see that it is no constant, and again in its place (#2260)
+        auto doesSomething = [](Node node) {
+            auto found = node == SyntaxKind::CallExpression || node == SyntaxKind::NewExpression;
+            FilterVisitorAST<Node> callVisitor(SyntaxKind::CallExpression, [&](auto) { found = true; });
+            FilterVisitorAST<Node> newVisitor(SyntaxKind::NewExpression, [&](auto) { found = true; });
+            FilterVisitorAST<Node> postfixVisitor(SyntaxKind::PostfixUnaryExpression, [&](auto) { found = true; });
+            FilterVisitorAST<Node> prefixVisitor(SyntaxKind::PrefixUnaryExpression, [&](auto) { found = true; });
+            callVisitor.visit(node);
+            newVisitor.visit(node);
+            postfixVisitor.visit(node);
+            prefixVisitor.visit(node);
+            return found;
+        };
+        auto afterEffect = false;
         if (anyComputed)
         {
             for (auto [index, property] : llvm::enumerate(objectLiteral->properties))
             {
+                auto isAfterEffect = afterEffect;
+                afterEffect = afterEffect || doesSomething(property);
                 auto name = nameOf(property);
                 if (!name || name != SyntaxKind::ComputedPropertyName)
                 {
@@ -14755,6 +14772,10 @@ function __gpu_sort_T(__a: T[]) {
                     continue;
                 }
 
+                auto madeAgain = isAfterEffect && doesSomething(expression);
+                auto *keyBlock = builder.getInsertionBlock();
+                auto before = builder.getInsertionPoint();
+                auto *lastBefore = before == keyBlock->begin() ? nullptr : &*std::prev(before);
                 auto keyResult = mlirGen(expression, genContext);
                 if (keyResult.failed_or_no_value())
                 {
@@ -14785,6 +14806,21 @@ function __gpu_sort_T(__a: T[]) {
                 else
                 {
                     runTimeKey = true;
+                    if (madeAgain && builder.getInsertionBlock() == keyBlock)
+                    {
+                        while (builder.getInsertionPoint() != keyBlock->begin())
+                        {
+                            auto *made = &*std::prev(builder.getInsertionPoint());
+                            if (made == lastBefore || !made->use_empty())
+                            {
+                                break;
+                            }
+
+                            made->erase();
+                        }
+
+                        computedKeys[index] = mlir::Value();
+                    }
                 }
             }
         }

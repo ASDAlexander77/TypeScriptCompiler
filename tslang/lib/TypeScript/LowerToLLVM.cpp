@@ -3063,12 +3063,7 @@ struct ConstantOpLowering : public TsLlvmPattern<mlir_ts::ConstantOp>
         {
             LLVMCodeHelper ch(constantOp, rewriter, getTypeConverter(), tsLlvmContext->compileOptions);
 
-            auto name = cast<StringAttr>(constantOp.getValue()).getValue();
-            auto text = MLIRHelper::symbolText(name);
-            text.push_back('\0');
-            text.append(name.str());
-
-            rewriter.replaceOp(constantOp, ch.getOrCreateGlobalString(text));
+            rewriter.replaceOp(constantOp, ch.getOrCreateGlobalSymbol(cast<StringAttr>(constantOp.getValue()).getValue()));
             return success();
         }
 

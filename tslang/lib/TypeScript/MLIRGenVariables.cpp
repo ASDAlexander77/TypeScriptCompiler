@@ -3080,6 +3080,21 @@ namespace mlirgen
         NodeArray<ParameterDeclaration> parameters;
         for (auto parameter : function->parameters)
         {
+            // (`d = 0` is a number, as `d: number = 0` is, #2248)
+            if (!parameter->type && parameter->initializer && !parameter->dotDotDotToken)
+            {
+                auto kind = (SyntaxKind)parameter->initializer;
+                auto typeKind = kind == SyntaxKind::NumericLiteral ? SyntaxKind::NumberKeyword
+                    : kind == SyntaxKind::StringLiteral ? SyntaxKind::StringKeyword
+                    : kind == SyntaxKind::TrueKeyword || kind == SyntaxKind::FalseKeyword ? SyntaxKind::BooleanKeyword
+                    : SyntaxKind::Unknown;
+                if (typeKind != SyntaxKind::Unknown)
+                {
+                    parameter = nf.createParameterDeclaration(parameter->modifiers, undefined, parameter->name, undefined,
+                                                              nf.createToken(typeKind).as<TypeNode>(), parameter->initializer);
+                }
+            }
+
             if (!parameter->type)
             {
                 return mlir::Type();

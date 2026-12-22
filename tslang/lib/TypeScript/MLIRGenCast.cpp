@@ -2196,7 +2196,10 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         if (auto heldClass = inspectedClassItself(value))
         {
             auto nameOf = [](ClassInfo::TypePtr info) { return info->fullName.str().substr(0, info->fullName.find('<')); };
-            auto shortName = [](StringRef name) { return name.rsplit('.').second.empty() ? name.str() : name.rsplit('.').second.str(); };
+            auto shortName = [](StringRef name) {
+                auto last = name.rsplit('.').second.empty() ? name : name.rsplit('.').second;
+                return last.substr(0, last.find(CLASS_EXPRESSION_COPY_MARK)).str();
+            };
             auto text = "[class " + shortName(nameOf(heldClass))
                 + (heldClass->baseClasses.empty() ? "" : " extends " + shortName(nameOf(heldClass->baseClasses.front()))) + "]";
             return V(builder.create<mlir_ts::ConstantOp>(location, stringType, getStringAttr(text)));

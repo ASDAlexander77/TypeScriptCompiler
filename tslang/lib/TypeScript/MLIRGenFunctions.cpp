@@ -619,6 +619,13 @@ namespace mlirgen
                 }
             }
 
+            // `p: E[K]` of a member that is void (`{ logout: void }`): given `undefined`, or nothing (#2247). Not a parameter
+            // written `void`
+            if (isa<mlir_ts::VoidType>(type) && arg->type && arg->type != SyntaxKind::VoidKeyword)
+            {
+                type = getUndefinedType();
+            }
+
             if (isa<mlir_ts::VoidType>(type))
             {
                 emitError(location) << TSLANG_CODE(20513) << "'Void' can't be used as parameter type";
@@ -1194,7 +1201,7 @@ namespace mlirgen
                  && (functionLikeDeclarationBaseAST->internalFlags & InternalFlags::GeneratorWrapper) != InternalFlags::GeneratorWrapper
                  && !functionLikeDeclarationBaseAST->asteriskToken
                  && !hasModifier(functionLikeDeclarationBaseAST, SyntaxKind::AsyncKeyword)
-                 && llvm::all_of(functionLikeDeclarationBaseAST->parameters, [](auto parameter) { return !!parameter->type; })
+                 && llvm::all_of(functionLikeDeclarationBaseAST->parameters, [](auto parameter) { return (bool)parameter->type || (bool)parameter->initializer; })
                  && (!getFunctionMap().count(funcProto->getNameWithoutNamespace())
                      || preRegisteredFunctions.contains(funcProto->getNameWithoutNamespace())))
         {
@@ -3275,7 +3282,7 @@ namespace mlirgen
         // `xs.sort(by<Item, "n">("n"))` of `by = <T, K extends keyof T>(k: K) => (a: T, b: T) => ...`: what is asked for is
         // what the call returns, not the function called - it was made one that returns sort's number (#2206)
         if (instantiateSpecializedFunction && functionLikeDeclarationBaseAST->typeParameters.size() > 0
-            && llvm::all_of(functionLikeDeclarationBaseAST->parameters, [](auto parameter) { return !!parameter->type; }))
+            && llvm::all_of(functionLikeDeclarationBaseAST->parameters, [](auto parameter) { return (bool)parameter->type || (bool)parameter->initializer; }))
         {
             funcDeclGenContext.clearReceiverTypes();
         }
