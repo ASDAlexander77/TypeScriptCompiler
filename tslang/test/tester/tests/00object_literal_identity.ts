@@ -72,11 +72,11 @@ function main() {
     copy.x = 99;
     assert(q.x == 30);
 
-    // a tuple stays a value
+    // a tuple stays a value: a copy to write to is made as one (`let u = t; u[0] = 7` is an error, #2395)
     const t: [x: number, y: number] = [1, 2];
-    let u = t;
+    let u: [x: number, y: number] = [...t];
     u[0] = 7;
-    assert(t[0] == 1);
+    assert(t[0] == 1 && u[0] == 7);
 
     print("done.");
 }
