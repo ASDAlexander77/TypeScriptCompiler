@@ -565,6 +565,114 @@ namespace mlirgen
         walkStatements(sourceFile->statements);
     }
 
+    // `type Sink = { next(v: number): void }; k.next = v => ...`: a method's slot holds a function called with the object, and
+    // no captures (#2209), so a member the file assigns to is what TypeScript's assignment makes of it, a function field:
+    // `next: (v: number) => void`, in the file's type literals and object literals. Not where a method of that name says
+    // `this`, which a function field has none of: assigning to it is an error (20888). (#2221)
+    static void assignedMethodsAsFields(SourceFile sourceFile)
+    {
+        llvm::StringSet<> assigned;
+        FilterVisitorAST<BinaryExpression> assignments(SyntaxKind::BinaryExpression, [&](auto binary) {
+            if (binary->operatorToken == SyntaxKind::EqualsToken && binary->left == SyntaxKind::PropertyAccessExpression)
+            {
+                assigned.insert(MLIRHelper::getName(binary->left.template as<PropertyAccessExpression>()->name));
+            }
+        });
+        for (auto statement : sourceFile->statements)
+        {
+            assignments.visit(statement);
+        }
+
+        if (assigned.empty())
+        {
+            return;
+        }
+
+        // a class's method stays one, and a member of its name with it: an object of the class is given as the type
+        FilterVisitorAST<Node> classMethods(SyntaxKind::MethodDeclaration, [&](auto node) {
+            auto method = node.template as<MethodDeclaration>();
+            auto saysObject = method->parent == SyntaxKind::ClassDeclaration || method->parent == SyntaxKind::ClassExpression
+                || !method->body || !!method->asteriskToken || !method->typeParameters.empty();
+            if (!saysObject)
+            {
+                FilterVisitorSkipOwnThisAST<Node> thisReads(SyntaxKind::ThisKeyword, [&](auto) { saysObject = true; });
+                thisReads.visit(method->body);
+                FilterVisitorSkipOwnThisAST<Node> superReads(SyntaxKind::SuperKeyword, [&](auto) { saysObject = true; });
+                superReads.visit(method->body);
+                FilterVisitorSkipOwnThisAST<Identifier> argumentsReads(SyntaxKind::Identifier, [&](auto identifier) {
+                    saysObject |= MLIRHelper::getName(identifier) == "arguments";
+                });
+                argumentsReads.visit(method->body);
+            }
+
+            if (saysObject)
+            {
+                assigned.erase(MLIRHelper::getName(method->name));
+            }
+        });
+        for (auto statement : sourceFile->statements)
+        {
+            classMethods.visit(statement);
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        auto placed = [](auto made, Node source) {
+            made->pos = source->pos;
+            made->_end = source->_end;
+            return made;
+        };
+        FilterVisitorAST<TypeLiteralNode> typeLiterals(SyntaxKind::TypeLiteral, [&](auto typeLiteral) {
+            for (auto &member : typeLiteral->members)
+            {
+                if (member != SyntaxKind::MethodSignature)
+                {
+                    continue;
+                }
+
+                auto method = Node(member).template as<MethodSignature>();
+                if (method->name != SyntaxKind::Identifier || !method->typeParameters.empty() || !method->type
+                    || !assigned.contains(MLIRHelper::getName(method->name)))
+                {
+                    continue;
+                }
+
+                auto functionType = placed(nf.createFunctionTypeNode(undefined, method->parameters, method->type), method);
+                auto property = placed(nf.createPropertySignature(undefined, method->name, method->questionToken,
+                                                                  functionType.template as<TypeNode>()), method);
+                functionType->parent = property;
+                property->parent = method->parent;
+                member = property.template as<TypeElement>();
+            }
+        });
+        FilterVisitorAST<ObjectLiteralExpression> objectLiterals(SyntaxKind::ObjectLiteralExpression, [&](auto objectLiteral) {
+            for (auto &member : objectLiteral->properties)
+            {
+                if (member != SyntaxKind::MethodDeclaration)
+                {
+                    continue;
+                }
+
+                auto method = Node(member).template as<MethodDeclaration>();
+                if (method->name != SyntaxKind::Identifier || !assigned.contains(MLIRHelper::getName(method->name)))
+                {
+                    continue;
+                }
+
+                auto arrow = placed(nf.createArrowFunction(method->modifiers, undefined, method->parameters, method->type,
+                                                           nf.createToken(SyntaxKind::EqualsGreaterThanToken), method->body), method);
+                auto property = placed(nf.createPropertyAssignment(method->name, arrow), method);
+                arrow->parent = property;
+                property->parent = objectLiteral;
+                member = property;
+            }
+        });
+        for (auto statement : sourceFile->statements)
+        {
+            typeLiterals.visit(statement);
+            objectLiterals.visit(statement);
+        }
+    }
+
     // Properties a function is given after it (`function foo() {} foo.bar = 12; foo["baz"] = "ok";`, a const holding an
     // arrow or a function expression too): TypeScript's expando declarations, a namespace merged with the function.
     // The first assignment of each property, at the file's top level, is that namespace's exported `let` with the
@@ -573,6 +681,7 @@ namespace mlirgen
     static void lowerExpandoAssignments(SourceFile sourceFile)
     {
         MLIRGenImpl::lowerSelfReadingObjectAssign(sourceFile->statements);
+        assignedMethodsAsFields(sourceFile);
 
         // the functions of the file's top level, and whether each is exported
         llvm::StringMap<bool> functions;

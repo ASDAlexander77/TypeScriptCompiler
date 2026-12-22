@@ -14538,9 +14538,15 @@ class MLIRGenImpl
             LLVM_DEBUG(llvm::dbgs() << "\n!! Dest type: " << destType << "\n";);
 
             // `k.next = f` of a method `next(v: number): void`: called with k first, `f` read its arguments one off (#2209)
+            // (an object literal's own method has the literal's storage for its `this`)
+            auto isObjectOfLiteral = [](mlir::Type type) {
+                auto objectType = dyn_cast<mlir_ts::ObjectType>(type);
+                return objectType && isa<mlir_ts::ObjectStorageType>(objectType.getStorageType());
+            };
             if (auto slotType = dyn_cast<mlir_ts::FunctionType>(destType);
-                slotType && isa<mlir_ts::BoundRefType>(loadOp.getReference().getType()) && slotType.getNumInputs() > 0
-                && isa<mlir_ts::OpaqueType>(slotType.getInput(0)) && mth.isAnyFunctionType(savingValue.getType()))
+                slotType && slotType.getNumInputs() > 0 && mth.isAnyFunctionType(savingValue.getType())
+                && ((isa<mlir_ts::BoundRefType>(loadOp.getReference().getType()) && isa<mlir_ts::OpaqueType>(slotType.getInput(0)))
+                    || isObjectOfLiteral(slotType.getInput(0))))
             {
                 auto inputs = mth.getParamsFromFuncRef(savingValue.getType());
                 if (inputs.empty() || !isa<mlir_ts::OpaqueType, mlir_ts::ObjectType>(inputs.front())
@@ -15086,6 +15092,18 @@ class MLIRGenImpl
         if (mth.isAnyFunctionType(leftExpressionValue.getType()))
         {
             rightExprGenContext.receiverFuncType = leftExpressionValue.getType();
+            // a literal's method has the literal for its `this`, which is no parameter of `k.next = function (v) { ... }`: `v` was
+            // typed as the object, and called with it (#2221)
+            if (isa<mlir_ts::FunctionType, mlir_ts::BoundFunctionType>(leftExpressionValue.getType()))
+            {
+                auto methodType = mth.GetFunctionType(leftExpressionValue.getType());
+                auto thisType = methodType.getNumInputs() > 0 ? dyn_cast<mlir_ts::ObjectType>(methodType.getInput(0)) : mlir_ts::ObjectType();
+                if (thisType && isa<mlir_ts::ObjectStorageType>(thisType.getStorageType()))
+                {
+                    rightExprGenContext.receiverFuncType = mlir_ts::FunctionType::get(
+                        builder.getContext(), methodType.getInputs().drop_front(), methodType.getResults(), methodType.isVarArg());
+                }
+            }
         }
 
         // a narrowed variable (addSafeCastStatement) takes a value of the type it is declared with:

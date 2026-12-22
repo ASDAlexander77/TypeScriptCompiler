@@ -87,6 +87,19 @@ foreach(model gc rc own)
     endif()
 endforeach()
 
+# A method of a literal that says `this` is no field a function can be stored in (#2221: the function was called with the object)
+foreach(model gc rc own)
+    execute_process(COMMAND "${TSLANG}" --emit=mlir -mm=${model} ${paths} "${SOURCE_DIR}/method_with_this_assigned.ts" -o -
+        WORKING_DIRECTORY "${WORK_DIR}"
+        OUTPUT_VARIABLE out
+        ERROR_VARIABLE err
+        RESULT_VARIABLE status)
+    if(status EQUAL 0 OR NOT "${err}" MATCHES "method_with_this_assigned[.]ts:3:1: error: a function value of type .* can't be stored as a method"
+       OR "${err}" MATCHES "Stack dump|Assertion failed")
+        message(FATAL_ERROR "method_with_this_assigned.ts (${model}): expected one error, got exit ${status}\n${err}")
+    endif()
+endforeach()
+
 # A Map refused for what it holds (20541) has its error alone: not one more for each get/set of it, which went on as
 # one of `any`s ("element access of a value of type 'any'", "Can't resolve variable", #2078)
 execute_process(COMMAND "${TSLANG}" --emit=mlir -mm=own ${paths} "${SOURCE_DIR}/map_of_arrays_refused_once.ts" -o -
