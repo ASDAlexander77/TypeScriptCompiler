@@ -20060,33 +20060,47 @@ class MLIRGenImpl
     // included: a narrowed `let` one of them names is no longer narrowed in a closure (closureWidenedNarrowing)
     std::shared_ptr<llvm::StringSet<>> assignedNamesIn(Node body)
     {
+        // (work lists, not recursion: a body's long binary expression, `0 + 1 + ... + 999`, is as deep as it is long, #1439)
         auto names = std::make_shared<llvm::StringSet<>>();
-        std::function<void(Node)> namesIn = [&](Node node) {
-            node = node == SyntaxKind::ParenthesizedExpression ? node.as<ParenthesizedExpression>()->expression.as<Node>() : node;
-            if (node == SyntaxKind::Identifier)
+        auto namesIn = [&](Node target) {
+            SmallVector<Node> targets{target};
+            while (!targets.empty())
             {
-                names->insert(MLIRHelper::getName(node.as<Identifier>()));
-                return;
-            }
+                auto node = targets.pop_back_val();
+                node = node == SyntaxKind::ParenthesizedExpression ? node.as<ParenthesizedExpression>()->expression.as<Node>() : node;
+                if (!node)
+                {
+                    continue;
+                }
 
-            if (node == SyntaxKind::ArrayLiteralExpression || node == SyntaxKind::ObjectLiteralExpression
-                || node == SyntaxKind::PropertyAssignment || node == SyntaxKind::ShorthandPropertyAssignment
-                || node == SyntaxKind::SpreadElement || node == SyntaxKind::SpreadAssignment
-                || node == SyntaxKind::BinaryExpression)
-            {
-                ts::FuncT<> visitNode = [&](Node child) -> Node { namesIn(child); return undefined; };
-                ts::ArrayFuncT<> visitArray = [&](NodeArray<Node> children) -> Node {
-                    for (auto child : children) namesIn(child);
-                    return undefined;
-                };
-                ts::forEachChild(node, visitNode, visitArray);
+                if (node == SyntaxKind::Identifier)
+                {
+                    names->insert(MLIRHelper::getName(node.as<Identifier>()));
+                    continue;
+                }
+
+                if (node == SyntaxKind::ArrayLiteralExpression || node == SyntaxKind::ObjectLiteralExpression
+                    || node == SyntaxKind::PropertyAssignment || node == SyntaxKind::ShorthandPropertyAssignment
+                    || node == SyntaxKind::SpreadElement || node == SyntaxKind::SpreadAssignment
+                    || node == SyntaxKind::BinaryExpression)
+                {
+                    ts::FuncT<> visitNode = [&](Node child) -> Node { targets.push_back(child); return undefined; };
+                    ts::ArrayFuncT<> visitArray = [&](NodeArray<Node> children) -> Node {
+                        for (auto child : children) targets.push_back(child);
+                        return undefined;
+                    };
+                    ts::forEachChild(node, visitNode, visitArray);
+                }
             }
         };
 
-        std::function<void(Node)> visit = [&](Node node) {
+        SmallVector<Node> work{body};
+        while (!work.empty())
+        {
+            auto node = work.pop_back_val();
             if (!node)
             {
-                return;
+                continue;
             }
 
             if (node == SyntaxKind::BinaryExpression)
@@ -20119,15 +20133,14 @@ class MLIRGenImpl
                 }
             }
 
-            ts::FuncT<> visitNode = [&](Node child) -> Node { visit(child); return undefined; };
+            ts::FuncT<> visitNode = [&](Node child) -> Node { work.push_back(child); return undefined; };
             ts::ArrayFuncT<> visitArray = [&](NodeArray<Node> children) -> Node {
-                for (auto child : children) visit(child);
+                for (auto child : children) work.push_back(child);
                 return undefined;
             };
             ts::forEachChild(node, visitNode, visitArray);
-        };
+        }
 
-        visit(body);
         return names;
     }
 
