@@ -4778,11 +4778,16 @@ namespace mlirgen
 
         // a generic function given by its name (`[1, 2].map(twice)`): `(a) => twice(a)`, made for what it is called with.
         // Given as it is, it was no instance, and nothing told the call what it gives back (#2076)
-        for (auto &argument : callExpression->arguments)
+        // (not to a compiler builtin, `__read_held_object<string>(value, ofValue)`, which takes the function's name)
+        auto calleeName = callExpr == SyntaxKind::Identifier ? MLIRHelper::getName(callExpr.as<Identifier>()) : std::string();
+        if (!StringRef(calleeName).starts_with("__"))
         {
-            if (auto wrapped = genericFunctionAsCallback(argument, genContext))
+            for (auto &argument : callExpression->arguments)
             {
-                argument = wrapped;
+                if (auto wrapped = genericFunctionAsCallback(argument, genContext))
+                {
+                    argument = wrapped;
+                }
             }
         }
 
