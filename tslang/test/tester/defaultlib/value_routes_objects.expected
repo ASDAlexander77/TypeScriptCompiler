@@ -1,0 +1,301 @@
+ints any 30.5,1,1.5
+written 40.5,1,1.5,3.75
+ints any_anno 30.5,1,1.5
+written 40.5,1,1.5,3.75
+ints unknown 30.5,1,1.5
+written 40.5,1,1.5,3.75
+ints any_field 30.5,1,1.5
+written 40.5,1,1.5,3.75
+ints any_arr 30.5,1,1.5
+written 40.5,1,1.5,3.75
+ints orNull 30.5,1,1.5
+written 40.5,1,1.5,3.75
+ints orUndef 30.5,1,1.5
+written 40.5,1,1.5,3.75
+ints union 30.5,1,1.5
+written 40.5,1,1.5,3.75
+ints recUndef 30.5,1,1.5
+written 40.5,1,1.5,3.75
+ints recAsRec 30.5,1,1.5
+written 40.5,1,1.5,3.75
+ints mapAny 30.5,1,1.5
+written 40.5,1,1.5,3.75
+ints arrOpt 30.5,1,1.5
+written 40.5,1,1.5,3.75
+ints generic 30.5,1,1.5
+written 40.5,1,1.5,3.75
+ints genField 30.5,1,1.5
+written 40.5,1,1.5,3.75
+ints genAny 30.5,1,1.5
+written 40.5,1,1.5,3.75
+ints spread 30.5,1,1.5
+written 40.5,1,1.5,3.75
+ints destr 30.5,1,1.5
+written 40.5,1,1.5,3.75
+ints promise 30.5,1,1.5
+written 40.5,1,1.5,3.75
+ints cond 30.5,1,1.5
+written 40.5,1,1.5,3.75
+ints entries 30.5,1,1.5
+written 40.5,1,1.5,3.75
+strs any a-b2
+written zz-b2
+strs any_anno a-b2
+written zz-b2
+strs unknown a-b2
+written zz-b2
+strs any_field a-b2
+written zz-b2
+strs any_arr a-b2
+written zz-b2
+strs orNull a-b2
+written zz-b2
+strs orUndef a-b2
+written zz-b2
+strs union a-b2
+written zz-b2
+strs recUndef a-b2
+written zz-b2
+strs recAsRec a-b2
+written zz-b2
+strs mapAny a-b2
+written zz-b2
+strs arrOpt a-b2
+written zz-b2
+strs generic a-b2
+written zz-b2
+strs genField a-b2
+written zz-b2
+strs genAny a-b2
+written zz-b2
+strs spread a-b2
+written zz-b2
+strs destr a-b2
+written zz-b2
+strs promise a-b2
+written zz-b2
+strs cond a-b2
+written zz-b2
+strs entries a-b2
+written zz-b2
+rows any 1.5
+written 2.5
+rows any_anno 1.5
+written 2.5
+rows unknown 1.5
+written 2.5
+rows any_field 1.5
+written 2.5
+rows any_arr 1.5
+written 2.5
+rows orNull 1.5
+written 2.5
+rows orUndef 1.5
+written 2.5
+rows union 1.5
+written 2.5
+rows recUndef 1.5
+written 2.5
+rows recAsRec 1.5
+written 2.5
+rows mapAny 1.5
+written 2.5
+rows arrOpt 1.5
+written 2.5
+rows generic 1.5
+written 2.5
+rows genField 1.5
+written 2.5
+rows genAny 1.5
+written 2.5
+rows spread 1.5
+written 2.5
+rows destr 1.5
+written 2.5
+rows promise 1.5
+written 2.5
+rows cond 1.5
+written 2.5
+rows entries 1.5
+written 2.5
+obj any 0.5s
+written 1.25s
+obj any_anno 0.5s
+written 1.25s
+obj unknown 0.5s
+written 1.25s
+obj any_field 0.5s
+written 1.25s
+obj any_arr 0.5s
+written 1.25s
+obj orNull 0.5s
+written 1.25s
+obj orUndef 0.5s
+written 1.25s
+obj union 0.5s
+written 1.25s
+obj recUndef 0.5s
+written 1.25s
+obj recAsRec 0.5s
+written 1.25s
+obj mapAny 0.5s
+written 1.25s
+obj arrOpt 0.5s
+written 1.25s
+obj generic 0.5s
+written 1.25s
+obj genField 0.5s
+written 1.25s
+obj genAny 0.5s
+written 1.25s
+obj spread 0.5s
+written 1.25s
+obj destr 0.5s
+written 1.25s
+obj promise 0.5s
+written 1.25s
+obj cond 0.5s
+written 1.25s
+obj entries 0.5s
+written 1.25s
+opt any 0.5undefined
+written 0.5new
+opt any_anno 0.5undefined
+written 0.5new
+opt unknown 0.5undefined
+written 0.5new
+opt any_field 0.5undefined
+written 0.5new
+opt any_arr 0.5undefined
+written 0.5new
+opt orNull 0.5undefined
+written 0.5new
+opt orUndef 0.5undefined
+written 0.5new
+opt union 0.5undefined
+written 0.5new
+opt recUndef 0.5undefined
+written 0.5new
+opt recAsRec 0.5undefined
+written 0.5new
+opt mapAny 0.5undefined
+written 0.5new
+opt arrOpt 0.5undefined
+written 0.5new
+opt generic 0.5undefined
+written 0.5new
+opt genField 0.5undefined
+written 0.5new
+opt genAny 0.5undefined
+written 0.5new
+opt spread 0.5undefined
+written 0.5new
+opt destr 0.5undefined
+written 0.5new
+opt promise 0.5undefined
+written 0.5new
+opt cond 0.5undefined
+written 0.5new
+opt entries 0.5undefined
+written 0.5new
+nest any 0.51
+written 1.751
+nest any_anno 0.51
+written 1.751
+nest unknown 0.51
+written 1.751
+nest any_field 0.51
+written 1.751
+nest any_arr 0.51
+written 1.751
+nest orNull 0.51
+written 1.751
+nest orUndef 0.51
+written 1.751
+nest union 0.51
+written 1.751
+nest recUndef 0.51
+written 1.751
+nest recAsRec 0.51
+written 1.751
+nest mapAny 0.51
+written 1.751
+nest arrOpt 0.51
+written 1.751
+nest generic 0.51
+written 1.751
+nest genField 0.51
+written 1.751
+nest genAny 0.51
+written 1.751
+nest spread 0.51
+written 1.751
+nest destr 0.51
+written 1.751
+nest promise 0.51
+written 1.751
+nest cond 0.51
+written 1.751
+nest entries 0.51
+written 1.751
+objs any 0.5undefined,1q
+written 0.5w,1q
+objs any_anno 0.5undefined,1q
+written 0.5w,1q
+objs unknown 0.5undefined,1q
+written 0.5w,1q
+objs any_field 0.5undefined,1q
+written 0.5w,1q
+objs any_arr 0.5undefined,1q
+written 0.5w,1q
+objs orNull 0.5undefined,1q
+written 0.5w,1q
+objs orUndef 0.5undefined,1q
+written 0.5w,1q
+objs union 0.5undefined,1q
+written 0.5w,1q
+objs recUndef 0.5undefined,1q
+written 0.5w,1q
+objs recAsRec 0.5undefined,1q
+written 0.5w,1q
+objs mapAny 0.5undefined,1q
+written 0.5w,1q
+objs arrOpt 0.5undefined,1q
+written 0.5w,1q
+objs generic 0.5undefined,1q
+written 0.5w,1q
+objs genField 0.5undefined,1q
+written 0.5w,1q
+objs genAny 0.5undefined,1q
+written 0.5w,1q
+objs spread 0.5undefined,1q
+written 0.5w,1q
+objs destr 0.5undefined,1q
+written 0.5w,1q
+objs promise 0.5undefined,1q
+written 0.5w,1q
+objs cond 0.5undefined,1q
+written 0.5w,1q
+objs entries 0.5undefined,1q
+written 0.5w,1q
+tuple any 0.5t
+tuple any_anno 0.5t
+tuple unknown 0.5t
+tuple any_field 0.5t
+tuple any_arr 0.5t
+tuple orNull 0.5t
+tuple orUndef 0.5t
+tuple union 0.5t
+tuple recUndef 0.5t
+tuple recAsRec 0.5t
+tuple mapAny 0.5t
+tuple arrOpt 0.5t
+tuple generic 0.5t
+tuple genField 0.5t
+tuple genAny 0.5t
+tuple spread 0.5t
+tuple destr 0.5t
+tuple promise 0.5t
+tuple cond 0.5t
+tuple entries 0.5t
+done.

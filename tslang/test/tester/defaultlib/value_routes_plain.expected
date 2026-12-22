@@ -1,0 +1,221 @@
+int any 5.5
+int any_anno 5.5
+int unknown 5.5
+int any_field 5.5
+int any_arr 5.5
+int orNull 5.5
+int orUndef 5.5
+int union 5.5
+int recUndef 5.5
+int recAsRec 5.5
+int mapAny 5.5
+int arrOpt 5.5
+int generic 5.5
+int genField 5.5
+int genAny 5.5
+int spread 5.5
+int destr 5.5
+int promise 5.5
+int cond 5.5
+int entries 5.5
+str any 2hi
+str any_anno 2hi
+str unknown 2hi
+str any_field 2hi
+str any_arr 2hi
+str orNull 2hi
+str orUndef 2hi
+str union 2hi
+str recUndef 2hi
+str recAsRec 2hi
+str mapAny 2hi
+str arrOpt 2hi
+str generic 2hi
+str genField 2hi
+str genAny 2hi
+str spread 2hi
+str destr 2hi
+str promise 2hi
+str cond 2hi
+str entries 2hi
+bool any y
+bool any_anno y
+bool unknown y
+bool any_field y
+bool any_arr y
+bool orNull y
+bool orUndef y
+bool union y
+bool recUndef y
+bool recAsRec y
+bool mapAny y
+bool arrOpt y
+bool generic y
+bool genField y
+bool genAny y
+bool spread y
+bool destr y
+bool promise y
+bool cond y
+bool entries y
+fn any 3
+fn any_anno 3
+fn unknown 3
+fn any_field 3
+fn any_arr 3
+fn orNull 3
+fn orUndef 3
+fn union 3
+fn recUndef 3
+fn recAsRec 3
+fn mapAny 3
+fn arrOpt 3
+fn generic 3
+fn genField 3
+fn genAny 3
+fn spread 3
+fn destr 3
+fn promise 3
+fn cond 3
+fn entries 3
+map any 0.51
+written 0.52
+map any_anno 0.51
+written 0.52
+map unknown 0.51
+written 0.52
+map any_field 0.51
+written 0.52
+map any_arr 0.51
+written 0.52
+map orNull 0.51
+written 0.52
+map orUndef 0.51
+written 0.52
+map union 0.51
+written 0.52
+map recUndef 0.51
+written 0.52
+map recAsRec 0.51
+written 0.52
+map mapAny 0.51
+written 0.52
+map arrOpt 0.51
+written 0.52
+map generic 0.51
+written 0.52
+map genField 0.51
+written 0.52
+map genAny 0.51
+written 0.52
+map spread 0.51
+written 0.52
+map destr 0.51
+written 0.52
+map promise 0.51
+written 0.52
+map cond 0.51
+written 0.52
+map entries 0.51
+written 0.52
+rec any 0.5k
+written 0.5k,z
+rec any_anno 0.5k
+written 0.5k,z
+rec unknown 0.5k
+written 0.5k,z
+rec any_field 0.5k
+written 0.5k,z
+rec any_arr 0.5k
+written 0.5k,z
+rec orNull 0.5k
+written 0.5k,z
+rec orUndef 0.5k
+written 0.5k,z
+rec union 0.5k
+written 0.5k,z
+rec recUndef 0.5k
+written 0.5k,z
+rec recAsRec 0.5k
+written 0.5k,z
+rec mapAny 0.5k
+written 0.5k,z
+rec arrOpt 0.5k
+written 0.5k,z
+rec generic 0.5k
+written 0.5k,z
+rec genField 0.5k
+written 0.5k,z
+rec genAny 0.5k
+written 0.5k,z
+rec spread 0.5k
+written 0.5k,z
+rec destr 0.5k
+written 0.5k,z
+rec promise 0.5k
+written 0.5k,z
+rec cond 0.5k
+written 0.5k,z
+rec entries 0.5k
+written 0.5k,z
+shape any 0.5
+shape any_anno 0.5
+shape unknown 0.5
+shape any_field 0.5
+shape any_arr 0.5
+shape orNull 0.5
+shape orUndef 0.5
+shape union 0.5
+shape recUndef 0.5
+shape recAsRec 0.5
+shape mapAny 0.5
+shape arrOpt 0.5
+shape generic 0.5
+shape genField 0.5
+shape genAny 0.5
+shape spread 0.5
+shape destr 0.5
+shape promise 0.5
+shape cond 0.5
+shape entries 0.5
+inst any c40.5
+written c1.50.1875
+inst any_anno c40.5
+written c1.50.1875
+inst unknown c40.5
+written c1.50.1875
+inst any_field c40.5
+written c1.50.1875
+inst any_arr c40.5
+written c1.50.1875
+inst orNull c40.5
+written c1.50.1875
+inst orUndef c40.5
+written c1.50.1875
+inst union c40.5
+written c1.50.1875
+inst recUndef c40.5
+written c1.50.1875
+inst recAsRec c40.5
+written c1.50.1875
+inst mapAny c40.5
+written c1.50.1875
+inst arrOpt c40.5
+written c1.50.1875
+inst generic c40.5
+written c1.50.1875
+inst genField c40.5
+written c1.50.1875
+inst genAny c40.5
+written c1.50.1875
+inst spread c40.5
+written c1.50.1875
+inst destr c40.5
+written c1.50.1875
+inst promise c40.5
+written c1.50.1875
+inst cond c40.5
+written c1.50.1875
+inst entries c40.5
+written c1.50.1875
+done.

@@ -214,6 +214,7 @@ set(not_compilable_alone
     # an error by design (test-compile-decorator-function-error)
     decorator_function_error.ts
     function_value_as_method_error.ts
+    class_as_tuple_error.ts
     object_as_number_error.ts)
 
 file(GLOB corpus "${TESTS_DIR}/*.ts")
