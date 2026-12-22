@@ -4,8 +4,12 @@ class N {
     s = 1;
 }
 
-function main() {
-    const v: number | null = 1;
+// (a parameter: a local declared `= 1` is a number there, #2088)
+function given(v: number | null) {
     const n: N | null = v;
     print(n ? n.s : 0);
+}
+
+function main() {
+    given(1);
 }

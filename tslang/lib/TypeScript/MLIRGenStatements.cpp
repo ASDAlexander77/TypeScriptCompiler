@@ -1285,6 +1285,8 @@ namespace mlirgen
         return mlir::success();
     }
 
+    static bool statementAlwaysExits(Statement statement);
+
     mlir::LogicalResult MLIRGenImpl::mlirGen(Statement statementAST, const GenContext &genContext)
     {
         // what the compiler makes for this statement is reported where the statement is; a
@@ -1344,7 +1346,9 @@ namespace mlirgen
         }
         else if (kind == SyntaxKind::LabeledStatement)
         {
-            return mlirGen(statementAST.as<LabeledStatement>(), genContext);
+            EXIT_IF_FAILED(mlirGen(statementAST.as<LabeledStatement>(), genContext))
+            widenWrittenNames(loc(statementAST), {Node(statementAST)}, genContext);
+            return mlir::success();
         }
         else if (kind == SyntaxKind::DoStatement)
         {
@@ -1360,11 +1364,15 @@ namespace mlirgen
         }
         else if (kind == SyntaxKind::ForInStatement)
         {
-            return mlirGen(statementAST.as<ForInStatement>(), genContext);
+            EXIT_IF_FAILED(mlirGen(statementAST.as<ForInStatement>(), genContext))
+            widenWrittenNames(loc(statementAST), {Node(statementAST)}, genContext);
+            return mlir::success();
         }
         else if (kind == SyntaxKind::ForOfStatement)
         {
-            return mlirGen(statementAST.as<ForOfStatement>(), genContext);
+            EXIT_IF_FAILED(mlirGen(statementAST.as<ForOfStatement>(), genContext))
+            widenWrittenNames(loc(statementAST), {Node(statementAST)}, genContext);
+            return mlir::success();
         }
         else if (kind == SyntaxKind::ContinueStatement)
         {
@@ -1376,7 +1384,9 @@ namespace mlirgen
         }
         else if (kind == SyntaxKind::SwitchStatement)
         {
-            return mlirGen(statementAST.as<SwitchStatement>(), genContext);
+            EXIT_IF_FAILED(mlirGen(statementAST.as<SwitchStatement>(), genContext))
+            widenWrittenNames(loc(statementAST), {Node(statementAST)}, genContext);
+            return mlir::success();
         }
         else if (kind == SyntaxKind::ThrowStatement)
         {
@@ -1384,7 +1394,9 @@ namespace mlirgen
         }
         else if (kind == SyntaxKind::TryStatement)
         {
-            return mlirGen(statementAST.as<TryStatement>(), genContext);
+            EXIT_IF_FAILED(mlirGen(statementAST.as<TryStatement>(), genContext))
+            widenWrittenNames(loc(statementAST), {Node(statementAST)}, genContext);
+            return mlir::success();
         }
         else if (kind == SyntaxKind::TypeAliasDeclaration)
         {
@@ -1393,7 +1405,13 @@ namespace mlirgen
         }
         else if (kind == SyntaxKind::Block)
         {
-            return mlirGen(statementAST.as<ts::Block>(), genContext);
+            EXIT_IF_FAILED(mlirGen(statementAST.as<ts::Block>(), genContext))
+            if (!statementAlwaysExits(statementAST))
+            {
+                widenWrittenNames(loc(statementAST), {Node(statementAST)}, genContext);
+            }
+
+            return mlir::success();
         }
         else if (kind == SyntaxKind::EnumDeclaration)
         {
@@ -2291,11 +2309,8 @@ namespace mlirgen
                 checkSafeCast(ifStatementAST->expression, V(result),
                               hasElse || thenExits || alwaysExits || !mergeCandidates.empty() ? &elseSafeCases : nullptr, genContext);
 
-                auto result = mlirGenBranchStatement(ifStatementAST->thenStatement, genContext);
-                EXIT_IF_FAILED(result)
-
                 // what each candidate is given, read where the test narrows (its value there is the one the
-                // assignment reads: the branch assigns it once)
+                // assignment reads: the branch assigns it once) - before the branch, after which the name is what the branch left
                 for (auto &[name, assigned] : mergeCandidates)
                 {
                     if (auto type = evaluate(assigned, genContext); type && !mth.isNoneType(type))
@@ -2303,6 +2318,9 @@ namespace mlirgen
                         thenEndTypes.push_back({name, mth.wideStorageType(type)});
                     }
                 }
+
+                auto result = mlirGenBranchStatement(ifStatementAST->thenStatement, genContext);
+                EXIT_IF_FAILED(result)
             }
         }
 
@@ -2324,6 +2342,17 @@ namespace mlirgen
         }
 
         builder.setInsertionPointAfter(ifOp);
+
+        // what a branch that comes here wrote
+        SmallVector<Node> joining;
+        for (auto branch : {ifStatementAST->thenStatement, ifStatementAST->elseStatement})
+        {
+            if (branch && !statementAlwaysExits(branch))
+            {
+                joining.push_back(branch);
+            }
+        }
+        widenWrittenNames(location, joining, genContext);
 
         for (auto &[name, thenType] : thenEndTypes)
         {
@@ -2362,67 +2391,154 @@ namespace mlirgen
     struct LoopWritesOfNode
     {
         llvm::SmallVector<std::pair<std::string, LoopWrite>> writes;
+        // the names `node` declares: a value made of one is not what the same name is outside it
+        llvm::StringSet<> declared;
     };
 
-    static void collectLoopWrites(Node node, LoopWritesOfNode &found)
+    // `node`'s children, in order, on a work list taken from its end
+    static void pushChildren(Node node, llvm::SmallVectorImpl<Node> &work)
     {
-        if (!node)
+        llvm::SmallVector<Node> children;
+        ts::FuncT<> visitNode = [&](Node child) -> Node { children.push_back(child); return undefined; };
+        ts::ArrayFuncT<> visitArray = [&](NodeArray<Node> nodes) -> Node {
+            for (auto child : nodes) children.push_back(child);
+            return undefined;
+        };
+        ts::forEachChild(node, visitNode, visitArray);
+        work.append(children.rbegin(), children.rend());
+    }
+
+    static Node withoutParentheses(Node node)
+    {
+        while (node == SyntaxKind::ParenthesizedExpression)
         {
-            return;
+            node = node.as<ParenthesizedExpression>()->expression;
         }
 
-        auto stripped = [](Node target) {
-            while (target == SyntaxKind::ParenthesizedExpression)
+        return node;
+    }
+
+    // the names in `node`, but for a member's (`p.next`, `{ next: p }`)
+    static void collectNames(Node node, llvm::function_ref<void(StringRef)> found)
+    {
+        llvm::SmallVector<Node> work{node};
+        while (!work.empty())
+        {
+            auto current = work.pop_back_val();
+            if (!current)
             {
-                target = target.as<ParenthesizedExpression>()->expression;
+                continue;
             }
 
-            return target;
-        };
+            if (current == SyntaxKind::Identifier)
+            {
+                found(MLIRHelper::getName(current.as<Identifier>()));
+            }
+            else if (current == SyntaxKind::PropertyAccessExpression)
+            {
+                work.push_back(current.as<PropertyAccessExpression>()->expression);
+            }
+            else if (current == SyntaxKind::PropertyAssignment)
+            {
+                work.push_back(current.as<PropertyAssignment>()->initializer);
+            }
+            else
+            {
+                pushChildren(current, work);
+            }
+        }
+    }
 
+    // (a work list, not recursion: a long binary expression is as deep as it is long, #1439)
+    static void collectLoopWrites(Node node, LoopWritesOfNode &found)
+    {
         auto addTarget = [&](Node target, LoopWrite write) {
-            target = stripped(target);
+            target = withoutParentheses(target);
             if (target == SyntaxKind::Identifier)
             {
                 found.writes.push_back({MLIRHelper::getName(target.as<Identifier>()), write});
             }
             else if (target == SyntaxKind::ArrayLiteralExpression || target == SyntaxKind::ObjectLiteralExpression)
             {
-                FilterVisitorAST<Node> identifiers(SyntaxKind::Identifier, [&](auto identifier) {
-                    found.writes.push_back({MLIRHelper::getName(identifier.template as<Identifier>()), LoopWrite()});
-                });
-                identifiers.visit(target);
+                llvm::SmallVector<Node> targets{target};
+                while (!targets.empty())
+                {
+                    auto part = targets.pop_back_val();
+                    if (!part)
+                    {
+                        continue;
+                    }
+
+                    if (part == SyntaxKind::Identifier)
+                    {
+                        found.writes.push_back({MLIRHelper::getName(part.as<Identifier>()), LoopWrite()});
+                        continue;
+                    }
+
+                    pushChildren(part, targets);
+                }
             }
         };
 
-        FilterVisitorAST<Node> binaryVisitor(SyntaxKind::BinaryExpression, [&](auto binary) {
-            auto binExpr = binary.template as<BinaryExpression>();
-            auto op = (SyntaxKind)binExpr->operatorToken;
-            if (isAssignmentOperator(op))
+        llvm::SmallVector<Node> work{node};
+        while (!work.empty())
+        {
+            auto current = work.pop_back_val();
+            if (!current)
             {
-                auto value = op == SyntaxKind::EqualsToken ? binExpr->right : Expression(binExpr);
-                addTarget(binExpr->left, stripped(binExpr->left) == SyntaxKind::Identifier ? LoopWrite{value} : LoopWrite());
+                continue;
             }
-        });
-        binaryVisitor.visit(node);
 
-        FilterVisitorAST<Node> prefixVisitor(SyntaxKind::PrefixUnaryExpression, [&](auto unary) {
-            auto unaryExpr = unary.template as<PrefixUnaryExpression>();
-            if (unaryExpr->_operator == SyntaxKind::PlusPlusToken || unaryExpr->_operator == SyntaxKind::MinusMinusToken)
+            switch ((SyntaxKind)current)
             {
-                addTarget(unaryExpr->operand, LoopWrite{Expression(), true});
-            }
-        });
-        prefixVisitor.visit(node);
+            case SyntaxKind::BinaryExpression:
+            {
+                auto binary = current.as<BinaryExpression>();
+                auto op = (SyntaxKind)binary->operatorToken;
+                if (isAssignmentOperator(op))
+                {
+                    // (`x ||= e` leaves what it had or `e`)
+                    auto givesRight = op == SyntaxKind::EqualsToken || op == SyntaxKind::BarBarEqualsToken
+                                      || op == SyntaxKind::AmpersandAmpersandEqualsToken || op == SyntaxKind::QuestionQuestionEqualsToken;
+                    auto value = givesRight ? binary->right : Expression(binary);
+                    addTarget(binary->left,
+                              withoutParentheses(binary->left) == SyntaxKind::Identifier ? LoopWrite{value} : LoopWrite());
+                }
 
-        FilterVisitorAST<Node> postfixVisitor(SyntaxKind::PostfixUnaryExpression, [&](auto unary) {
-            auto unaryExpr = unary.template as<PostfixUnaryExpression>();
-            if (unaryExpr->_operator == SyntaxKind::PlusPlusToken || unaryExpr->_operator == SyntaxKind::MinusMinusToken)
-            {
-                addTarget(unaryExpr->operand, LoopWrite{Expression(), true});
+                break;
             }
-        });
-        postfixVisitor.visit(node);
+            case SyntaxKind::PrefixUnaryExpression:
+            {
+                auto unary = current.as<PrefixUnaryExpression>();
+                if (unary->_operator == SyntaxKind::PlusPlusToken || unary->_operator == SyntaxKind::MinusMinusToken)
+                {
+                    addTarget(unary->operand, LoopWrite{Expression(), true});
+                }
+
+                break;
+            }
+            case SyntaxKind::PostfixUnaryExpression:
+                addTarget(current.as<PostfixUnaryExpression>()->operand, LoopWrite{Expression(), true});
+                break;
+            // `for (x of values)`, `for (x in o)`
+            case SyntaxKind::ForOfStatement:
+                addTarget(current.as<ForOfStatement>()->initializer, LoopWrite());
+                break;
+            case SyntaxKind::ForInStatement:
+                addTarget(current.as<ForInStatement>()->initializer, LoopWrite());
+                break;
+            case SyntaxKind::VariableDeclaration:
+                collectNames(current.as<VariableDeclaration>()->name, [&](StringRef name) { found.declared.insert(name); });
+                break;
+            case SyntaxKind::Parameter:
+                collectNames(current.as<ParameterDeclaration>()->name, [&](StringRef name) { found.declared.insert(name); });
+                break;
+            default:
+                break;
+            }
+
+            pushChildren(current, work);
+        }
     }
 
     // A loop that writes a variable a test before it narrowed (addSafeCastStatement: `if (p !== null)`, the body of a
@@ -2441,8 +2557,19 @@ namespace mlirgen
             return;
         }
 
+        widenWrittenNames(location, loopParts, genContext);
+    }
+
+    // Where control joins: after an `if`, a `switch`, a `try`, a block, the right side of `&&` and the like, and in a
+    // `catch` or a `finally`. `parts` are the code that may have run by then, in a scope of its own: a name it writes
+    // was narrowed again in that scope only (renarrowAfterAssignment), and out of it the narrowed name still was the
+    // value read before the write (`x = 5; if (c) { x = 7; } else { x = "no"; } print(x);` printed 5, #2091). From here
+    // the name is the variable, of the type unnarrowWrittenInLoop says.
+    void MLIRGenImpl::widenWrittenNames(mlir::Location location, llvm::ArrayRef<Node> parts, const GenContext &genContext)
+    {
         llvm::StringMap<llvm::SmallVector<LoopWrite>> writes;
-        for (auto part : loopParts)
+        llvm::SmallVector<std::shared_ptr<LoopWritesOfNode>> found;
+        for (auto part : parts)
         {
             if (!part)
             {
@@ -2458,11 +2585,32 @@ namespace mlirgen
                 collectLoopWrites(part, *cached.second);
             }
 
+            found.push_back(cached.second);
             for (auto &[name, write] : cached.second->writes)
             {
                 writes[name].push_back(write);
             }
         }
+
+        auto isNarrowed = [&](StringRef name) {
+            auto current = symbolTable.lookup(name);
+            return current.first && (current.first.getDefiningOp<mlir_ts::SafeCastOp>()
+                                     || (current.second && current.second->getNarrowedType()));
+        };
+
+        // A value's type here is what it was there, unless it is made of a name the parts declare (another variable
+        // here), or of a narrowed one they write too (narrowed otherwise there).
+        auto hasSameTypeHere = [&](StringRef written, Expression value) {
+            auto same = true;
+            collectNames(value, [&](StringRef name) {
+                if (llvm::any_of(found, [&](auto &part) { return part->declared.contains(name); })
+                    || (name != written && writes.count(name) && isNarrowed(name)))
+                {
+                    same = false;
+                }
+            });
+            return same;
+        };
 
         for (auto &entry : writes)
         {
@@ -2472,22 +2620,31 @@ namespace mlirgen
                 continue;
             }
 
-            auto current = symbolTable.lookup(name).first;
-            auto safeCastOp = current ? current.getDefiningOp<mlir_ts::SafeCastOp>() : mlir_ts::SafeCastOp();
-            if (!safeCastOp)
+            auto [current, currentVariable] = symbolTable.lookup(name);
+            mlir::Value reference;
+            mlir::Type narrowedType;
+            if (auto safeCastOp = current ? current.getDefiningOp<mlir_ts::SafeCastOp>() : mlir_ts::SafeCastOp())
+            {
+                // (under each narrowing: one inside another's, an optional's value)
+                if (auto loadOp = narrowedVariableLoad(current))
+                {
+                    reference = loadOp.getReference();
+                    narrowedType = safeCastOp.getType();
+                }
+            }
+            // a view made here before, or a generator's narrowed local
+            else if (current && currentVariable && currentVariable->getNarrowedType() && isa<mlir_ts::RefType>(current.getType()))
+            {
+                reference = current;
+                narrowedType = currentVariable->getNarrowedType();
+            }
+
+            if (!reference)
             {
                 continue;
             }
 
-            // (under each narrowing: one inside another's, an optional's value)
-            auto loadOp = narrowedVariableLoad(current);
-            if (!loadOp)
-            {
-                continue;
-            }
-
-            auto declaredType = loadOp.getType();
-            auto narrowedType = safeCastOp.getType();
+            auto declaredType = mlir::cast<mlir_ts::RefType>(reference.getType()).getElementType();
 
             // the members it may have at the loop's head: those it is narrowed to and those the loop writes, each a
             // member of the union it is declared with
@@ -2530,7 +2687,7 @@ namespace mlirgen
                 }
 
                 mlir::Type writtenType;
-                if (write.value)
+                if (write.value && hasSameTypeHere(name, write.value))
                 {
                     // (a value the loop's own locals make is not resolved here: no error of it)
                     mlir::ScopedDiagnosticHandler diagHandler(builder.getContext(), [&](mlir::Diagnostic &) {});
@@ -2561,7 +2718,7 @@ namespace mlirgen
                 view->setNarrowedType(loopType);
             }
 
-            symbolTable.insert(ownName, {loadOp.getReference(), view});
+            symbolTable.insert(ownName, {reference, view});
         }
     }
 
@@ -4134,6 +4291,21 @@ namespace mlirgen
 
         auto &clauses = switchStatementAST->caseBlock->clauses;
 
+        // a case that runs on into the next: that one reads what it wrote
+        SmallVector<Node> fallingThrough;
+        for (auto &clause : clauses)
+        {
+            if (!clause->statements.empty() && !llvm::any_of(clause->statements, statementAlwaysExits))
+            {
+                fallingThrough.push_back(clause);
+            }
+        }
+        if (!fallingThrough.empty() && fallingThrough.back() == clauses.back())
+        {
+            fallingThrough.pop_back();
+        }
+        widenWrittenNames(location, fallingThrough, genContext);
+
         // The cases' scope needs an unwind cleanup on the same terms a block does (mlirGen(Block)):
         // without one, an exception after a case's `using` was stored reached the cleanup of an
         // enclosing scope, which knows nothing of the switch's locals.
@@ -5547,6 +5719,9 @@ namespace mlirgen
             // terminator
             builder.create<mlir_ts::ResultOp>(location);
         }
+
+        // the clause and the finally read what the body wrote before it was left
+        widenWrittenNames(location, {Node(tryStatementAST->tryBlock)}, genContext);
 
         // the clause's block, taking a catch pattern apart first: `let { x } = <holder>;`, `holder` the variable holding
         // what was caught. A statement of the block, so the names it binds are the block's locals, given back on each

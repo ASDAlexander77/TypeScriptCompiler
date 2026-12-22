@@ -35,6 +35,13 @@ namespace mlirgen
             LLVM_DEBUG(llvm::dbgs() << "\n!! literal " << existType << " yields to: " << currentType << "\n";);
             results[name] = currentType;
         }
+        else if (existType && (mth.arrayIntegersWiden(existType, currentType) || mth.arrayIntegersWiden(currentType, existType)))
+        {
+            // `apply([[1, 2], [3]], (x: number[]) => x.length)`: the literal's integers are numbers, as TypeScript has
+            // them. T was `s32[] | number[]`, which the function given did not take (20368, #2090)
+            currentType = mth.arrayIntegersWiden(existType, currentType) ? currentType : existType;
+            results[name] = currentType;
+        }
         else if (existType)
         {
             auto merged = false;

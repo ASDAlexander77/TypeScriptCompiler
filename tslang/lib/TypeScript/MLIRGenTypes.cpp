@@ -633,6 +633,14 @@ namespace mlirgen
                 {
                     // ...in either order: `add2<T>(v: T, ta: TA<T>)`
                 }
+                // `apply([[1, 2], [3]], (x: number[]) => x.length)`: the literal's integers are numbers (#2090)
+                else if (mergeTypes && !arrayMerge && mth.arrayIntegersWiden(type, existType.second))
+                {
+                    type = existType.second;
+                }
+                else if (mergeTypes && !arrayMerge && mth.arrayIntegersWiden(existType.second, type))
+                {
+                }
                 else if (!isa<mlir_ts::NamedGenericType>(existType.second) && mergeTypes)
                 {
                     auto merged = false;
