@@ -986,6 +986,19 @@ namespace mlirgen
             {
                 fieldName = nameAttr.getValue().str();
             }
+            // (`{ 2: 3 }`, `{ 1.5: "x" }`: the number as text, without its type, #2169)
+            else if (auto integerAttr = dyn_cast_or_null<mlir::IntegerAttr>(fieldId))
+            {
+                llvm::SmallString<16> digits;
+                integerAttr.getValue().toStringSigned(digits);
+                fieldName = digits.str().str();
+            }
+            else if (auto floatAttr = dyn_cast_or_null<mlir::FloatAttr>(fieldId))
+            {
+                llvm::SmallString<32> digits;
+                floatAttr.getValue().toString(digits, 0, 21);
+                fieldName = digits.str().str();
+            }
             else if (fieldId)
             {
                 llvm::raw_string_ostream os(fieldName);
@@ -1852,6 +1865,13 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
 )TS", value, genContext);
         }
 
+        // a member of an enum of strings (`Object.values(Dir)`): the string (#2165)
+        if (auto enumType = dyn_cast<mlir_ts::EnumType>(type); enumType && isa<mlir_ts::StringType>(mth.stripLiteralType(enumType.getElementType())))
+        {
+            CAST(value, location, stringType, value, genContext);
+            return mlirGenInspectMarked(location, value, nested, genContext);
+        }
+
         // a bigint is `15n` (#2142)
         if (isa<mlir_ts::BigIntType>(plainType))
         {
@@ -1896,7 +1916,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
 
         // a union is printed as the member it holds (`[ 3, { a: 4 } ]`, `[ 1, 'a' ]`): told apart by its tag; null and
         // undefined members print as their names
-        if (auto unionType = dyn_cast<mlir_ts::UnionType>(type); unionType && isUnionToldApartByTag(location, unionType, true))
+        if (auto unionType = dyn_cast<mlir_ts::UnionType>(type); unionType && isUnionToldApartByTag(location, unionType, true, true))
         {
             return mlirGenOfUnionMember(location, stringType, value, [&](mlir::Value memberValue) -> ValueOrLogicalResult {
                 if (isa<mlir_ts::NullType, mlir_ts::UndefinedType>(memberValue.getType()))
@@ -1912,6 +1932,13 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         if (auto unionType = dyn_cast<mlir_ts::UnionType>(type))
         {
             mlir::Type baseType;
+            // `"a" | "b"`, held as a string: in quotes inside an array, as any other string (#2165)
+            if (!mth.isUnionTypeNeedsTag(location, unionType, baseType) && isa_and_nonnull<mlir_ts::StringType>(baseType))
+            {
+                auto text = builder.create<mlir_ts::CastOp>(location, stringType, value);
+                return mlirGenInspectMarked(location, text, nested, genContext);
+            }
+
             if (!mth.isUnionTypeNeedsTag(location, unionType, baseType) && isa_and_nonnull<mlir_ts::ArrayType, mlir_ts::ObjectType, mlir_ts::InterfaceType>(baseType))
             {
                 return nullableToString(location, value, baseType, [&](mlir::Value present) {
@@ -2105,6 +2132,12 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             if (auto symbolRefOp = value.getDefiningOp<mlir_ts::SymbolRefOp>())
             {
                 name = symbolRefOp.getIdentifier().str();
+            }
+
+            // (an arrow's, or a function expression's, own name is the compiler's: `.afL1C13FH...`, #2168)
+            if (StringRef(name).starts_with("."))
+            {
+                name.clear();
             }
 
             return V(builder.create<mlir_ts::ConstantOp>(location, stringType,
@@ -5758,9 +5791,86 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                         }, genContext);
                     }
 
+                    // the members in the order they are tried for an object: the one with the most of its fields first
+                    // (`{ t: string, v: number }` pushed to a `({ t: "(" } | { t: "num"; v: number })[]` was cast to the
+                    // first, which it extends too, and its `v` was dropped, #2157)
+                    auto tried = llvm::to_vector(types);
+                    llvm::SmallVector<mlir_ts::FieldInfo> valueFields;
+                    auto shapeFields = [&](mlir::Type shape, llvm::SmallVector<mlir_ts::FieldInfo> &fields) {
+                        if (auto objectType = dyn_cast<mlir_ts::ObjectType>(shape))
+                        {
+                            shape = objectType.getStorageType();
+                        }
+
+                        return isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(shape) && mlir::succeeded(mth.getFields(shape, fields, true));
+                    };
+                    if (shapeFields(valueType, valueFields))
+                    {
+                        auto sharedFields = [&](mlir::Type member) {
+                            llvm::SmallVector<mlir_ts::FieldInfo> memberFields;
+                            if (!shapeFields(member, memberFields))
+                            {
+                                return -1;
+                            }
+
+                            // (a field counts for more than its type: `v: 1` is `v: number` before it is `v: string`)
+                            auto shared = 0;
+                            for (auto &memberField : memberFields)
+                            {
+                                for (auto &valueField : valueFields)
+                                {
+                                    if (memberField.id && valueField.id == memberField.id)
+                                    {
+                                        auto memberFieldType = mth.stripLiteralType(memberField.type);
+                                        auto valueFieldType = mth.stripLiteralType(valueField.type);
+                                        shared += 1000 + (memberFieldType == valueFieldType
+                                                          || (mth.isNumericType(memberFieldType) && mth.isNumericType(valueFieldType)) ? 1 : 0);
+                                    }
+                                }
+                            }
+
+                            return shared;
+                        };
+                        llvm::stable_sort(tried, [&](mlir::Type left, mlir::Type right) { return sharedFields(left) > sharedFields(right); });
+
+                        // ...and one that has every field of an object, of the types it has them, is the member, where the
+                        // object has all it requires: a `v` of an s32 made it no member's to the test below but the smaller's
+                        auto isWhole = [&](mlir::Type member) {
+                            llvm::SmallVector<mlir_ts::FieldInfo> memberFields;
+                            if (!shapeFields(member, memberFields))
+                            {
+                                return false;
+                            }
+
+                            auto fieldOf = [](ArrayRef<mlir_ts::FieldInfo> fields, mlir::Attribute id) {
+                                return llvm::find_if(fields, [&](auto &field) { return field.id && field.id == id; });
+                            };
+                            return llvm::all_of(valueFields, [&](auto &valueField) {
+                                       auto found = fieldOf(memberFields, valueField.id);
+                                       if (found == ArrayRef<mlir_ts::FieldInfo>(memberFields).end())
+                                       {
+                                           return false;
+                                       }
+
+                                       auto memberFieldType = mth.stripLiteralType(found->type);
+                                       auto valueFieldType = mth.stripLiteralType(valueField.type);
+                                       return memberFieldType == valueFieldType
+                                              || (isa<mlir_ts::NumberType>(memberFieldType) && isa<mlir::IntegerType>(valueFieldType));
+                                   })
+                                   && llvm::all_of(memberFields, [&](auto &memberField) {
+                                          return fieldOf(valueFields, memberField.id) != ArrayRef<mlir_ts::FieldInfo>(valueFields).end();
+                                      });
+                        };
+                        if (isa<mlir_ts::ObjectType>(valueType) && sharedFields(tried.back()) < sharedFields(tried.front()) && isWhole(tried.front()))
+                        {
+                            CAST(value, location, tried.front(), value, genContext);
+                            return V(builder.create<mlir_ts::CastOp>(location, type, value));
+                        }
+                    }
+
                     // find which type we can cast to (an object type as its tuple, when the value is a tuple: the cast to
                     // the member makes the object)
-                    for (auto subType : types)
+                    for (auto subType : tried)
                     {
                         auto asTuple = isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(valueType) ? objectTypesAsTuples(subType) : subType;
                         if (mth.canCastFromTo(location, valueType, asTuple))
@@ -5775,7 +5885,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                     if (auto valueObjectType = dyn_cast<mlir_ts::ObjectType>(valueType);
                         valueObjectType && isa<mlir_ts::TupleType>(valueObjectType.getStorageType()))
                     {
-                        for (auto subType : types)
+                        for (auto subType : tried)
                         {
                             auto memberObjectType = dyn_cast<mlir_ts::ObjectType>(subType);
                             if (!memberObjectType || !isa<mlir_ts::TupleType>(memberObjectType.getStorageType()))

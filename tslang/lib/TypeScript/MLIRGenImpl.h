@@ -12294,15 +12294,32 @@ class MLIRGenImpl
     // array by its layout, an interface by its name, a primitive by its type - and no two members alike. (Classes are
     // told by `instanceof`, functions not at all.) `oneClass`: one class among them is what is left when no other is it
     // (mlirGenOfUnionMember asks for it last).
-    bool isUnionToldApartByTag(mlir::Location location, mlir_ts::UnionType unionType, bool oneClass = false)
+    // `alike`: two object types of the same fields, whose literals alone differ (`{ t: "(" } | { t: ")" }`), may have one tag:
+    // whichever is taken, what is held is read right (console.log, #2157)
+    bool isUnionToldApartByTag(mlir::Location location, mlir_ts::UnionType unionType, bool oneClass = false, bool alike = false)
     {
+        auto sameFields = [&](mlir::Type left, mlir::Type right) {
+            auto fieldsOf = [&](mlir::Type member) {
+                auto objectType = dyn_cast<mlir_ts::ObjectType>(member);
+                auto tupleType = dyn_cast<mlir_ts::TupleType>(objectType ? objectType.getStorageType() : member);
+                return tupleType ? tupleType.getFields() : ArrayRef<mlir_ts::FieldInfo>();
+            };
+            auto leftFields = fieldsOf(left);
+            auto rightFields = fieldsOf(right);
+            return !leftFields.empty() && left.getTypeID() == right.getTypeID() && leftFields.size() == rightFields.size()
+                && llvm::all_of(llvm::zip(leftFields, rightFields), [&](auto pair) {
+                       auto &[leftField, rightField] = pair;
+                       return leftField.id == rightField.id && mth.stripLiteralType(leftField.type) == mth.stripLiteralType(rightField.type);
+                   });
+        };
+
         mlir::Type baseType;
         if (!mth.isUnionTypeNeedsTag(location, unionType, baseType))
         {
             return false;
         }
 
-        llvm::SmallDenseSet<uint32_t> ids;
+        llvm::SmallDenseMap<uint32_t, mlir::Type> ids;
         for (auto member : unionType.getTypes())
         {
             auto id = mth.isAnyFunctionType(member) ? 0 : TypeOfOpHelper::layoutIdOf(TypeOfOpHelper::typeOfBaseType(member));
@@ -12312,7 +12329,13 @@ class MLIRGenImpl
                 continue;
             }
 
-            if (!id || !ids.insert(id).second)
+            if (!id)
+            {
+                return false;
+            }
+
+            auto [seen, inserted] = ids.try_emplace(id, member);
+            if (!inserted && !(alike && sameFields(seen->second, member)))
             {
                 return false;
             }
@@ -16704,6 +16727,29 @@ class MLIRGenImpl
             leftExpressionValue = builder.create<mlir_ts::ConstantOp>(location, getBooleanType(), builder.getBoolAttr(false));
             rightExpressionValue = builder.create<mlir_ts::ConstantOp>(location, getBooleanType(), builder.getBoolAttr(true));
             return mlir::success();
+        }
+
+        // `a < b` of two class objects with a valueOf: what each gives, as JavaScript compares them (#2175). Their
+        // addresses were compared
+        if (opCode == SyntaxKind::LessThanToken || opCode == SyntaxKind::LessThanEqualsToken
+            || opCode == SyntaxKind::GreaterThanToken || opCode == SyntaxKind::GreaterThanEqualsToken)
+        {
+            auto hasValueOf = [&](mlir::Value operand) {
+                auto classType = dyn_cast<mlir_ts::ClassType>(operand.getType());
+                auto classInfo = classType && !operand.getDefiningOp<mlir_ts::ClassRefOp>()
+                    ? getClassInfoByFullName(classType.getName().getValue()) : ClassInfo::TypePtr();
+                return classInfo && classInfo->findMethod("valueOf")
+                    && !evaluateProperty(location, operand, SYMBOL_TO_PRIMITIVE, genContext);
+            };
+            if (hasValueOf(leftExpressionValue) && hasValueOf(rightExpressionValue))
+            {
+                for (auto *operand : {&leftExpressionValue, &rightExpressionValue})
+                {
+                    auto primitive = mlirGenCallThisMethod(location, *operand, "valueOf", undefined, undefined, genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(primitive)
+                    *operand = V(primitive);
+                }
+            }
         }
 
         // `+` and `==` ask an object's [Symbol.toPrimitive] with the hint "default", as JavaScript's do (`o + ""`

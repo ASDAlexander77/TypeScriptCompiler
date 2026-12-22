@@ -3816,6 +3816,11 @@ namespace mlirgen
                 {
                     attr = literalType.getValue();
                 }
+                // (`["w" + 1]` of a class, as an object literal takes it, #2162)
+                else if (auto folded = foldableConstant(value))
+                {
+                    attr = folded.getValue();
+                }
             }
 
             if (!attr)

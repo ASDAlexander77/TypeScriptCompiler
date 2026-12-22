@@ -3744,6 +3744,16 @@ namespace mlirgen
         auto result = mlirGen(argument, genContext);
         EXIT_IF_FAILED_OR_NO_VALUE(result)
         auto objectValue = V(result);
+        // an object literal frozen where a type is declared (`const o: { q: number } = Object.freeze({ q: 1 })`): made of
+        // that type first. Converted after it, the object the program has was another than the frozen one (#2166)
+        if (auto receiverObject = dyn_cast_or_null<mlir_ts::ObjectType>(genContext.receiverType);
+            receiverObject && (method == "freeze" || method == "seal" || method == "preventExtensions")
+            && isa<mlir_ts::TupleType>(receiverObject.getStorageType()) && objectValue.getType() != genContext.receiverType
+            && isa<mlir_ts::ObjectType, mlir_ts::TupleType, mlir_ts::ConstTupleType>(objectValue.getType()))
+        {
+            CAST(objectValue, location, genContext.receiverType, objectValue, genContext);
+        }
+
         // the enum itself, named (a value of it is a number or a string): its members
         if (auto enumType = dyn_cast<mlir_ts::EnumType>(objectValue.getType());
             enumType && objectValue.getDefiningOp<mlir_ts::ConstantOp>()
@@ -5841,6 +5851,66 @@ namespace mlirgen
             && MLIRHelper::getName(callExpr.as<PropertyAccessExpression>()->expression.as<Identifier>()) == "console"
             && llvm::is_contained({"log", "info", "warn", "error", "debug", "trace", "group", "groupCollapsed"},
                                   MLIRHelper::getName(callExpr.as<PropertyAccessExpression>()->name));
+
+        // `console.log("%j", o)`: `%j` prints its argument as JSON (#2167): `console.log("%s", JSON.stringify(o))`
+        if (isConsoleOutput && callExpression->arguments.size() > 1 && callExpression->arguments.front() == SyntaxKind::StringLiteral)
+        {
+            auto format = callExpression->arguments.front().as<ts::StringLiteral>()->text;
+            llvm::SmallDenseSet<size_t> asJson;
+            auto next = size_t(1);
+            for (auto index = size_t(0); index + 1 < format.size() && next < callExpression->arguments.size(); index++)
+            {
+                if (format[index] != S('%'))
+                {
+                    continue;
+                }
+
+                auto letter = format[++index];
+                if (letter == S('j'))
+                {
+                    format[index] = S('s');
+                    asJson.insert(next);
+                }
+
+                if (string(S("sdifjoOc")).find(letter) != string::npos)
+                {
+                    next++;
+                }
+            }
+
+            if (!asJson.empty())
+            {
+                NodeFactory nf(NodeFactoryFlags::None);
+                auto placed = [&](auto made, Node source) {
+                    made->pos = source->pos;
+                    made->_end = source->_end;
+                    return made;
+                };
+                NodeArray<Expression> formatArguments;
+                for (auto [index, argument] : llvm::enumerate(callExpression->arguments))
+                {
+                    if (index == 0)
+                    {
+                        formatArguments.push_back(placed(nf.createStringLiteral(format), argument));
+                        continue;
+                    }
+
+                    if (!asJson.contains(index))
+                    {
+                        formatArguments.push_back(argument);
+                        continue;
+                    }
+
+                    NodeArray<Expression> jsonArguments;
+                    jsonArguments.push_back(argument);
+                    auto stringify = placed(nf.createPropertyAccessExpression(nf.createIdentifier(S("JSON")), nf.createIdentifier(S("stringify"))), argument);
+                    formatArguments.push_back(placed(nf.createCallExpression(stringify, undefined, jsonArguments), argument));
+                }
+
+                auto formatCall = placed(nf.createCallExpression(callExpr, undefined, formatArguments), callExpression);
+                return mlirGen(formatCall.as<CallExpression>(), genContext);
+            }
+        }
 
         // `s.replace(/a/g, m => m + m)`: a function in place of the text (#1635), the default library's `__replaceWith`
         if (callExpr == SyntaxKind::PropertyAccessExpression && callExpression->arguments.size() == 2)
