@@ -4196,6 +4196,7 @@ namespace mlirgen
 
             auto capturedParam =
                 std::make_shared<VariableDeclarationDOM>(name, variableInfo->getType(), variableInfo->getLoc());
+            capturedParam->rejectedPromise = variableInfo->rejectedPromise;
             if (isa<mlir_ts::RefType>(capturedVarValue.getType()))
             {
                 capturedParam->setReadWriteAccess();

@@ -2314,6 +2314,16 @@ namespace mlirgen
             literalValue = true;
         }
 
+        // `if (s.k === "c") return a; else if (s.k === "s") return b;`: what is after a branch that leaves is only reached where
+        // its test failed, the `else if` too: made after this `if`, its narrowing goes on for the rest of the block, as with
+        // no `else` written (`return assertNever(s)`, #2290)
+        auto elseAfter = hasElse && !literalValue.has_value() && genContext.funcOp
+            && ifStatementAST->elseStatement == SyntaxKind::IfStatement && statementAlwaysExits(ifStatementAST->thenStatement);
+        if (elseAfter)
+        {
+            hasElse = false;
+        }
+
         // (asked before the tested names are narrowed)
         auto neverGoesOn = !hasElse && genContext.funcOp && !genContext.typeParamsWithArgs.empty()
             && statementAlwaysExits(ifStatementAST->thenStatement)
@@ -2399,7 +2409,7 @@ namespace mlirgen
 
         // what a branch that comes here wrote
         SmallVector<Node> joining;
-        for (auto branch : {ifStatementAST->thenStatement, ifStatementAST->elseStatement})
+        for (auto branch : {ifStatementAST->thenStatement, elseAfter ? Statement() : ifStatementAST->elseStatement})
         {
             if (branch && !statementAlwaysExits(branch))
             {
@@ -2430,7 +2440,7 @@ namespace mlirgen
         // number, then `Object.keys(a)`, #2253)
         instanceNeverGoesOn = neverGoesOn;
 
-        return mlir::success();
+        return elseAfter ? mlirGenBranchStatement(ifStatementAST->elseStatement, genContext) : mlir::success();
     }
 
     // A write of a name in a loop (unnarrowWrittenInLoop): the expression whose type is what the name holds after it -
