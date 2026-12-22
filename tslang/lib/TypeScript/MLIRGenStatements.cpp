@@ -2394,6 +2394,35 @@ namespace mlirgen
         return always || isTypeOfTestOfNoMember(test, genContext, /*negated=*/true);
     }
 
+    // in an instance of a generic function, `x && typeof x === "object"` with a test of `typeof` among them that is always false
+    // for the type it was given: the branch is for another type (`Object.keys(x)` of a number was refused, #2387)
+    bool MLIRGenImpl::isFalseByTypeOf(Expression test, const GenContext &genContext)
+    {
+        test = stripParentheses(test);
+        if (genContext.typeParamsWithArgs.empty() || test != SyntaxKind::BinaryExpression)
+        {
+            return false;
+        }
+
+        auto binary = test.as<BinaryExpression>();
+        if (binary->operatorToken == SyntaxKind::AmpersandAmpersandToken)
+        {
+            return isFalseByTypeOf(binary->left, genContext) || isFalseByTypeOf(binary->right, genContext);
+        }
+
+        // (of a name only: a longer one may be there only by a test before this one)
+        auto left = stripParentheses(binary->left);
+        if (left != SyntaxKind::TypeOfExpression || stripParentheses(binary->right) != SyntaxKind::StringLiteral
+            || stripParentheses(left.as<TypeOfExpression>()->expression) != SyntaxKind::Identifier)
+        {
+            return false;
+        }
+
+        auto never = false;
+        evaluate(test, [&](mlir::Value value) { never = !getStaticBoolean(value).value_or(true); }, genContext);
+        return never || isTypeOfTestOfNoMember(test, genContext);
+    }
+
     mlir::LogicalResult MLIRGenImpl::mlirGen(IfStatement ifStatementAST, const GenContext &genContext)
     {
         auto location = loc(ifStatementAST);
@@ -2407,7 +2436,8 @@ namespace mlirgen
 
         // special case: in case of LiteralValue do not process If value is False
         auto literalValue = getStaticBoolean(condValue);
-        if (!literalValue.has_value() && isTypeOfTestOfNoMember(ifStatementAST->expression, genContext))
+        if (!literalValue.has_value() && (isTypeOfTestOfNoMember(ifStatementAST->expression, genContext)
+                                          || isFalseByTypeOf(ifStatementAST->expression, genContext)))
         {
             literalValue = false;
         }
@@ -4261,6 +4291,15 @@ namespace mlirgen
             optionalType && isa<mlir_ts::ArrayType>(optionalType.getElementType()))
         {
             exprValue = builder.create<mlir_ts::ValueOp>(location, optionalType.getElementType(), exprValue);
+        }
+
+        // `for (const x of a)` of an `any`: over whatever it holds. Taken for an array, it was over nothing of a Set, a Map, a
+        // generator or an object with an iterator of its own (#2389)
+        if (isa<mlir_ts::AnyType>(exprValue.getType()) && !forOfStatementAST->awaitModifier && canIterateAny(location, genContext))
+        {
+            auto iterated = mlirGenIteratedAny(location, exprValue, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(iterated)
+            exprValue = V(iterated);
         }
 
         auto skip = isa<mlir_ts::ArrayType>(exprValue.getType())

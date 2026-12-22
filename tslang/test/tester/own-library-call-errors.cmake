@@ -74,6 +74,19 @@ foreach(case "map_group_by:4:15: error: -mm=own: 'Map.groupBy' makes a 'Map' tha
     endif()
 endforeach()
 
+# A Map (Set, any generic class) of values held differently is not given as another (#2382, an assertion): in every model
+foreach(model gc rc own)
+    execute_process(COMMAND "${TSLANG}" --emit=mlir -mm=${model} ${paths} "${SOURCE_DIR}/map_of_optional_as_map.ts" -o -
+        WORKING_DIRECTORY "${WORK_DIR}"
+        OUTPUT_VARIABLE out
+        ERROR_VARIABLE err
+        RESULT_VARIABLE status)
+    if(status EQUAL 0 OR NOT "${err}" MATCHES "map_of_optional_as_map[.]ts:3:11: error: type Map<.*> is not assignable to type Map<.*is not kept as one of"
+       OR "${err}" MATCHES "Stack dump|Assertion failed")
+        message(FATAL_ERROR "map_of_optional_as_map.ts (${model}): expected one error, got exit ${status}\n${err}")
+    endif()
+endforeach()
+
 # A Map refused for what it holds (20541) has its error alone: not one more for each get/set of it, which went on as
 # one of `any`s ("element access of a value of type 'any'", "Can't resolve variable", #2078)
 execute_process(COMMAND "${TSLANG}" --emit=mlir -mm=own ${paths} "${SOURCE_DIR}/map_of_arrays_refused_once.ts" -o -

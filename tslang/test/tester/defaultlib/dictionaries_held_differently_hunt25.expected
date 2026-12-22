@@ -1,0 +1,8 @@
+1 2 undefined [ 'a', 'b' ]
+3.5 [ 1, 2.5 ]
+1 { a: 1, b: 2.5 }
+2
+7 1 { id: '7', pid: '9' }
+a1
+undefined b
+done.

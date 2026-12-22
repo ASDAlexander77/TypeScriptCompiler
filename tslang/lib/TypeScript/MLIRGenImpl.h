@@ -8915,8 +8915,9 @@ class MLIRGenImpl
                    && llvm::all_of(unionType.getTypes(), [](mlir::Type member) { return isMatchObject(member) || isa<mlir_ts::NullType>(member); }));
     }
 
-    // a match (or null) as an array of what it matched, a new one: where a `string[]` is expected, and for the methods of one
-    ValueOrLogicalResult mlirGenMatchAsArray(mlir::Location location, mlir::Value value, const GenContext &genContext);
+    // a match (or null) as an array of what it matched, a new one: for a pattern and for the methods of an array, whose
+    // elements may be undefined (a group that took no part in the match), and (`textsOnly`) where a `string[]` is expected
+    ValueOrLogicalResult mlirGenMatchAsArray(mlir::Location location, mlir::Value value, const GenContext &genContext, bool textsOnly = false);
 
     // a match taken apart by a pattern (`s.match(re)!` has `| null` in its type still)
     mlir::LogicalResult matchAsArrayForPattern(mlir::Location location, mlir::Value &matchValue, const GenContext &genContext)
@@ -8926,7 +8927,9 @@ class MLIRGenImpl
         matchValue = V(arrayValue);
         if (isa<mlir_ts::UnionType>(matchValue.getType()))
         {
-            matchValue = builder.create<mlir_ts::CastOp>(location, getArrayType(getStringType()), matchValue);
+            auto unionType = mlir::cast<mlir_ts::UnionType>(matchValue.getType());
+            auto arrayType = llvm::find_if(unionType.getTypes(), [](mlir::Type member) { return isa<mlir_ts::ArrayType>(member); });
+            matchValue = builder.create<mlir_ts::CastOp>(location, *arrayType, matchValue);
         }
 
         return mlir::success();
@@ -8946,7 +8949,15 @@ class MLIRGenImpl
             return mlir::success();
         }
 
-        auto arrayValue = mlirGenMatchAsArray(location, matchValue, genContext);
+        // (beside a `string[]`, or where one is expected - `return s.match(re) || []` - it is one: the two make one type)
+        auto isTexts = [](mlir::Type type) {
+            auto arrayType = dyn_cast_if_present<mlir_ts::ArrayType>(type);
+            return arrayType && isa<mlir_ts::StringType>(arrayType.getElementType());
+        };
+        auto expectedUnionType = dyn_cast_if_present<mlir_ts::UnionType>(genContext.receiverType);
+        auto textsOnly = isTexts(otherType) || isTexts(genContext.receiverType)
+            || (expectedUnionType && llvm::any_of(expectedUnionType.getTypes(), isTexts));
+        auto arrayValue = mlirGenMatchAsArray(location, matchValue, genContext, textsOnly);
         EXIT_IF_FAILED_OR_NO_VALUE(arrayValue)
         matchValue = V(arrayValue);
         return mlir::success();
@@ -11775,6 +11786,14 @@ class MLIRGenImpl
                 value = 
                     mlir::TypeSwitch<mlir::Attribute, mlir::Value>(valueAttr)
                         .Case<mlir::IntegerAttr>([&](auto intAttr) {
+                            // `-5n` is a bigint too (#2384)
+                            if (isa<mlir_ts::BigIntType>(mth.stripLiteralType(constantOp.getType())))
+                            {
+                                return (mlir::Value) builder.create<mlir_ts::ConstantOp>(
+                                    location, mth.stripLiteralType(constantOp.getType()),
+                                    builder.getIntegerAttr(intAttr.getType(), -intAttr.getValue()));
+                            }
+
                             // TODO: convert unsiged int type into signed
                             auto intType = mlir::cast<mlir::IntegerType>(intAttr.getType());
                             auto constType = constantOp.getType();
@@ -12744,6 +12763,58 @@ class MLIRGenImpl
                                                                 mlir::Type funcType, const GenContext &genContext);
 
     std::optional<ValueOrLogicalResult> mlirGenObjectValueOf(mlir::Location location, mlir::Value value, const GenContext &genContext);
+
+    // what an `any` iterated gives, one by one: an array's elements, a string's characters, or what its own iterator gives - a
+    // Set's, a class object's with a `[Symbol.iterator]`, a generator's, which is one itself. Anything else is a TypeError.
+    // An iterator left before its end is closed, as for...of closes one
+    static constexpr const char *ANY_ITERATED_HELPER_SOURCE =
+        "function* __any_iterated<TAnyIterated>(__v: TAnyIterated): Generator<any> {\n"
+        "    if (Array.isArray(__v) || typeof __v == 'tuple') { for (let __i = 0; __i < __v.length; __i++) yield __v[__i]; return; }\n"
+        "    if (typeof __v == 'string') { for (const __c of <string>__v) yield __c; return; }\n"
+        "    const __none = __v === null || __v === undefined;\n"
+        "    const __gives = !__none && typeof __v[Symbol.iterator] == 'function';\n"
+        "    if (!__gives && (__none || typeof __v['next'] != 'function')) throw new TypeError('the value of type any is not iterable');\n"
+        "    const __it: any = __gives ? __v[Symbol.iterator]() : __v;\n"
+        "    let __ended = false;\n"
+        "    try {\n"
+        "        while (true) {\n"
+        "            const __r: any = __it.next();\n"
+        "            if (__r.done) { __ended = true; return; }\n"
+        "            yield __r.value;\n"
+        "        }\n"
+        "    } finally { if (!__ended && typeof __it['return'] == 'function') __it['return'](undefined); }\n"
+        "}\n";
+
+    // (not under -mm=own, which reads no `any` by key; without the default library an any holds no iterator of its own)
+    bool canIterateAny(mlir::Location location, const GenContext &genContext)
+    {
+        return compileOptions.memoryModel != MemoryModelOwn && !isInHelperSource(location, genContext)
+            && !isLocationInDefaultLib(location) && !!getGenericClassInfoByFullName("ObjectDictionary");
+    }
+
+    ValueOrLogicalResult mlirGenIteratedAny(mlir::Location location, mlir::Value value, const GenContext &genContext)
+    {
+        return callInspectHelper(location, "any_iterated", ANY_ITERATED_HELPER_SOURCE, {value}, genContext);
+    }
+
+    // `const [a, b] = v` of an `any`: v where it holds an array, whose elements are read by index, else the first `count` of what
+    // it gives, no more of it read
+    ValueOrLogicalResult mlirGenFirstOfAny(mlir::Location location, mlir::Value value, size_t count, const GenContext &genContext)
+    {
+        if (!ensureSourceHelper(location, "any_iterated", ANY_ITERATED_HELPER_SOURCE, genContext))
+        {
+            return mlir::failure();
+        }
+
+        auto countValue = builder.create<mlir_ts::ConstantOp>(location, builder.getI32Type(), builder.getI32IntegerAttr((int32_t)count));
+        return callInspectHelper(location, "any_first",
+            "function __any_first<TAnyFirst, TCount>(__v: TAnyFirst, __count: TCount): any {\n"
+            "    if (Array.isArray(__v) || typeof __v == 'tuple' || typeof __v == 'string') return __v;\n"
+            "    const __first: any[] = [];\n"
+            "    for (const __item of __any_iterated(__v)) { if (__first.length < __count) __first.push(__item); if (__first.length >= __count) break; }\n"
+            "    return __first;\n"
+            "}\n", {value, countValue}, genContext);
+    }
 
     // the characters of a string, as `for...of` walks them (`[...text]`, #1777)
     static constexpr const char *UTF8_CHARS_HELPER_SOURCE = "function __utf8_chars<S>(s: S): string[] {\n"
@@ -19106,6 +19177,12 @@ class MLIRGenImpl
     // the one optional every missing value of its type is
     mlir::Value mlirGenOptionalValueOf(mlir::Location location, mlir::Value value)
     {
+        // (what may be undefined is one already: `p.up?.(1)` of a method that gives a `(() => void) | undefined`, #2373)
+        if (isa<mlir_ts::OptionalType>(value.getType()))
+        {
+            return value;
+        }
+
         auto optType = getOptionalType(value.getType());
         if (isa<mlir_ts::ValueType>(value.getType()))
         {
@@ -19553,8 +19630,9 @@ class MLIRGenImpl
     llvm::DenseSet<void *> literalsOfFunctionValues;
     bool isConverterName(Expression expression, const GenContext &genContext);
     bool isTrueByTypeOf(Expression test, const GenContext &genContext);
+    bool isFalseByTypeOf(Expression test, const GenContext &genContext);
 
-    Expression replacerOfTexts(Expression pattern, Expression replacer, const GenContext &genContext);
+    Expression replacerOfTexts(Expression pattern, Expression replacer, bool &takesGroups, const GenContext &genContext);
 
     Expression converterAsArrow(Expression argument, TypeNode parameterType);
     void convertersAsFunctions(NodeArray<Expression> &items, mlir::Type functionType, const GenContext &genContext);
@@ -21889,6 +21967,8 @@ class MLIRGenImpl
     // the end of the module, which compares it with each function the module takes as a value
     static constexpr const char *FUNCTION_NAME_TEXT = ".function_name_text";
     mlir::Value functionNameText(mlir::Location location, mlir::Value value);
+    // set while a function known to be there is printed (mlirGenInspectMarked)
+    bool printsPresentFunction = false;
     void makeFunctionNameText();
     // `f.length` of such a value (#2304), asked the same way. A function that is not of the module has what its type says
     static constexpr const char *FUNCTION_LENGTH_NAME = ".function_length";
@@ -23600,6 +23680,14 @@ class MLIRGenImpl
         auto type = itemValue.getType();
 
         LLVM_DEBUG(llvm::dbgs() << "\n!! SpreadElement, src type: " << type << "\n";);
+
+        // `[...a]` of an `any`: of whatever it holds (#2389)
+        if (isa<mlir_ts::AnyType>(type) && canIterateAny(location, genContext))
+        {
+            auto iterated = mlirGenIteratedAny(location, itemValue, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(iterated)
+            return processArrayValuesSpreadElement(location, V(iterated), values, arrayInfo, genContext);
+        }
 
         if (auto constArray = dyn_cast<mlir_ts::ConstArrayType>(type))
         {
@@ -30702,6 +30790,9 @@ class MLIRGenImpl
 
     ValueOrLogicalResult castAnyToUnionOfTuples(mlir::Location location, mlir_ts::UnionType unionType, mlir::Value value,
                                                 const GenContext &genContext);
+    bool isHeldDifferently(mlir::Location location, mlir::Type type, mlir::Type otherType);
+    ValueOrLogicalResult castDictionaryHeldDifferently(mlir::Location location, mlir_ts::ClassType classType, mlir::Value value,
+                                                       const GenContext &genContext);
     std::optional<ValueOrLogicalResult> castAnyToRetypedDictionary(mlir::Location location, mlir_ts::ClassType classType,
                                                                    mlir::Value value, const GenContext &genContext,
                                                                    bool objectsToo = true);
