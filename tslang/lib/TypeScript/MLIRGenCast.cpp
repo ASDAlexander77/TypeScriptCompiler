@@ -5140,6 +5140,19 @@ namespace mlirgen
                         }
                     }
 
+                    // a union that may be null, given to one that takes null (`c ? null : 1`, a `1 | null`, for a `number |
+                    // null`): what it holds, told by its tag, is cast - all of it was cast to the target's other
+                    // member, and a null is no number ("Can't cast from union type", #2092)
+                    if (auto valueUnion = dyn_cast<mlir_ts::UnionType>(valueType);
+                        valueUnion && llvm::any_of(valueUnion.getTypes(), [](mlir::Type member) { return isa<mlir_ts::NullType>(member); })
+                        && llvm::any_of(types, [](mlir::Type member) { return isa<mlir_ts::NullType>(member); })
+                        && isUnionToldApartByTag(location, valueUnion, true))
+                    {
+                        return mlirGenOfUnionMember(location, type, value, [&](mlir::Value memberValue) {
+                            return cast(location, type, memberValue, genContext);
+                        }, genContext);
+                    }
+
                     // find which type we can cast to (an object type as its tuple, when the value is a tuple: the cast to
                     // the member makes the object)
                     for (auto subType : types)
