@@ -7851,6 +7851,17 @@ genContext);
         {
             classType = instanceType;
         }
+        // no value in the default library's code (`<T>undefined` of a dictionary of classes, #2314): no class, its parts all null
+        else if (isa<mlir_ts::UndefinedType, mlir_ts::NullType>(value.getType()) && isLocationInDefaultLib(location))
+        {
+            auto nullOpaque = [&]() -> mlir::Value {
+                return builder.create<mlir_ts::CastOp>(location, getOpaqueType(), builder.create<mlir_ts::NullOp>(location, getNullType()));
+            };
+            auto storage = builder.create<mlir_ts::CreateTupleOp>(
+                location, MLIRTypeHelper::getClassValueStorageType(builder.getContext()),
+                mlir::ValueRange{nullOpaque(), nullOpaque(), nullOpaque(), nullOpaque()});
+            return V(builder.create<mlir_ts::CastOp>(location, classValueType, storage));
+        }
         else
         {
             emitError(location) << TSLANG_CODE(20447) << "'" << to_print(value.getType()) << "' is not a class, so it can't be a value of '"

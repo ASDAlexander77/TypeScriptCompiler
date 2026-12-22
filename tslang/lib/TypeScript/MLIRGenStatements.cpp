@@ -4580,6 +4580,8 @@ namespace mlirgen
         auto defaultHandlesNothing = everyCaseIsLiteral && (!caseLiterals.empty() || hasUndefinedCase || hasNullCase)
             && genContext.typeParamsWithArgs.empty();
 
+        auto coversEveryMember = false;
+
         // to support safe cast
         std::function<void(Expression, mlir::Value)> safeCastLogic;
         if (auto switchAccess = accessByConstantName(switchExpr); switchAccess.first)
@@ -4616,6 +4618,8 @@ namespace mlirgen
                     return false;
                 });
             }
+
+            coversEveryMember = defaultHandlesNothing;
 
             safeCastLogic = [=, &switchGenContext](Expression caseExpr, mlir::Value constVal) {
                 // The narrowed binding is the case's own. This used to clear the flag on
@@ -4655,6 +4659,7 @@ namespace mlirgen
             // `switch (v)` of a union of literals: each member one a case compares with
             auto members = membersOf(switchValue.getType());
             defaultHandlesNothing = defaultHandlesNothing && !members.empty() && llvm::all_of(members, isHandledByCase);
+            coversEveryMember = defaultHandlesNothing;
 
             safeCastLogic = [=, &switchGenContext](Expression caseExpr, mlir::Value constVal) {
                 if (caseExpr || !defaultHandlesNothing)
@@ -4767,6 +4772,16 @@ namespace mlirgen
         else
         {
             safeCastLogic = [&](Expression caseExpr, mlir::Value constVal) {};
+        }
+
+        auto *switchNode = static_cast<const void *>(Node(switchStatementAST).operator->());
+        if (coversEveryMember)
+        {
+            coveredSwitches.insert(switchNode);
+        }
+        else
+        {
+            coveredSwitches.erase(switchNode);
         }
 
         // process without default

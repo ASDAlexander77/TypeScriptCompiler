@@ -1575,12 +1575,33 @@ class MLIRTypeHelper
             return false;
         }
 
+        // (a function as it is written, `() => {}`, and the function type `() => void`, which holds a closure too)
+        auto sameFunction = [](mlir::Type type, mlir::Type member) {
+            auto funcType = dyn_cast<mlir_ts::FunctionType>(type);
+            auto memberType = dyn_cast<mlir_ts::HybridFunctionType>(member);
+            if (!funcType || !memberType || funcType.isVarArg() || memberType.isVarArg()
+                || funcType.getInputs() != memberType.getInputs())
+            {
+                return false;
+            }
+
+            auto isVoid = [](mlir::ArrayRef<mlir::Type> results) { return results.empty() || isa<mlir_ts::VoidType>(results.front()); };
+            return funcType.getResults() == memberType.getResults()
+                   || (isVoid(funcType.getResults()) && isVoid(memberType.getResults()));
+        };
         auto hasMember = [&](mlir::Type type) {
             return llvm::is_contained(unionType.getTypes(), type)
+                   || llvm::any_of(unionType.getTypes(), [&](mlir::Type member) { return sameFunction(type, member); })
                    || llvm::is_contained(unionType.getTypes(), literalsBaseType(type))
                    || (isa<mlir::IntegerType>(type) && llvm::any_of(unionType.getTypes(), [](mlir::Type member) {
                           return isa<mlir_ts::NumberType>(member);
                       }))
+                   // (and any object where it takes an `object` - `[1, {}].map(d)` of `d(v: number | object)`, #2325)
+                   || (isa<mlir_ts::ObjectType, mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::ClassType>(type)
+                       && llvm::any_of(unionType.getTypes(), [](mlir::Type member) {
+                              auto objectMember = dyn_cast<mlir_ts::ObjectType>(member);
+                              return objectMember && isa<mlir_ts::AnyType>(objectMember.getStorageType());
+                          }))
                    // (and an array of integers where it takes an array of numbers - `[null, "a", 3, [1, 2]].map(d)` of
                    // `d(x: string | number | null | number[])`: the cast copies it, #1971)
                    || (isa<mlir_ts::ArrayType>(type) && isa<mlir::IntegerType>(cast<mlir_ts::ArrayType>(type).getElementType())

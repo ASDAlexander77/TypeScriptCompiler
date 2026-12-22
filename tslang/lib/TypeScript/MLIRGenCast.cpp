@@ -3003,6 +3003,12 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
 
         auto valueType = value.getType();
 
+        // `this` of a literal whose methods are still being found, given as an interface: its type is all that is asked (#2312)
+        if (isa<mlir_ts::InterfaceType>(type) && genContext.allowPartialResolve && llvm::is_contained(literalsBeingMade, valueType))
+        {
+            return V(builder.create<mlir_ts::UndefOp>(location, type));
+        }
+
         // a function value where a method is stored, whose `this` is the object (`const y: G = z` of a `z = { next }`,
         // `k.next = next`): called so, it read its arguments one off (#2209)
         if (auto methodType = dyn_cast<mlir_ts::FunctionType>(type); methodType && isa<mlir_ts::HybridFunctionType>(valueType)
@@ -7546,8 +7552,11 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 auto srcFields = fieldsOf(srcMember);
                 return srcFields.size() == destFields.size() && llvm::all_of(llvm::zip(srcFields, destFields), [](auto pair) {
                     auto &[srcField, destField] = pair;
+                    // (or an integer where the function's shape has a number, `r: 1` of an untyped literal, #2327)
                     return srcField.id == destField.id
-                        && MLIRTypeHelper::literalsBaseType(srcField.type) == MLIRTypeHelper::literalsBaseType(destField.type);
+                        && (MLIRTypeHelper::literalsBaseType(srcField.type) == MLIRTypeHelper::literalsBaseType(destField.type)
+                            || (isa<mlir_ts::NumberType>(srcField.type)
+                                && isa<mlir::IntegerType>(MLIRTypeHelper::literalsBaseType(destField.type))));
                 });
             }) == 1;
         });
@@ -7576,7 +7585,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         // ...or none given as `any` (`() => print(x)` for `onFulfilled: (value: T) => R` of an R not inferred, GitHub
         // #1238): the adapter returns undefined, as the call of a function that returns nothing gives
         auto undefinedAsAny = isVoidResults(srcResults) && destResults.size() == 1
-                              && isa<mlir_ts::AnyType, mlir_ts::UnknownType>(destResults.front());
+                              && isa<mlir_ts::AnyType, mlir_ts::UnknownType, mlir_ts::UndefinedType>(destResults.front());
         if (!sameResults && !dropResult && !undefinedAsAny
             && (isVoidResults(srcResults) || srcResults.size() != 1 || destResults.size() != 1
                 || !resultWidensTo(srcResults.front(), destResults.front())))

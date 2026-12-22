@@ -897,3 +897,4 @@ In the text, `…` stands for the parts of the message made at compile time (nam
 | 20887 | error | decorator functions are not supported: '…' would never be called. Call it, or wrap the method in it, where the class is used | MLIRGenClasses.cpp |
 | 20888 | error | a function value of type '…' can't be stored as a method: write a method that calls it where the object is made, or declare the member as a function field ('name: (...) => ...') | MLIRGenImpl.h |
 | 20889 | warning | a method of another object reads its 'this' as that object is laid out: '…' has other members, or in another order | MLIRGenImpl.h |
+| 20890 | error | can't find the 'using' variable '…' | MLIRGenImpl.h |

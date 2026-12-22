@@ -987,6 +987,139 @@ namespace mlirgen
         variables.visit(sourceFile);
     }
 
+    // `const a: S = { next: () => b }; const b: S = { next: () => a };` of a file's top level: each is read in a function of the
+    // other's literal, and neither can be made first, "can't resolve name: b" (#2313). The later one is declared ahead of the
+    // first, `let b: S;`, and given its value where it was declared.
+    static void declareConstsReadingEachOther(SourceFile sourceFile)
+    {
+        struct TypedConst
+        {
+            size_t index;
+            VariableDeclaration declaration;
+            std::string name;
+            // the names read in the functions of its value
+            llvm::StringSet<> names;
+        };
+
+        std::vector<TypedConst> constants;
+        for (auto [index, statement] : llvm::enumerate(sourceFile->statements))
+        {
+            if (statement != SyntaxKind::VariableStatement || !statement.as<VariableStatement>()->modifiers.empty()
+                || statement.as<VariableStatement>()->declarationList->declarations.size() != 1)
+            {
+                continue;
+            }
+
+            auto declaration = statement.as<VariableStatement>()->declarationList->declarations.front();
+            if (declaration->name != SyntaxKind::Identifier || !declaration->type || !declaration->initializer
+                || declaration->initializer != SyntaxKind::ObjectLiteralExpression)
+            {
+                continue;
+            }
+
+            TypedConst constant{index, declaration, MLIRHelper::getName(declaration->name.as<Identifier>()), {}};
+            llvm::DenseSet<const void *> propertyNames;
+            SmallVector<Node> identifiers;
+            VisitorAST functions([&](Node function) {
+                if (function != SyntaxKind::ArrowFunction && function != SyntaxKind::FunctionExpression
+                    && function != SyntaxKind::MethodDeclaration)
+                {
+                    return;
+                }
+
+                VisitorAST reads([&](Node node) {
+                    if (node == SyntaxKind::PropertyAccessExpression)
+                    {
+                        propertyNames.insert(node.as<PropertyAccessExpression>()->name.operator->());
+                    }
+                    else if (node == SyntaxKind::PropertyAssignment)
+                    {
+                        propertyNames.insert(node.as<PropertyAssignment>()->name.operator->());
+                    }
+                    else if (node == SyntaxKind::Identifier)
+                    {
+                        identifiers.push_back(node);
+                    }
+                });
+                reads.visit(function);
+            });
+            functions.visit(declaration->initializer);
+            for (auto identifier : identifiers)
+            {
+                if (!propertyNames.contains(identifier.operator->()))
+                {
+                    constant.names.insert(MLIRHelper::getName(identifier.as<Identifier>()));
+                }
+            }
+
+            constants.push_back(std::move(constant));
+        }
+
+        // the statement each later one is declared before
+        std::map<size_t, SmallVector<size_t>> declaredBefore;
+        llvm::DenseSet<size_t> assigned;
+        for (size_t later = 1; later < constants.size(); later++)
+        {
+            for (size_t first = 0; first < later; first++)
+            {
+                if (constants[first].names.contains(constants[later].name) && constants[later].names.contains(constants[first].name))
+                {
+                    declaredBefore[constants[first].index].push_back(later);
+                    assigned.insert(later);
+                    break;
+                }
+            }
+        }
+
+        if (assigned.empty())
+        {
+            return;
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        auto placedAs = [](auto node, Node at) {
+            node->pos = at->pos;
+            node->_end = at->_end;
+            return node;
+        };
+        NodeArray<Statement> statements;
+        statements.pos = sourceFile->statements.pos;
+        statements._end = sourceFile->statements._end;
+        for (auto [index, statement] : llvm::enumerate(sourceFile->statements))
+        {
+            if (auto found = declaredBefore.find(index); found != declaredBefore.end())
+            {
+                for (auto later : found->second)
+                {
+                    auto declaration = constants[later].declaration;
+                    NodeArray<VariableDeclaration> declarations;
+                    declarations.push_back(placedAs(nf.createVariableDeclaration(declaration->name, undefined, declaration->type), declaration));
+                    auto list = placedAs(nf.createVariableDeclarationList(declarations, NodeFlags::Let), declaration);
+                    auto declared = placedAs(nf.createVariableStatement(undefined, list), declaration);
+                    declared->parent = sourceFile;
+                    statements.push_back(declared);
+                }
+            }
+
+            auto later = std::find_if(constants.begin(), constants.end(), [&](auto &constant) { return constant.index == index; });
+            if (later != constants.end() && assigned.contains(later - constants.begin()))
+            {
+                auto declaration = later->declaration;
+                auto name = placedAs(nf.createIdentifier(convertUTF8toWide(later->name)), declaration->name);
+                auto assignment = placedAs(nf.createBinaryExpression(name, nf.createToken(SyntaxKind::EqualsToken), declaration->initializer),
+                                           declaration);
+                auto given = placedAs(nf.createExpressionStatement(assignment), statement);
+                given->parent = sourceFile;
+                statements.push_back(given);
+                continue;
+            }
+
+            statements.push_back(statement);
+        }
+
+        sourceFile->statements = statements;
+    }
+
     void MLIRGenImpl::lowerDefaultExports(SourceFile sourceFile, StringRef filePath)
     {
         if (!sourceFile)
@@ -999,6 +1132,7 @@ namespace mlirgen
         renameTypeParametersHidingClass(sourceFile);
         renameClassExpressionsOfOneName(sourceFile);
         lowerExpandoAssignments(sourceFile);
+        declareConstsReadingEachOther(sourceFile);
         for (auto statement : sourceFile->statements)
         {
             if (statement == SyntaxKind::ModuleDeclaration)
@@ -2859,12 +2993,94 @@ namespace mlirgen
         return codeStatements.find(kind) != codeStatements.end();    
     }
 
+    // An interface or a type alias is known in the whole file, whatever is written before it. Read in order, the values above
+    // it were typed without it: the object of `const p = { x: 1 }; interface P { x: number }; f(p)` had integer fields for
+    // its readers and `number` ones where it was made (#2318), and a callback's parameter had no type yet (#2323). They
+    // are declared first; one that needs a value or a class (`typeof v`) fails here, says nothing,
+    // and is declared in its turn.
+    void MLIRGenImpl::hoistTypeDeclarations(NodeArray<Statement> statements, const GenContext &genContext)
+    {
+        SmallVector<Statement> late;
+        auto anyValue = false;
+        for (auto &statement : statements)
+        {
+            // (a file with its own dictionary class: an interface of an index signature is one only once the class is known)
+            if (statement == SyntaxKind::ClassDeclaration && statement.as<ClassDeclaration>()->name
+                && MLIRHelper::getName(statement.as<ClassDeclaration>()->name) == OBJECT_DICTIONARY_CLASS_NAME)
+            {
+                return;
+            }
+
+            if (statement != SyntaxKind::InterfaceDeclaration && statement != SyntaxKind::TypeAliasDeclaration)
+            {
+                anyValue = anyValue || statement == SyntaxKind::VariableStatement || statement == SyntaxKind::FunctionDeclaration
+                           || statement == SyntaxKind::ClassDeclaration || isCodeStatment(statement);
+                continue;
+            }
+
+            if (statement->processed)
+            {
+                continue;
+            }
+
+            auto asksForValue = false;
+            ts::visitPreorder(statement, [&](Node node) {
+                asksForValue = asksForValue || node == SyntaxKind::TypeQuery;
+                return !asksForValue;
+            });
+            if (!asksForValue)
+            {
+                late.push_back(statement);
+            }
+        }
+
+        // (one may name another below it: read in order, a value was made with the first known by half, its field of the
+        // other's type left out)
+        for (auto progress = true; progress && anyValue && !late.empty();)
+        {
+            progress = false;
+            for (auto &statement : late)
+            {
+                if (statement->processed)
+                {
+                    continue;
+                }
+
+                std::vector<mlir::Diagnostic> said;
+                auto insertionPointBefore = builder.saveInsertionPoint();
+                auto declared = false;
+                {
+                    mlir::ScopedDiagnosticHandler quiet(builder.getContext(), [&](mlir::Diagnostic &diag) {
+                        said.push_back(std::move(diag));
+                        return mlir::success();
+                    });
+                    declared = mlir::succeeded(mlirGen(statement, genContext));
+                }
+
+                if (!declared)
+                {
+                    builder.restoreInsertionPoint(insertionPointBefore);
+                    continue;
+                }
+
+                for (auto &diag : said)
+                {
+                    builder.getContext()->getDiagEngine().emit(std::move(diag));
+                }
+
+                statement->processed = true;
+                progress = true;
+            }
+        }
+    }
+
     int MLIRGenImpl::processStatements(NodeArray<Statement> statements,
                           const GenContext &genContext,
                           bool isRoot,
                           bool skipCode)
     {
         clearState(statements);
+        hoistTypeDeclarations(statements, genContext);
 
         auto notResolved = 0;
         do
@@ -3251,6 +3467,10 @@ namespace mlirgen
                 GenContext rootGenContext(genContext);
                 rootGenContext.rootStatementsFuncOp = genContext.funcOp;
 
+                // `using r = new Res();` of the file's own code: disposed at its end (#2321)
+                SmallVector<ts::VariableDeclarationDOM::TypePtr> rootUsingVars;
+                rootGenContext.usingVars = &rootUsingVars;
+
                 // (a namespace's own code runs before this function, and may read a class written before it: such a class is
                 // made before it too)
                 auto lastNamespace = size_t(0);
@@ -3322,7 +3542,7 @@ namespace mlirgen
 
                 }
 
-                return mlir::success();
+                return mlirGenDisposable(location, DisposeDepth::CurrentScope, {}, &rootGenContext);
             }, genContext, 0, true)))
         {
             return mlir::failure();

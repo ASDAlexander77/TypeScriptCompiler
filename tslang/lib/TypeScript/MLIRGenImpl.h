@@ -531,6 +531,7 @@ class MLIRGenImpl
                           bool isRoot = false,
                           bool skipCode = false);
 
+    void hoistTypeDeclarations(NodeArray<Statement> statements, const GenContext &genContext);
     bool hasGlobalCode(NodeArray<Statement> statements);
     // the file's own top-level code calls `main()` (#1215)
     bool callsMainAtTopLevel(NodeArray<Statement> statements);
@@ -871,6 +872,11 @@ class MLIRGenImpl
 
     mlir::LogicalResult mlirGen(ModuleBlock moduleBlockAST, const GenContext &genContext)
     {
+        if (!declarationMode)
+        {
+            hoistTypeDeclarations(moduleBlockAST->statements, genContext);
+        }
+
         return mlirGen(moduleBlockAST->statements, genContext);
     }
 
@@ -3361,7 +3367,21 @@ class MLIRGenImpl
                 auto varInTable = symbolTable.lookup(vi->getName());
                 if (!varInTable.first)
                 {
-                    llvm_unreachable("can't find local variable");
+                    // a `using` of the file's own code is a variable of the module (#2321), and so is one of a block in it
+                    // while the file is read for its declarations only, with no function yet (it stopped the compiler, #2320)
+                    if (!genContext->funcOp)
+                    {
+                        continue;
+                    }
+
+                    if (auto moduleVar = resolveIdentifier(location, vi->getName(), *genContext))
+                    {
+                        EXIT_IF_FAILED(mlirGenDisposeOne(location, vi, moduleVar, *genContext));
+                        continue;
+                    }
+
+                    emitError(location) << TSLANG_CODE(20890) << "can't find the 'using' variable '" << vi->getName() << "'";
+                    return mlir::failure();
                 }
 
                 EXIT_IF_FAILED(mlirGenDisposeOne(location, vi, varInTable.first, *genContext));
@@ -5046,7 +5066,7 @@ class MLIRGenImpl
                                                                    genContext.globalWrittenType, location);
             provisional->functionName = declaredConstFunction.name;
             provisional->functionLength = declaredConstFunction.length;
-            provisional->rejectedPromise = declaredRejectedPromise;
+            provisional->rejectedPromise = !declaredRejectedPromise.empty() && declaredRejectedPromise == variableDeclarationInfo.variableName;
             if (!variableDeclarationInfo.isConst)
             {
                 provisional->setReadWriteAccess();
@@ -6158,7 +6178,8 @@ class MLIRGenImpl
     // `const p = Promise.reject(e)`: a rejected promise is an exception here, thrown where it was made, before any `p.catch(f)`
     // or `try { await p }`. p is the reason instead, and is rejected at each place that reads it (#2305)
     llvm::DenseSet<const void *> rejectedPromises;
-    bool declaredRejectedPromise = false;
+    // (by its name: a variable of a function made while its value is, a `catch (e)` in it, is not one)
+    std::string declaredRejectedPromise;
     bool readingRejectionReason = false;
     bool isRejectedPromise(StringRef name)
     {
@@ -6171,6 +6192,18 @@ class MLIRGenImpl
         return declaration && declaration->rejectedPromise;
     }
     void keepRejectionReason(VariableDeclaration item);
+    bool keepRejectedCall(VariableDeclaration item, const GenContext &genContext);
+
+    // the shapes the file's assertions name (`x as { d: number }`, `x as P` of its own P): the fields each has, and those of
+    // them it says are numbers (fieldsAssertedNumbers, #2315)
+    struct AssertedShape
+    {
+        SmallVector<std::string> fields;
+        SmallVector<std::string> numbers;
+    };
+    std::vector<AssertedShape> assertedShapes;
+    const void *assertedShapesOf = nullptr;
+    void fieldsAssertedNumbers(ObjectLiteralExpression objectLiteral, llvm::StringSet<> &fields);
 
     // the local or the module's own variable of that name
     VariableDeclarationDOM::TypePtr declarationOfVariable(StringRef name)
@@ -8636,8 +8669,32 @@ class MLIRGenImpl
         return checkStringNumberAssignment(location, valueType, returnType, genContext);
     }
 
+    // the `this` types of the object literals whose methods' types are being found
+    SmallVector<mlir::Type> literalsBeingMade;
+
+    // `g.return()` of a generator is being called: its value left out (#2324)
+    bool callsGeneratorReturn = false;
+
+    // the switches with a case for every member of the union switched on, as found when each is generated: what follows one
+    // is not reached when its cases all return (#2310)
+    llvm::DenseSet<const void *> coveredSwitches;
+
+    // the helper function whose field of a type of the program is being cast (`<TYPE_FIELD_ALIAS0>d["users"]` of
+    // `.unbox_interface`): cast as the program's own cast is - an array of objects JSON.parse made was read as one of the
+    // type's objects, garbage or a crash (#2311)
+    mlir::Operation *castingForProgramIn = nullptr;
+
     bool isInHelperSource(mlir::Location location, const GenContext &genContext)
     {
+        if (castingForProgramIn && genContext.funcOp)
+        {
+            mlir_ts::FuncOp castingFuncOp = genContext.funcOp;
+            if (castingFuncOp.getOperation() == castingForProgramIn)
+            {
+                return false;
+            }
+        }
+
         auto inHelper = false;
         auto findHelperSource = [&](mlir::Location where) {
             where->walk([&](mlir::Location child) {
@@ -9259,6 +9316,13 @@ class MLIRGenImpl
         }
         else if (auto unionType = dyn_cast<mlir_ts::UnionType>(exprValue.getType()))
         {
+            // (several members of the kind tested for, `typeof j !== "object"` of a `number | number[] | Dict`: a union of
+            // them, no one of which is it - the else had the last member only, #2319)
+            auto isTestedFor = [&](mlir::Type member) {
+                auto testedUnion = dyn_cast<mlir_ts::UnionType>(safeType);
+                return member == safeType || (testedUnion && llvm::is_contained(testedUnion.getTypes(), member));
+            };
+
             // prepare else case first
             if (elseSafeCase)
             {
@@ -9267,8 +9331,7 @@ class MLIRGenImpl
                 SmallVector<mlir::Type> newTypes;
                 for (auto& subUnionType : types)
                 {
-                    if (inverse && subUnionType != safeType) continue;
-                    if (!inverse && subUnionType == safeType) continue;
+                    if (inverse != isTestedFor(subUnionType)) continue;
                     newTypes.push_back(subUnionType);
                 }
 
@@ -9326,7 +9389,7 @@ class MLIRGenImpl
                 SmallVector<mlir::Type> newTypes;
                 for (auto& subUnionType : types)
                 {
-                    if (subUnionType == safeType) continue;
+                    if (isTestedFor(subUnionType)) continue;
                     newTypes.push_back(subUnionType);
                 }
 
@@ -9591,7 +9654,11 @@ class MLIRGenImpl
                     auto memberType = inverse ? mlir::Type() : getUnionMembersOfTypeOf(expr, "tuple", genContext);
                     if (memberType && memberType != evaluate(expr, genContext))
                     {
-                        return addSafeCastStatement(expr, memberType, false, isa<mlir_ts::ObjectType>(memberType) ? nullptr : elseSafeCase,
+                        // (so may each of several, `[1, { a: 1 }, { b: "x" }]`: the else had none of them, and wrote their addresses)
+                        auto unionType = dyn_cast<mlir_ts::UnionType>(memberType);
+                        auto hasObject = isa<mlir_ts::ObjectType>(memberType)
+                            || (unionType && llvm::any_of(unionType.getTypes(), [](mlir::Type member) { return isa<mlir_ts::ObjectType>(member); }));
+                        return addSafeCastStatement(expr, memberType, false, hasObject ? nullptr : elseSafeCase,
                                                     genContext);
                     }
 
@@ -20274,6 +20341,13 @@ class MLIRGenImpl
         int opArgsCount = operands.size();
         int funcArgsCount = argFuncTypes.size();
 
+        // (`return(value: T)`, given none: T's empty value)
+        if (callsGeneratorReturn && !isVarArg && !isCVarArg && funcArgsCount == opArgsCount + 1)
+        {
+            operands.push_back(builder.create<mlir_ts::DefaultOp>(location, argFuncTypes.back()));
+            opArgsCount++;
+        }
+
         if (mlir::failed(checkCallArity(location, opArgsCount, argFuncTypes, isVarArg, hiddenOperandsCount, isCVarArg)))
         {
             return mlir::failure();
@@ -21082,6 +21156,20 @@ class MLIRGenImpl
         return arrow.as<Expression>();
     }
 
+    // `ps.push(f())`, `[f(1), f(2)]` of an f that returns nothing: undefined, as the call's value is. The argument or the
+    // element was left out (#2317)
+    ValueOrLogicalResult valueOfCall(Expression expression, ValueOrLogicalResult result)
+    {
+        auto inner = stripParentheses(expression);
+        if (result.failed() || (inner != SyntaxKind::CallExpression && inner != SyntaxKind::AwaitExpression)
+            || (V(result) && !isa<mlir_ts::VoidType>(V(result).getType())))
+        {
+            return result;
+        }
+
+        return V(builder.create<mlir_ts::UndefOp>(loc(expression), getUndefinedType()));
+    }
+
     mlir::LogicalResult mlirGenOperand(Expression expression, OperandsProcessingInfo &operandsProcessingInfo, const GenContext &genContext,
                                        mlir::Type receiverType = mlir::Type(), mlir::Type constraintType = mlir::Type())
     {
@@ -21111,7 +21199,7 @@ class MLIRGenImpl
             expression = printing;
         }
 
-        auto result = mlirGen(expression, argGenContext);
+        auto result = valueOfCall(expression, mlirGen(expression, argGenContext));
         EXIT_IF_FAILED_OR_NO_VALUE(result)
         auto value = V(result);
         value = ownedLiteralArgument(loc(expression), expression, value, genContext);
@@ -23595,7 +23683,7 @@ class MLIRGenImpl
             }
         }
 
-        auto result = mlirGen(item, noReceiverGenContext);
+        auto result = valueOfCall(item, mlirGen(item, noReceiverGenContext));
         EXIT_IF_FAILED_OR_NO_VALUE(result)
         auto itemValue = V(result);
 

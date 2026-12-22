@@ -1,0 +1,22 @@
+3
+6
+say 1
+say 2
+2 [ undefined, undefined ]
+say 5
+undefined
+wait 1
+wait 2
+wait 0
+wait 1
+wait 2
+1 { x: 1, y: 2 }
+arr dict n
+body
+close
+B A
+12 6
+{ d: 1.5 }
+[ 1, 2 ]
+2
+done.
