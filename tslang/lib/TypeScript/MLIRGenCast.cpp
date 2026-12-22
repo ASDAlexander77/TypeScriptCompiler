@@ -11886,6 +11886,18 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             return std::nullopt;
         }
 
+        // (a tuple with fewer or more elements than the one asked is made it, what it lacks filled: USER RULING 2026-11-27,
+        // below in castFromUnion)
+        auto isOfElements = [&](mlir::Type member) {
+            auto tupleType = dyn_cast<mlir_ts::TupleType>(mth.convertConstTupleTypeToTupleType(member));
+            return tupleType && tupleType.size() > 0 && llvm::all_of(tupleType.getFields(), [](auto &field) { return !field.id; });
+        };
+        auto isFilled = [&](mlir::Type member) { return member != type && isOfElements(type) && isOfElements(member); };
+        if (isOfElements(type) && llvm::all_of(unionType.getTypes(), isOfElements))
+        {
+            return std::nullopt;
+        }
+
         MLIRValueGuard<bool> valueGuard(valueIsAsserted, false);
         llvm::SmallDenseSet<mlir::Type> others;
         auto hasOtherObject = false;
@@ -11895,7 +11907,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             auto tupleType = dyn_cast<mlir_ts::TupleType>(mth.convertConstTupleTypeToTupleType(member));
             auto noClass = tupleType && isa<mlir_ts::ClassType>(type)
                 && llvm::any_of(tupleType.getFields(), [](auto &field) { return !field.id; });
-            if (!isAsked(member) && (noClass || !castCompiles(location, member, type, genContext)))
+            if (!isAsked(member) && !isFilled(member) && (noClass || !castCompiles(location, member, type, genContext)))
             {
                 others.insert(member);
                 hasOtherObject |= isa<mlir_ts::ArrayType, mlir_ts::ClassType, mlir_ts::InterfaceType, mlir_ts::ObjectType,
@@ -11920,6 +11932,14 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 && (others.contains(memberType) || isa<mlir_ts::NullType, mlir_ts::UndefinedType>(memberType)))
             {
                 return mlirGenThrowTypeError(location, type, "Can't cast from union type", genContext);
+            }
+
+            if (isFilled(memberType))
+            {
+                SmallVector<mlir::Type> bothTypes{memberType, type};
+                auto tuples = cast(location, getUnionType(bothTypes), memberValue, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(tuples)
+                return cast(location, type, V(tuples), genContext);
             }
 
             return cast(location, type, memberValue, genContext);
