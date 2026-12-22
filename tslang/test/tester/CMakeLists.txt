@@ -5899,6 +5899,12 @@ foreach(shares_mm gc rc own)
     tslang_add_test(NAME test-jit-${shares_mm}-shares-elements-names-type-param COMMAND test-runner -jit -mm=${shares_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/shares_elements_names_type_param.ts")
 endforeach()
 
+# A union cast to its object member (#2075)
+foreach(ucast_mm gc rc own)
+    tslang_add_test(NAME test-compile-${ucast_mm}-union-cast-to-object-member COMMAND test-runner -mm=${ucast_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/union_cast_to_object_member.ts")
+    tslang_add_test(NAME test-jit-${ucast_mm}-union-cast-to-object-member COMMAND test-runner -jit -mm=${ucast_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/union_cast_to_object_member.ts")
+endforeach()
+
 # A ': this' method returning another one's call on this (#2084)
 foreach(chain_mm gc rc own)
     tslang_add_test(NAME test-compile-${chain_mm}-this-result-chains-to-base COMMAND test-runner -mm=${chain_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/this_result_chains_to_base.ts")

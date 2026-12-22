@@ -9693,6 +9693,15 @@ namespace mlirgen
                             // (`return t` there was the compile error "cast from 'string' to array type")
                             ss << S("throw \"Can't cast from union type\";\n");
                         }
+                        else if (isa<mlir_ts::ObjectType>(type) &&
+                                 (pair.getKey() == "number" || pair.getKey() == "string" || pair.getKey() == "boolean" ||
+                                  pair.getKey() == "bigint" || pair.getKey() == "symbol"))
+                        {
+                            // ...nor an object of a type literal: `v as { d: string }` of a `number | { d: string }`
+                            // cast the number's bits to an object (-mm=own: "returns a borrow of its argument on some
+                            // paths and another value on others", 20780, #2075)
+                            ss << S("throw \"Can't cast from union type\";\n");
+                        }
                         else
                         {
                             ss << S("return t;\n");
