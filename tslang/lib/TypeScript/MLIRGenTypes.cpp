@@ -1219,6 +1219,24 @@ namespace mlirgen
             }
         }
 
+        // `Array<X>` is `X[]`, as in TypeScript. It was the default library's class of that name, another type: `xs ?? []`
+        // of an `Array<X> | undefined` was a union of the two (#2102), a `X[]` given one was a second array beside it
+        // (`===` was false), and JSON.stringify wrote the class's own field, `{"data":[1]}`. A program's own class
+        // Array is that class.
+        if (name == "Array" && typeReferenceAST->typeName == SyntaxKind::Identifier && typeReferenceAST->typeArguments.size() == 1)
+        {
+            auto genericClassInfo = lookupGenericClassesMap(name);
+            if (genericClassInfo && !genericClassInfo->fileName.empty()
+                && isLocationInDefaultLib(mlir::FileLineColLoc::get(builder.getContext(), genericClassInfo->fileName, 1, 1)))
+            {
+                NodeFactory nf(NodeFactoryFlags::None);
+                auto arrayTypeNode = nf.createArrayTypeNode(typeReferenceAST->typeArguments.front());
+                arrayTypeNode->pos = typeReferenceAST->pos;
+                arrayTypeNode->_end = typeReferenceAST->_end;
+                return getType(arrayTypeNode, genContext);
+            }
+        }
+
         // (before the namespace a qualified name names, `N.Box<L>`, and those searched for the generic)
         auto referredIn = currentReferenceScope();
 

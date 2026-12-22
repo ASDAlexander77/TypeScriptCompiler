@@ -1198,13 +1198,16 @@ namespace mlirgen
             }
 
             // a narrowed name (`x = 5; x++` of a `number | string`) is no place to store to: `x += 1`
-            if (expression == SyntaxKind::Identifier && expressionValue.getDefiningOp<mlir_ts::SafeCastOp>()
+            // (and so is a narrowed field, `if (typeof this.v === "number") this.v++`)
+            if ((expression == SyntaxKind::Identifier || expression == SyntaxKind::PropertyAccessExpression)
+                && expressionValue.getDefiningOp<mlir_ts::SafeCastOp>()
                 && mth.isNumericType(expressionValue.getType()) && narrowedVariableLoad(expressionValue))
             {
                 return mlirGenKeyChoiceIncrement(location, opCode, expression, true, genContext);
             }
 
-            if (isa<mlir_ts::AnyType>(expressionValue.getType()))
+            // (a union too, which no narrowing told: a generator's local, `x = k; x++`, #2109)
+            if (isa<mlir_ts::AnyType>(expressionValue.getType()) || isUnionWithNumber(expressionValue.getType()))
             {
                 return mlirGenAnyIncrement(location, opCode, expressionValue, true, genContext);
             }
@@ -1262,13 +1265,16 @@ namespace mlirgen
             }
 
             // a narrowed name (`x = 5; x++` of a `number | string`) is no place to store to: `x += 1`
-            if (expression == SyntaxKind::Identifier && expressionValue.getDefiningOp<mlir_ts::SafeCastOp>()
+            // (and so is a narrowed field, `if (typeof this.v === "number") this.v++`)
+            if ((expression == SyntaxKind::Identifier || expression == SyntaxKind::PropertyAccessExpression)
+                && expressionValue.getDefiningOp<mlir_ts::SafeCastOp>()
                 && mth.isNumericType(expressionValue.getType()) && narrowedVariableLoad(expressionValue))
             {
                 return mlirGenKeyChoiceIncrement(location, opCode, expression, false, genContext);
             }
 
-            if (isa<mlir_ts::AnyType>(expressionValue.getType()))
+            // (a union too, which no narrowing told: a generator's local, `x = k; x++`, #2109)
+            if (isa<mlir_ts::AnyType>(expressionValue.getType()) || isUnionWithNumber(expressionValue.getType()))
             {
                 return mlirGenAnyIncrement(location, opCode, expressionValue, false, genContext);
             }
@@ -2276,6 +2282,26 @@ namespace mlirgen
             }
 
             return resultAny;
+        }
+
+        // `x + 1` of an `x: number | string` no narrowing told the type of - a generator's local, which an assignment does not
+        // narrow (#2109): joined or added by what it holds, as two `any`s are
+        if (opCode == SyntaxKind::PlusToken && leftExpressionValue && rightExpressionValue
+            && isPrimitiveSumOfUnion(leftExpressionValue.getType(), rightExpressionValue.getType()))
+        {
+            CAST_A(leftAny, location, getAnyType(), leftExpressionValue, genContext);
+            CAST_A(rightAny, location, getAnyType(), rightExpressionValue, genContext);
+            auto sumAny = mlirGenAnyPlusAny(location, leftAny, rightAny, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(sumAny)
+            SmallVector<mlir::Type> sumTypes{getNumberType(), getStringType()};
+            auto sumType = getUnionType(sumTypes);
+            CAST_A(sum, location, sumType, V(sumAny), genContext);
+            if (saveResult)
+            {
+                return mlirGenSaveLogicOneItem(location, leftExpressionValueBeforeCast, sum, genContext);
+            }
+
+            return sum;
         }
 
         // An `any` compared for equality with a primitive (`u == 1`, `"x" === u`, `u != false`) is compared as an

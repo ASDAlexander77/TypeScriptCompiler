@@ -4599,7 +4599,10 @@ class MLIRGenImpl
 
     mlir::LogicalResult adjustGlobalVariableType(mlir::Location location, struct VariableDeclarationInfo &variableDeclarationInfo, const GenContext &genContext)
     {
-        if (variableDeclarationInfo.isConst)
+        // (a character is held as a string, as a `let`'s is: `const c = s[0];` was read as the first byte of its address)
+        if (variableDeclarationInfo.isConst
+            && (variableDeclarationInfo.typeProvided == TypeProvided::Yes
+                || mth.characterAsString(variableDeclarationInfo.type) == variableDeclarationInfo.type))
         {
             // Same const-array widening as adjustLocalVariableType, for a module-level
             // `const arr = [...]`: a global const binding never goes through
@@ -9443,7 +9446,15 @@ class MLIRGenImpl
     // Returns no type when the value is not a union or does not have exactly one member of the kind.
     mlir::Type getUnionMembersOfTypeOf(Expression expr, llvm::StringRef typeOfName, const GenContext &genContext)
     {
-        auto unionType = dyn_cast_or_null<mlir_ts::UnionType>(evaluate(expr, genContext));
+        // (of an optional one too, `v!` of a `string[] | string | undefined` given to a generic: its array was `Opaque[]`,
+        // #2107)
+        auto exprType = evaluate(expr, genContext);
+        if (auto optionalType = dyn_cast_or_null<mlir_ts::OptionalType>(exprType))
+        {
+            exprType = optionalType.getElementType();
+        }
+
+        auto unionType = dyn_cast_or_null<mlir_ts::UnionType>(exprType);
         if (!unionType)
         {
             return mlir::Type();
@@ -10002,7 +10013,11 @@ class MLIRGenImpl
         auto typeOfComparison = [&](Expression tested) -> Expression {
             // one comparison for the test, which the test and its narrowing (checkSafeCast) both read: the narrowing
             // of the `else` matches the comparison it is given
-            auto key = static_cast<const void *>(expr.operator->());
+            // (a tuple - `[string, number]` - is an array in JavaScript; its `typeof` here says "tuple", as an object's does.
+            // A generic function's test is of an array in one instance and of a tuple in another)
+            auto testedType = mth.stripOptionalType(evaluate(tested, genContext));
+            auto ofTuple = testedType && isTupleOfElements(testedType);
+            auto key = std::make_pair(static_cast<const void *>(expr.operator->()), ofTuple ? 1u : 0u);
             if (auto known = arrayIsArrayRewrites.find(key); known != arrayIsArrayRewrites.end())
             {
                 return known->second;
@@ -10012,7 +10027,7 @@ class MLIRGenImpl
             auto typeOf = nf.createTypeOfExpression(tested);
             typeOf->pos = expr->pos;
             typeOf->_end = expr->_end;
-            auto arrayName = nf.createStringLiteral(S("array"));
+            auto arrayName = nf.createStringLiteral(ofTuple ? S("tuple") : S("array"));
             arrayName->pos = expr->pos;
             arrayName->_end = expr->_end;
             auto compare = nf.createBinaryExpression(typeOf, nf.createToken(SyntaxKind::EqualsEqualsEqualsToken), arrayName);
@@ -10844,7 +10859,7 @@ class MLIRGenImpl
         // A loop left before its iterator is done - by `break` or `return` - closes it: its `return()` is called, and a
         // generator runs its `finally` blocks (#1875). `{ let .b = ..., .c = .b.next(); try { for (; !.c.done; ...) ... }
         // finally { if (!.c.done) .b.return(.c.value); } }`. Only where the body can leave so and the iterator has a
-        // `return`; not in a body that yields or awaits, nor under -mm=own, whose return() is limited.
+        // `return`; not in a body that awaits, or yields in a generator with no return() of its own, nor under -mm=own, whose return() is limited.
         auto leavesEarly = false;
         auto suspends = false;
         if (compileOptions.memoryModel != MemoryModelOwn && !forOfStatementAST->awaitModifier)
@@ -10860,7 +10875,17 @@ class MLIRGenImpl
             continues.visit(forOfStatementAST->statement);
             FilterVisitorSkipFuncsAST<ThrowStatement> throws(SyntaxKind::ThrowStatement, [&](auto) { leavesEarly = true; });
             throws.visit(forOfStatementAST->statement);
-            FilterVisitorSkipFuncsAST<YieldExpression> yields(SyntaxKind::YieldExpression, [&](auto) { suspends = true; });
+            FilterVisitorSkipFuncsAST<YieldExpression> yields(SyntaxKind::YieldExpression, [&](auto yieldExpression) {
+                // a generator left at the yield - its own `return()` or `throw()` called - leaves the loop there (#2106)
+                if ((yieldExpression->internalFlags & InternalFlags::GeneratorResumable) == InternalFlags::GeneratorResumable)
+                {
+                    leavesEarly = true;
+                }
+                else
+                {
+                    suspends = true;
+                }
+            });
             yields.visit(forOfStatementAST->statement);
             FilterVisitorSkipFuncsAST<AwaitExpression> awaits(SyntaxKind::AwaitExpression, [&](auto) { suspends = true; });
             awaits.visit(forOfStatementAST->statement);
@@ -16231,6 +16256,29 @@ class MLIRGenImpl
         default:
             return false;
         }
+    }
+
+    // a union with one number type in it, whose value is told apart by a tag
+    bool isUnionWithNumber(mlir::Type type)
+    {
+        auto unionType = dyn_cast<mlir_ts::UnionType>(type);
+        return unionType && llvm::any_of(unionType.getTypes(), [&](mlir::Type member) { return mth.isNumericType(member); });
+    }
+
+    // whether `a + b` joins or adds only by what a union of strings and numbers holds: one side is such a union, the other
+    // one too or a number
+    bool isPrimitiveSumOfUnion(mlir::Type left, mlir::Type right)
+    {
+        auto isStringOrNumber = [&](mlir::Type type) {
+            auto unionType = dyn_cast<mlir_ts::UnionType>(type);
+            return isUnionWithNumber(type)
+                   && llvm::any_of(unionType.getTypes(), [&](mlir::Type member) { return isa<mlir_ts::StringType>(mth.stripLiteralType(member)); })
+                   && llvm::all_of(unionType.getTypes(), [&](mlir::Type member) {
+                          return mth.isNumericType(member) || isa<mlir_ts::StringType>(mth.stripLiteralType(member));
+                      });
+        };
+        auto isNumber = [&](mlir::Type type) { return mth.isNumericType(mth.stripLiteralType(type)); };
+        return (isStringOrNumber(left) && (isStringOrNumber(right) || isNumber(right))) || (isNumber(left) && isStringOrNumber(right));
     }
 
     // `a + b` of two `any`s, as JavaScript adds: when either holds a string, the two as strings joined; when
@@ -28964,6 +29012,9 @@ class MLIRGenImpl
     // a member of a union an `any` is read as, and the tags of the boxes it is read from
     using AnyUnionMember = std::pair<mlir::Type, SmallVector<std::string>>;
     bool membersOfUnionFromAny(mlir_ts::UnionType unionType, SmallVector<AnyUnionMember> &members, llvm::StringSet<> &tags);
+    bool isRecursiveUnionFromAny(mlir_ts::UnionType unionType);
+    std::optional<ValueOrLogicalResult> castAnyToRecursiveUnion(mlir::Location location, mlir_ts::UnionType unionType,
+                                                                mlir::Value value, const GenContext &genContext);
     bool canCastAnyToUnion(mlir::Location location, mlir_ts::UnionType unionType);
     std::optional<ValueOrLogicalResult> castAnyToUnionOfPrimitives(mlir::Location location, mlir_ts::UnionType unionType, mlir::Value value,
                                                     const GenContext &genContext);
@@ -32603,7 +32654,7 @@ class MLIRGenImpl
     llvm::DenseSet<const void *> optionalChainPresent;
 
     // `Array.isArray(x)` calls and the `typeof x === "array"` each is (arrayIsArrayAsTypeOf)
-    llvm::DenseMap<const void *, Expression> arrayIsArrayRewrites;
+    llvm::DenseMap<std::pair<const void *, unsigned>, Expression> arrayIsArrayRewrites;
     // the arrows a call is made of where they are written (GenContext::immediatelyCalledIn)
     llvm::SmallPtrSet<const void *, 8> immediatelyCalledArrows;
     // the program's @gpu functions, by name: a call of one is a launch (mlirGen(CallExpression)). Found in the source

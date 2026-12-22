@@ -5801,8 +5801,12 @@ namespace mlirgen
             // as Ts: numbers of garbage, an interface[] crashed (#1886)
             if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(type); arrayType && !genContext.allowPartialResolve
                 && !isa<mlir_ts::AnyType, mlir_ts::UnknownType>(arrayType.getElementType()) && !castingAnyHoldingBoxes
-                // (not of a union or an array of elements - `flat`'s `(T | T[])[]` - a box is no such element to read)
-                && !isa<mlir_ts::UnionType, mlir_ts::ArrayType>(arrayType.getElementType())
+                // (in the library not of a union or an array of elements - `flat`'s `(T | T[])[]` - a box is no such element to
+                // read; a program's `JSON.parse(t) as number[][]` is)
+                && (!isa<mlir_ts::UnionType, mlir_ts::ArrayType>(arrayType.getElementType())
+                    || (!isLocationInDefaultLib(location) && !isInHelperSource(location, genContext)
+                        && (!isa<mlir_ts::UnionType>(arrayType.getElementType())
+                            || canCastAnyToUnion(location, mlir::cast<mlir_ts::UnionType>(arrayType.getElementType())))))
                 && compileOptions.memoryModel != MemoryModelOwn
                 // (in a helper too - `.unbox_interface`'s fields of a JSON.parse object, #1939 - of elements that make no
                 // helper of their own to be read)
@@ -5873,6 +5877,11 @@ namespace mlirgen
             // a union of primitives (`const v: number | string = a`): the member whose tag the box has
             if (auto unionType = dyn_cast<mlir_ts::UnionType>(type); unionType && !genContext.allowPartialResolve)
             {
+                if (auto result = castAnyToRecursiveUnion(location, unionType, value, genContext))
+                {
+                    return *result;
+                }
+
                 if (auto result = castAnyToUnionOfPrimitives(location, unionType, value, genContext))
                 {
                     return *result;
@@ -9014,6 +9023,24 @@ namespace mlirgen
             funcCallGenContext);
     }
 
+    // the library's dictionary, `Record<string, T>`
+    static bool isDictionaryClass(mlir::Type type)
+    {
+        auto classType = dyn_cast<mlir_ts::ClassType>(type);
+        return classType && classType.getName().getValue().starts_with("ObjectDictionary<");
+    }
+
+    // a member that holds values of a type alias that holds itself: `Json[]`, `{ [k: string]: Json }`
+    static bool holdsRecursiveAlias(mlir::Type type)
+    {
+        if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(type))
+        {
+            return isa<mlir_ts::RecursiveAliasType>(arrayType.getStoredElement());
+        }
+
+        return isDictionaryClass(type) && mlir::cast<mlir_ts::ClassType>(type).getName().getValue().contains("recursive_alias<");
+    }
+
     // `any` to a union whose members the box's tag tells apart (`number | string | null`), or, for several classes,
     // `instanceof` (`L | R`, #1522): each member tested in turn, the last read as its member (castPrimitiveTypeFromAny
     // throws there if the box holds another). Several object shapes (`{ a: number } | { b: string } | null`) are one
@@ -9068,7 +9095,8 @@ namespace mlirgen
                 EXIT_IF_FAILED_OR_NO_VALUE(result)
                 memberValue = V(result);
             }
-            else if (isa<mlir_ts::InterfaceType>(member))
+            // (an array and a dictionary as a plain cast to one reads the box: JSON.parse's hold boxes, #2107)
+            else if (isa<mlir_ts::InterfaceType, mlir_ts::ArrayType>(member) || isDictionaryClass(member))
             {
                 auto result = cast(location, member, value, genContext);
                 EXIT_IF_FAILED_OR_NO_VALUE(result)
@@ -9158,9 +9186,131 @@ namespace mlirgen
             return true;
         }
 
+        if (isRecursiveUnionFromAny(unionType))
+        {
+            return true;
+        }
+
         SmallVector<AnyUnionMember> members;
         llvm::StringSet<> tags;
         return membersOfUnionFromAny(unionType, members, tags);
+    }
+
+    // a union alias that holds itself in an array of it, in a dictionary of it or both, and is not read from a box in any
+    // other way: what castAnyToRecursiveUnion reads
+    bool MLIRGenImpl::isRecursiveUnionFromAny(mlir_ts::UnionType unionType)
+    {
+        auto arrays = 0;
+        auto dictionaries = 0;
+        if (compileOptions.memoryModel == MemoryModelOwn)
+        {
+            return false;
+        }
+
+        for (auto member : unionType.getTypes())
+        {
+            if (!holdsRecursiveAlias(member))
+            {
+                // (told from the dictionary by nothing its tag says)
+                if (!isa<mlir_ts::NumberType, mlir_ts::StringType, mlir_ts::BooleanType, mlir_ts::NullType, mlir_ts::UndefinedType,
+                         mlir::IntegerType, mlir::FloatType>(member))
+                {
+                    return false;
+                }
+
+                continue;
+            }
+
+            if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(member))
+            {
+                if (arrayType.getElementType() != unionType)
+                {
+                    return false;
+                }
+
+                arrays++;
+                continue;
+            }
+
+            // (named by the alias it holds: `ObjectDictionary<!ts.recursive_alias<"Json">>`)
+            dictionaries++;
+        }
+
+        return arrays + dictionaries > 0 && arrays < 2 && dictionaries < 2;
+    }
+
+    // `JSON.parse(t) as Json` of `type Json = string | number | null | Json[] | { [k: string]: Json }` (#2108): a function made
+    // for it calls itself for each element and each entry - the cast written out where it is would hold itself without end
+    std::optional<ValueOrLogicalResult> MLIRGenImpl::castAnyToRecursiveUnion(mlir::Location location, mlir_ts::UnionType unionType,
+                                                                             mlir::Value value, const GenContext &genContext)
+    {
+        if (!isRecursiveUnionFromAny(unionType))
+        {
+            return std::nullopt;
+        }
+
+        mlir::Type arrayMember;
+        mlir::Type dictionaryMember;
+        SmallVector<mlir::Type> rest;
+        for (auto member : unionType.getTypes())
+        {
+            (!holdsRecursiveAlias(member) ? rest.emplace_back() : isa<mlir_ts::ArrayType>(member) ? arrayMember : dictionaryMember) = member;
+        }
+
+        auto name = std::string("any_to_recursive") + (arrayMember ? "_a" : "") + (dictionaryMember ? "_d" : "") + (rest.empty() ? "" : "_r");
+        std::string params = "TRecursiveSelf";
+        params += arrayMember ? ", TRecursiveArray" : "";
+        params += rest.empty() ? "" : ", TRecursiveRest";
+        auto self = "__" + name + "<" + params + ">";
+        auto source = "function " + self + "(__value: any): TRecursiveSelf {\n"
+                      "    const __box = __value;\n" +
+                      std::string(!arrayMember ? "" :
+                      "    if (typeof __value == 'array') {\n"
+                      "        const __items: TRecursiveArray = [];\n"
+                      "        let __index = 0;\n"
+                      "        for (const __key in __box) { __items.push(" + self + "(__box[__index])); __index++; }\n"
+                      "        return __items;\n"
+                      "    }\n") +
+                      (!dictionaryMember ? "" :
+                      "    if (typeof __value == 'class' || typeof __value == 'object' || typeof __value == 'tuple') {\n"
+                      "        const __entries = new TYPE_RECURSIVE_DICT_ALIAS();\n"
+                      "        for (const __name in __box) { __entries[__name] = " + self + "(__box[__name]); }\n"
+                      "        return __entries;\n"
+                      "    }\n") +
+                      (rest.empty() ? "    " + throwTypeErrorSource("the value of type any is not of the type it is cast to") + "\n"
+                                    : std::string("    return <TRecursiveRest>__box;\n")) +
+                      "}\n";
+        auto helper = ensureSourceHelper(location, name, source, genContext);
+        if (!helper)
+        {
+            return ValueOrLogicalResult(mlir::failure());
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        GenContext helperGenContext(genContext);
+        NodeArray<TypeNode> typeArguments;
+        auto addTypeArgument = [&](const std::string &alias, mlir::Type argument) {
+            helperGenContext.typeAliasMap.insert_or_assign(alias, argument);
+            typeArguments.push_back(nf.createTypeReferenceNode(nf.createIdentifier(stows(alias)).as<Node>()));
+        };
+        addTypeArgument(".RECURSIVE_SELF", unionType);
+        if (arrayMember)
+        {
+            addTypeArgument(".RECURSIVE_ARRAY", arrayMember);
+        }
+
+        if (!rest.empty())
+        {
+            addTypeArgument(".RECURSIVE_REST", rest.size() == 1 ? rest.front() : getUnionType(rest));
+        }
+
+        if (dictionaryMember)
+        {
+            helperGenContext.typeAliasMap.insert_or_assign("TYPE_RECURSIVE_DICT_ALIAS", dictionaryMember);
+        }
+
+        SmallVector<mlir::Value, 4> operands{value};
+        return mlirGenCallExpression(location, helper, typeArguments, operands, helperGenContext);
     }
 
     // the members of castAnyToUnionOfPrimitives, in the order they are tested; false for a union it does not read
@@ -9209,7 +9359,9 @@ namespace mlirgen
             // (a tuple too, its box saying "tuple": `string | [string, string]`, read as a tuple is from a box)
             auto supported = isa<mlir_ts::NumberType, mlir_ts::BooleanType, mlir_ts::StringType, mlir_ts::BigIntType,
                                  mlir::IntegerType, mlir::FloatType, mlir_ts::ClassType, mlir_ts::NullType, mlir_ts::UndefinedType,
-                                 mlir_ts::TupleType, mlir_ts::InterfaceType>(member);
+                                 mlir_ts::TupleType, mlir_ts::InterfaceType>(member)
+                             // (an array, the only one, and not of a type that holds itself: castAnyToRecursiveUnion)
+                             || (isa<mlir_ts::ArrayType>(member) && !holdsRecursiveAlias(member));
             // (and an object type, object-literal references: its box says "object", or "tuple" for a literal boxed as
             // a value, both read by castAnyToObjectOfTuple)
             auto objectMember = dyn_cast<mlir_ts::ObjectType>(member);
@@ -9229,6 +9381,12 @@ namespace mlirgen
                 }
 
                 memberTags.push_back("tuple");
+                // (what JSON.parse makes of an object, a dictionary, read by the type's fields: castAnyToObjectOfTuple)
+                if (llvm::none_of(unionType.getTypes(), isClass))
+                {
+                    tags.insert("class");
+                    memberTags.push_back("class");
+                }
             }
 
             if (isNumeric(member) && numericMembers == 1)
