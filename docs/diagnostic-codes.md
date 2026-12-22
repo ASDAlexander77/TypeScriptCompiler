@@ -530,7 +530,7 @@ In the text, `…` stands for the parts of the message made at compile time (nam
 | 20516 | error | TSLANG_CHECK_DRY_RUN_SKIP: the captures of '…' scanned:…; its dry run finds:… (or other first reads) | MLIRGenFunctions.cpp |
 | 20517 | error | TSLANG_CHECK_DRY_RUN_SKIP: '…' was taken as void with no dry run, and its dry run finds …no result…, captures……, fields… | MLIRGenFunctions.cpp |
 | 20518 | error | 'return' is not found in function or return type can't be resolved | MLIRGenFunctions.cpp |
-| 20519 | error | a member of class '…' reads '…', a local of the function the class is declared in: a class can't capture yet | MLIRGenFunctions.cpp |
+| 20519 | error | a member of class '…' reads '…', a local of the function the class is declared in: only the instance members of a class that is not generic can, and only a local declared before the class | MLIRGenFunctions.cpp |
 | 20520 | error | '…' is declared again with another signature: a declared function is one external …symbol, so it can't have overloads. Declare it once, with optional or union parameters, or …give each signature a name of its own and bind them with @linkname | MLIRGenFunctions.cpp |
 | 20521 | error | can't find return variable | MLIRGenFunctions.cpp |
 | 20522 | error | function '…' has more parameters than another declaration of the same name | MLIRGenFunctions.cpp |
@@ -898,3 +898,9 @@ In the text, `…` stands for the parts of the message made at compile time (nam
 | 20888 | error | a function value of type '…' can't be stored as a method: write a method that calls it where the object is made, or declare the member as a function field ('name: (...) => ...') | MLIRGenImpl.h |
 | 20889 | warning | a method of another object reads its 'this' as that object is laid out: '…' has other members, or in another order | MLIRGenImpl.h |
 | 20890 | error | can't find the 'using' variable '…' | MLIRGenImpl.h |
+| 20891 | error | class '…' extends a class that reads locals of the function it is declared in, which a class of the module can't hold: write it as `const … = class extends ...` | MLIRGenClasses.cpp |
+| 20892 | error | class '…' reads locals of the function it is declared in, which are not known here: it is used before its declaration, or in a static member of its own | MLIRGenClasses.cpp |
+| 20893 | error | class '…' reads locals of the function it is declared in, which a value of '…' can't hold: leave the type out, or give a function that makes one, `() => new …()` | MLIRGenClasses.cpp |
+| 20894 | error | a member of class '…' reads '…', a local of the function the class is declared in that is written: under -mm=own the instances hold copies of the function's locals, so only one nothing writes can be read (hold it in a field of an object) | MLIRGenClasses.cpp |
+| 20895 | error | this write would be lost: a tuple is a value, and this one is a copy of a tuple that is used elsewhere. Write to the place that holds the tuple, or give this one a tuple of its own ('[...t]') | LostTupleWritePass.cpp |
+| 20896 | error | this write would be lost for a copy of the tuple that is used after it: a tuple is a value. Make the copy after the write, or make it a tuple of its own ('[...t]') | LostTupleWritePass.cpp |
