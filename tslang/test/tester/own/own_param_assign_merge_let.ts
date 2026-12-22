@@ -36,7 +36,7 @@ function main() {
         total += object(undefined) + object(new C());
     }
 
-    // an array is passed as its {data, length}: the caller's `keep` still has one element
-    assert(total == 1000 * (1 + 1 + 2 + 2 + 1 + 2 + 2), "lengths and counts");
+    // `keep` is the array each of them pushes to, as in JavaScript (#2306)
+    assert(total == 1000 * (1 + 1 + 2 + 3 + 3 + 2 + 2), "lengths and counts");
     print("done.");
 }

@@ -238,6 +238,26 @@ namespace own_signature
             usesOf[use.getSymbolRef().getRootReference().getValue()].push_back(use.getUser());
         }
 
+        // a function run once: a static constructor, the program's `main` that nothing calls (a script's top level), or one that
+        // is called at one place, once, by such a function - a class's static constructor called by the file's code, after
+        // what is written before the class (#2301)
+        std::function<bool(mlir_ts::FuncOp)> isRunOnce = [&](mlir_ts::FuncOp funcOp) {
+            if (!funcOp)
+            {
+                return false;
+            }
+
+            auto users = usesOf.lookup(funcOp.getSymName());
+            if (constructors.contains(funcOp.getSymName()) || (funcOp.getSymName() == MAIN_ENTRY_NAME && users.empty()))
+            {
+                return true;
+            }
+
+            auto callOp = users.size() == 1 ? mlir::dyn_cast<mlir_ts::CallOp>(users.front()) : mlir_ts::CallOp();
+            auto caller = callOp ? callOp->getParentOfType<mlir_ts::FuncOp>() : mlir_ts::FuncOp();
+            return caller && caller != funcOp && callOp.getCallee() == funcOp.getSymName() && !mayRunAgain(callOp) && isRunOnce(caller);
+        };
+
         // each candidate with the value its initializer gives it, and the store that does, if any
         llvm::MapVector<mlir_ts::GlobalOp, std::pair<mlir::Value, mlir_ts::StoreOp>> candidates;
         auto mth = typeHelper(&getContext());
@@ -305,12 +325,10 @@ namespace own_signature
                         continue;
                     }
 
-                    // the one store, in a static constructor or the program's `main` that nothing
-                    // calls (a script's top level), run once
+                    // the one store, in a function run once
                     auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(addressUser);
                     auto funcOp = storeOp ? storeOp->getParentOfType<mlir_ts::FuncOp>() : mlir_ts::FuncOp();
-                    auto runsOnce = funcOp && (constructors.contains(funcOp.getSymName()) ||
-                                               (funcOp.getSymName() == MAIN_ENTRY_NAME && usesOf.lookup(MAIN_ENTRY_NAME).empty()));
+                    auto runsOnce = isRunOnce(funcOp);
                     if (initStore || !storeOp || storeOp.getReference() != addressOfOp.getResult() ||
                         storeOp.getValue() == addressOfOp.getResult() || !runsOnce || mayRunAgain(storeOp))
                     {
