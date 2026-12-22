@@ -427,7 +427,12 @@ namespace mlirgen
 
         // (asserted: an array of a union may be read as an array of members of it, castArrayElementwise)
         MLIRValueGuard<bool> assertionGuard(castIsAssertion);
-        castIsAssertion = isa<mlir_ts::ArrayType>(typeInfo) && isa<mlir_ts::ArrayType>(exprValue.getType());
+        castIsAssertion = isa<mlir_ts::ArrayType>(typeInfo)
+                          && (isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType>(exprValue.getType())
+                              || (isa<mlir_ts::UnionType>(exprValue.getType())
+                                  && llvm::all_of(mlir::cast<mlir_ts::UnionType>(exprValue.getType()).getTypes(), [](mlir::Type member) {
+                                         return isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType, mlir_ts::TupleType, mlir_ts::ConstTupleType>(member);
+                                     })));
         MLIRValueGuard<bool> valueGuard(valueIsAsserted, isa<mlir_ts::UnionType>(typeInfo));
         CAST_A(castedValue, location, typeInfo, exprValue, genContext);
         return castedValue;
@@ -518,7 +523,12 @@ namespace mlirgen
 
         // (asserted: an array of a union may be read as an array of members of it, castArrayElementwise)
         MLIRValueGuard<bool> assertionGuard(castIsAssertion);
-        castIsAssertion = isa<mlir_ts::ArrayType>(typeInfo) && isa<mlir_ts::ArrayType>(exprValue.getType());
+        castIsAssertion = isa<mlir_ts::ArrayType>(typeInfo)
+                          && (isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType>(exprValue.getType())
+                              || (isa<mlir_ts::UnionType>(exprValue.getType())
+                                  && llvm::all_of(mlir::cast<mlir_ts::UnionType>(exprValue.getType()).getTypes(), [](mlir::Type member) {
+                                         return isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType, mlir_ts::TupleType, mlir_ts::ConstTupleType>(member);
+                                     })));
         MLIRValueGuard<bool> valueGuard(valueIsAsserted, isa<mlir_ts::UnionType>(typeInfo));
         CAST_A(castedValue, location, typeInfo, exprValue, genContext);
         return castedValue;
@@ -2733,6 +2743,43 @@ namespace mlirgen
             }
         }
 
+        // `f.length` of one, and both of a function a const holds that reads itself or its variables (#2161)
+        if ((namePtr == "length" || namePtr == "name") && mth.isAnyFunctionType(expressionValue.getType()))
+        {
+            auto length = -1;
+            StringRef writtenName;
+            if (auto symbolRefOp = expressionValue.getDefiningOp<mlir_ts::SymbolRefOp>())
+            {
+                auto found = functionLengths.find(symbolRefOp.getIdentifier());
+                length = found != functionLengths.end() ? found->second : -1;
+            }
+            else if (expression == SyntaxKind::Identifier)
+            {
+                auto variableName = MLIRHelper::getName(expression.as<Identifier>());
+                auto variable = symbolTable.lookup(variableName).second;
+                if (!variable && getGlobalsMap().count(variableName))
+                {
+                    variable = getGlobalsMap().lookup(variableName);
+                }
+
+                if (variable)
+                {
+                    length = variable->functionLength;
+                    writtenName = StringRef(variable->functionName).copy(stringAllocator);
+                }
+            }
+
+            if (namePtr == "length" && length >= 0)
+            {
+                return V(builder.create<mlir_ts::ConstantOp>(location, builder.getIntegerType(32, true), builder.getSI32IntegerAttr(length)));
+            }
+
+            if (namePtr == "name" && !writtenName.empty())
+            {
+                return V(builder.create<mlir_ts::ConstantOp>(location, getStringType(), builder.getStringAttr(writtenName)));
+            }
+        }
+
         // `Array.isArray(x) ? x.map(f) : 0` of an `any` or an `unknown`: the map of an array of its elements. It was
         // looked up in the box at run time: "called is not a function" (#1707)
         if (isa<mlir_ts::AnyType>(expressionValue.getType()) && isArrayReadMember(namePtr) && isAnyKnownToBeArray(expression)
@@ -3744,6 +3791,16 @@ namespace mlirgen
         auto result = mlirGen(argument, genContext);
         EXIT_IF_FAILED_OR_NO_VALUE(result)
         auto objectValue = V(result);
+        // an object literal frozen where a type is declared (`const o: { q: number } = Object.freeze({ q: 1 })`): made of
+        // that type first. Converted after it, the object the program has was another than the frozen one (#2166)
+        if (auto receiverObject = dyn_cast_or_null<mlir_ts::ObjectType>(genContext.receiverType);
+            receiverObject && (method == "freeze" || method == "seal" || method == "preventExtensions")
+            && isa<mlir_ts::TupleType>(receiverObject.getStorageType()) && objectValue.getType() != genContext.receiverType
+            && isa<mlir_ts::ObjectType, mlir_ts::TupleType, mlir_ts::ConstTupleType>(objectValue.getType()))
+        {
+            CAST(objectValue, location, genContext.receiverType, objectValue, genContext);
+        }
+
         // the enum itself, named (a value of it is a number or a string): its members
         if (auto enumType = dyn_cast<mlir_ts::EnumType>(objectValue.getType());
             enumType && objectValue.getDefiningOp<mlir_ts::ConstantOp>()
@@ -4913,6 +4970,36 @@ namespace mlirgen
                               (callExpression->flags & NodeFlags::OptionalChain) != NodeFlags::OptionalChain &&
                               stripParentheses(callExpr) == SyntaxKind::PropertyAccessExpression;
 
+        // `bytes.set([1, 2], 4)`, `bytes.set(others)` of a typed array: its elements from there on. `set` is the name of its
+        // indexer (`bytes[i] = v`), which took the array for an index and wrote nothing (#2172)
+        if (callExpr == SyntaxKind::PropertyAccessExpression && (callExpression->arguments.size() == 1 || callExpression->arguments.size() == 2)
+            && callExpression->arguments.front() != SyntaxKind::SpreadElement
+            && MLIRHelper::getName(callExpr.as<PropertyAccessExpression>()->name) == "set")
+        {
+            auto access = callExpr.as<PropertyAccessExpression>();
+            auto isTypedArray = [](mlir::Type type) {
+                auto classType = dyn_cast_or_null<mlir_ts::ClassType>(type);
+                auto name = classType ? classType.getName().getValue() : StringRef();
+                return name.starts_with("TypedArray<") || name.starts_with("ConvertingTypedArray<");
+            };
+            if (isTypedArray(evaluate(access->expression, genContext)))
+            {
+                auto sourceType = evaluate(callExpression->arguments.front(), genContext);
+                if (isTypedArray(sourceType) || (sourceType && isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType>(sourceType)))
+                {
+                    NodeFactory nf(NodeFactoryFlags::None);
+                    auto setFrom = nf.createPropertyAccessExpression(access->expression, nf.createIdentifier(S("__setFrom")));
+                    setFrom->pos = access->pos;
+                    setFrom->_end = access->_end;
+                    auto call = nf.createCallExpression(setFrom, undefined, callExpression->arguments);
+                    call->pos = callExpression->pos;
+                    call->_end = callExpression->_end;
+                    call->parent = callExpression->parent;
+                    return mlirGen(call.as<CallExpression>(), genContext);
+                }
+            }
+        }
+
         // `new Array(n).fill(v)`, `new Array<T>(n).fill(v)`: a plain array of v's type, or T (USER RULING #1980; it was the
         // default library's Array class,
         // whose fill hands back its inner array: under -mm=own a borrow, not to be returned)
@@ -5841,6 +5928,66 @@ namespace mlirgen
             && MLIRHelper::getName(callExpr.as<PropertyAccessExpression>()->expression.as<Identifier>()) == "console"
             && llvm::is_contained({"log", "info", "warn", "error", "debug", "trace", "group", "groupCollapsed"},
                                   MLIRHelper::getName(callExpr.as<PropertyAccessExpression>()->name));
+
+        // `console.log("%j", o)`: `%j` prints its argument as JSON (#2167): `console.log("%s", JSON.stringify(o))`
+        if (isConsoleOutput && callExpression->arguments.size() > 1 && callExpression->arguments.front() == SyntaxKind::StringLiteral)
+        {
+            auto format = callExpression->arguments.front().as<ts::StringLiteral>()->text;
+            llvm::SmallDenseSet<size_t> asJson;
+            auto next = size_t(1);
+            for (auto index = size_t(0); index + 1 < format.size() && next < callExpression->arguments.size(); index++)
+            {
+                if (format[index] != S('%'))
+                {
+                    continue;
+                }
+
+                auto letter = format[++index];
+                if (letter == S('j'))
+                {
+                    format[index] = S('s');
+                    asJson.insert(next);
+                }
+
+                if (string(S("sdifjoOc")).find(letter) != string::npos)
+                {
+                    next++;
+                }
+            }
+
+            if (!asJson.empty())
+            {
+                NodeFactory nf(NodeFactoryFlags::None);
+                auto placed = [&](auto made, Node source) {
+                    made->pos = source->pos;
+                    made->_end = source->_end;
+                    return made;
+                };
+                NodeArray<Expression> formatArguments;
+                for (auto [index, argument] : llvm::enumerate(callExpression->arguments))
+                {
+                    if (index == 0)
+                    {
+                        formatArguments.push_back(placed(nf.createStringLiteral(format), argument));
+                        continue;
+                    }
+
+                    if (!asJson.contains(index))
+                    {
+                        formatArguments.push_back(argument);
+                        continue;
+                    }
+
+                    NodeArray<Expression> jsonArguments;
+                    jsonArguments.push_back(argument);
+                    auto stringify = placed(nf.createPropertyAccessExpression(nf.createIdentifier(S("JSON")), nf.createIdentifier(S("stringify"))), argument);
+                    formatArguments.push_back(placed(nf.createCallExpression(stringify, undefined, jsonArguments), argument));
+                }
+
+                auto formatCall = placed(nf.createCallExpression(callExpr, undefined, formatArguments), callExpression);
+                return mlirGen(formatCall.as<CallExpression>(), genContext);
+            }
+        }
 
         // `s.replace(/a/g, m => m + m)`: a function in place of the text (#1635), the default library's `__replaceWith`
         if (callExpr == SyntaxKind::PropertyAccessExpression && callExpression->arguments.size() == 2)
@@ -7863,11 +8010,57 @@ namespace mlirgen
 
         // `new Set("banana")`: a string is iterable by its characters, so it is `new Set([..."banana"])`, a Set<string>;
         // the string was cast to an array, which nothing makes ("cast from type string to array type", #1780)
-        if (typeExpression == SyntaxKind::Identifier && MLIRHelper::getName(typeExpression.as<Identifier>()) == "Set"
+        // `new Uint16Array(new Set([1, 2]))`, `new Uint8Array(numbers())`: of what an iterable gives, its constructors taking an
+        // array, a length, another typed array or a buffer (#2172)
+        auto newClassName = typeExpression == SyntaxKind::Identifier ? MLIRHelper::getName(typeExpression.as<Identifier>()) : std::string();
+        auto isTypedArray = newClassName != "Array" && StringRef(newClassName).ends_with("Array") && newExpression->typeArguments.size() == 0
+            && (StringRef(newClassName).starts_with("Int") || StringRef(newClassName).starts_with("Uint")
+                || StringRef(newClassName).starts_with("Float") || StringRef(newClassName).starts_with("Big"));
+        if ((newClassName == "Set" || isTypedArray)
             && newExpression->arguments.size() == 1 && newExpression->arguments[0] != SyntaxKind::SpreadElement)
         {
             auto argumentType = evaluate(newExpression->arguments[0], genContext);
-            if (argumentType && isa<mlir_ts::StringType>(mth.stripLiteralType(argumentType)))
+            auto isIterable = [&]() -> bool {
+                if (auto classType = dyn_cast<mlir_ts::ClassType>(argumentType))
+                {
+                    auto name = classType.getName().getValue();
+                    return !name.starts_with("TypedArray") && !name.starts_with("ConvertingTypedArray")
+                        && (bool)evaluateProperty(newExpression->arguments[0], SYMBOL_ITERATOR, genContext);
+                }
+
+                return isa<mlir_ts::ObjectType, mlir_ts::InterfaceType>(argumentType)
+                    && ((bool)evaluateProperty(newExpression->arguments[0], SYMBOL_ITERATOR, genContext)
+                        || (bool)evaluateProperty(newExpression->arguments[0], ITERATOR_NEXT, genContext));
+            };
+            // (an array of other elements too, `new Uint8Array(numbers)`: `Uint8Array.from`, which converts each)
+            auto arrayType = argumentType ? dyn_cast<mlir_ts::ArrayType>(argumentType) : mlir_ts::ArrayType();
+            auto iterable = isTypedArray && argumentType && isIterable();
+            if (iterable || (isTypedArray && arrayType && newExpression->arguments[0] != SyntaxKind::ArrayLiteralExpression
+                             && isa<mlir_ts::NumberType, mlir::IntegerType, mlir::FloatType>(arrayType.getElementType())))
+            {
+                NodeFactory nf(NodeFactoryFlags::None);
+                auto source = newExpression->arguments[0];
+                if (iterable)
+                {
+                    NodeArray<Expression> spreadItems;
+                    spreadItems.push_back(nf.createSpreadElement(source));
+                    auto arrayLiteral = nf.createArrayLiteralExpression(spreadItems, false);
+                    arrayLiteral->pos = source->pos;
+                    arrayLiteral->_end = source->_end;
+                    source = arrayLiteral;
+                }
+
+                NodeArray<Expression> arguments;
+                arguments.push_back(source);
+                auto call = nf.createCallExpression(nf.createPropertyAccessExpression(typeExpression, nf.createIdentifier(S("from"))),
+                                                    undefined, arguments);
+                call->pos = newExpression->pos;
+                call->_end = newExpression->_end;
+                call->parent = newExpression->parent;
+                return mlirGen(call.as<CallExpression>(), genContext);
+            }
+
+            if (!isTypedArray && argumentType && isa<mlir_ts::StringType>(mth.stripLiteralType(argumentType)))
             {
                 NodeFactory nf(NodeFactoryFlags::None);
                 NodeArray<Expression> spreadItems;

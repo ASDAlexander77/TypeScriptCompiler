@@ -1050,6 +1050,7 @@ namespace mlirgen
         funcProtoGenContext.funcProto = funcProto;
 
         auto fullName = funcProto->getName();
+        functionLengths[fullName] = functionLengthOf(functionLikeDeclarationBaseAST->parameters);
         // (what a call of it gives is a promise, of an `any` as well: `a().then(f)`, mlirGenPropertyAccessExpressionLogic)
         if (hasModifier(functionLikeDeclarationBaseAST, SyntaxKind::AsyncKeyword))
         {
@@ -3098,7 +3099,7 @@ namespace mlirgen
         // an `any`: the yields' type is not known before then either. (Not under -mm=own: the result would hold the value the
         // caller lends, "a value that borrows 'value' cannot be stored, returned or captured")
         else if (!functionLikeDeclarationBaseAST->type && functionLikeDeclarationBaseAST->body
-                 && !hasModifier(functionLikeDeclarationBaseAST, SyntaxKind::AsyncKeyword) && compileOptions.memoryModel != MemoryModelOwn)
+                 && compileOptions.memoryModel != MemoryModelOwn)
         {
             auto needsResume = false;
             FilterVisitorSkipFuncsAST<TryStatement> tryVisitor(SyntaxKind::TryStatement, [&](auto) { needsResume = true; });

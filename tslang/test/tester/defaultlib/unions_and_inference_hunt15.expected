@@ -1,0 +1,16 @@
+( -
+num 3
+op +
+) -
+[ { t: '(' }, { t: 'num', v: 2 }, { t: 'op', v: '+' }, { t: ')' } ]
+true false
+A 3
+6 FIVE false
+1 [ 'p', 'q' ]
+[ 'UP', 'DOWN' ] [ 'UP' ] { d: 'UP' }
+[ 'a', 'b' ]
+5 {"a":[1,2,{"b":"x"}],"c":null,"d":true}
+0
+cleanup
+true
+done.

@@ -1810,6 +1810,33 @@ namespace mlirgen
                             arrayType = genericTypeGenContext.callOperands[paramIndex].getType();
                         }
 
+                        // `tuple(1, "a", true)` of `<T extends unknown[]>(...a: T): T`: T is the tuple of the arguments, as
+                        // TypeScript infers it, where they are of different types and the function gives a T back (#2159).
+                        // (One that gives none back keeps the array of their union, whose methods its body may call)
+                        else if (auto namedGeneric = dyn_cast<mlir_ts::NamedGenericType>(paramType);
+                                 namedGeneric && isa<mlir_ts::UnionType>(arrayInfo.accumulatedArrayElementType)
+                                 && functionGenericTypeInfo->functionDeclaration && functionGenericTypeInfo->functionDeclaration->type)
+                        {
+                            auto givesBack = false;
+                            auto typeParamName = namedGeneric.getName().getValue();
+                            FilterVisitorAST<Identifier> namesVisitor(SyntaxKind::Identifier, [&](Identifier name) {
+                                givesBack |= MLIRHelper::getName(name) == typeParamName;
+                            });
+                            namesVisitor.visit(functionGenericTypeInfo->functionDeclaration->type);
+                            auto operands = ArrayRef<mlir::Value>(genericTypeGenContext.callOperands).drop_front(paramIndex);
+                            if (givesBack && llvm::none_of(operands, [&](mlir::Value operand) { return isSpreadRestOperand(operand); }))
+                            {
+                                SmallVector<mlir_ts::FieldInfo> fields;
+                                for (auto operand : operands)
+                                {
+                                    fields.push_back({mlir::Attribute(), mth.wideStorageType(mth.stripLiteralType(operand.getType())), false,
+                                                      mlir_ts::AccessLevel::Public});
+                                }
+
+                                arrayType = getTupleType(fields);
+                            }
+                        }
+
                         StringMap<mlir::Type> inferredTypes;
                         inferType(location, paramType, arrayType, inferredTypes, genericTypeGenContext);
                         if (mlir::failed(appendInferredTypes(location, functionGenericTypeInfo->typeParams, inferredTypes, anyNamedGenericType,

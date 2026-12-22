@@ -1478,6 +1478,64 @@ class MLIRGenImpl
     // `f.p` of a local function's property: the hidden `let` that holds it (lowerLocalExpandoProperties), by where the
     // access is written - the wrapper of an AST node has no address of its own to go by - and checked by its names
     std::map<std::pair<int64_t, int64_t>, std::string> expandoAccessNames;
+
+    // The `name` and the `length` of a function written in the source, as JavaScript gives them: the length is the count of
+    // the parameters before the first with a value of its own, or the rest one (#2161). A type tells neither.
+    struct WrittenFunction
+    {
+        std::string name;
+        int length = -1;
+    };
+
+    // of the functions made, by their symbols' names
+    llvm::StringMap<int> functionLengths;
+    // of the `const` being declared, whose initializer is a function
+    WrittenFunction declaredConstFunction;
+
+    static int functionLengthOf(NodeArray<ParameterDeclaration> parameters)
+    {
+        auto length = 0;
+        for (auto parameter : parameters)
+        {
+            if (!!parameter->initializer || !!parameter->dotDotDotToken)
+            {
+                break;
+            }
+
+            if (parameter->name == SyntaxKind::Identifier && MLIRHelper::getName(parameter->name) == THIS_NAME)
+            {
+                continue;
+            }
+
+            length++;
+        }
+
+        return length;
+    }
+
+    WrittenFunction writtenFunctionOf(VariableDeclaration item)
+    {
+        WrittenFunction written;
+        if (!item->initializer || item->name != SyntaxKind::Identifier)
+        {
+            return written;
+        }
+
+        auto function = stripParentheses(item->initializer);
+        if (function == SyntaxKind::FunctionExpression || function == SyntaxKind::ArrowFunction)
+        {
+            auto functionLike = function.as<FunctionLikeDeclarationBase>();
+            written.name = functionLike->name ? MLIRHelper::getName(functionLike->name) : std::string();
+            if (written.name.empty())
+            {
+                written.name = MLIRHelper::getName(item->name);
+            }
+
+            written.length = functionLengthOf(functionLike->parameters);
+        }
+
+        return written;
+    }
     // the any-to-number helpers being made that read an object literal's valueOf (castPrimitiveTypeFromAny): one
     // made inside them leaves it out, else it would be made again inside itself (#1902)
     int unboxObjectValueOfDepth = 0;
@@ -4947,6 +5005,8 @@ class MLIRGenImpl
         {
             provisional = std::make_shared<VariableDeclarationDOM>(variableDeclarationInfo.fullName,
                                                                    genContext.globalWrittenType, location);
+            provisional->functionName = declaredConstFunction.name;
+            provisional->functionLength = declaredConstFunction.length;
             if (!variableDeclarationInfo.isConst)
             {
                 provisional->setReadWriteAccess();
@@ -12294,15 +12354,32 @@ class MLIRGenImpl
     // array by its layout, an interface by its name, a primitive by its type - and no two members alike. (Classes are
     // told by `instanceof`, functions not at all.) `oneClass`: one class among them is what is left when no other is it
     // (mlirGenOfUnionMember asks for it last).
-    bool isUnionToldApartByTag(mlir::Location location, mlir_ts::UnionType unionType, bool oneClass = false)
+    // `alike`: two object types of the same fields, whose literals alone differ (`{ t: "(" } | { t: ")" }`), may have one tag:
+    // whichever is taken, what is held is read right (console.log, #2157)
+    bool isUnionToldApartByTag(mlir::Location location, mlir_ts::UnionType unionType, bool oneClass = false, bool alike = false)
     {
+        auto sameFields = [&](mlir::Type left, mlir::Type right) {
+            auto fieldsOf = [&](mlir::Type member) {
+                auto objectType = dyn_cast<mlir_ts::ObjectType>(member);
+                auto tupleType = dyn_cast<mlir_ts::TupleType>(objectType ? objectType.getStorageType() : member);
+                return tupleType ? tupleType.getFields() : ArrayRef<mlir_ts::FieldInfo>();
+            };
+            auto leftFields = fieldsOf(left);
+            auto rightFields = fieldsOf(right);
+            return !leftFields.empty() && left.getTypeID() == right.getTypeID() && leftFields.size() == rightFields.size()
+                && llvm::all_of(llvm::zip(leftFields, rightFields), [&](auto pair) {
+                       auto &[leftField, rightField] = pair;
+                       return leftField.id == rightField.id && mth.stripLiteralType(leftField.type) == mth.stripLiteralType(rightField.type);
+                   });
+        };
+
         mlir::Type baseType;
         if (!mth.isUnionTypeNeedsTag(location, unionType, baseType))
         {
             return false;
         }
 
-        llvm::SmallDenseSet<uint32_t> ids;
+        llvm::SmallDenseMap<uint32_t, mlir::Type> ids;
         for (auto member : unionType.getTypes())
         {
             auto id = mth.isAnyFunctionType(member) ? 0 : TypeOfOpHelper::layoutIdOf(TypeOfOpHelper::typeOfBaseType(member));
@@ -12312,7 +12389,13 @@ class MLIRGenImpl
                 continue;
             }
 
-            if (!id || !ids.insert(id).second)
+            if (!id)
+            {
+                return false;
+            }
+
+            auto [seen, inserted] = ids.try_emplace(id, member);
+            if (!inserted && !(alike && sameFields(seen->second, member)))
             {
                 return false;
             }
@@ -14389,11 +14472,69 @@ class MLIRGenImpl
     // the write of `undefined` made by mlirGenSaveLogic for an object that has the field
     bool writesUndefinedWherePresent = false;
 
+    // `(o as { q: number }).q = 5` of an object whose q is an integer (`const o = { q: 1 }`): `o.q = 5`. The assertion makes
+    // an object of the asserted type, and what was written was that copy's; of a frozen object nothing threw (#2166). Only
+    // where the value written fits the field as it is: an integer, or a value of the field's own type
+    Expression withoutObjectAssertion(Expression target, Expression value, const GenContext &genContext)
+    {
+        if (target != SyntaxKind::PropertyAccessExpression)
+        {
+            return target;
+        }
+
+        auto access = target.as<PropertyAccessExpression>();
+        auto asserted = stripParentheses(access->expression);
+        Expression object;
+        if (asserted == SyntaxKind::AsExpression)
+        {
+            object = asserted.as<AsExpression>()->expression;
+        }
+        else if (asserted == SyntaxKind::TypeAssertionExpression)
+        {
+            object = asserted.as<TypeAssertion>()->expression;
+        }
+
+        if (!object || stripParentheses(object) != SyntaxKind::Identifier)
+        {
+            return target;
+        }
+
+        auto objectType = evaluate(object, genContext);
+        auto assertedType = evaluate(asserted, genContext);
+        if (!objectType || !assertedType || objectType == assertedType
+            || !isa<mlir_ts::ObjectType, mlir_ts::InterfaceType>(objectType)
+            || !isa<mlir_ts::ObjectType, mlir_ts::InterfaceType>(assertedType))
+        {
+            return target;
+        }
+
+        auto written = evaluateProperty(object, MLIRHelper::getName(access->name), genContext);
+        if (!written)
+        {
+            return target;
+        }
+
+        auto valueType = evaluate(value, genContext);
+        auto fieldType = mth.stripLiteralType(written);
+        valueType = valueType ? mth.stripLiteralType(valueType) : valueType;
+        if (!valueType || (valueType != fieldType && !(isa<mlir_ts::NumberType>(fieldType) && isa<mlir::IntegerType>(valueType))))
+        {
+            return target;
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        auto direct = nf.createPropertyAccessExpression(object, access->name);
+        direct->pos = access->pos;
+        direct->_end = access->_end;
+        direct->parent = access->parent;
+        return direct;
+    }
+
     ValueOrLogicalResult mlirGenSaveLogic(BinaryExpression binaryExpressionAST, const GenContext &genContext)
     {
         auto location = loc(binaryExpressionAST);
 
-        auto leftExpression = binaryExpressionAST->left;
+        auto leftExpression = withoutObjectAssertion(binaryExpressionAST->left, binaryExpressionAST->right, genContext);
         auto rightExpression = binaryExpressionAST->right;
 
         // `o.n = undefined` of an interface's `n?: T`: an object made without one has no place for it, and is as it should
@@ -16704,6 +16845,29 @@ class MLIRGenImpl
             leftExpressionValue = builder.create<mlir_ts::ConstantOp>(location, getBooleanType(), builder.getBoolAttr(false));
             rightExpressionValue = builder.create<mlir_ts::ConstantOp>(location, getBooleanType(), builder.getBoolAttr(true));
             return mlir::success();
+        }
+
+        // `a < b` of two class objects with a valueOf: what each gives, as JavaScript compares them (#2175). Their
+        // addresses were compared
+        if (opCode == SyntaxKind::LessThanToken || opCode == SyntaxKind::LessThanEqualsToken
+            || opCode == SyntaxKind::GreaterThanToken || opCode == SyntaxKind::GreaterThanEqualsToken)
+        {
+            auto hasValueOf = [&](mlir::Value operand) {
+                auto classType = dyn_cast<mlir_ts::ClassType>(operand.getType());
+                auto classInfo = classType && !operand.getDefiningOp<mlir_ts::ClassRefOp>()
+                    ? getClassInfoByFullName(classType.getName().getValue()) : ClassInfo::TypePtr();
+                return classInfo && classInfo->findMethod("valueOf")
+                    && !evaluateProperty(location, operand, SYMBOL_TO_PRIMITIVE, genContext);
+            };
+            if (hasValueOf(leftExpressionValue) && hasValueOf(rightExpressionValue))
+            {
+                for (auto *operand : {&leftExpressionValue, &rightExpressionValue})
+                {
+                    auto primitive = mlirGenCallThisMethod(location, *operand, "valueOf", undefined, undefined, genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(primitive)
+                    *operand = V(primitive);
+                }
+            }
         }
 
         // `+` and `==` ask an object's [Symbol.toPrimitive] with the hint "default", as JavaScript's do (`o + ""`
