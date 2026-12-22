@@ -1132,6 +1132,15 @@ namespace mlirgen
             {
                 auto classInfo = getClassInfoByFullName(classType.getName().getValue());
                 auto methodName = MLIRHelper::getName(functionLikeDeclarationBaseAST->name);
+                // (`*[Symbol.iterator](): Generator<number> { if (this.l) yield* this.l; ... }`, #2226)
+                if (methodName.empty() && functionLikeDeclarationBaseAST->name == SyntaxKind::ComputedPropertyName)
+                {
+                    if (auto computedName = dyn_cast_or_null<mlir::StringAttr>(TupleFieldName(functionLikeDeclarationBaseAST->name, genContext)))
+                    {
+                        methodName = computedName.getValue().str();
+                    }
+                }
+
                 auto isStatic = hasModifier(functionLikeDeclarationBaseAST, SyntaxKind::StaticKeyword);
                 if (classInfo && !methodName.empty() && !isGenericInstance && classInfo->getMethodIndexExact(methodName, isStatic) < 0)
                 {

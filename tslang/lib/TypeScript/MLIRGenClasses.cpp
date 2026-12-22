@@ -100,6 +100,103 @@ namespace mlirgen
         return std::get<0>(value);
     }
 
+    // `static create<T extends A>(this: new (n: string) => T, n: string): T { return new this(n); }`: the class it is called
+    // on is given as a parameter, `create(.class: new (n: string) => T, n: string)`, and `B.create("q")` is `B.create(B, "q")`
+    // (staticCallGivenClass): T is B. Bound as `this`, T was the class that declares it (#2225), and an abstract one's
+    // `new this(n)` did not compile (#2241)
+    void MLIRGenImpl::nameClassGivenAsThis(ClassLikeDeclaration classDeclarationAST, const GenContext &genContext)
+    {
+        for (auto &classMember : classDeclarationAST->members)
+        {
+            if (classMember != SyntaxKind::MethodDeclaration || !hasModifier(classMember, SyntaxKind::StaticKeyword))
+            {
+                continue;
+            }
+
+            auto method = classMember.as<MethodDeclaration>();
+            if (method->parameters.size() == 0)
+            {
+                continue;
+            }
+
+            auto parameter = method->parameters.front();
+            if (parameter->name != SyntaxKind::Identifier || parameter->type != SyntaxKind::ConstructorType)
+            {
+                continue;
+            }
+
+            auto parameterName = MLIRHelper::getName(parameter->name.as<Identifier>());
+            if (parameterName == THIS_NAME)
+            {
+                NodeFactory nf(NodeFactoryFlags::None);
+                auto name = nf.createIdentifier(convertUTF8toWide(CLASS_GIVEN_NAME));
+                name->pos = parameter->name->pos;
+                name->_end = parameter->name->_end;
+                parameter->name = name;
+            }
+            else if (parameterName != CLASS_GIVEN_NAME)
+            {
+                continue;
+            }
+
+            auto methodName = MLIRHelper::getName(method->name);
+            staticsGivenClassNames.insert(methodName);
+            staticsGivenClass.insert((getFullNamespaceName(className(classDeclarationAST, genContext)) + "." + methodName).str());
+        }
+    }
+
+    // `B.create("q")` of such a method: `B.create(B, "q")`
+    CallExpression MLIRGenImpl::staticCallGivenClass(CallExpression callExpression, const GenContext &genContext)
+    {
+        Node callee = stripParentheses(callExpression->expression);
+        if (staticsGivenClassNames.empty() || callee != SyntaxKind::PropertyAccessExpression)
+        {
+            return CallExpression();
+        }
+
+        // (made here already: its first argument is the callee's own class)
+        auto access = callee.as<PropertyAccessExpression>();
+        auto methodName = MLIRHelper::getName(access->name);
+        if (!staticsGivenClassNames.contains(methodName)
+            || (callExpression->arguments.size() > 0
+                && static_cast<const void *>(callExpression->arguments.front().operator->())
+                       == static_cast<const void *>(access->expression.operator->())))
+        {
+            return CallExpression();
+        }
+
+        auto givenClass = false;
+        std::function<bool(ClassInfo::TypePtr)> takesClass = [&](ClassInfo::TypePtr classInfo) {
+            auto name = StringRef(classInfo->fullName).take_until([](char c) { return c == '<'; });
+            return staticsGivenClass.contains((name + "." + methodName).str())
+                || llvm::any_of(classInfo->baseClasses, [&](auto &base) { return takesClass(base); });
+        };
+        evaluate(access->expression, [&](mlir::Value value) {
+            auto classType = dyn_cast<mlir_ts::ClassType>(value.getType());
+            auto classInfo = classType && value.getDefiningOp<mlir_ts::ClassRefOp>()
+                ? getClassInfoByFullName(classType.getName().getValue()) : ClassInfo::TypePtr();
+            givenClass = classInfo && takesClass(classInfo);
+        }, genContext);
+        if (!givenClass)
+        {
+            return CallExpression();
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        NodeArray<Expression> callArguments;
+        callArguments.push_back(access->expression);
+        for (auto &argument : callExpression->arguments)
+        {
+            callArguments.push_back(argument);
+        }
+
+        auto call = nf.createCallExpression(callExpression->expression, callExpression->typeArguments, callArguments).as<CallExpression>();
+        call->pos = callExpression->pos;
+        call->_end = callExpression->_end;
+        call->parent = callExpression->parent;
+        return call;
+    }
+
     // Members named by a key known only at run time (`class Holder { [fieldName]() { ... } }`, `static [k] = 1`): not
     // members of the class's layout, but entries of one table per class (USER 2026-11-25), its static `.dyn` (a
     // name no program can write), an ObjectDictionary<any> a static block of the class fills. A method is an entry
@@ -447,6 +544,8 @@ namespace mlirgen
         {
             return {mlir::failure(), ""};
         }
+
+        nameClassGivenAsThis(classDeclarationAST, genContext);
 
         // do not proceed for Generic Interfaces for declaration
         auto isGenericClass = classDeclarationAST->typeParameters.size() > 0;

@@ -122,12 +122,76 @@ namespace mlirgen
         return false;
     }
 
+    // what a for...of of a value of the type gives, for a type whose iterator is known: null for any other
+    mlir::Type MLIRGenImpl::elementTypeOfIterated(mlir::Type type)
+    {
+        type = mth.stripLiteralType(type);
+        if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(type))
+        {
+            return arrayType.getElementType();
+        }
+
+        if (auto constArrayType = dyn_cast<mlir_ts::ConstArrayType>(type))
+        {
+            return constArrayType.getElementType();
+        }
+
+        if (isa<mlir_ts::StringType>(type))
+        {
+            return type;
+        }
+
+        auto classType = dyn_cast<mlir_ts::ClassType>(type);
+        auto classInfo = classType ? getClassInfoByFullName(classType.getName().getValue()) : ClassInfo::TypePtr();
+        auto *iterator = classInfo ? classInfo->findMethod(SYMBOL_ITERATOR) : nullptr;
+        if (!iterator || !iterator->funcType || iterator->funcType.getNumResults() != 1)
+        {
+            return mlir::Type();
+        }
+
+        auto iteratorType = iterator->funcType.getResult(0);
+        if (auto interfaceType = dyn_cast<mlir_ts::InterfaceType>(iteratorType))
+        {
+            return iteratorElementType(interfaceType);
+        }
+
+        auto fieldOf = [&](mlir::Type holder, StringRef name) {
+            llvm::SmallVector<mlir_ts::FieldInfo> fields;
+            if (holder && mlir::succeeded(mth.getFields(holder, fields)))
+            {
+                for (auto &field : fields)
+                {
+                    if (auto id = dyn_cast_or_null<mlir::StringAttr>(field.id); id && id.getValue() == name)
+                    {
+                        return field.type;
+                    }
+                }
+            }
+
+            return mlir::Type();
+        };
+        auto next = isa<mlir_ts::ObjectType, mlir_ts::TupleType, mlir_ts::ConstTupleType>(iteratorType)
+            ? fieldOf(iteratorType, "next") : mlir::Type();
+        return next && mth.isAnyFunctionType(next) ? fieldOf(mth.getReturnTypeFromFuncRef(next), "value") : mlir::Type();
+    }
+
     bool MLIRGenImpl::tryInferInterface(mlir::Location location, mlir::Type templateType, mlir::Type concreteType,
                            StringMap<mlir::Type> &results, const GenContext &genContext)
     {
         auto tempInterface = dyn_cast<mlir_ts::InterfaceType>(templateType);
         if (tempInterface && !isa<mlir_ts::InterfaceType>(concreteType))
         {
+            // `Iterable<U>` given an array, a string or a class with a [Symbol.iterator] (castIterableToIterator): U is the
+            // element's type. It was not inferred at all ("can't find type by name: U", #2230)
+            if (auto templateElement = iteratorElementType(tempInterface))
+            {
+                if (auto element = elementTypeOfIterated(concreteType))
+                {
+                    inferType(location, templateElement, mth.wideStorageType(element), results, genContext);
+                    return true;
+                }
+            }
+
             return tryInferInterfaceFromObject(location, tempInterface, concreteType, results, genContext);
         }
 

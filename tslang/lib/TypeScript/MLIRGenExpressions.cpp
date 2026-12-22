@@ -191,7 +191,9 @@ namespace mlirgen
                 return mlirGen(loc(expressionAST), THIS_ALIAS, genContext);
             }
 
-            return mlirGen(loc(expressionAST), THIS_NAME, genContext);
+            // (`this: new () => T` of a static method: a parameter of its own, nameClassGivenAsThis)
+            return mlirGen(loc(expressionAST), symbolTable.count(CLASS_GIVEN_NAME) ? StringRef(CLASS_GIVEN_NAME) : StringRef(THIS_NAME),
+                           genContext);
         }
         else if (kind == SyntaxKind::SuperKeyword)
         {
@@ -3441,12 +3443,12 @@ namespace mlirgen
         {
             auto group = helperFunction(
                 ".object_group_by",
-                "function __object_group_by<T>(items: T[], f: (item: T, index: number) => string): "
+                "function __object_group_by<T, K>(items: T[], f: (item: T, index: number) => K): "
                 "{ [key: string]: T[] } {\n"
                 "const out: { [key: string]: T[] } = {};\n"
                 "for (let i = 0; i < items.length; i++) {\n"
                 "const item = items[i];\n"
-                "const k = f(item, i);\n"
+                "const k = \"\" + f(item, i);\n"
                 "if (k in out) out[k].push(item); else out[k] = [item];\n"
                 "}\n"
                 "return out;\n}\n");
@@ -3489,8 +3491,35 @@ namespace mlirgen
             GenContext callbackGenContext(genContext);
             if (itemType)
             {
-                auto callbackType = mlir_ts::HybridFunctionType::get(
-                    builder.getContext(), {mth.wideStorageType(itemType), getNumberType()}, {getStringType()}, false);
+                // (a key that is a number, `x => x.length`: its text is the key, #2228)
+                mlir::Type keyType = getStringType();
+                auto callbackOf = [&](mlir::ArrayRef<mlir::Type> results) {
+                    llvm::SmallVector<mlir::Type> inputs{mth.wideStorageType(itemType), getNumberType()};
+                    return mlir_ts::HybridFunctionType::get(builder.getContext(), inputs, results, false);
+                };
+                if (arguments[1] == SyntaxKind::ArrowFunction || arguments[1] == SyntaxKind::FunctionExpression)
+                {
+                    mlir::SmallVector<std::unique_ptr<mlir::Diagnostic>> postponedMessages;
+                    GenContext asked(genContext);
+                    asked.postponedMessages = &postponedMessages;
+                    auto made = instantiateSpecializedFunctionTypeHelper(
+                        location, arguments[1].as<FunctionLikeDeclarationBase>(), callbackOf({}), true, asked);
+                    auto returned = made ? mth.getReturnTypeFromFuncRef(made) : mlir::Type();
+                    if (returned && mth.isNumericType(mth.stripLiteralType(returned)))
+                    {
+                        keyType = getNumberType();
+                    }
+                }
+                else if (auto given = evaluate(arguments[1], genContext); given && mth.isAnyFunctionType(given))
+                {
+                    auto returned = mth.getReturnTypeFromFuncRef(given);
+                    if (returned && mth.isNumericType(mth.stripLiteralType(returned)))
+                    {
+                        keyType = getNumberType();
+                    }
+                }
+
+                auto callbackType = callbackOf(keyType);
                 callbackGenContext.receiverFuncType = callbackType;
                 callbackGenContext.receiverType = callbackType;
             }
@@ -4096,6 +4125,25 @@ namespace mlirgen
 
             auto noKey = builder.create<mlir_ts::UndefOp>(location, getUndefinedType());
             return mlirGenAnyKey(location, objectValue, noKey, ANY_KEYS_OP_KEYS, genContext);
+        }
+
+        // its values and entries, read by those keys (#2236). Not under -mm=own, which reads no `any` by key
+        if (isa<mlir_ts::AnyType>(objectValue.getType()) && (method == "values" || method == "entries")
+            && compileOptions.memoryModel != MemoryModelOwn)
+        {
+            auto entries = method == "entries";
+            auto read = helperFunction(entries ? ".any_entries" : ".any_values",
+                entries ? "function __any_entries<T>(o: T): [string, any][] {\nconst r: [string, any][] = [];\n"
+                          "for (const k in o) r.push([k, o[k]]);\nreturn r;\n}\n"
+                        : "function __any_values<T>(o: T): any[] {\nconst r: any[] = [];\n"
+                          "for (const k in o) r.push(o[k]);\nreturn r;\n}\n");
+            if (!read)
+            {
+                return mlir::failure();
+            }
+
+            SmallVector<mlir::Value, 4> operands{objectValue};
+            return mlirGenCallExpression(location, read, {}, operands, genContext);
         }
 
         // a dictionary's keys, values or entries, in the order its entries were added
@@ -5508,6 +5556,11 @@ namespace mlirgen
 
     ValueOrLogicalResult MLIRGenImpl::mlirGen(CallExpression callExpression, const GenContext &genContext)
     {
+        if (auto givenClass = staticCallGivenClass(callExpression, genContext))
+        {
+            return mlirGen(givenClass, genContext);
+        }
+
         auto callExpr = callExpression->expression.as<Expression>();
 
         // a generic function given by its name (`[1, 2].map(twice)`): `(a) => twice(a)`, made for what it is called with.
@@ -7791,6 +7844,25 @@ namespace mlirgen
             || llvm::any_of(expression.as<ObjectLiteralExpression>()->properties, isResultInferredMember);
     }
 
+    // `[c => c + 1, c => c * 2]`: an array literal of functions only, one of them with a parameter of no written type
+    static bool isArrayOfUntypedFunctions(Expression expression)
+    {
+        if (expression != SyntaxKind::ArrayLiteralExpression)
+        {
+            return false;
+        }
+
+        auto elements = expression.as<ArrayLiteralExpression>()->elements;
+        auto isFunction = [](Expression element) {
+            return element == SyntaxKind::ArrowFunction || element == SyntaxKind::FunctionExpression;
+        };
+        return llvm::all_of(elements, isFunction) && llvm::any_of(elements, [](Expression element) {
+                   return llvm::any_of(element.as<FunctionLikeDeclarationBase>()->parameters, [](ParameterDeclaration parameter) {
+                       return !parameter->type && !parameter->initializer;
+                   });
+               });
+    }
+
     // a function with a parameter of no written type (`max => ...`, `(max = 3) => ...`), or an object literal with one
     static bool hasUntypedParameter(Node node)
     {
@@ -8101,7 +8173,10 @@ namespace mlirgen
     {
         auto symbolOp = funcResult.getDefiningOp<mlir_ts::SymbolRefOp>();
         if (!symbolOp || !symbolOp->hasAttrOfType<mlir::BoolAttr>(GENERIC_ATTR_NAME)
-            || llvm::none_of(arguments, isReceiverTypedObjectLiteral) || !genContext.postponedMessages)
+            || llvm::none_of(arguments, [](Expression argument) {
+                   return isReceiverTypedObjectLiteral(argument) || isArrayOfUntypedFunctions(argument);
+               })
+            || !genContext.postponedMessages)
         {
             return;
         }
@@ -8137,6 +8212,12 @@ namespace mlirgen
             if (argument == SyntaxKind::ArrowFunction || argument == SyntaxKind::FunctionExpression)
             {
                 // a lambda's own types are inferred with the call
+                continue;
+            }
+
+            // (nor those of an array of them: they are given below)
+            if (isArrayOfUntypedFunctions(argument))
+            {
                 continue;
             }
 
@@ -8231,19 +8312,53 @@ namespace mlirgen
             }
 
             // the parameter's type, read where the function is declared
-            auto receiverOf = [&](size_t index) -> mlir::Type {
+            auto receiverOf = [&](size_t index, bool integersAsNumbers = false) -> mlir::Type {
+                // (T of `3` is an s32, which would cut what `c => c / 2` gives)
+                GenContext typeGenContextOfParameter(typeGenContext);
+                if (integersAsNumbers)
+                {
+                    for (auto &typeParam : functionGenericTypeInfo->typeParams)
+                    {
+                        auto found = typeGenContextOfParameter.typeParamsWithArgs.find(typeParam->getName());
+                        if (found != typeGenContextOfParameter.typeParamsWithArgs.end()
+                            && isa_and_nonnull<mlir::IntegerType>(found->getValue().second)
+                            && found->getValue().second.getIntOrFloatBitWidth() > 1)
+                        {
+                            found->getValue().second = getNumberType();
+                        }
+                    }
+                }
+
                 MLIRNamespaceGuard ng(currentNamespace);
                 currentNamespace = functionGenericTypeInfo->elementNamespace;
                 SourceFileScope sourceFileScope(*this, functionGenericTypeInfo->sourceFile, functionGenericTypeInfo->fileName);
-                auto type = getType(declarationParams[index]->type, typeGenContext);
+                auto type = getType(declarationParams[index]->type, typeGenContextOfParameter);
                 return type && !mth.isNoneType(type) ? type : mlir::Type();
             };
 
             receivers.resize(arguments.size());
             for (auto [index, argument] : enumerate(arguments))
             {
-                if (index >= declarationParams.size() || !declarationParams[index]->type
-                    || !isReceiverTypedObjectLiteral(argument))
+                if (index >= declarationParams.size() || !declarationParams[index]->type)
+                {
+                    continue;
+                }
+
+                // `pipe(3, [c => c + 1, c => c * 2])` of `(d: T, fs: ((c: T) => T)[])`: the functions take their parameters'
+                // types from the parameter's, T given by the call's other arguments. Made on their own, their
+                // parameters were `any` and the array was not the one asked for (#2234)
+                if (isArrayOfUntypedFunctions(argument) && !declarationParams[index]->dotDotDotToken)
+                {
+                    auto type = receiverOf(index, true);
+                    if (type && !mth.isGenericType(type) && isa<mlir_ts::ArrayType>(mth.stripOptionalType(type)))
+                    {
+                        receivers[index] = type;
+                    }
+
+                    continue;
+                }
+
+                if (!isReceiverTypedObjectLiteral(argument))
                 {
                     continue;
                 }

@@ -6192,10 +6192,16 @@ class MLIRGenImpl
     // (TS2345, TS2322); a template, `+` with a string and String(x) convert it, and do not come here.
     bool isObjectToStringMismatch(mlir::Type valueType, mlir::Type destType)
     {
-        return stringOrNumber(destType) == StringOrNumber::String
-               && (isa<mlir_ts::ClassType, mlir_ts::InterfaceType, mlir_ts::ArrayType, mlir_ts::ConstArrayType,
-                       mlir_ts::TupleType, mlir_ts::ConstTupleType>(valueType)
-                   || mth.isAnyFunctionType(valueType));
+        // (...and an object literal's or an array given to a number: `const y: number = o` was the address, #2242. A class's
+        // and an interface's are refused by the cast)
+        auto dest = stringOrNumber(destType);
+        return (dest == StringOrNumber::String
+                && (isa<mlir_ts::ClassType, mlir_ts::InterfaceType, mlir_ts::ObjectType, mlir_ts::ArrayType, mlir_ts::ConstArrayType,
+                        mlir_ts::TupleType, mlir_ts::ConstTupleType>(valueType)
+                    || mth.isAnyFunctionType(valueType)))
+               || (dest == StringOrNumber::Number
+                   && isa<mlir_ts::ObjectType, mlir_ts::ArrayType, mlir_ts::ConstArrayType, mlir_ts::TupleType,
+                          mlir_ts::ConstTupleType>(valueType));
     }
 
     // one type, not a union, given to another where the cast would take one for the other: a
@@ -23491,6 +23497,26 @@ class MLIRGenImpl
                 {
                     receiverType = ofLength;
                 }
+                // (`P | P[]`: an array of P, each element given P - made as its own type, `[{ name: "b" }, { name: "c", setup: n => ... }]`
+                // was an array of what the two literals have, whose `setup` was no P's, #2235)
+                else if (count == 0)
+                {
+                    mlir::Type onlyArray;
+                    auto arrays = 0;
+                    for (auto memberType : unionType.getTypes())
+                    {
+                        if (isa<mlir_ts::ArrayType>(memberType))
+                        {
+                            onlyArray = memberType;
+                            arrays++;
+                        }
+                    }
+
+                    if (arrays == 1 && !mth.isGenericType(onlyArray))
+                    {
+                        receiverType = onlyArray;
+                    }
+                }
             }
 
             // a tuple ending in a rest element (`[name: string, ...nums: number[]]`, #2018): the literal is made as the
@@ -29332,6 +29358,7 @@ class MLIRGenImpl
     std::optional<ValueOrLogicalResult> castIterableToIterator(mlir::Location location, mlir::Value value,
         mlir::Type baseValueType, mlir_ts::InterfaceType interfaceType, const GenContext &genContext);
     mlir::Type iteratorElementType(mlir_ts::InterfaceType interfaceType);
+    mlir::Type elementTypeOfIterated(mlir::Type type);
     std::optional<ValueOrLogicalResult> castIteratorToIterator(mlir::Location location, mlir::Value value,
         mlir_ts::InterfaceType srcInterfaceType, mlir_ts::InterfaceType interfaceType, const GenContext &genContext);
     ValueOrLogicalResult castTupleToDictionary(mlir::Location location, mlir::Value value, mlir_ts::TupleType srcTupleType,
@@ -33361,6 +33388,14 @@ class MLIRGenImpl
 
     // class members named by a key known only at run time: entries of the class's `.dyn` table (TSLANG 191)
     void lowerRunTimeNamedMembers(ClassLikeDeclaration classDeclarationAST, const GenContext &genContext);
+
+    // a static method's `this: new (...) => T` as a parameter of its own (#2225, #2241): the methods that have one, by
+    // name and by their class's full name and name
+    static constexpr const char *CLASS_GIVEN_NAME = ".class_given";
+    llvm::StringSet<> staticsGivenClassNames;
+    llvm::StringSet<> staticsGivenClass;
+    void nameClassGivenAsThis(ClassLikeDeclaration classDeclarationAST, const GenContext &genContext);
+    CallExpression staticCallGivenClass(CallExpression callExpression, const GenContext &genContext);
     void lowerStringIndexSignatureStorage(ClassLikeDeclaration classDeclarationAST, const GenContext &genContext);
 
     // the type of a computed name's key whose value is known only at run time: a string, a number, an any, or a

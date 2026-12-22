@@ -1706,24 +1706,25 @@ namespace mlirgen
 
         auto count = std::to_string(operands.size() - 1);
         // ("_" in front of "__", as the scanner puts it)
-        auto restName = ".dictionary_rest" + count;
+        auto ofAny = isa<mlir_ts::AnyType>(dictionary.getType());
+        auto restName = (ofAny ? ".any_rest" : ".dictionary_rest") + count;
         auto rest = resolveIdentifier(location, restName, genContext);
         if (!rest)
         {
             std::string dictionaryOfT = std::string(OBJECT_DICTIONARY_CLASS_NAME) + "<T>";
-            std::string src = "function __dictionary_rest" + count + "<T>(source: " + dictionaryOfT;
+            std::string src = "function __" + restName.substr(1) + "<T>(source: " + (ofAny ? std::string("T") : dictionaryOfT);
             for (size_t index = 1; index < operands.size(); index++)
             {
                 src += ", k" + std::to_string(index) + ": string";
             }
 
-            src += ") {\nconst rest = new " + dictionaryOfT + "();\nfor (const k in source) {\n";
+            src += std::string(")") + (ofAny ? ": any" : "") + " {\nconst rest = new " + dictionaryOfT + "();\nfor (const k in source) {\n";
             for (size_t index = 1; index < operands.size(); index++)
             {
                 src += "if (k == k" + std::to_string(index) + ") continue;\n";
             }
 
-            src += "rest[k] = source[k];\n}\nreturn rest;\n}\n";
+            src += std::string("rest[k] = source[k];\n}\nreturn ") + (ofAny ? "<any>rest" : "rest") + ";\n}\n";
             MLIRLocationGuard vgLoc(overwriteLoc);
             overwriteLoc = location;
             if (mlir::failed(parsePartialStatements(stows(src))))
@@ -1765,6 +1766,13 @@ namespace mlirgen
             emitError(location) << TSLANG_CODE(20753) << "the rest element of an object pattern can't take the rest of an array: "
                                 << "use an array pattern, `[a, ...b]`";
             return mlir::failure();
+        }
+
+        // the rest of an `any`: the keys it has at run time and the pattern does not name, an `any` (#2238). Not under
+        // -mm=own, which reads no `any` by key
+        if (isa<mlir_ts::AnyType>(init.getType()) && compileOptions.memoryModel != MemoryModelOwn)
+        {
+            return mlirGenRestOfDictionary(location, objectBindingPattern, init, genContext);
         }
 
         // which fields an `any` or an `unknown` has is known at run time only (`catch ({ ...rest })`: the rest was an

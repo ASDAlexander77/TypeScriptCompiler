@@ -3654,8 +3654,12 @@ namespace mlirgen
         // a dictionary that may be missing, read from another (`for (const m in g["a"])`): `const d = g["a"]; if (d !==
         // undefined) for (const m in d) ...`; a missing one has no keys (#1699)
         if (auto optionalType = dyn_cast_or_null<mlir_ts::OptionalType>(iteratedType);
-            optionalType && dictionaryClassInfoOf(optionalType.getElementType(), genContext)
-            && forInStatementAST->expression != SyntaxKind::Identifier)
+            optionalType
+            && ((dictionaryClassInfoOf(optionalType.getElementType(), genContext)
+                 && forInStatementAST->expression != SyntaxKind::Identifier)
+                // (an object of known fields, read from a dictionary, #2227)
+                || isa<mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::ObjectType, mlir_ts::ClassType>(optionalType.getElementType())
+                       && !dictionaryClassInfoOf(optionalType.getElementType(), genContext)))
         {
             auto placed = [&](auto made) {
                 made->pos = forInStatementAST->expression->pos;
