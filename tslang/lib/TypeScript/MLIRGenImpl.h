@@ -6205,6 +6205,31 @@ class MLIRGenImpl
     };
     std::vector<AssertedShape> assertedShapes;
     const void *assertedShapesOf = nullptr;
+
+    // What a literal asks its file about (collectFieldsNumberAtUse): made once for a file, each question a look-up. Asked by
+    // a walk of the file for every literal, a file of 1,400 constant objects took 45 seconds to compile (#2406).
+    struct SourceFileUses
+    {
+        // (keeps the file, and so the nodes the maps name, alive)
+        Node file;
+        // the array literal an element is in, the variable an initializer is of, the function declaration or the variable
+        // a function's body is of
+        llvm::DenseMap<const void *, Node> arrayOf, variableOf, functionOf;
+        // the variables, functions and classes of a name, in the order of the file
+        llvm::StringMap<SmallVector<Node, 1>> declared;
+        // the calls, declarations and assignments a value may be given in, in the order of the file, and which of them name
+        // a variable or a called function there
+        std::vector<Node> uses;
+        llvm::StringMap<SmallVector<unsigned, 2>> usesOf;
+        // the names whose fields the file writes, and those it assigns (addNamesWritten)
+        llvm::StringSet<> written, assigned;
+        // the async functions (and variables holding one) and methods of the file, and the names it awaits or calls `catch`
+        // of: the only calls and variables keepRejectedCall is about
+        llvm::StringSet<> asyncFunctions, asyncMethods, handled;
+    };
+    llvm::DenseMap<const void *, std::shared_ptr<SourceFileUses>> sourceFileUses;
+    const SourceFileUses &usesOfSourceFile();
+    static void addAsyncNames(Node node, SourceFileUses &uses);
     void fieldsAssertedNumbers(ObjectLiteralExpression objectLiteral, llvm::StringSet<> &fields);
 
     // the local or the module's own variable of that name
@@ -21293,11 +21318,8 @@ class MLIRGenImpl
             }
 
             ts::FuncT<> visitNode = [&](Node child) -> Node { work.push_back({child, childInClosure}); return undefined; };
-            ts::ArrayFuncT<> visitArray = [&](NodeArray<Node> children) -> Node {
-                for (auto child : children) work.push_back({child, childInClosure});
-                return undefined;
-            };
-            ts::forEachChild(node, visitNode, visitArray);
+            // (no callback for arrays: each was copied for it, VisitorASTBase)
+            ts::forEachChild(node, visitNode);
         }
 
         return names;
@@ -27303,6 +27325,7 @@ class MLIRGenImpl
                                StringRef typeArguments = StringRef());
 
     bool constLiteralFieldsWritten(Node scope, StringRef name);
+    void addNamesWritten(Node node, llvm::StringSet<> &written, llvm::StringSet<> &assigned);
 
     Node withoutAssertions(Node node);
 

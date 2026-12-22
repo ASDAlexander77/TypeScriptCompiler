@@ -855,33 +855,70 @@ namespace mlirgen
         }
     }
 
+    // What the lowerings below look for in a file, each kind in the order of the file: one walk of it for them all (#2406)
+    struct FileDeclarations
+    {
+        std::vector<ClassLikeDeclaration> classes, classExpressions;
+        std::vector<FunctionDeclaration> functions;
+        std::vector<MethodDeclaration> methods;
+        std::vector<VariableDeclaration> variables;
+
+        explicit FileDeclarations(SourceFile sourceFile)
+        {
+            VisitorAST all([&](Node node) {
+                switch ((SyntaxKind)node)
+                {
+                case SyntaxKind::ClassDeclaration:
+                    classes.push_back(node.as<ClassLikeDeclaration>());
+                    break;
+                case SyntaxKind::ClassExpression:
+                    classExpressions.push_back(node.as<ClassLikeDeclaration>());
+                    break;
+                case SyntaxKind::FunctionDeclaration:
+                    functions.push_back(node.as<FunctionDeclaration>());
+                    break;
+                case SyntaxKind::MethodDeclaration:
+                    methods.push_back(node.as<MethodDeclaration>());
+                    break;
+                case SyntaxKind::VariableDeclaration:
+                    variables.push_back(node.as<VariableDeclaration>());
+                    break;
+                default:
+                    break;
+                }
+            });
+            all.visit(sourceFile);
+        }
+    };
+
     // `{ a: class Foo { x = 1 } }` and `class Foo { y = 2 }` elsewhere: a class expression's name is seen in its own body
     // only, and two of one name - or one and a class declared - were one class ("redefinition of symbol", #2259). Each after
     // the first is given a name of its own, `Foo$ce<its place>`, in its body too; what is printed is `Foo`
-    static void renameClassExpressionsOfOneName(SourceFile sourceFile)
+    static void renameClassExpressionsOfOneName(const FileDeclarations &file)
     {
         llvm::StringSet<> names;
-        FilterVisitorAST<ClassLikeDeclaration> declarations(SyntaxKind::ClassDeclaration, [&](auto classDeclaration) {
+        for (auto classDeclaration : file.classes)
+        {
             if (classDeclaration->name)
             {
                 names.insert(MLIRHelper::getName(classDeclaration->name));
             }
-        });
-        declarations.visit(sourceFile);
+        }
 
-        FilterVisitorAST<ClassLikeDeclaration> expressions(SyntaxKind::ClassExpression, [&](auto classExpression) {
+        for (auto classExpression : file.classExpressions)
+        {
             if (!classExpression->name)
             {
-                return;
+                continue;
             }
 
             auto name = MLIRHelper::getName(classExpression->name);
             if (names.insert(name).second)
             {
-                return;
+                continue;
             }
 
-            auto ownName = classExpression->name.template as<Identifier>()->escapedText + S(CLASS_EXPRESSION_COPY_MARK)
+            auto ownName = classExpression->name.as<Identifier>()->escapedText + S(CLASS_EXPRESSION_COPY_MARK)
                            + convertUTF8toWide(std::to_string((int)classExpression->pos));
             // (a member of that name - `o.Foo`, `{ Foo: 1 }`, a field - is not the class)
             llvm::DenseSet<const void *> memberNames;
@@ -927,13 +964,12 @@ namespace mlirgen
                 }
             });
             rename.visit(classExpression);
-        });
-        expressions.visit(sourceFile);
+        }
     }
 
     // `class Maybe<T> { static some<T>(v: T): Maybe<T> { ... } }`: the method's T hides the class's. An instantiation knows
     // type parameters by name, and took one for the other ("can't find generic function", #1754): the method's is renamed
-    static void renameTypeParametersHidingClass(SourceFile sourceFile)
+    static void renameTypeParametersHidingClass(const FileDeclarations &file)
     {
         auto renameIn = [](ClassLikeDeclaration classDeclaration) {
             llvm::StringSet<> classNames;
@@ -989,16 +1025,14 @@ namespace mlirgen
                 types.visit(member);
             }
         };
-        FilterVisitorAST<ClassLikeDeclaration> declarations(SyntaxKind::ClassDeclaration, renameIn);
-        declarations.visit(sourceFile);
-        FilterVisitorAST<ClassLikeDeclaration> expressions(SyntaxKind::ClassExpression, renameIn);
-        expressions.visit(sourceFile);
+        llvm::for_each(file.classes, renameIn);
+        llvm::for_each(file.classExpressions, renameIn);
     }
 
     // A function that returns nothing and calls itself in a function of its body (`function walk(t) { t.kids.forEach(k =>
     // walk(k)); }`): the arrow's type is that of the call, which is found only with the body's. It is `void`, as its own
     // statements say (#1576).
-    static void declareVoidOfRecursiveFunctions(SourceFile sourceFile)
+    static void declareVoidOfRecursiveFunctions(const FileDeclarations &file)
     {
         NodeFactory nf(NodeFactoryFlags::None);
         auto declareVoid = [&](auto declaration, SyntaxKind nameHolder) {
@@ -1053,28 +1087,31 @@ namespace mlirgen
             }
         };
 
-        FilterVisitorAST<FunctionDeclaration> functions(SyntaxKind::FunctionDeclaration,
-                                                        [&](auto declaration) { declareVoid(declaration, SyntaxKind::Identifier); });
-        functions.visit(sourceFile);
-        FilterVisitorAST<MethodDeclaration> methods(SyntaxKind::MethodDeclaration, [&](auto declaration) {
+        for (auto declaration : file.functions)
+        {
+            declareVoid(declaration, SyntaxKind::Identifier);
+        }
+
+        for (auto declaration : file.methods)
+        {
             declareVoid(declaration, SyntaxKind::PropertyAccessExpression);
-        });
-        methods.visit(sourceFile);
+        }
 
         // ...and an arrow a `const` holds that gives itself to a call, `const visit = (n) => { ...; kids.forEach(visit); }`: its name
         // has no type yet there, "can't resolve name: visit" (#2128)
-        FilterVisitorAST<VariableDeclaration> variables(SyntaxKind::VariableDeclaration, [&](auto variable) {
+        for (auto variable : file.variables)
+        {
             ts::Node nameNode = variable->name;
             if (variable->type || !variable->initializer || !nameNode || nameNode != SyntaxKind::Identifier
                 || variable->initializer != SyntaxKind::ArrowFunction)
             {
-                return;
+                continue;
             }
 
-            auto arrow = variable->initializer.template as<ArrowFunction>();
+            auto arrow = variable->initializer.as<ArrowFunction>();
             if (arrow->type || arrow->body != SyntaxKind::Block || hasModifier(arrow, SyntaxKind::AsyncKeyword))
             {
-                return;
+                continue;
             }
 
             auto returnsValue = false;
@@ -1092,8 +1129,7 @@ namespace mlirgen
                 arrow->type->pos = nameNode->pos;
                 arrow->type->_end = nameNode->_end;
             }
-        });
-        variables.visit(sourceFile);
+        }
     }
 
     // `const a: S = { next: () => b }; const b: S = { next: () => a };` of a file's top level: each is read in a function of the
@@ -1237,9 +1273,10 @@ namespace mlirgen
         }
 
         widenOverloadImplementations(sourceFile);
-        declareVoidOfRecursiveFunctions(sourceFile);
-        renameTypeParametersHidingClass(sourceFile);
-        renameClassExpressionsOfOneName(sourceFile);
+        FileDeclarations declarationsOfFile(sourceFile);
+        declareVoidOfRecursiveFunctions(declarationsOfFile);
+        renameTypeParametersHidingClass(declarationsOfFile);
+        renameClassExpressionsOfOneName(declarationsOfFile);
         lowerExpandoAssignments(sourceFile);
         declareConstsReadingEachOther(sourceFile);
         for (auto statement : sourceFile->statements)
@@ -2348,6 +2385,8 @@ namespace mlirgen
                     auto mainPath = convertWideToUTF8(module->fileName);
                     auto mainFile = canonicalFilePath(mainPath);
                     moduleImportPaths.try_emplace(mainFile, mainPath);
+                    // (only its imports are read: the parse just generated has them, and it was parsed once more, #2406)
+                    parsedImports.try_emplace(mainFile, std::make_pair(module, includeFiles));
                     llvm::StringSet<> onPath;
                     llvm::StringMap<int> depths;
                     compileOptions.importDepth = importDepthOf(loc(module), mainFile, onPath, depths);

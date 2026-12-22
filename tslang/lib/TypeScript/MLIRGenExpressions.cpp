@@ -11744,24 +11744,10 @@ namespace mlirgen
         size_t arrayDepth = 0;
         if (!parent && givenPath.empty() && sourceFile)
         {
+            auto &uses = usesOfSourceFile();
             auto findHolder = [&](Expression element) -> Node {
-                Node found;
-                ts::visitPreorder(sourceFile, [&](Node node) {
-                    if (found)
-                    {
-                        return false;
-                    }
-
-                    if (node == SyntaxKind::ArrayLiteralExpression
-                        && llvm::is_contained(node.as<ArrayLiteralExpression>()->elements, element))
-                    {
-                        found = node;
-                        return false;
-                    }
-
-                    return true;
-                });
-                return found;
+                auto found = uses.arrayOf.lookup(element.operator->());
+                return found && llvm::is_contained(found.as<ArrayLiteralExpression>()->elements, element) ? found : Node();
             };
 
             for (Node holder = findHolder(givenArgument); holder; holder = findHolder(givenArgument))
@@ -11775,15 +11761,11 @@ namespace mlirgen
                 parent = givenArgument->parent;
                 if (!parent)
                 {
-                    ts::visitPreorder(sourceFile, [&](Node node) {
-                        if (!parent && node == SyntaxKind::VariableDeclaration
-                            && node.as<VariableDeclaration>()->initializer == givenArgument)
-                        {
-                            parent = node;
-                        }
-
-                        return !parent;
-                    });
+                    auto found = uses.variableOf.lookup(givenArgument.operator->());
+                    if (found && found.as<VariableDeclaration>()->initializer == givenArgument)
+                    {
+                        parent = found;
+                    }
                 }
             }
         }
@@ -11828,7 +11810,8 @@ namespace mlirgen
                 return;
             }
 
-            visitAll(sourceFile, [&](Node node) {
+            if (auto node = usesOfSourceFile().functionOf.lookup(body.operator->()))
+            {
                 if (node == SyntaxKind::FunctionDeclaration)
                 {
                     auto function = node.as<FunctionDeclaration>();
@@ -11853,7 +11836,7 @@ namespace mlirgen
                         }
                     }
                 }
-            });
+            }
             if (returnedBy.empty())
             {
                 return;
@@ -11977,6 +11960,23 @@ namespace mlirgen
             }
         };
 
+        // the declarations of a name in the scope (in a function: every node of it)
+        auto isWholeFile = sourceFile && scope.operator->() == Node(sourceFile).operator->();
+        auto eachDeclared = [&](const std::string &name, std::function<void(Node)> each) {
+            if (!isWholeFile)
+            {
+                visitAll(scope, each);
+                return;
+            }
+
+            // (a copy: asked about a type, another file may be indexed)
+            auto declared = usesOfSourceFile().declared.lookup(name);
+            for (auto node : declared)
+            {
+                each(node);
+            }
+        };
+
         // (only a question: what the types it asks about say of themselves is no error of the program's)
         mlir::ScopedDiagnosticHandler quiet(builder.getContext(), [](mlir::Diagnostic &) { return mlir::success(); });
         GenContext evalGenContext(genContext);
@@ -12018,7 +12018,7 @@ namespace mlirgen
 
             auto exprName = MLIRHelper::getName(expr.as<Identifier>());
             mlir::Type found;
-            visitAll(scope, [&](Node node) {
+            eachDeclared(exprName, [&](Node node) {
                 if (found || node != SyntaxKind::VariableDeclaration)
                 {
                     return;
@@ -12128,8 +12128,7 @@ namespace mlirgen
             return;
         }
 
-        // (a work list, not a recursion: #1439)
-        ts::visitPreorder(scope, [&](Node node) {
+        auto givenIn = [&](Node node) {
             // given to a call or a `new`: the parameter's type at its place
             if (node == SyntaxKind::CallExpression || node == SyntaxKind::NewExpression)
             {
@@ -12163,17 +12162,19 @@ namespace mlirgen
                     if (node == SyntaxKind::NewExpression && callee == SyntaxKind::Identifier && sourceFile)
                     {
                         auto className = MLIRHelper::getName(callee.as<Identifier>());
-                        ts::visitPreorder(sourceFile, [&](Node child) {
+                        auto classes = usesOfSourceFile().declared.lookup(className);
+                        for (auto child : classes)
+                        {
                             if (child != SyntaxKind::ClassDeclaration)
                             {
-                                return true;
+                                continue;
                             }
 
                             auto classDeclaration = child.as<ClassDeclaration>();
                             if (!classDeclaration->name || MLIRHelper::getName(classDeclaration->name) != className
                                 || classDeclaration->typeParameters.size() > 0)
                             {
-                                return true;
+                                continue;
                             }
 
                             for (auto &member : classDeclaration->members)
@@ -12190,9 +12191,7 @@ namespace mlirgen
                                     expectsOf(argument, getType(constructor->parameters[index]->type, evalGenContext));
                                 }
                             }
-
-                            return true;
-                        });
+                        }
                         continue;
                     }
 
@@ -12240,7 +12239,7 @@ namespace mlirgen
                     else if (callee == SyntaxKind::Identifier)
                     {
                         auto calleeName = MLIRHelper::getName(callee.as<Identifier>());
-                        ts::visitPreorder(scope, [&](Node child) {
+                        eachDeclared(calleeName, [&](Node child) {
                             // ...or a function declared after the one that returns the literal (#1518)
                             if (child == SyntaxKind::FunctionDeclaration)
                             {
@@ -12272,8 +12271,6 @@ namespace mlirgen
                                     }
                                 }
                             }
-
-                            return true;
                         });
                     }
                 }
@@ -12324,9 +12321,224 @@ namespace mlirgen
                     expects(typeOf(binary->left));
                 }
             }
+        };
+
+        // (a work list, not a recursion: #1439)
+        if (!isWholeFile)
+        {
+            visitAll(scope, givenIn);
+            return;
+        }
+
+        // The whole file: only what names the variable, in the file's order; a name found on the way (an alias) adds what
+        // names it after there. (What it is asked about may index another file: nothing of the index is held meanwhile.)
+        std::set<unsigned> pending;
+        llvm::StringSet<> followed;
+        auto follow = [&](StringRef name, unsigned from) {
+            if (followed.insert(name).second)
+            {
+                for (auto use : usesOfSourceFile().usesOf.lookup(name))
+                {
+                    if (use >= from)
+                    {
+                        pending.insert(use);
+                    }
+                }
+            }
+        };
+        if (!returnedBy.empty())
+        {
+            follow(returnedBy, 0);
+        }
+
+        for (auto &name : names)
+        {
+            follow(name.getKey(), 0);
+        }
+
+        while (!pending.empty())
+        {
+            auto use = *pending.begin();
+            pending.erase(pending.begin());
+            Node node = usesOfSourceFile().uses[use];
+            givenIn(node);
+            for (auto &name : names)
+            {
+                follow(name.getKey(), use + 1);
+            }
+        }
+    }
+
+    void MLIRGenImpl::addAsyncNames(Node node, SourceFileUses &uses)
+    {
+        auto addHandled = [&](Node value) {
+            if (value == SyntaxKind::Identifier)
+            {
+                uses.handled.insert(MLIRHelper::getName(value.as<Identifier>()));
+            }
+        };
+
+        if (node == SyntaxKind::FunctionDeclaration)
+        {
+            auto function = node.as<FunctionDeclaration>();
+            if (function->name && !function->asteriskToken && hasModifier(function, SyntaxKind::AsyncKeyword))
+            {
+                uses.asyncFunctions.insert(MLIRHelper::getName(function->name));
+            }
+        }
+        else if (node == SyntaxKind::VariableDeclaration)
+        {
+            auto variable = node.as<VariableDeclaration>();
+            if (variable->name == SyntaxKind::Identifier && variable->initializer && variable->initializer == SyntaxKind::ArrowFunction
+                && hasModifier(variable->initializer.as<ArrowFunction>(), SyntaxKind::AsyncKeyword))
+            {
+                uses.asyncFunctions.insert(MLIRHelper::getName(variable->name.as<Identifier>()));
+            }
+        }
+        else if (node == SyntaxKind::MethodDeclaration)
+        {
+            auto method = node.as<MethodDeclaration>();
+            if (method->name && method->name == SyntaxKind::Identifier && !method->asteriskToken && hasModifier(method, SyntaxKind::AsyncKeyword))
+            {
+                uses.asyncMethods.insert(MLIRHelper::getName(method->name));
+            }
+        }
+        else if (node == SyntaxKind::AwaitExpression)
+        {
+            addHandled(node.as<AwaitExpression>()->expression);
+        }
+        else if (node == SyntaxKind::PropertyAccessExpression
+                 && MLIRHelper::getName(node.as<PropertyAccessExpression>()->name) == "catch")
+        {
+            addHandled(node.as<PropertyAccessExpression>()->expression);
+        }
+    }
+
+    const MLIRGenImpl::SourceFileUses &MLIRGenImpl::usesOfSourceFile()
+    {
+        auto &cached = sourceFileUses[sourceFile.operator->()];
+        if (cached)
+        {
+            return *cached;
+        }
+
+        cached = std::make_shared<SourceFileUses>();
+        auto &uses = *cached;
+        uses.file = sourceFile;
+
+        // what a value given there may be known by: a variable, a called function, or either in a literal
+        auto use = [&](Node node, unsigned at) {
+            auto named = [&](Node name) {
+                if (name && name == SyntaxKind::Identifier)
+                {
+                    auto &places = uses.usesOf[MLIRHelper::getName(name.as<Identifier>())];
+                    if (places.empty() || places.back() != at)
+                    {
+                        places.push_back(at);
+                    }
+                }
+            };
+            if (!node)
+            {
+                return;
+            }
+
+            named(node);
+            if (node == SyntaxKind::CallExpression)
+            {
+                named(node.as<CallExpression>()->expression);
+            }
+            else if (node == SyntaxKind::ObjectLiteralExpression || node == SyntaxKind::ArrayLiteralExpression)
+            {
+                ts::visitPreorder(node, [&](Node inner) {
+                    named(inner);
+                    if (inner == SyntaxKind::ShorthandPropertyAssignment)
+                    {
+                        named(inner.as<ShorthandPropertyAssignment>()->name);
+                    }
+
+                    return true;
+                });
+            }
+        };
+        auto declares = [&](Node name, Node node) {
+            if (name && name == SyntaxKind::Identifier)
+            {
+                uses.declared[MLIRHelper::getName(name.as<Identifier>())].push_back(node);
+            }
+        };
+
+        ts::visitPreorder(sourceFile, [&](Node node) {
+            addNamesWritten(node, uses.written, uses.assigned);
+            addAsyncNames(node, uses);
+            unsigned at = uses.uses.size();
+            switch ((SyntaxKind)node)
+            {
+            case SyntaxKind::ArrayLiteralExpression:
+                for (auto element : node.as<ArrayLiteralExpression>()->elements)
+                {
+                    uses.arrayOf.try_emplace(element.operator->(), node);
+                }
+                break;
+            case SyntaxKind::ClassDeclaration:
+                declares(node.as<ClassDeclaration>()->name, node);
+                break;
+            case SyntaxKind::FunctionDeclaration:
+                declares(node.as<FunctionDeclaration>()->name, node);
+                if (auto body = node.as<FunctionDeclaration>()->body)
+                {
+                    uses.functionOf[body.operator->()] = node;
+                }
+                break;
+            case SyntaxKind::VariableDeclaration:
+            {
+                auto variable = node.as<VariableDeclaration>();
+                declares(variable->name, node);
+                if (variable->initializer)
+                {
+                    uses.variableOf.try_emplace(variable->initializer.operator->(), node);
+                    if (variable->initializer == SyntaxKind::ArrowFunction || variable->initializer == SyntaxKind::FunctionExpression)
+                    {
+                        if (auto body = variable->initializer.as<FunctionLikeDeclarationBase>()->body)
+                        {
+                            uses.functionOf[body.operator->()] = node;
+                        }
+                    }
+
+                    uses.uses.push_back(node);
+                    use(variable->initializer, at);
+                }
+                break;
+            }
+            case SyntaxKind::CallExpression:
+                uses.uses.push_back(node);
+                for (auto argument : node.as<CallExpression>()->arguments)
+                {
+                    use(argument, at);
+                }
+                break;
+            case SyntaxKind::NewExpression:
+                uses.uses.push_back(node);
+                for (auto argument : node.as<NewExpression>()->arguments)
+                {
+                    use(argument, at);
+                }
+                break;
+            case SyntaxKind::BinaryExpression:
+                if (node.as<BinaryExpression>()->operatorToken == SyntaxKind::EqualsToken)
+                {
+                    uses.uses.push_back(node);
+                    use(node.as<BinaryExpression>()->right, at);
+                }
+                break;
+            default:
+                break;
+            }
 
             return true;
         });
+
+        return uses;
     }
 
     mlir::Type MLIRGenImpl::unionMemberNamedByLiteral(mlir_ts::UnionType unionType, ObjectLiteralExpression objectLiteral,

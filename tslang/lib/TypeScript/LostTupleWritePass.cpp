@@ -58,6 +58,8 @@ class LostTupleWritePass : public mlir::PassWrapper<LostTupleWritePass, mlir::Op
 
     llvm::DenseMap<const void *, llvm::SmallVector<StoreInto, 2>> stores;
     llvm::StringMap<mlir_ts::FuncOp> functions;
+    // by what follows the last dot of their names, the dot with it
+    llvm::StringMap<llvm::SmallVector<mlir_ts::FuncOp, 2>> methods;
     llvm::StringMap<mlir_ts::GlobalOp> globals;
     llvm::StringMap<llvm::SmallVector<mlir::Operation *, 2>> callsOf;
     llvm::StringSet<> addressTaken;
@@ -173,7 +175,14 @@ class LostTupleWritePass : public mlir::PassWrapper<LostTupleWritePass, mlir::Op
 
     void collect(mlir::ModuleOp module)
     {
-        module.walk([&](mlir_ts::FuncOp funcOp) { functions[funcOp.getSymName()] = funcOp; });
+        module.walk([&](mlir_ts::FuncOp funcOp) {
+            auto name = funcOp.getSymName();
+            functions[name] = funcOp;
+            if (auto dot = name.rfind('.'); dot != llvm::StringRef::npos)
+            {
+                methods[name.substr(dot)].push_back(funcOp);
+            }
+        });
         module.walk([&](mlir_ts::GlobalOp globalOp) { globals[globalOp.getSymName()] = globalOp; });
         module.walk([&](mlir_ts::CaptureOp captureOp) {
             captures[stripped(captureOp->getResult(0).getType())].push_back(captureOp);
@@ -316,16 +325,8 @@ class LostTupleWritePass : public mlir::PassWrapper<LostTupleWritePass, mlir::Op
             return callees;
         }
 
-        auto method = name.substr(name.rfind('.'));
-        for (auto &[functionName, funcOp] : functions)
-        {
-            if (functionName.ends_with(method))
-            {
-                callees.push_back(funcOp);
-            }
-        }
-
-        return callees;
+        auto dot = name.rfind('.');
+        return dot == llvm::StringRef::npos ? callees : methods.lookup(name.substr(dot));
     }
 
     // the function values a call of one may run: those given somewhere that return what it returns
@@ -808,6 +809,15 @@ class LostTupleWritePass : public mlir::PassWrapper<LostTupleWritePass, mlir::Op
 
         for (auto *at = after; at && !mlir::isa<mlir_ts::FuncOp>(at); at = at->getParentOp())
         {
+            // (none of them after it in the last block to look at: nothing to scan the block for, #2406)
+            if (at->getBlock() == home && llvm::none_of(asked, [&](mlir::Operation *one) {
+                    auto *in = home->findAncestorOpInBlock(*one);
+                    return in && at->isBeforeInBlock(in);
+                }))
+            {
+                return false;
+            }
+
             // in the block, what follows
             for (auto *next = at->getNextNode(); next; next = next->getNextNode())
             {

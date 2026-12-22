@@ -164,6 +164,20 @@ template <typename T> class FilterVisitorSkipFuncsAST : public FilterVisitorAST<
         }
     }
 };
+// every node but what is in a function or a class
+class VisitorSkipFuncsAST : public FilterVisitorSkipFuncsAST<Node>
+{
+  public:
+    VisitorSkipFuncsAST(std::function<void(Node)> functor) : FilterVisitorSkipFuncsAST<Node>(SyntaxKind::Unknown, functor)
+    {
+    }
+
+  protected:
+    virtual void visitTree(Node node) override
+    {
+        functor(node);
+    }
+};
 // skips what has a `this` of its own (functions, methods, classes), not an arrow: an arrow's `this` is the code around it
 template <typename T> class FilterVisitorSkipOwnThisAST : public FilterVisitorAST<T>
 {

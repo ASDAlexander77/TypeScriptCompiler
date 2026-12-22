@@ -3433,6 +3433,15 @@ foreach(any_mm gc rc none)
                      "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00any_to_number_every_kind.ts"
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/any-to-number-inline.cmake")
 endforeach()
+# a `var` of a nested function, by the name of a `let` around the function (#2407)
+foreach(var_mm gc rc own none)
+    tslang_add_test(NAME test-jit-00-var-in-nested-function-${var_mm} COMMAND test-runner -jit -mm=${var_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00var_in_nested_function.ts")
+    tslang_add_test(NAME test-compile-00-var-in-nested-function-${var_mm} COMMAND test-runner -mm=${var_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00var_in_nested_function.ts")
+endforeach()
+# the time a file takes to compile grows with its size, not with the square of it (#2406)
+add_test(NAME test-compile-time-linear
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang> "-DWORK=${CMAKE_CURRENT_BINARY_DIR}"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/compile-time-linear.cmake")
 # the result of a call through a function value is given back under rc in a program with a function that only throws (a
 # generator's `throw`), an abstract member or a class from another module (#2402)
 foreach(value_call generator throws abstract import_class runs_off)
