@@ -5307,7 +5307,8 @@ namespace mlirgen
                 if (mlir::failed(parsePartialStatements(
                         S("function __settle_moved<T>(f: () => T): { status: string, value?: T, reason: any } {\n"
                           "try { return { status: 'fulfilled', value: f(), reason: 0 }; }\n"
-                          "catch (e) { let r: any = 0; [r, e] = [e, r]; return { status: 'rejected', reason: r }; }\n}\n"))))
+                        // (its value said to be undefined: of a function that returns nothing the object was made again, the reason copied)
+                          "catch (e) { let r: any = 0; [r, e] = [e, r]; return { status: 'rejected', value: undefined, reason: r }; }\n}\n"))))
                 {
                     return mlir::failure();
                 }
