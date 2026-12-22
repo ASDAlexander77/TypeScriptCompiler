@@ -1871,10 +1871,19 @@ namespace mlirgen
                             }
                         }
 
+                        // (`pipe(add(1), x => x * x)` of a `pipe<T>(...fs: ((x: T) => T)[])`: the functions whose types are
+                        // known say what T is, and the untyped arrow is given it, as TypeScript does, #2348)
+                        auto operandsGiven = ArrayRef<mlir::Value>(genericTypeGenContext.callOperands).drop_front(paramIndex);
+                        auto someAreTyped = llvm::any_of(operandsGiven, [&](mlir::Value operand) { return !isGenericFunctionReference(operand); });
+
                         struct ArrayInfo arrayInfo{};
                         for (auto varArgIndex = paramIndex; varArgIndex < callOpsCount; varArgIndex++)
                         {
                             auto argOp = genericTypeGenContext.callOperands[varArgIndex];
+                            if (someAreTyped && isGenericFunctionReference(argOp))
+                            {
+                                continue;
+                            }
 
                             accumulateArrayItemType(location, argOp.getType(), arrayInfo);                            
                         }
@@ -2396,8 +2405,16 @@ namespace mlirgen
                     {
                         LLVM_DEBUG(llvm::dbgs() << "\n!! delayed arrow func instantiation for func type: "
                                                 << funcOp.getFunctionType() << "\n";);
-                        auto result = instantiateSpecializedFunction(
-                            location, op, funcOp.getFunctionType().getInput(opIndex), instantiateGenContext);
+                        // (one of a rest parameter's is an element of its array: past the first it had no type at all, #2348)
+                        auto madeType = funcOp.getFunctionType();
+                        auto lastInput = static_cast<int>(madeType.getNumInputs()) - 1;
+                        auto receiver = madeType.getInput(std::min(opIndex, lastInput));
+                        if (auto restArray = madeType.isVarArg() && opIndex >= lastInput ? dyn_cast<mlir_ts::ArrayType>(receiver) : mlir_ts::ArrayType())
+                        {
+                            receiver = restArray.getElementType();
+                        }
+
+                        auto result = instantiateSpecializedFunction(location, op, receiver, instantiateGenContext);
                         if (mlir::failed(result))
                         {
                             return {mlir::failure(), mlir_ts::FunctionType(), ""};

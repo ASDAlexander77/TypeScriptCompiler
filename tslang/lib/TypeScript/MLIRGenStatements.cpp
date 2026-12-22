@@ -1051,6 +1051,11 @@ namespace mlirgen
 
     mlir::LogicalResult MLIRGenImpl::mlirGen(ts::Block blockAST, const GenContext &genContext, int skipStatements)
     {
+        if (skipStatements == 0)
+        {
+            hoistNestedMixins(blockAST->statements);
+        }
+
         if (mlir::failed(checkVarOverLexical(blockAST->statements)))
         {
             return mlir::failure();
@@ -1698,8 +1703,105 @@ namespace mlirgen
         }
     }
 
+    // `t += yield v;` is `{ const l = t; const y = yield v; t = l + y; }` and `f(a, yield v);` is `{ const y = yield v; f(a, y); }`
+    // where all before the yield is constants and names of functions: what an expression computed before the yield does not
+    // outlive it, and a variable does (#2336)
+    Statement MLIRGenImpl::separatedYield(ExpressionStatement expressionStatementAST)
+    {
+        auto expression = stripParentheses(expressionStatementAST->expression);
+        NodeFactory nf(NodeFactoryFlags::None);
+        auto placed = [&](auto node, Node at) {
+            node->pos = at->pos;
+            node->_end = at->_end;
+            return node;
+        };
+        NodeArray<Statement> statements;
+        auto isYield = [&](Expression operand) { return stripParentheses(operand) == SyntaxKind::YieldExpression; };
+        auto keep = [&](StringRef name, Expression value) -> Expression {
+            auto hiddenName = stows((name + std::to_string((int)value->pos)).str());
+            NodeArray<VariableDeclaration> declarations;
+            declarations.push_back(placed(nf.createVariableDeclaration(nf.createIdentifier(hiddenName), undefined, undefined, value), value));
+            statements.push_back(placed(
+                nf.createVariableStatement(undefined, placed(nf.createVariableDeclarationList(declarations, NodeFlags::Const), value)), value));
+            return placed(nf.createIdentifier(hiddenName), value);
+        };
+        // `t`, `this.t`, `a.b.c`: nothing is called to find it twice
+        std::function<bool(Expression)> isPlace = [&](Expression place) {
+            return place == SyntaxKind::Identifier || place == SyntaxKind::ThisKeyword
+                   || (place == SyntaxKind::PropertyAccessExpression && isPlace(place.as<PropertyAccessExpression>()->expression));
+        };
+
+        Expression made;
+        if (expression == SyntaxKind::BinaryExpression)
+        {
+            auto binary = expression.as<BinaryExpression>();
+            auto opCode = (SyntaxKind)binary->operatorToken;
+            if (opCode < SyntaxKind::PlusEqualsToken || opCode > SyntaxKind::CaretEqualsToken
+                || opCode == SyntaxKind::BarBarEqualsToken || opCode == SyntaxKind::AmpersandAmpersandEqualsToken
+                || opCode == SyntaxKind::QuestionQuestionEqualsToken || !isPlace(binary->left) || !isYield(binary->right)
+                || !MLIRLogicHelper::isNeededToSaveData(opCode))
+            {
+                return Statement();
+            }
+
+            auto left = keep(".yield_left", binary->left);
+            auto right = keep(".yield_value", binary->right);
+            made = placed(nf.createBinaryExpression(binary->left, nf.createToken(SyntaxKind::EqualsToken),
+                                                    placed(nf.createBinaryExpression(left, nf.createToken(opCode), right), expression)),
+                          expression);
+        }
+        else if (expression == SyntaxKind::CallExpression)
+        {
+            auto call = expression.as<CallExpression>();
+            if (!isPlace(call->expression))
+            {
+                return Statement();
+            }
+
+            NodeArray<Expression> arguments;
+            auto separated = false;
+            for (auto argument : call->arguments)
+            {
+                if (!separated && isYield(argument))
+                {
+                    separated = true;
+                    arguments.push_back(keep(".yield_value", argument));
+                    continue;
+                }
+
+                auto before = stripParentheses(argument);
+                if (!separated && before != SyntaxKind::StringLiteral && before != SyntaxKind::NumericLiteral
+                    && before != SyntaxKind::TrueKeyword && before != SyntaxKind::FalseKeyword)
+                {
+                    return Statement();
+                }
+
+                arguments.push_back(argument);
+            }
+
+            if (!separated)
+            {
+                return Statement();
+            }
+
+            made = placed(nf.createCallExpression(call->expression, call->typeArguments, arguments), expression);
+        }
+        else
+        {
+            return Statement();
+        }
+
+        statements.push_back(placed(nf.createExpressionStatement(made), expressionStatementAST));
+        return placed(nf.createBlock(statements, false), expressionStatementAST).template as<Statement>();
+    }
+
     mlir::LogicalResult MLIRGenImpl::mlirGen(ExpressionStatement expressionStatementAST, const GenContext &genContext)
     {
+        if (auto separated = separatedYield(expressionStatementAST))
+        {
+            return mlirGen(separated, genContext);
+        }
+
         // `yield x;` and `v = yield x;`
         SupportedYieldScope supportedYieldScope(*this);
         auto expression = expressionStatementAST->expression;
@@ -3460,6 +3562,19 @@ namespace mlirgen
             return false;
         }
 
+        // `t: [name: string, age: number]` is an array, whose keys are "0" and "1": the names are the elements' labels, read
+        // as fields too (USER RULING #1650). It was printed, and written by JSON.stringify, as an object (#2342). An
+        // object literal has an object type of its own, where those are references
+        if (objectTypesAreReferences && isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(type) && isTupleOfElements(type))
+        {
+            for (auto index = 0u; index < fields.size(); index++)
+            {
+                keys.push_back(std::to_string(index));
+            }
+
+            return true;
+        }
+
         for (auto [index, field] : llvm::enumerate(fields))
         {
             std::string key;
@@ -3724,6 +3839,25 @@ namespace mlirgen
                 undefined, placed(nf.createVariableDeclarationList(declarations, NodeFlags::Const)))));
             statements.push_back(placed(nf.createIfStatement(isThere, overDictionary, undefined)));
             return mlirGen(placed(nf.createBlock(statements)), genContext);
+        }
+
+        // ...held by a variable (`for (const k in v)` of a `v: Record<string, T> | undefined`): `if (v !== undefined) for (...)`,
+        // where the variable is the dictionary. JSON.stringify of a record of records wrote {} for each (#2333)
+        if (auto optionalType = dyn_cast_or_null<mlir_ts::OptionalType>(iteratedType);
+            optionalType && dictionaryClassInfoOf(optionalType.getElementType(), genContext)
+            && forInStatementAST->expression == SyntaxKind::Identifier && narrowedForInPosition != (int)forInStatementAST->pos)
+        {
+            auto placed = [&](auto made) {
+                made->pos = forInStatementAST->expression->pos;
+                made->_end = forInStatementAST->expression->_end;
+                return made;
+            };
+            MLIRValueGuard<int> narrowedGuard(narrowedForInPosition);
+            narrowedForInPosition = (int)forInStatementAST->pos;
+            auto isThere = placed(nf.createBinaryExpression(forInStatementAST->expression,
+                                                            nf.createToken(SyntaxKind::ExclamationEqualsEqualsToken),
+                                                            nf.createIdentifier(S(UNDEFINED_NAME))));
+            return mlirGen(placed(nf.createIfStatement(isThere, forInStatementAST, undefined)).template as<Statement>(), genContext);
         }
 
         // An `any` holds a value whose keys are known only at run time: its keys adapter lists them

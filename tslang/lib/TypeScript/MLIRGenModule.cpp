@@ -2993,6 +2993,66 @@ namespace mlirgen
         return codeStatements.find(kind) != codeStatements.end();    
     }
 
+    // `class X extends T1(T2(B)) { }` is `const m = T1(T2(B)); class X extends m { }`: what a mixin is given is made once, before
+    // the class. The base expression is read each time the class is, and the class made for `T2(B)` was made there too (#2329)
+    void MLIRGenImpl::hoistNestedMixins(NodeArray<Statement> &statements)
+    {
+        auto nestedCallOf = [](Statement statement) -> ExpressionWithTypeArguments {
+            if (statement != SyntaxKind::ClassDeclaration)
+            {
+                return undefined;
+            }
+
+            for (auto &clause : statement.as<ClassDeclaration>()->heritageClauses)
+            {
+                if (clause->token != SyntaxKind::ExtendsKeyword || clause->types.size() != 1)
+                {
+                    continue;
+                }
+
+                auto extending = clause->types.front();
+                if (extending->expression == SyntaxKind::CallExpression
+                    && llvm::any_of(extending->expression.as<CallExpression>()->arguments,
+                                    [](auto argument) { return argument == SyntaxKind::CallExpression; }))
+                {
+                    return extending;
+                }
+            }
+
+            return undefined;
+        };
+
+        if (llvm::none_of(statements, [&](auto statement) { return !!nestedCallOf(statement); }))
+        {
+            return;
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        NodeArray<Statement> hoisted;
+        for (auto &statement : statements)
+        {
+            if (auto extending = nestedCallOf(statement))
+            {
+                auto call = extending->expression;
+                auto placed = [&](auto node) {
+                    node->pos = call->pos;
+                    node->_end = call->_end;
+                    return node;
+                };
+                auto name = stows(".mixin" + std::to_string((int)call->pos));
+                NodeArray<VariableDeclaration> declarations;
+                declarations.push_back(placed(nf.createVariableDeclaration(nf.createIdentifier(name), undefined, undefined, call)));
+                hoisted.push_back(placed(nf.createVariableStatement(
+                    undefined, placed(nf.createVariableDeclarationList(declarations, NodeFlags::Const)))));
+                extending->expression = placed(nf.createIdentifier(name));
+            }
+
+            hoisted.push_back(statement);
+        }
+
+        statements = hoisted;
+    }
+
     // An interface or a type alias is known in the whole file, whatever is written before it. Read in order, the values above
     // it were typed without it: the object of `const p = { x: 1 }; interface P { x: number }; f(p)` had integer fields for
     // its readers and `number` ones where it was made (#2318), and a callback's parameter had no type yet (#2323). They
@@ -4245,6 +4305,7 @@ namespace mlirgen
             emittedFiles.insert(fileKey(includeFile));
         }
 
+        hoistNestedMixins(module->statements);
         enterModuleNamespace(module);
         auto notResolved = processStatements(module->statements, genContextPartial);
         currentNamespace = rootNamespace;

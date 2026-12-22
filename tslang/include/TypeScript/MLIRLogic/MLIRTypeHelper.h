@@ -1735,6 +1735,14 @@ class MLIRTypeHelper
             startParamRes + ShouldThisParamBeIgnored(resFuncType, inFuncType) ? 1 : 0);
     }
 
+    // `T | undefined`: undefined is one of its values
+    bool takesUndefined(mlir::Type type)
+    {
+        auto unionType = dyn_cast<mlir_ts::UnionType>(type);
+        return isa<mlir_ts::OptionalType, mlir_ts::UndefinedType>(type)
+            || (unionType && llvm::any_of(unionType.getTypes(), [](mlir::Type member) { return isa<mlir_ts::UndefinedType>(member); }));
+    }
+
     bool isBoolType(mlir::Type type) {
         if (isa<mlir_ts::BooleanType>(type) || isa<mlir_ts::TypePredicateType>(type)) return true;
         return isa<mlir::IntegerType>(type) && type.getIntOrFloatBitWidth() == 1;

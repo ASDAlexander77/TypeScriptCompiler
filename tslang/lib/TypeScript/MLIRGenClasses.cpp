@@ -6212,8 +6212,37 @@ genContext);
                 // interface's `boolean` - a type predicate's `this is ...` of `method1() { }` crashed the compiler)
                 auto interfaceResult = mth.getReturnTypeFromFuncRef(funcType);
                 auto methodResult = mth.getReturnTypeFromFuncRef(foundMethodFunctionType);
+                auto isOneOfResults = [&](mlir::Type given, mlir::Type wanted) {
+                    given = mth.stripLiteralType(given);
+                    wanted = mth.stripOptionalType(wanted);
+                    auto unionType = dyn_cast<mlir_ts::UnionType>(wanted);
+                    return llvm::any_of(unionType ? unionType.getTypes() : llvm::ArrayRef<mlir::Type>(wanted), [&](mlir::Type member) {
+                        member = mth.stripLiteralType(member);
+                        if (mth.isAnyFunctionType(member) && mth.isAnyFunctionType(given))
+                        {
+                            // (the result of one with none written is no result, of the other `void`)
+                            auto wantedFunction = mlir::cast<mlir_ts::FunctionType>(mth.GetFunctionType(member));
+                            auto givenFunction = mlir::cast<mlir_ts::FunctionType>(mth.GetFunctionType(given));
+                            auto wantedResult = mth.getReturnTypeFromFuncRef(wantedFunction);
+                            auto givenResult = mth.getReturnTypeFromFuncRef(givenFunction);
+                            // (nor is what a closure carries a parameter)
+                            auto parameters = [](mlir_ts::FunctionType type) {
+                                auto inputs = type.getInputs();
+                                return !inputs.empty() && isa<mlir_ts::OpaqueType>(inputs.front()) ? inputs.drop_front() : inputs;
+                            };
+                            return parameters(wantedFunction) == parameters(givenFunction)
+                                   && (wantedResult == givenResult || !wantedResult || isa<mlir_ts::VoidType>(wantedResult));
+                        }
+
+                        return member == given || (isa<mlir_ts::NumberType>(member) && isa<mlir::IntegerType>(given));
+                    });
+                };
                 auto resultsAdapt = !interfaceResult || isa<mlir_ts::VoidType>(interfaceResult)
-                    || (methodResult && mth.stripLiteralType(methodResult) == mth.stripLiteralType(interfaceResult));
+                    || (methodResult && mth.stripLiteralType(methodResult) == mth.stripLiteralType(interfaceResult))
+                    // `setup() { }` or `setup() { return () => ...; }` for `setup(): void | (() => void)`: undefined, or the
+                    // function as one of the two, and `get() { return "x"; }` for `get(): string | undefined` (#2346)
+                    || (mth.takesUndefined(interfaceResult)
+                        && (!methodResult || isa<mlir_ts::VoidType>(methodResult) || isOneOfResults(methodResult, interfaceResult)));
                 // two rest parameters that begin at different places (`on(a: any, ...r: any[])` for `on(...r: any[])`): an array
                 // of other elements, which the adapter makes (restArrayOnto, #1536) - of arrays, not of tuples
                 auto restsDiffer = foundMethodFunctionType.isVarArg() && funcType.isVarArg()

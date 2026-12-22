@@ -869,7 +869,10 @@ namespace mlirgen
     {
         auto stringType = getStringType();
         // `{}` is an object of no fields, not an array
-        auto isArray = !fields.empty() && llvm::all_of(fields, [](auto &fieldInfo) { return !fieldInfo.id; });
+        // (`t: [name: string, age: number]` is an array, and its names labels, #2342)
+        auto isNamedTuple = objectTypesAreReferences && isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(value.getType())
+                            && isTupleOfElements(value.getType());
+        auto isArray = isNamedTuple || (!fields.empty() && llvm::all_of(fields, [](auto &fieldInfo) { return !fieldInfo.id; }));
         if (!inspect && !isArray)
         {
             return V(builder.create<mlir_ts::ConstantOp>(location, stringType, getStringAttr("[object Object]")));
@@ -883,7 +886,7 @@ namespace mlirgen
             MLIRPropertyAccessCodeLogic cl(compileOptions, builder, location, value, builder.getI32IntegerAttr(index));
             auto fieldValue = cl.Tuple(tupleType, true);
             VALIDATE(value, location)
-            fieldValues.push_back({fieldInfo.id, fieldValue});
+            fieldValues.push_back({isNamedTuple ? mlir::Attribute() : fieldInfo.id, fieldValue});
         }
 
         if (inspect)
@@ -10461,7 +10464,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         auto storageTuple = dyn_cast<mlir_ts::TupleType>(objectType.getStorageType());
         if (!storageTuple || compileOptions.memoryModel == MemoryModelOwn || genContext.allowPartialResolve
             || isInHelperSource(location, genContext)
-            || llvm::none_of(storageTuple.getFields(), [](auto &field) { return isa<mlir_ts::OptionalType>(field.type); })
+            || storageTuple.size() == 0
             || !llvm::all_of(storageTuple.getFields(), [&](auto &field) {
                    return isa_and_nonnull<mlir::StringAttr>(field.id) && !mth.isAnyFunctionType(mth.stripOptionalType(field.type));
                }))
@@ -10751,7 +10754,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
     // Whether the box `value` holds an object of the class: every class's box says "class", and `instanceof` tells them
     // apart. False for a class's box holding no object. Made of a generated function, as castPrimitiveTypeFromAny's.
     std::optional<ValueOrLogicalResult> MLIRGenImpl::castAnyToRetypedDictionary(mlir::Location location, mlir_ts::ClassType classType,
-                                                                               mlir::Value value, const GenContext &genContext)
+                                                                               mlir::Value value, const GenContext &genContext, bool objectsToo)
     {
         // (not while its helper is read: reading it generated this cast again, and again)
         if (isInHelperSource(location, genContext) || makingRetypedDictionary)
@@ -10772,7 +10775,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
 
         auto found = classInfo->typeParamsWithArgs.find(genericClassInfo->typeParams.front()->getName());
         auto elementType = found != classInfo->typeParamsWithArgs.end() ? std::get<1>(found->getValue()) : mlir::Type();
-        if (!elementType || isa<mlir_ts::AnyType, mlir_ts::UnknownType>(elementType))
+        if (!elementType)
         {
             return std::nullopt;
         }
@@ -10796,7 +10799,9 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
 
         NodeFactory nf(NodeFactoryFlags::None);
         auto anyDictionaryType = dyn_cast_or_null<mlir_ts::ClassType>(getObjectDictionaryType(location, getAnyType(), genContext));
-        if (!anyDictionaryType || anyDictionaryType == classType)
+        // (a box of a dictionary of `any` is one: only an object is made into another)
+        auto isOfAny = isa<mlir_ts::AnyType, mlir_ts::UnknownType>(elementType) || anyDictionaryType == classType;
+        if (!anyDictionaryType || (isOfAny && (copiesOwn || !objectsToo)))
         {
             return std::nullopt;
         }
@@ -10823,7 +10828,9 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             return resolveIdentifier(location, ("." + name).str(), genContext);
         };
 
-        auto funcResult = makeHelper("dictionary_retyped", "TYPE_DICT_ANY_ALIAS");
+        auto needsRetyped = copiesOwn || !objectsToo;
+        auto funcResult = needsRetyped ? makeHelper("dictionary_retyped", "TYPE_DICT_ANY_ALIAS")
+                                       : makeHelper("dictionary_of_object", "any");
         auto copyResult = copiesOwn ? makeHelper("dictionary_copied", "TYPE_DICT_RESULT_ALIAS") : mlir::Value();
         if (!funcResult || (copiesOwn && !copyResult))
         {
@@ -10852,6 +10859,33 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
 
             return madeValue;
         };
+
+        // `f(v)` of an `f(o: Record<string, any>)` and a `v: any` holding `{ a: 1 }`: a dictionary of the object's fields. It
+        // was unboxed as the dictionary it is not, and threw "Can't cast from any type" (#2338)
+        if (!needsRetyped)
+        {
+            auto isObject = callInspectHelper(location, "holds_object",
+                "function __holds_object<THoldsObject>(__v: THoldsObject): boolean {\n"
+                "    const __t = typeof __v;\n"
+                "    return __t == 'object' || __t == 'tuple';\n"
+                "}\n", value, genContext);
+            if (isObject.failed_or_no_value())
+            {
+                return ValueOrLogicalResult(mlir::failure());
+            }
+
+            return conditionalValue(location, V(isObject),
+                [&]() -> ValueOrLogicalResult {
+                    auto made = callHelper(funcResult);
+                    return made ? ValueOrLogicalResult(made) : ValueOrLogicalResult(mlir::failure());
+                },
+                [&](mlir::Type) -> ValueOrLogicalResult {
+                    makingRetypedDictionary = false;
+                    auto retyped = castAnyToRetypedDictionary(location, classType, value, genContext, false);
+                    makingRetypedDictionary = true;
+                    return retyped ? *retyped : castPrimitiveTypeFromAny(location, classType, value, genContext);
+                });
+        }
 
         auto holds = anyHoldsInstanceOf(location, anyDictionaryType, value, genContext);
         if (!holds || !V(holds))

@@ -2,6 +2,8 @@
 
 #include "MLIRGenImpl.h"
 
+#include "llvm/ADT/ScopeExit.h"
+
 namespace typescript
 {
 namespace mlirgen
@@ -1046,9 +1048,13 @@ namespace mlirgen
             auto typeParams = std::get<0>(genericTypeAliasInfo);
             auto typeNode = std::get<1>(genericTypeAliasInfo);
 
+            // (the alias's own parameters, not the function's of the same names: `Result<U>` of a `type Result<T>` in a
+            // `bind<T, U>` had the T inferred for bind already, and U was never inferred, #2347)
+            shadowTypeParameters(typeParams, genericTypeGenContext);
             auto [result, hasAnyNamedGenericType] =
                 zipTypeParametersWithArguments(location, typeParams, typeReferenceType.getTypes(),
                                                genericTypeGenContext.typeParamsWithArgs, genericTypeGenContext);
+            shadowTypeParameterAliases(typeParams, genericTypeGenContext);
 
             if (mlir::failed(result))
             {
@@ -1109,6 +1115,22 @@ namespace mlirgen
                 // (which reads the reference's arguments again)
                 return createTypeReferenceType(typeReferenceAST, genericTypeGenContext, referredIn);
             }
+
+            // (see getConditionalType)
+            llvm::StringSet<> notPromises;
+            for (auto [typeParam, typeArgument] : llvm::zip(typeParams, typeReferenceAST->typeArguments))
+            {
+                auto kind = (SyntaxKind)typeArgument;
+                if ((kind >= SyntaxKind::FirstKeyword && kind <= SyntaxKind::LastKeyword && kind != SyntaxKind::AnyKeyword)
+                    || kind == SyntaxKind::ArrayType || kind == SyntaxKind::TupleType || kind == SyntaxKind::TypeLiteral
+                    || kind == SyntaxKind::FunctionType || kind == SyntaxKind::LiteralType)
+                {
+                    notPromises.insert(typeParam->getName());
+                }
+            }
+
+            std::swap(writtenNotPromises, notPromises);
+            auto restorePromises = llvm::make_scope_exit([&]() { std::swap(writtenNotPromises, notPromises); });
 
             return expandGenericTypeAlias(location, name, typeNode, hasAnyNamedGenericType != IsGeneric::True,
                                           genericTypeGenContext);
@@ -1643,7 +1665,8 @@ namespace mlirgen
             {"Object", getObjectType(getAnyType()) },
             {"String", getStringType()},
             {"Boolean", getBooleanType()},
-            {"Function", getFunctionType({getArrayType(getAnyType())}, {getAnyType()}, true)},
+            // (a function and what it runs with, as `(...a: any[]) => any` is: a closure lost its captures in one, #2339)
+            {"Function", mlir_ts::HybridFunctionType::get(builder.getContext(), getFunctionType({getArrayType(getAnyType())}, {getAnyType()}, true))},
 #endif
 #ifdef ENABLE_NATIVE_TYPES
             {"byte", builder.getIntegerType(8) },
@@ -1706,7 +1729,8 @@ namespace mlirgen
             {"Object", getObjectType(getAnyType()) },
             {"String", getStringType()},
             {"Boolean", getBooleanType()},
-            {"Function", getFunctionType({getArrayType(getAnyType())}, {getAnyType()}, true)},
+            // (a function and what it runs with, as `(...a: any[]) => any` is: a closure lost its captures in one, #2339)
+            {"Function", mlir_ts::HybridFunctionType::get(builder.getContext(), getFunctionType({getArrayType(getAnyType())}, {getAnyType()}, true))},
 #endif
 #ifdef ENABLE_NATIVE_TYPES
             {"byte", builder.getIntegerType(8) },
@@ -2668,6 +2692,18 @@ namespace mlirgen
 
         GenContext condTypeGenContext(genContext);
         condTypeGenContext.inferTypes = &condTypeGenContext.typeParamsWithArgs;
+
+        // `T extends Promise<infer U> ? U : T extends (infer V)[] ? V : T` given `number[]`: a Promise<T> is T here, so that any
+        // type is one of it, and U was number[] - unless what is written for T is no promise (#2344)
+        auto referenceName = [](TypeNode type) {
+            return type == SyntaxKind::TypeReference && type.as<TypeReferenceNode>()->typeName == SyntaxKind::Identifier
+                ? MLIRHelper::getName(type.as<TypeReferenceNode>()->typeName.as<Identifier>()) : std::string();
+        };
+        if (auto extendsName = referenceName(conditionalTypeNode->extendsType);
+            (extendsName == "Promise" || extendsName == "PromiseLike") && writtenNotPromises.contains(referenceName(conditionalTypeNode->checkType)))
+        {
+            return getType(conditionalTypeNode->falseType, condTypeGenContext);
+        }
 
         auto checkType = getType(conditionalTypeNode->checkType, condTypeGenContext);
 
@@ -4856,7 +4892,24 @@ namespace mlirgen
             }
 
             itemTypes.push_back(type);
-            mth.processUnionTypeItem(type, unionContext);
+        }
+
+        // `void | (() => void)`: what a function that returns nothing gives is undefined. A member of the union of its own,
+        // it had no value to hold, and garbage was read as one (#2346)
+        if (llvm::any_of(itemTypes, [](mlir::Type type) { return !isa<mlir_ts::VoidType>(type); }))
+        {
+            for (auto &itemType : itemTypes)
+            {
+                if (isa<mlir_ts::VoidType>(itemType))
+                {
+                    itemType = getUndefinedType();
+                }
+            }
+        }
+
+        for (auto itemType : itemTypes)
+        {
+            mth.processUnionTypeItem(itemType, unionContext);
         }
 
         // default wide types
@@ -5257,7 +5310,8 @@ namespace mlirgen
                 type = literalType.getElementType();
             }
 
-            return isa<mlir_ts::StringType, mlir_ts::NumberType, mlir_ts::BooleanType, mlir_ts::BigIntType,
+            // (and a symbol, `type Token<T> = symbol & { __type?: T }`, #2340)
+            return isa<mlir_ts::StringType, mlir_ts::NumberType, mlir_ts::BooleanType, mlir_ts::BigIntType, mlir_ts::SymbolType,
                        mlir::IntegerType, mlir::FloatType>(type);
         };
         auto isBrand = [](mlir::Type type) {

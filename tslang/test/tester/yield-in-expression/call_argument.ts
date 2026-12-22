@@ -1,6 +1,11 @@
-// The callee is evaluated before its argument, so the argument cannot be a yield.
+// An argument computed before the one that is a yield does not outlive it. (A yield after names and constants
+// only, `print(yield 1)`, is made: #2336)
+function first() {
+    return 1;
+}
+
 function* gen() {
-    print(yield 1);
+    print(first(), yield 1);
 }
 
 function main() {
