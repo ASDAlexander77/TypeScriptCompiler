@@ -10936,6 +10936,11 @@ class MLIRGenImpl
         auto suspends = false;
         if (compileOptions.memoryModel != MemoryModelOwn && !forOfStatementAST->awaitModifier)
         {
+            // (the body itself, `for (const x of it) return x;`: the visitors below look only inside of it)
+            auto bodyKind = (SyntaxKind)forOfStatementAST->statement;
+            leavesEarly = bodyKind == SyntaxKind::BreakStatement || bodyKind == SyntaxKind::ReturnStatement
+                || bodyKind == SyntaxKind::ThrowStatement
+                || (bodyKind == SyntaxKind::ContinueStatement && !!forOfStatementAST->statement.as<ContinueStatement>()->label);
             FilterVisitorSkipFuncsAST<BreakStatement> breaks(SyntaxKind::BreakStatement, [&](auto) { leavesEarly = true; });
             breaks.visit(forOfStatementAST->statement);
             FilterVisitorSkipFuncsAST<ReturnStatement> returns(SyntaxKind::ReturnStatement, [&](auto) { leavesEarly = true; });

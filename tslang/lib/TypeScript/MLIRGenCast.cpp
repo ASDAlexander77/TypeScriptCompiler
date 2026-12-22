@@ -3684,13 +3684,27 @@ namespace mlirgen
         }
 
         // info, we add "_" extra as scanner append "_" in front of "__";
-        auto funcName = ".iterator_values";
+        // one left early is closed by its return(), which closes the Generator it reads: an object of the two, not a
+        // generator, which would have to be resumed to do so (#2106). (Not under -mm=own, whose for...of calls none)
+        auto closes = [&](mlir_ts::InterfaceType type) {
+            auto interfaceInfo = getInterfaceInfoByFullName(type.getName().getValue());
+            return interfaceInfo && interfaceInfo->findField(builder.getStringAttr("return"));
+        };
+        auto closing = compileOptions.memoryModel != MemoryModelOwn && closes(srcInterfaceType) && closes(interfaceType);
+        auto funcName = closing ? ".iterator_values_closing" : ".iterator_values";
         auto funcRef = resolveIdentifier(location, funcName, genContext);
         if (!funcRef)
         {
             // (a while over next(), not a for...of: under -mm=own the for...of's read of the kept iterator was "a
             // value that borrows a field ... may be released" across the yield)
-            std::string src = "@keeps(\"g\")\n"
+            std::string src = closing
+                            ? "function __iterator_values_closing<T, S, I>(g: S): I {\n"
+                              "return <I>{\n"
+                              "next: (): { value: T, done: boolean } => { const r = g.next(); return { value: <T>r.value, done: r.done }; },\n"
+                              "return: (v?: T): { value: T, done: boolean } => { g.return?.(<T>v); return { value: <T>v, done: true }; }\n"
+                              "};\n"
+                              "}\n"
+                            : "@keeps(\"g\")\n"
                               "function* __iterator_values<T, S, I>(g: S): I {\n"
                               "while (true) {\n"
                               "const r = g.next();\n"

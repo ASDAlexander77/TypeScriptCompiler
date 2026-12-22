@@ -125,7 +125,7 @@ In the text, `…` stands for the parts of the message made at compile time (nam
 | 20110 | error | can't resolve property/field/base '…' of class '…'  | MLIRGenAccessCall.cpp |
 | 20111 | error | Interface can't be found  | MLIRGenAccessCall.cpp |
 | 20112 | error | Interface member … can't be found in interface '…' | MLIRGenAccessCall.cpp |
-| 20113 | error | Element access with a non-constant index is not supported on this type; only array types and constant string keys (obj["literal"]) can be indexed | MLIRGenAccessCall.cpp |
+| 20113 | error | Element access with a non-constant index is not supported on this type; only array types and constant string keys (obj["literal"]) can be indexed | MLIRGenAccessCall.cpp, MLIRGenImpl.h |
 | 20114 | error | reading a class by a string key gives any, which -mm=own does not allow: use a keyof key | MLIRGenAccessCall.cpp |
 | 20115 | error | Enum reverse lookup by index is not supported | MLIRGenAccessCall.cpp |
 | 20116 | error | access expression is not applicable to  | MLIRGenAccessCall.cpp |
@@ -393,7 +393,6 @@ In the text, `…` stands for the parts of the message made at compile time (nam
 | 20378 | error | can't find interface '…' | MLIRGenCast.cpp |
 | 20379 | warning | …Cloned object is used. Ensure all types are matching to interface:  | MLIRGenCast.cpp |
 | 20380 | error | field ' | MLIRGenCast.cpp |
-| 20381 | error | a spread argument in a call of a value of type 'any' is not supported | MLIRGenCast.cpp |
 | 20382 | error | 'k in x' of a value of type 'any'…'for...in' or Object.keys of a value of type 'any'…'delete x[k]' of a value of type 'any'…Object.isExtensible, isSealed, isFrozen, preventExtensions, seal or freeze of a value of type 'any'…element access of a value of type 'any' ('x[k]')… is not supported under -mm=own: cast it to its type first | MLIRGenCast.cpp |
 | 20383 | error | class '…' is a class of the default library, which a program's class cannot be named as: give it another name | MLIRGenClasses.cpp |
 | 20384 | error | @… class '…' cannot have type parameters | MLIRGenClasses.cpp |
@@ -894,4 +893,4 @@ In the text, `…` stands for the parts of the message made at compile time (nam
 | 20883 | error | -mm=own: 'JSON.stringify' of a value of type '…' is not supported: it would read an 'any' by its keys, which -mm=own does not | MLIRGenExpressions.cpp |
 | 20884 | error | -mm=own: this '…' callback returns its accumulator '…', a borrow of what '…' gave it, which -mm=own cannot give back; return a new accumulator ('{ ...acc, k: v }', '[...acc, x]'), or write the loop with 'for...of' | MLIRGenExpressions.cpp |
 | 20885 | error | -mm=own: this 'map' callback returns its element '…', which the array owns and the new array would own too; return a copy ('[...…]', '{ ...… }'), or hold 'Shared<T>' elements | MLIRGenExpressions.cpp |
-| 20886 | error | can't read the field '…' of '…' to spread it | MLIRGenImpl.h |
+| 20886 | error | can't read the field '…' of '…' to spread it | MLIRGenImpl.h, MLIRGenVariables.cpp |
