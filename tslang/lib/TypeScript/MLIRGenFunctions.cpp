@@ -2225,6 +2225,8 @@ namespace mlirgen
                     if (!captured.empty())
                     {
                         std::string className = classInfo ? classInfo->name.str() : to_print(genContext.thisType);
+                        // (an instance of a generic class: `Counter<!ts.string>`)
+                        className = className.substr(0, className.find('<'));
                         emitError(loc(functionLikeDeclarationBaseAST)) << TSLANG_CODE(20519)
                             << "a member of class '" << className.c_str() << "' reads '" << captured.c_str()
                             << "', a local of the function the class is declared in: only the instance members of a class that is "
