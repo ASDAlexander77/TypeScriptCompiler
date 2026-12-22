@@ -3270,6 +3270,20 @@ namespace mlirgen
             }
         }
 
+        // `xs.splice(1, Infinity)`: to the end (#2343)
+        if (functionName == "__array_splice")
+        {
+            for (size_t index = 1; index < operands.size() && index < 3; index++)
+            {
+                if (operands[index].getType() == getNumberType())
+                {
+                    auto whole = wholeArgument(location, operands[index], genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(whole)
+                    operands[index] = V(whole);
+                }
+            }
+        }
+
         // resolve function           
         MLIRCustomMethods cm(builder, location, compileOptions);
         mlir::SmallVector<mlir::Type> typeArgs;
@@ -14634,6 +14648,16 @@ function __gpu_sort_T(__a: T[]) {
         EXIT_IF_FAILED_OR_NO_VALUE(newResult)
         auto dictionary = V(newResult);
 
+        // the type of its values
+        auto classInfo = dictionaryClassInfoOf(dictionary.getType(), genContext);
+        auto genericClassInfo = getGenericClassInfoByFullName(OBJECT_DICTIONARY_CLASS_NAME);
+        mlir::Type entryType;
+        if (classInfo && genericClassInfo && genericClassInfo->typeParams.size() == 1)
+        {
+            auto found = classInfo->typeParamsWithArgs.find(genericClassInfo->typeParams.front()->getName());
+            entryType = found != classInfo->typeParamsWithArgs.end() ? std::get<1>(found->getValue()) : mlir::Type();
+        }
+
         for (auto &field : srcTupleType.getFields())
         {
             auto name = dyn_cast_or_null<mlir::StringAttr>(field.id);
@@ -14646,7 +14670,15 @@ function __gpu_sort_T(__a: T[]) {
             auto fieldResult = mlirGenPropertyAccessExpression(location, value, field.id, genContext);
             EXIT_IF_FAILED_OR_NO_VALUE(fieldResult)
             auto key = builder.create<mlir_ts::ConstantOp>(location, getStringType(), name);
-            if (mlir::failed(mlirGenDictionarySet(location, dictionary, key, V(fieldResult), genContext)))
+            // (`{ start: "running" } as const` as a `Record<string, "idle" | "running">`: its field is a string here, not the
+            // literal it was written as, #2331)
+            auto fieldValue = V(fieldResult);
+            if (entryType && isa<mlir_ts::StringType>(fieldValue.getType()) && isStringLiteralMismatch(fieldValue.getType(), entryType))
+            {
+                CAST(fieldValue, location, entryType, fieldValue, genContext);
+            }
+
+            if (mlir::failed(mlirGenDictionarySet(location, dictionary, key, fieldValue, genContext)))
             {
                 return mlir::failure();
             }
@@ -14831,17 +14863,46 @@ function __gpu_sort_T(__a: T[]) {
                 auto value = V(keyResult);
 
                 computedKeys[index] = value;
-                MLIRCodeLogic mcl(builder, compileOptions);
-                mlir::Attribute constant = mcl.ExtractAttr(value);
-                if (!constant)
-                {
-                    if (auto folded = foldableConstant(value))
+                auto constantOf = [&](mlir::Value keyValue) -> mlir::Attribute {
+                    MLIRCodeLogic mcl(builder, compileOptions);
+                    if (auto attr = mcl.ExtractAttr(keyValue))
                     {
-                        constant = folded.getValue();
+                        return attr;
                     }
-                    else if (auto literalType = dyn_cast<mlir_ts::LiteralType>(value.getType()))
+
+                    if (auto folded = foldableConstant(keyValue))
                     {
-                        constant = literalType.getValue();
+                        return folded.getValue();
+                    }
+
+                    auto literalType = dyn_cast<mlir_ts::LiteralType>(keyValue.getType());
+                    return literalType ? literalType.getValue() : mlir::Attribute();
+                };
+                auto constant = constantOf(value);
+                // `[`${k}2`]` of a `const k = "a"`: the key "a2" (it made a dictionary, whose method was an entry, #2335)
+                if (!constant && expression == SyntaxKind::TemplateExpression)
+                {
+                    auto templateExpression = expression.as<TemplateExpression>();
+                    auto text = convertWideToUTF8(templateExpression->head->text);
+                    auto isConstant = true;
+                    for (auto span : templateExpression->templateSpans)
+                    {
+                        auto part = span->expression == SyntaxKind::Identifier ? mlirGen(span->expression, genContext)
+                                                                               : ValueOrLogicalResult(mlir::failure());
+                        auto partText = !part.failed_or_no_value() ? dyn_cast_or_null<mlir::StringAttr>(constantOf(V(part)))
+                                                                   : mlir::StringAttr();
+                        if (!partText)
+                        {
+                            isConstant = false;
+                            break;
+                        }
+
+                        text += partText.getValue().str() + convertWideToUTF8(span->literal->text);
+                    }
+
+                    if (isConstant)
+                    {
+                        constant = builder.getStringAttr(text);
                     }
                 }
 

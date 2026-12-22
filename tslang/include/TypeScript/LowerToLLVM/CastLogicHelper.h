@@ -941,7 +941,13 @@ class CastLogicHelper
             auto width = resLLVMType.getIntOrFloatBitWidth();
             if (width < 64)
             {
-                auto wideValue = rewriter.create<mlir::arith::FPToSIOp>(loc, rewriter.getI64Type(), in);
+                mlir::Value wideValue = rewriter.create<mlir::arith::FPToSIOp>(loc, rewriter.getI64Type(), in);
+                // Infinity and NaN are 0, as ToInt32 has them (`n | 0`): of a constant one it was poison, any number (#2343)
+                auto limit = rewriter.create<mlir::arith::ConstantOp>(loc, rewriter.getFloatAttr(inLLVMType, 9223372036854775808.0));
+                auto size = rewriter.create<LLVM::FAbsOp>(loc, inLLVMType, in);
+                auto fits = rewriter.create<mlir::arith::CmpFOp>(loc, mlir::arith::CmpFPredicate::OLT, size, limit);
+                auto zero = rewriter.create<mlir::arith::ConstantOp>(loc, rewriter.getI64IntegerAttr(0));
+                wideValue = rewriter.create<mlir::arith::SelectOp>(loc, fits, wideValue, zero);
                 return rewriter.create<LLVM::TruncOp>(loc, resLLVMType, wideValue);
             }
 

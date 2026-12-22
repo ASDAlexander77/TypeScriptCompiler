@@ -990,7 +990,7 @@ namespace mlirgen
     // named field can hold (tsc: the intersection of their types), and no name a method.
     ValueOrLogicalResult MLIRGenImpl::mlirGenClassKeyWrite(mlir::Location location, mlir::Value object, mlir::Value keyString,
                                                            ArrayRef<std::string> names, mlir::Value value,
-                                                           const GenContext &genContext)
+                                                           const GenContext &genContext, mlir::Value readObject)
     {
         SmallVector<std::string> values;
         SmallVector<std::string> methods;
@@ -1004,7 +1004,8 @@ namespace mlirgen
             }
 
             auto fieldType = objectFieldType(object, name, genContext);
-            if (mlir::failed(checkStringNumberAssignment(location, value.getType(), fieldType, genContext)))
+            if (mlir::failed(checkStringNumberAssignment(location, readObject ? objectFieldType(readObject, name, genContext) : value.getType(),
+                                                         fieldType, genContext)))
             {
                 return mlir::failure();
             }
@@ -1024,7 +1025,18 @@ namespace mlirgen
 
             auto place = mlirGenPropertyAccessExpression(location, object, objectFieldId(object.getType(), name), false, genContext);
             EXIT_IF_FAILED_OR_NO_VALUE(place)
-            auto stored = mlirGenSaveLogicOneItem(location, V(place), value, genContext);
+            // (`r[k] = o[k]`: in the branch of a name, the value read is that field's of the other object, #2334)
+            auto fieldValue = value;
+            if (auto readType = readObject ? objectFieldType(readObject, name, genContext) : mlir::Type(); readType && readType != value.getType())
+            {
+                auto unionType = dyn_cast<mlir_ts::UnionType>(value.getType());
+                if (unionType && llvm::is_contained(unionType.getTypes(), readType))
+                {
+                    fieldValue = builder.create<mlir_ts::GetValueFromUnionOp>(location, readType, value);
+                }
+            }
+
+            auto stored = mlirGenSaveLogicOneItem(location, V(place), fieldValue, genContext);
             EXIT_IF_FAILED(stored)
             consumedAny = consumedAny || (owned && valueOp->hasAttr(OWNED_RESULT_CONSUMED_ATTR_NAME));
             return mlir::success();

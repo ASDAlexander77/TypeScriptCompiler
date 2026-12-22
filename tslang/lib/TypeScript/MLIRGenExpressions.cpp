@@ -3045,6 +3045,15 @@ namespace mlirgen
             }
         }
 
+        // `[][0]`: an array of nothing has no element, nor a type of one to read (it crashed, #2341)
+        if (auto literal = stripParentheses(elementAccessExpression->expression);
+            literal == SyntaxKind::ArrayLiteralExpression && literal.as<ArrayLiteralExpression>()->elements.size() == 0)
+        {
+            auto index = mlirGen(elementAccessExpression->argumentExpression, noReceiverGenContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(index)
+            return V(builder.create<mlir_ts::UndefOp>(location, getUndefinedType()));
+        }
+
         auto result = mlirGen(elementAccessExpression->expression.as<Expression>(), noReceiverGenContext);
         EXIT_IF_FAILED_OR_NO_VALUE(result)
         auto expression = V(result);
@@ -12449,7 +12458,9 @@ namespace mlirgen
                     {
                         if (!isa<mlir_ts::NullType, mlir_ts::UndefinedType, mlir_ts::NumberType, mlir_ts::StringType, mlir_ts::BooleanType,
                                  mlir_ts::LiteralType, mlir_ts::BigIntType, mlir_ts::CharType, mlir_ts::ArrayType, mlir::IntegerType,
-                                 mlir::FloatType, mlir::IndexType>(member))
+                                 mlir::FloatType, mlir::IndexType>(member)
+                            // (nor a function, `Observer | ((v: T) => void)`: its methods' parameters had no types, #2332)
+                            && !mth.isAnyFunctionType(member))
                         {
                             only = member;
                             count++;
@@ -12875,7 +12886,10 @@ namespace mlirgen
             auto receiver = genContext.receiverType ? mth.stripOptionalType(genContext.receiverType) : mlir::Type();
             // (and, under -mm=own, one given for `any`: its nested literals are objects, which a tuple cannot own there - not in a
             // global's initializer, whose `any` keeps the literal's tuple: `let o: any = { x: 1 }`)
+            // (given for an `any`, too: `const o: any = { d: 1 }; o.d = 2` and a write through `(o as { d: number }).d` changed a
+            // copy, the box's, or were refused, #2330)
             if (!receiver || isa<mlir_ts::ObjectType>(receiver)
+                || (compileOptions.memoryModel != MemoryModelOwn && isa<mlir_ts::AnyType>(receiver))
                 || (compileOptions.memoryModel == MemoryModelOwn && isa<mlir_ts::AnyType>(receiver) && !ownGlobalBoxTakesFields()
                     // (one of plain data stays a tuple in its box, which own copies as a value: `[{ a: 1 }]` as `any[]`)
                     && mth.ownsHeapMemory(location, getTupleType(oli.fieldInfos))))

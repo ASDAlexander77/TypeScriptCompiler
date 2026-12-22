@@ -532,6 +532,7 @@ class MLIRGenImpl
                           bool skipCode = false);
 
     void hoistTypeDeclarations(NodeArray<Statement> statements, const GenContext &genContext);
+    void hoistNestedMixins(NodeArray<Statement> &statements);
     bool hasGlobalCode(NodeArray<Statement> statements);
     // the file's own top-level code calls `main()` (#1215)
     bool callsMainAtTopLevel(NodeArray<Statement> statements);
@@ -3412,6 +3413,7 @@ class MLIRGenImpl
     mlir::LogicalResult mlirGenWithStatement(WithStatement withStatementAST, const GenContext &genContext);
     ValueOrLogicalResult mlirGenWithScopeName(Identifier identifier, const GenContext &genContext);
     bool withScopeHasProperty(mlir::Type objectType, StringRef name);
+    Statement separatedYield(ExpressionStatement expressionStatementAST);
     mlir::LogicalResult mlirGen(ExpressionStatement expressionStatementAST, const GenContext &genContext);
 
     // After a call of an assertion function (`asserts value`, `asserts x is T`) whose result is `result`: what it
@@ -8669,6 +8671,9 @@ class MLIRGenImpl
         return checkStringNumberAssignment(location, valueType, returnType, genContext);
     }
 
+    // the type parameters of the generic alias being read whose arguments are written as no promise: `number[]` (#2344)
+    llvm::StringSet<> writtenNotPromises;
+
     // the `this` types of the object literals whose methods' types are being found
     SmallVector<mlir::Type> literalsBeingMade;
 
@@ -9512,6 +9517,16 @@ class MLIRGenImpl
             // A type guard narrows an A to an unrelated class B (`isB(a)`) where the value is
             // checked at run time to be one - TypeScript narrows it to A & B. The cast that
             // a plain assignment would be refused is right here.
+            // (`v instanceof C` of a `D | undefined`: true, there is a value. The optional was no D, and the cast refused, so
+            // that v stayed a D in the branch: `JSON.stringify` of a `Record<string, D>`, #2333)
+            if (exprOptType && checkedByInstanceOf && !castedValue && isa<mlir_ts::ClassType>(exprOptType.getElementType())
+                && isa<mlir_ts::ClassType>(safeType))
+            {
+                auto objectValue = builder.create<mlir_ts::ValueOp>(location, exprOptType.getElementType(), exprValue);
+                castCheckedByInstanceOf = true;
+                return addSafeCastStatement(location, parameterName, objectValue, safeType, false, nullptr, genContext);
+            }
+
             std::string mismatch;
             if (castedValue)
             {
@@ -11032,7 +11047,7 @@ class MLIRGenImpl
     mlir::LogicalResult mlirGen(ForStatement forStatementAST, const GenContext &genContext);
 
     // the keys `for...in` walks in an object literal's or a tuple's type (MLIRGenStatements.cpp)
-    static bool forInFieldKeys(mlir::Type type, SmallVector<std::string> &keys, bool withSymbols = false);
+    bool forInFieldKeys(mlir::Type type, SmallVector<std::string> &keys, bool withSymbols = false);
     // a field `key?: T` of an object type: an object that was not given one has no such key (#1696). Its type says only that
     // it may be undefined, so a `key: T | undefined` that is undefined is no key either, as among an `any`'s (anyKeysOfType)
     static bool isOptionalField(mlir::Type type, StringRef key);
@@ -13629,8 +13644,15 @@ class MLIRGenImpl
         {
             auto className = MLIRHelper::getName(binaryExpressionAST->right.as<Identifier>());
             auto leftType = evaluate(binaryExpressionAST->left, genContext);
-            auto isDictionary = leftType && dictionaryClassInfoOf(leftType, genContext);
             auto asksDictionary = className == OBJECT_DICTIONARY_CLASS_NAME;
+            // (what a `Record<string, Record<string, T>>` gives, `Record<string, T> | undefined`: the library has asked for an
+            // undefined one before, #2333)
+            if (asksDictionary && leftType)
+            {
+                leftType = mth.stripOptionalType(leftType);
+            }
+
+            auto isDictionary = leftType && dictionaryClassInfoOf(leftType, genContext);
             if (isDictionary || (asksDictionary && isa_and_nonnull<mlir_ts::ClassType>(leftType)))
             {
                 auto resultLeft = mlirGen(binaryExpressionAST->left, genContext);
@@ -14230,7 +14252,18 @@ class MLIRGenImpl
                 return mlir::failure();
             }
 
-            auto written = mlirGenClassKeyWrite(location, read.object, read.keyString, read.names, rightExpressionValue, genContext);
+            // `r[k] = o[k]`, read by the same key: each field is given the other object's field of its name (#2334)
+            mlir::Value readObject;
+            if (auto rightKeyRead = classKeyReads.find(rightExpressionValue); rightKeyRead != classKeyReads.end()
+                && rightExpressionValue.getDefiningOp() && rightExpressionValue.getDefiningOp()->hasAttr(CLASS_KEY_READ_ATTR_NAME)
+                && !rightKeyRead->second.mayMiss && isSameKeyValue(read.keyString, rightKeyRead->second.keyString)
+                && llvm::all_of(read.names, [&](auto &name) { return llvm::is_contained(rightKeyRead->second.names, name); }))
+            {
+                readObject = rightKeyRead->second.object;
+            }
+
+            auto written = mlirGenClassKeyWrite(location, read.object, read.keyString, read.names, rightExpressionValue, genContext,
+                                                readObject);
             if (leftDefiningOp->getNumResults() == 1 && leftDefiningOp->use_empty())
             {
                 leftDefiningOp->erase();
@@ -19420,6 +19453,15 @@ class MLIRGenImpl
                 key = objectFieldId(tupleType, fieldNameOfKey(key));
                 key = isa<mlir::StringAttr>(key) ? mlir::Attribute(indexConstOp.getValue()) : key;
             }
+            // `t["0"]` of `t: [name: string, age: number]`: a key `for...in` gives of it (forInFieldKeys)
+            else if (auto position = dyn_cast<mlir::StringAttr>(key); position && isTupleOfElements(tupleType))
+            {
+                unsigned index;
+                if (!position.getValue().getAsInteger(10, index) && index < tupleType.size() && tupleType.getFieldInfo(index).id)
+                {
+                    key = tupleType.getFieldInfo(index).id;
+                }
+            }
 
             MLIRPropertyAccessCodeLogic cl(compileOptions, builder, location, expression, key);
             return cl.Tuple(tupleType, true);
@@ -21405,6 +21447,24 @@ class MLIRGenImpl
         return mlir::success();
     }
 
+    // `int`, `end?: int`: a 32-bit integer parameter, or an index
+    bool isIntegerParameter(mlir::Type type)
+    {
+        type = mth.stripOptionalType(type);
+        auto intType = dyn_cast<mlir::IntegerType>(type);
+        return isa<mlir::IndexType>(type) || (intType && intType.getWidth() == 32 && intType.isSigned());
+    }
+
+    // a number given to a parameter of an integer: `s.slice(0, Infinity)`, `xs.splice(1, Number.MAX_SAFE_INTEGER)` say "to
+    // the end". No integer is Infinity (it was any number at all), and the other one wrapped to -1 (#2343)
+    ValueOrLogicalResult wholeArgument(mlir::Location location, mlir::Value value, const GenContext &genContext)
+    {
+        return callInspectHelper(location, "whole_argument",
+            "function __whole_argument<TWhole>(__n: TWhole): int {\n"
+            "    return __n >= 9007199254740991 ? 2147483647 : __n <= -9007199254740991 ? -2147483647 : <int>__n;\n"
+            "}\n", value, genContext);
+    }
+
     mlir::LogicalResult mlirGenAdjustOperandTypes(mlir::Location location, SmallVector<mlir::Value, 4> &operands,
                                                   mlir::ArrayRef<mlir::Type> argFuncTypes, bool isVarArg,
                                                   const GenContext &genContext)
@@ -21531,6 +21591,13 @@ class MLIRGenImpl
                     mlir::failed(checkNotClosureAtRunTime(location, value, genContext)))
                 {
                     return mlir::failure();
+                }
+
+                if (value.getType() == getNumberType() && isIntegerParameter(argTypeDestFuncType))
+                {
+                    auto whole = wholeArgument(location, value, genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(whole)
+                    value = V(whole);
                 }
 
                 CAST_A(castValue, location, argTypeDestFuncType, value, genContext);
@@ -21917,7 +21984,26 @@ class MLIRGenImpl
     ValueOrLogicalResult mlirGenClassKeyRead(mlir::Location location, mlir::Value object, mlir::Value key,
                                              ArrayRef<std::string> names, const GenContext &genContext, bool mayMiss = false);
     ValueOrLogicalResult mlirGenClassKeyWrite(mlir::Location location, mlir::Value object, mlir::Value keyString,
-                                              ArrayRef<std::string> names, mlir::Value value, const GenContext &genContext);
+                                              ArrayRef<std::string> names, mlir::Value value, const GenContext &genContext,
+                                              mlir::Value readObject = mlir::Value());
+    // two keys read of one variable, or of one value
+    static bool isSameKeyValue(mlir::Value left, mlir::Value right)
+    {
+        auto source = [](mlir::Value key) {
+            while (auto castOp = key.getDefiningOp<mlir_ts::CastOp>())
+            {
+                key = castOp.getIn();
+            }
+
+            return key;
+        };
+        left = source(left);
+        right = source(right);
+        auto leftLoad = left.getDefiningOp<mlir_ts::LoadOp>();
+        auto rightLoad = right.getDefiningOp<mlir_ts::LoadOp>();
+        return left == right || (leftLoad && rightLoad && leftLoad.getReference() == rightLoad.getReference());
+    }
+
     struct ClassKeyRead
     {
         mlir::Value object;
@@ -28273,7 +28359,14 @@ class MLIRGenImpl
                     return mlir::success();
                 }
 
-                auto castToRet = cast(location, retType, V(callResult), genContext);
+                // (nothing returned, where the interface may be given undefined, #2346)
+                auto resultValue = V(callResult);
+                if ((!resultValue || isa<mlir_ts::VoidType>(resultValue.getType())) && mth.takesUndefined(retType))
+                {
+                    resultValue = builder.create<mlir_ts::UndefOp>(location, getUndefinedType());
+                }
+
+                auto castToRet = cast(location, retType, resultValue, genContext);
                 EXIT_IF_FAILED_OR_NO_VALUE(castToRet);
                 auto retVarInfo = symbolTable.lookup(RETURN_VARIABLE_NAME);
                 if (!retVarInfo.second)
@@ -30431,7 +30524,8 @@ class MLIRGenImpl
     ValueOrLogicalResult castAnyToUnionOfTuples(mlir::Location location, mlir_ts::UnionType unionType, mlir::Value value,
                                                 const GenContext &genContext);
     std::optional<ValueOrLogicalResult> castAnyToRetypedDictionary(mlir::Location location, mlir_ts::ClassType classType,
-                                                                   mlir::Value value, const GenContext &genContext);
+                                                                   mlir::Value value, const GenContext &genContext,
+                                                                   bool objectsToo = true);
     ValueOrLogicalResult anyHoldsInstanceOf(mlir::Location location, mlir_ts::ClassType classType, mlir::Value value,
                                             const GenContext &genContext);
     // a member of a union an `any` is read as, and the tags of the boxes it is read from
@@ -34152,6 +34246,9 @@ class MLIRGenImpl
     // in one field's copy of a `for...in` body (InternalFlags::ForInFieldCopy): the key there is one literal, but the body is
     // written for every key
     bool inForInFieldCopy = false;
+
+    // the `for...in` being made inside the test that what it walks is there
+    int narrowedForInPosition = -1;
 
     // the cast is an assertion's (`x as T`, `<T>x`): castArrayElementwise reads an array of a union as an array of members
     // of it only where the program says so
