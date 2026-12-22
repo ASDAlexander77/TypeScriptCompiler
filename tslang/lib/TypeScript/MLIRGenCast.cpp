@@ -10761,8 +10761,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                             writeClassTests();
                         }
                         else if (pair.getKey() == "null" && compileOptions.strictNullChecks
-                                 && !isa<mlir_ts::StringType, mlir_ts::AnyType, mlir_ts::UnknownType>(type)
-                                 && !MLIRTypeHelper::isNullAbsorbingType(type)
+                                 && !isa<mlir_ts::StringType, mlir_ts::AnyType, mlir_ts::UnknownType, mlir_ts::NullType>(type)
                                  && !(isa<mlir_ts::UnionType>(type)
                                       && llvm::any_of(mlir::cast<mlir_ts::UnionType>(type).getTypes(),
                                                       [](mlir::Type member) { return isa<mlir_ts::NullType>(member); })))
