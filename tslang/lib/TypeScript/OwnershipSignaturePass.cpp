@@ -129,6 +129,12 @@ namespace own_signature
             llvm::SmallVector<mlir::Value> results;
             for (auto type : funcOp.getFunctionType().getResults())
             {
+                // (`void` is no value to return: a generator's hidden `__close`, "'llvm.return' op expected no operands")
+                if (mlir::isa<mlir_ts::VoidType>(type))
+                {
+                    continue;
+                }
+
                 results.push_back(builder.create<mlir_ts::DefaultOp>(location, type));
             }
 
