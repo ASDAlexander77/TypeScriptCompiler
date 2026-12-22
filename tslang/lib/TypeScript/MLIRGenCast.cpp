@@ -994,9 +994,18 @@ namespace mlirgen
             });
         };
 
+        // the fields keyed by a symbol come last, `Symbol(d): 1` (#2239)
+        auto isSymbolField = [](const std::pair<mlir::Attribute, mlir::Value> &field) {
+            auto name = dyn_cast_or_null<mlir::StringAttr>(field.first);
+            return name && isSymbolFieldName(name.getValue());
+        };
+        SmallVector<std::pair<mlir::Attribute, mlir::Value>> orderedFields;
+        llvm::copy_if(fieldValues, std::back_inserter(orderedFields), [&](auto &field) { return !isSymbolField(field); });
+        llvm::copy_if(fieldValues, std::back_inserter(orderedFields), isSymbolField);
+
         SmallVector<mlir::Value> strs;
         strs.push_back(text(isArray ? "\x01" "Array\x02[" : "\x01" "Object\x02{"));
-        for (auto [index, field] : enumerate(fieldValues))
+        for (auto &field : orderedFields)
         {
             auto fieldId = field.first;
             auto fieldValue = field.second;
@@ -1041,7 +1050,8 @@ namespace mlirgen
                 fieldId.print(os);
             }
 
-            auto start = std::string("\x02") + (fieldId ? inspectedKey(fieldName) + ": " : "");
+            auto fieldKey = isSymbolField(field) ? fieldName.substr(0, fieldName.rfind(")@") + 1) : inspectedKey(fieldName);
+            auto start = std::string("\x02") + (fieldId ? fieldKey + ": " : "");
             auto optionalType = dyn_cast<mlir_ts::OptionalType>(fieldValue.getType());
             if (optionalType && isDeclaredOptionalField(fieldId, optionalType) && !mth.isAnyFunctionType(optionalType.getElementType()))
             {
@@ -1153,16 +1163,20 @@ namespace mlirgen
         // An array, a tuple or an object, walked by its keys (an array's by for-in too: its `length` read here was
         // taken for a local of the function the helper was first made in, `__Array.join`'s, as a capture). A tuple
         // whose keys are 0, 1, ... is an array literal of mixed elements (`[{ v: 1 }, "s"]`).
-        "    if (typeof __value == 'array' || typeof __value == 'tuple' || typeof __value == 'object') {\n"
+        // (and a dictionary, what JSON.parse makes: its keys adapter has a key no program's has, #2232)
+        "    const __kind = typeof __value;\n"
+        "    let __isObject = __kind == 'array' || __kind == 'tuple' || __kind == 'object';\n"
+        "    if (__kind == 'class' && \".dictionary\" in __box) __isObject = true;\n"
+        "    if (__isObject) {\n"
         "        let __count = 0;\n"
-        "        let __isArray = typeof __value != 'object';\n"
+        "        let __isArray = __kind == 'array' || __kind == 'tuple';\n"
         "        for (const __k in __box) { if (__k != \"\" + __count) __isArray = false; __count++; }\n"
         "        if (!__show && !__isArray) return \"[object Object]\";\n"
         "        let __s = __show ? (__isArray ? \"\\x01Array\\x02[\" : \"\\x01Object\\x02{\") : \"\";\n"
         "        let __seen = 0;\n"
         "        for (const __k in __box) {\n"
         // (an array is read by its index: by the key's text it read undefined)
-        "            const __v = typeof __value == 'array' ? __box[__seen] : __box[__k];\n"
+        "            const __v = __kind == 'array' ? __box[__seen] : __box[__k];\n"
         "            if (__show) __s += \"\\x02\"; else if (__seen > 0) __s += \",\";\n"
         "            __seen++;\n"
         "            if (__isArray) {\n"
@@ -2182,7 +2196,10 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         if (auto heldClass = inspectedClassItself(value))
         {
             auto nameOf = [](ClassInfo::TypePtr info) { return info->fullName.str().substr(0, info->fullName.find('<')); };
-            auto shortName = [](StringRef name) { return name.rsplit('.').second.empty() ? name.str() : name.rsplit('.').second.str(); };
+            auto shortName = [](StringRef name) {
+                auto last = name.rsplit('.').second.empty() ? name : name.rsplit('.').second;
+                return last.substr(0, last.find(CLASS_EXPRESSION_COPY_MARK)).str();
+            };
             auto text = "[class " + shortName(nameOf(heldClass))
                 + (heldClass->baseClasses.empty() ? "" : " extends " + shortName(nameOf(heldClass->baseClasses.front()))) + "]";
             return V(builder.create<mlir_ts::ConstantOp>(location, stringType, getStringAttr(text)));
@@ -4156,8 +4173,9 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
 
                 // (asked of the class first: a call that fails to be made is an error kept, which failed the run that finds
                 // the result of `(a: A) => String(a)`, #1704)
+                // (its own `toString` comes first, #2233)
                 auto classInfo = getClassInfoByFullName(classType.getName().getValue());
-                if (!classInfo || classInfo->findMethod("get_" SYMBOL_TO_STRING_TAG))
+                if (!classInfo || (classInfo->findMethod("get_" SYMBOL_TO_STRING_TAG) && !classInfo->findMethod(TO_STRING)))
                 {
                     auto res = mlirGenCallThisMethod(location, value, "get_" SYMBOL_TO_STRING_TAG, undefined, undefined, genContext);
                     if (!res.failed_or_no_value())
@@ -4633,7 +4651,21 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
 
         mlir::Type elementType;
         llvm::SmallVector<mlir_ts::FieldInfo> resultFields;
-        if (mlir::succeeded(mth.getFields(nextFuncType.getResult(0), resultFields)))
+        // (`IterateResult<U>` of an interface made while a generic class is stays a reference to the alias, #2230)
+        auto resultType = nextFuncType.getResult(0);
+        if (auto typeReference = dyn_cast<mlir_ts::TypeReferenceType>(resultType))
+        {
+            GenContext typeGenContext{};
+            auto expanded = getTypeByTypeReference(mlir::UnknownLoc::get(builder.getContext()), typeReference, typeGenContext);
+            if (!expanded)
+            {
+                return mlir::Type();
+            }
+
+            resultType = expanded;
+        }
+
+        if (mlir::succeeded(mth.getFields(resultType, resultFields)))
         {
             for (auto &field : resultFields)
             {
@@ -13107,7 +13139,8 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                   "if (kt == \"string\") k = <string>key;\n"
                   "else if (" + anyKeyIsNumberSource + ") k = \"\" + <number>key;\n"
                   "else {\n" + notThere + "}\n"
-                  "if (op == " + has + ") return <any>(k in d);\n"
+                  // (what console.log asks: this object's keys are its entries, #2232)
+                  "if (op == " + has + ") return <any>(k in d || k == \".dictionary\");\n"
                   "if (op == " + deleteOp + ") { delete d[k]; return <any>true; }\n"
                   "if (op == " + set + ") { d[k] = value; return undefined; }\n"
                   "return <any>d[k];\n"
@@ -13323,6 +13356,13 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 }
 
                 src += "return op == " + has + " ? <any>true : " + (writeOnly.contains(key) ? std::string("undefined") : "<any>" + read) + ";\n}\n";
+            }
+
+            // a tuple of unnamed fields is an array in JavaScript: it has a length (#2240)
+            if (tuple && !values.empty() && llvm::all_of(values, isIndex))
+            {
+                src += "if (k == \"length\") {\n" + writeOf("length", "") + "return op == " + has + " ? <any>true : <any>" +
+                       std::to_string(values.size()) + ";\n}\n";
             }
 
             for (auto &key : methods)

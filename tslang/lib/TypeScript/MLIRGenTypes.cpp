@@ -2483,6 +2483,178 @@ namespace mlirgen
         return resType;
     }
 
+    // A conditional type whose text - a string literal type, or each of a union of them - is matched against a template:
+    // `${infer H}` takes the shortest text the template's next text follows, one character where another part follows it at
+    // once, and the last one the rest, as TypeScript takes it. None where the check type is no such text, or the template
+    // has a part that is neither an `infer`, a text, `string` nor `number`
+    mlir::Type MLIRGenImpl::getConditionalTypeOfTemplate(ConditionalTypeNode conditionalTypeNode, mlir::Type checkType, const GenContext &genContext)
+    {
+        SmallVector<mlir::Type> checked;
+        if (auto unionType = dyn_cast<mlir_ts::UnionType>(checkType))
+        {
+            checked.append(unionType.getTypes().begin(), unionType.getTypes().end());
+        }
+        else
+        {
+            checked.push_back(checkType);
+        }
+
+        auto textOf = [](mlir::Type type) -> std::optional<std::string> {
+            auto literalType = dyn_cast<mlir_ts::LiteralType>(type);
+            auto textAttr = literalType && isa<mlir_ts::StringType>(literalType.getElementType())
+                                ? dyn_cast_or_null<mlir::StringAttr>(literalType.getValue()) : mlir::StringAttr();
+            return textAttr ? std::optional<std::string>(textAttr.getValue().str()) : std::nullopt;
+        };
+        if (llvm::any_of(checked, [&](mlir::Type type) { return !textOf(type); }))
+        {
+            return mlir::Type();
+        }
+
+        // a part of the template and the text after it
+        struct Part
+        {
+            std::string inferName;
+            bool isNumber;
+            std::string text;
+        };
+        auto templateType = conditionalTypeNode->extendsType.as<TemplateLiteralTypeNode>();
+        auto head = convertWideToUTF8(templateType->head->text);
+        SmallVector<Part> parts;
+        for (auto span : templateType->templateSpans)
+        {
+            auto text = convertWideToUTF8(span->literal->text);
+            if (span->type == SyntaxKind::InferType)
+            {
+                auto typeParameter = span->type.as<InferTypeNode>()->typeParameter;
+                if (typeParameter->constraint)
+                {
+                    return mlir::Type();
+                }
+
+                parts.push_back({MLIRHelper::getName(typeParameter->name), false, text});
+                continue;
+            }
+
+            auto type = getType(span->type, genContext);
+            if (!type)
+            {
+                return mlir::Type();
+            }
+
+            if (auto literalText = textOf(type))
+            {
+                (parts.empty() ? head : parts.back().text) += *literalText + text;
+            }
+            else if (isa<mlir_ts::StringType, mlir_ts::NumberType>(type))
+            {
+                parts.push_back({"", isa<mlir_ts::NumberType>(type), text});
+            }
+            else
+            {
+                return mlir::Type();
+            }
+        }
+
+        auto match = [&](StringRef text, SmallVector<std::pair<std::string, std::string>> &inferred) {
+            if (!text.consume_front(head))
+            {
+                return false;
+            }
+
+            for (auto [index, part] : llvm::enumerate(parts))
+            {
+                auto isLast = index + 1 == parts.size();
+                size_t length;
+                if (isLast)
+                {
+                    if (!text.ends_with(part.text))
+                    {
+                        return false;
+                    }
+
+                    length = text.size() - part.text.size();
+                }
+                else if (part.text.empty())
+                {
+                    if (text.empty())
+                    {
+                        return false;
+                    }
+
+                    // (a character is its UTF-8 bytes)
+                    length = 1;
+                    while (length < text.size() && (static_cast<unsigned char>(text[length]) & 0xC0) == 0x80)
+                    {
+                        length++;
+                    }
+                }
+                else
+                {
+                    length = text.find(part.text);
+                    if (length == StringRef::npos)
+                    {
+                        return false;
+                    }
+                }
+
+                auto taken = text.take_front(length);
+                double number;
+                if (part.isNumber && (taken.empty() || taken.getAsDouble(number)))
+                {
+                    return false;
+                }
+
+                if (!part.inferName.empty())
+                {
+                    inferred.push_back({part.inferName, taken.str()});
+                }
+
+                text = text.drop_front(length + part.text.size());
+            }
+
+            return text.empty();
+        };
+
+        // the type parameter tested is each of its texts in the branches (`P extends ... ? H : P`)
+        auto checkName = conditionalTypeNode->checkType == SyntaxKind::TypeReference
+                             ? MLIRHelper::getName(conditionalTypeNode->checkType.as<TypeReferenceNode>()->typeName) : std::string();
+        SmallVector<mlir::Type> results;
+        for (auto type : checked)
+        {
+            GenContext branchGenContext(genContext);
+            branchGenContext.inferTypes = &branchGenContext.typeParamsWithArgs;
+            auto checkParameter = branchGenContext.typeParamsWithArgs.find(checkName);
+            if (!checkName.empty() && checkParameter != branchGenContext.typeParamsWithArgs.end())
+            {
+                checkParameter->getValue().second = type;
+            }
+
+            SmallVector<std::pair<std::string, std::string>> inferred;
+            auto isMatch = match(*textOf(type), inferred);
+            if (isMatch)
+            {
+                for (auto &[name, text] : inferred)
+                {
+                    branchGenContext.typeParamsWithArgs[name] =
+                        std::make_pair(std::make_shared<TypeParameterDOM>(name), mlir::Type(mlir_ts::LiteralType::get(getStringAttr(text), getStringType())));
+                }
+            }
+
+            auto result = getType(isMatch ? conditionalTypeNode->trueType : conditionalTypeNode->falseType, branchGenContext);
+            if (!result)
+            {
+                return mlir::Type();
+            }
+
+            if (result != getNeverType())
+            {
+                results.push_back(result);
+            }
+        }
+
+        return results.empty() ? mlir::Type(getNeverType()) : results.size() == 1 ? results.front() : getUnionType(results);
+    }
+
     mlir::Type MLIRGenImpl::getConditionalType(ConditionalTypeNode conditionalTypeNode, const GenContext &genContext)
     {
         // a conditional type alias that recurses (`_Flatten<T> = T extends (infer U)[] ? _Flatten<U> : T` given
@@ -2543,6 +2715,15 @@ namespace mlirgen
                 SmallVector<mlir::Type> members(valueUnion.getTypes().begin(), valueUnion.getTypes().end());
                 members.push_back(getUndefinedType());
                 checkType = mlir_ts::UnionType::get(builder.getContext(), members);
+            }
+        }
+
+        // `P extends `${infer H}.${infer R}` ? ...`: the text taken apart (#2262)
+        if (conditionalTypeNode->extendsType == SyntaxKind::TemplateLiteralType)
+        {
+            if (auto matched = getConditionalTypeOfTemplate(conditionalTypeNode, checkType, condTypeGenContext))
+            {
+                return matched;
             }
         }
 

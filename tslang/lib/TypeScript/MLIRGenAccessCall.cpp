@@ -2063,6 +2063,17 @@ namespace mlirgen
             keyType = keyEnumType.getElementType();
         }
 
+        // (`k: keyof typeof Flag`: a union of the members' names, #2229)
+        if (auto keyUnion = dyn_cast<mlir_ts::UnionType>(keyType))
+        {
+            if (!keyUnion.getTypes().empty() && llvm::all_of(keyUnion.getTypes(), [&](mlir::Type member) {
+                    return isa<mlir_ts::StringType>(mth.stripLiteralType(member));
+                }))
+            {
+                keyType = getStringType();
+            }
+        }
+
         auto byName = isa<mlir_ts::StringType>(keyType);
         auto byValue = mth.isNumericType(keyType);
         if (!byName && !byValue)
@@ -14468,6 +14479,22 @@ function __gpu_sort_T(__a: T[]) {
     mlir::LogicalResult MLIRGenImpl::mlirGenSpreadIntoDictionary(mlir::Location spreadLocation, mlir::Value dictionary,
         mlir::Value spreadValue, const GenContext &genContext)
     {
+        // an `any`: each key it has at run time (#2237)
+        if (isa<mlir_ts::AnyType>(spreadValue.getType()))
+        {
+            auto assignAny = ensureSourceHelper(spreadLocation, "dictionary_assign_any",
+                std::string("function __dictionary_assign_any<T, S>(target: ") + OBJECT_DICTIONARY_CLASS_NAME +
+                "<T>, source: S) {\nfor (const k in source) target[k] = <T>source[k];\n}\n", genContext);
+            if (!assignAny)
+            {
+                return mlir::failure();
+            }
+
+            SmallVector<mlir::Value, 4> operands{dictionary, spreadValue};
+            return mlir::failed(mlirGenCallExpression(spreadLocation, assignAny, {}, operands, genContext).result)
+                ? mlir::failure() : mlir::success();
+        }
+
         if (dictionaryClassInfoOf(spreadValue.getType(), genContext))
         {
             // of values of another type (`{ ...counts }` of numbers into a dictionary of `number | string`): a
@@ -14656,15 +14683,43 @@ function __gpu_sort_T(__a: T[]) {
             return Node();
         };
 
-        // A spread of a dictionary makes one too (`{ ...m }` of `m: { [k: string]: T }`)
+        // A spread of a dictionary makes one too (`{ ...m }` of `m: { [k: string]: T }`), and so does a spread of an `any`,
+        // whose keys are known at run time only: a dictionary of `any`, given as an `any`, which is its type in TypeScript
+        // (#2237). Not under -mm=own, which reads no `any` by key
         auto spreadsDictionary = false;
+        auto spreadsAny = false;
         for (auto property : objectLiteral->properties)
         {
-            if (property == SyntaxKind::SpreadAssignment &&
-                dictionaryClassInfoOf(evaluate(property.as<SpreadAssignment>()->expression, genContext), genContext))
+            if (property != SyntaxKind::SpreadAssignment)
+            {
+                continue;
+            }
+
+            auto spreadType = evaluate(property.as<SpreadAssignment>()->expression, genContext);
+            if (dictionaryClassInfoOf(spreadType, genContext))
             {
                 spreadsDictionary = true;
             }
+            else if (compileOptions.memoryModel != MemoryModelOwn && isa_and_nonnull<mlir_ts::AnyType>(spreadType))
+            {
+                spreadsDictionary = true;
+                spreadsAny = true;
+            }
+        }
+
+        if (spreadsAny && !dictionaryType)
+        {
+            dictionaryType = getObjectDictionaryType(location, getAnyType(), genContext);
+            if (!dictionaryType)
+            {
+                emitError(location) << TSLANG_CODE(20319) << "a key known only at run time makes a dictionary, the default library's '"
+                                    << OBJECT_DICTIONARY_CLASS_NAME << "', which is not there";
+                return ValueOrLogicalResult(mlir::failure());
+            }
+        }
+        else
+        {
+            spreadsAny = false;
         }
 
         // A computed name whose key is known only at run time: a string or a number with no constant to it,
@@ -14676,10 +14731,27 @@ function __gpu_sort_T(__a: T[]) {
             auto name = nameOf(property);
             return name && name == SyntaxKind::ComputedPropertyName;
         });
+        // `{ [k()]: v(), [k()]: w() }`: JavaScript makes a key, then its value, then the next key. A key that does something,
+        // after a property that does, is made here only to see that it is no constant, and again in its place (#2260)
+        auto doesSomething = [](Node node) {
+            auto found = node == SyntaxKind::CallExpression || node == SyntaxKind::NewExpression;
+            FilterVisitorAST<Node> callVisitor(SyntaxKind::CallExpression, [&](auto) { found = true; });
+            FilterVisitorAST<Node> newVisitor(SyntaxKind::NewExpression, [&](auto) { found = true; });
+            FilterVisitorAST<Node> postfixVisitor(SyntaxKind::PostfixUnaryExpression, [&](auto) { found = true; });
+            FilterVisitorAST<Node> prefixVisitor(SyntaxKind::PrefixUnaryExpression, [&](auto) { found = true; });
+            callVisitor.visit(node);
+            newVisitor.visit(node);
+            postfixVisitor.visit(node);
+            prefixVisitor.visit(node);
+            return found;
+        };
+        auto afterEffect = false;
         if (anyComputed)
         {
             for (auto [index, property] : llvm::enumerate(objectLiteral->properties))
             {
+                auto isAfterEffect = afterEffect;
+                afterEffect = afterEffect || doesSomething(property);
                 auto name = nameOf(property);
                 if (!name || name != SyntaxKind::ComputedPropertyName)
                 {
@@ -14700,6 +14772,10 @@ function __gpu_sort_T(__a: T[]) {
                     continue;
                 }
 
+                auto madeAgain = isAfterEffect && doesSomething(expression);
+                auto *keyBlock = builder.getInsertionBlock();
+                auto before = builder.getInsertionPoint();
+                auto *lastBefore = before == keyBlock->begin() ? nullptr : &*std::prev(before);
                 auto keyResult = mlirGen(expression, genContext);
                 if (keyResult.failed_or_no_value())
                 {
@@ -14730,6 +14806,21 @@ function __gpu_sort_T(__a: T[]) {
                 else
                 {
                     runTimeKey = true;
+                    if (madeAgain && builder.getInsertionBlock() == keyBlock)
+                    {
+                        while (builder.getInsertionPoint() != keyBlock->begin())
+                        {
+                            auto *made = &*std::prev(builder.getInsertionPoint());
+                            if (made == lastBefore || !made->use_empty())
+                            {
+                                break;
+                            }
+
+                            made->erase();
+                        }
+
+                        computedKeys[index] = mlir::Value();
+                    }
                 }
             }
         }
@@ -14935,7 +15026,7 @@ function __gpu_sort_T(__a: T[]) {
             }
         }
 
-        return ValueOrLogicalResult(dictionary);
+        return spreadsAny ? cast(location, getAnyType(), dictionary, genContext) : ValueOrLogicalResult(dictionary);
     }
 
 } // namespace mlirgen

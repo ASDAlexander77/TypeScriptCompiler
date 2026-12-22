@@ -744,6 +744,82 @@ namespace mlirgen
         }
     }
 
+    // `{ a: class Foo { x = 1 } }` and `class Foo { y = 2 }` elsewhere: a class expression's name is seen in its own body
+    // only, and two of one name - or one and a class declared - were one class ("redefinition of symbol", #2259). Each after
+    // the first is given a name of its own, `Foo$ce<its place>`, in its body too; what is printed is `Foo`
+    static void renameClassExpressionsOfOneName(SourceFile sourceFile)
+    {
+        llvm::StringSet<> names;
+        FilterVisitorAST<ClassLikeDeclaration> declarations(SyntaxKind::ClassDeclaration, [&](auto classDeclaration) {
+            if (classDeclaration->name)
+            {
+                names.insert(MLIRHelper::getName(classDeclaration->name));
+            }
+        });
+        declarations.visit(sourceFile);
+
+        FilterVisitorAST<ClassLikeDeclaration> expressions(SyntaxKind::ClassExpression, [&](auto classExpression) {
+            if (!classExpression->name)
+            {
+                return;
+            }
+
+            auto name = MLIRHelper::getName(classExpression->name);
+            if (names.insert(name).second)
+            {
+                return;
+            }
+
+            auto ownName = classExpression->name.template as<Identifier>()->escapedText + S(CLASS_EXPRESSION_COPY_MARK)
+                           + convertUTF8toWide(std::to_string((int)classExpression->pos));
+            // (a member of that name - `o.Foo`, `{ Foo: 1 }`, a field - is not the class)
+            llvm::DenseSet<const void *> memberNames;
+            auto isMember = [&](Node node) {
+                if (node)
+                {
+                    memberNames.insert(static_cast<const void *>(node.operator->()));
+                }
+            };
+            VisitorAST members([&](Node node) {
+                switch ((SyntaxKind)node)
+                {
+                case SyntaxKind::PropertyAccessExpression:
+                    isMember(node.as<PropertyAccessExpression>()->name);
+                    break;
+                case SyntaxKind::PropertyAssignment:
+                    isMember(node.as<PropertyAssignment>()->name);
+                    break;
+                case SyntaxKind::PropertyDeclaration:
+                    isMember(node.as<PropertyDeclaration>()->name);
+                    break;
+                case SyntaxKind::PropertySignature:
+                    isMember(node.as<PropertySignature>()->name);
+                    break;
+                case SyntaxKind::MethodDeclaration:
+                case SyntaxKind::GetAccessor:
+                case SyntaxKind::SetAccessor:
+                    isMember(node.as<FunctionLikeDeclarationBase>()->name);
+                    break;
+                case SyntaxKind::QualifiedName:
+                    isMember(node.as<QualifiedName>()->right);
+                    break;
+                default:
+                    break;
+                }
+            });
+            members.visit(classExpression);
+            VisitorAST rename([&](Node node) {
+                if (node == SyntaxKind::Identifier && MLIRHelper::getName(node) == name
+                    && !memberNames.contains(static_cast<const void *>(node.operator->())))
+                {
+                    node.as<Identifier>()->escapedText = ownName;
+                }
+            });
+            rename.visit(classExpression);
+        });
+        expressions.visit(sourceFile);
+    }
+
     // `class Maybe<T> { static some<T>(v: T): Maybe<T> { ... } }`: the method's T hides the class's. An instantiation knows
     // type parameters by name, and took one for the other ("can't find generic function", #1754): the method's is renamed
     static void renameTypeParametersHidingClass(SourceFile sourceFile)
@@ -919,6 +995,7 @@ namespace mlirgen
         widenOverloadImplementations(sourceFile);
         declareVoidOfRecursiveFunctions(sourceFile);
         renameTypeParametersHidingClass(sourceFile);
+        renameClassExpressionsOfOneName(sourceFile);
         lowerExpandoAssignments(sourceFile);
         for (auto statement : sourceFile->statements)
         {

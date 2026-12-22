@@ -191,7 +191,9 @@ namespace mlirgen
                 return mlirGen(loc(expressionAST), THIS_ALIAS, genContext);
             }
 
-            return mlirGen(loc(expressionAST), THIS_NAME, genContext);
+            // (`this: new () => T` of a static method: a parameter of its own, nameClassGivenAsThis)
+            return mlirGen(loc(expressionAST), symbolTable.count(CLASS_GIVEN_NAME) ? StringRef(CLASS_GIVEN_NAME) : StringRef(THIS_NAME),
+                           genContext);
         }
         else if (kind == SyntaxKind::SuperKeyword)
         {
@@ -3441,12 +3443,12 @@ namespace mlirgen
         {
             auto group = helperFunction(
                 ".object_group_by",
-                "function __object_group_by<T>(items: T[], f: (item: T, index: number) => string): "
+                "function __object_group_by<T, K>(items: T[], f: (item: T, index: number) => K): "
                 "{ [key: string]: T[] } {\n"
                 "const out: { [key: string]: T[] } = {};\n"
                 "for (let i = 0; i < items.length; i++) {\n"
                 "const item = items[i];\n"
-                "const k = f(item, i);\n"
+                "const k = \"\" + f(item, i);\n"
                 "if (k in out) out[k].push(item); else out[k] = [item];\n"
                 "}\n"
                 "return out;\n}\n");
@@ -3489,8 +3491,35 @@ namespace mlirgen
             GenContext callbackGenContext(genContext);
             if (itemType)
             {
-                auto callbackType = mlir_ts::HybridFunctionType::get(
-                    builder.getContext(), {mth.wideStorageType(itemType), getNumberType()}, {getStringType()}, false);
+                // (a key that is a number, `x => x.length`: its text is the key, #2228)
+                mlir::Type keyType = getStringType();
+                auto callbackOf = [&](mlir::ArrayRef<mlir::Type> results) {
+                    llvm::SmallVector<mlir::Type> inputs{mth.wideStorageType(itemType), getNumberType()};
+                    return mlir_ts::HybridFunctionType::get(builder.getContext(), inputs, results, false);
+                };
+                if (arguments[1] == SyntaxKind::ArrowFunction || arguments[1] == SyntaxKind::FunctionExpression)
+                {
+                    mlir::SmallVector<std::unique_ptr<mlir::Diagnostic>> postponedMessages;
+                    GenContext asked(genContext);
+                    asked.postponedMessages = &postponedMessages;
+                    auto made = instantiateSpecializedFunctionTypeHelper(
+                        location, arguments[1].as<FunctionLikeDeclarationBase>(), callbackOf({}), true, asked);
+                    auto returned = made ? mth.getReturnTypeFromFuncRef(made) : mlir::Type();
+                    if (returned && mth.isNumericType(mth.stripLiteralType(returned)))
+                    {
+                        keyType = getNumberType();
+                    }
+                }
+                else if (auto given = evaluate(arguments[1], genContext); given && mth.isAnyFunctionType(given))
+                {
+                    auto returned = mth.getReturnTypeFromFuncRef(given);
+                    if (returned && mth.isNumericType(mth.stripLiteralType(returned)))
+                    {
+                        keyType = getNumberType();
+                    }
+                }
+
+                auto callbackType = callbackOf(keyType);
                 callbackGenContext.receiverFuncType = callbackType;
                 callbackGenContext.receiverType = callbackType;
             }
@@ -4098,6 +4127,25 @@ namespace mlirgen
             return mlirGenAnyKey(location, objectValue, noKey, ANY_KEYS_OP_KEYS, genContext);
         }
 
+        // its values and entries, read by those keys (#2236). Not under -mm=own, which reads no `any` by key
+        if (isa<mlir_ts::AnyType>(objectValue.getType()) && (method == "values" || method == "entries")
+            && compileOptions.memoryModel != MemoryModelOwn)
+        {
+            auto entries = method == "entries";
+            auto read = helperFunction(entries ? ".any_entries" : ".any_values",
+                entries ? "function __any_entries<T>(o: T): [string, any][] {\nconst r: [string, any][] = [];\n"
+                          "for (const k in o) r.push([k, o[k]]);\nreturn r;\n}\n"
+                        : "function __any_values<T>(o: T): any[] {\nconst r: any[] = [];\n"
+                          "for (const k in o) r.push(o[k]);\nreturn r;\n}\n");
+            if (!read)
+            {
+                return mlir::failure();
+            }
+
+            SmallVector<mlir::Value, 4> operands{objectValue};
+            return mlirGenCallExpression(location, read, {}, operands, genContext);
+        }
+
         // a dictionary's keys, values or entries, in the order its entries were added
         if (isDictionary)
         {
@@ -4634,6 +4682,115 @@ namespace mlirgen
             && isa_and_nonnull<mlir_ts::ClassType>(evaluate(expression, genContext));
     }
 
+    // A replacer's groups, offset and string come as texts from the library's `__replaceWith`: `(m, l: string, off: number) => ...`
+    // was refused, and an untyped offset was a string (`off + 1` of 2 gave "21"). One with a number among its parameters is
+    // given as `(m, ...r) => (replacer)(m, r[0], +r[1])` (#2261). Where the offset is, a regular expression or a text written
+    // there says; else only the parameters' types do
+    Expression MLIRGenImpl::replacerOfTexts(Expression pattern, Expression replacer, const GenContext &genContext)
+    {
+        auto given = stripParentheses(replacer);
+        if (given != SyntaxKind::ArrowFunction && given != SyntaxKind::FunctionExpression)
+        {
+            return replacer;
+        }
+
+        auto offsetIndex = -1;
+        auto patternGiven = stripParentheses(pattern);
+        if (patternGiven == SyntaxKind::StringLiteral)
+        {
+            offsetIndex = 1;
+        }
+        else if (patternGiven == SyntaxKind::RegularExpressionLiteral)
+        {
+            auto text = convertWideToUTF8(patternGiven.as<RegularExpressionLiteral>()->text);
+            auto groups = 0;
+            auto inClass = false;
+            for (size_t index = 0; index < text.size(); index++)
+            {
+                if (text[index] == '\\')
+                {
+                    index++;
+                }
+                else if (text[index] == '[')
+                {
+                    inClass = true;
+                }
+                else if (text[index] == ']')
+                {
+                    inClass = false;
+                }
+                else if (text[index] == '(' && !inClass)
+                {
+                    auto rest = StringRef(text).substr(index + 1);
+                    groups += !rest.starts_with("?") || (rest.starts_with("?<") && !rest.starts_with("?<=") && !rest.starts_with("?<!"));
+                }
+            }
+
+            offsetIndex = groups + 1;
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        auto parameters = given.as<FunctionLikeDeclarationBase>()->parameters;
+        auto takesNumber = false;
+        for (auto [index, parameter] : llvm::enumerate(parameters))
+        {
+            if (parameter->dotDotDotToken || parameter->name != SyntaxKind::Identifier)
+            {
+                return replacer;
+            }
+
+            if (index > 0 && ((parameter->type && parameter->type == SyntaxKind::NumberKeyword) || (!parameter->type && (int)index == offsetIndex)))
+            {
+                takesNumber = true;
+            }
+        }
+
+        if (!takesNumber)
+        {
+            return replacer;
+        }
+
+        auto placed = [&](auto made) {
+            made->pos = replacer->pos;
+            made->_end = replacer->_end;
+            return made;
+        };
+        NodeArray<Expression> arguments;
+        for (auto [index, parameter] : llvm::enumerate(parameters))
+        {
+            if (!parameter->type)
+            {
+                parameter->type = placed(nf.createToken((int)index == offsetIndex ? SyntaxKind::NumberKeyword : SyntaxKind::StringKeyword)).template as<TypeNode>();
+            }
+
+            if (index == 0)
+            {
+                arguments.push_back(placed(nf.createIdentifier(S(".matched"))));
+                continue;
+            }
+
+            Expression text = placed(nf.createElementAccessExpression(placed(nf.createIdentifier(S(".groups"))),
+                                                                      placed(nf.createNumericLiteral(stows(std::to_string(index - 1))))));
+            if (parameter->type == SyntaxKind::NumberKeyword)
+            {
+                text = placed(nf.createPrefixUnaryExpression(nf.createToken(SyntaxKind::PlusToken), text));
+            }
+
+            arguments.push_back(text);
+        }
+
+        auto stringType = [&]() { return placed(nf.createToken(SyntaxKind::StringKeyword)).template as<TypeNode>(); };
+        NodeArray<ParameterDeclaration> wrapperParameters;
+        wrapperParameters.push_back(placed(nf.createParameterDeclaration(undefined, undefined, placed(nf.createIdentifier(S(".matched"))),
+                                                                         undefined, stringType())));
+        wrapperParameters.push_back(placed(nf.createParameterDeclaration(undefined, nf.createToken(SyntaxKind::DotDotDotToken),
+                                                                         placed(nf.createIdentifier(S(".groups"))), undefined,
+                                                                         placed(nf.createArrayTypeNode(stringType())))));
+        auto call = placed(nf.createCallExpression(placed(nf.createParenthesizedExpression(given)), undefined, arguments));
+        return placed(nf.createArrowFunction(undefined, undefined, wrapperParameters, undefined,
+                                             nf.createToken(SyntaxKind::EqualsGreaterThanToken), call)).template as<Expression>();
+    }
+
     // `String` as a function: `(v) => String(v)`
     Expression MLIRGenImpl::converterAsArrow(Expression argument, TypeNode parameterType)
     {
@@ -4734,6 +4891,17 @@ namespace mlirgen
                 // (a method's inputs begin with its `this`)
                 auto paramIndex = isa_and_nonnull<mlir_ts::BoundFunctionType>(calleeType) ? index + 1 : index;
                 auto paramType = calleeType ? mth.getParamFromFuncRef(calleeType, paramIndex) : mlir::Type();
+                // (one of `...fs: ((x: any) => string)[]`, #2257)
+                if (calleeType && mth.isAnyFunctionType(calleeType) && mth.getVarArgFromFuncRef(calleeType))
+                {
+                    auto inputs = mth.getParamsFromFuncRef(calleeType);
+                    if (!inputs.empty() && paramIndex >= (int)inputs.size() - 1)
+                    {
+                        auto arrayType = dyn_cast_or_null<mlir_ts::ArrayType>(inputs.back());
+                        paramType = arrayType ? arrayType.getElementType() : paramType;
+                    }
+                }
+
                 if (!paramType || !mth.isAnyFunctionType(paramType))
                 {
                     continue;
@@ -5123,6 +5291,45 @@ namespace mlirgen
         }
 
         auto calleeType = evaluate(access->expression, genContext);
+        // `"abc".includes.bind("abc")`: a library's method of a text, given its text (#2263): `(p1, ...) => ("abc").includes(p1, ...)`
+        if (auto methodType = dyn_cast_or_null<mlir_ts::ExtensionFunctionType>(calleeType);
+            methodType && methodType.getNumInputs() > 0 && !methodType.isVarArg() && callExpression->arguments.size() == 1
+            && callExpression->arguments[0] != SyntaxKind::SpreadElement
+            && stripParentheses(access->expression) == SyntaxKind::PropertyAccessExpression
+            && isa<mlir_ts::StringType>(mth.stripLiteralType(methodType.getInput(0))))
+        {
+            NodeFactory nf(NodeFactoryFlags::None);
+            auto placed = [&](auto made) {
+                made->pos = callExpression->pos;
+                made->_end = callExpression->_end;
+                return made;
+            };
+            GenContext arrowGenContext(genContext);
+            NodeArray<ParameterDeclaration> parameters;
+            NodeArray<Expression> given;
+            for (unsigned index = 1; index < methodType.getNumInputs(); index++)
+            {
+                auto type = methodType.getInput(index);
+                auto optionalType = dyn_cast<mlir_ts::OptionalType>(type);
+                auto name = stows(".p" + std::to_string(index));
+                auto typeName = stows(".bound_p" + std::to_string(index) + "_" + std::to_string((int)callExpression->pos));
+                arrowGenContext.typeAliasMap.insert({convertWideToUTF8(typeName), optionalType ? optionalType.getElementType() : type});
+                parameters.push_back(placed(nf.createParameterDeclaration(
+                    undefined, undefined, placed(nf.createIdentifier(name)),
+                    optionalType ? nf.createToken(SyntaxKind::QuestionToken) : undefined,
+                    placed(nf.createTypeReferenceNode(placed(nf.createIdentifier(typeName)))))));
+                given.push_back(placed(nf.createIdentifier(name)));
+            }
+
+            auto method = stripParentheses(access->expression).as<PropertyAccessExpression>();
+            auto call = placed(nf.createCallExpression(
+                placed(nf.createPropertyAccessExpression(placed(nf.createParenthesizedExpression(callExpression->arguments[0])), method->name)),
+                undefined, given));
+            auto arrow = placed(nf.createArrowFunction(undefined, undefined, parameters, undefined,
+                                                       nf.createToken(SyntaxKind::EqualsGreaterThanToken), call));
+            return mlirGen(arrow.as<Expression>(), arrowGenContext);
+        }
+
         auto functionType = dyn_cast_or_null<mlir_ts::FunctionType>(calleeType);
         auto boundType = dyn_cast_or_null<mlir_ts::BoundFunctionType>(calleeType);
         if (!functionType && !boundType)
@@ -5508,6 +5715,11 @@ namespace mlirgen
 
     ValueOrLogicalResult MLIRGenImpl::mlirGen(CallExpression callExpression, const GenContext &genContext)
     {
+        if (auto givenClass = staticCallGivenClass(callExpression, genContext))
+        {
+            return mlirGen(givenClass, genContext);
+        }
+
         auto callExpr = callExpression->expression.as<Expression>();
 
         // a generic function given by its name (`[1, 2].map(twice)`): `(a) => twice(a)`, made for what it is called with.
@@ -6582,6 +6794,65 @@ namespace mlirgen
             }
         }
 
+        // `String.raw(strings, ...values)`: a tag's own arguments given on, or `{ raw: [...] }` (#2251)
+        if (callExpr == SyntaxKind::PropertyAccessExpression && callExpression->arguments.size() > 0
+            && callExpr.as<PropertyAccessExpression>()->expression == SyntaxKind::Identifier
+            && MLIRHelper::getName(callExpr.as<PropertyAccessExpression>()->expression.as<Identifier>()) == "String"
+            && MLIRHelper::getName(callExpr.as<PropertyAccessExpression>()->name) == "raw")
+        {
+            if (!ensureSourceHelper(location, "string_raw",
+                    "function __string_raw<T>(raw: T[], values: string[]): string {\n"
+                    "let r = \"\";\n"
+                    "for (let i = 0; i < raw.length; i++) { r += raw[i]; if (i + 1 < raw.length && i < values.length) r += values[i]; }\n"
+                    "return r;\n"
+                    "}\n", genContext))
+            {
+                return mlir::failure();
+            }
+
+            NodeFactory nf(NodeFactoryFlags::None);
+            auto placed = [&](auto made) {
+                made->pos = callExpression->pos;
+                made->_end = callExpression->_end;
+                return made;
+            };
+            auto textOf = [&](Expression value) {
+                NodeArray<Expression> stringArguments;
+                stringArguments.push_back(value);
+                return placed(nf.createCallExpression(placed(nf.createIdentifier(S("String"))), undefined, stringArguments)).template as<Expression>();
+            };
+            NodeArray<Expression> values;
+            for (auto index = 1; index < (int)callExpression->arguments.size(); index++)
+            {
+                auto argument = callExpression->arguments[index];
+                if (argument != SyntaxKind::SpreadElement)
+                {
+                    values.push_back(textOf(argument));
+                    continue;
+                }
+
+                auto itemName = [&]() { return placed(nf.createIdentifier(S(".raw_value"))); };
+                NodeArray<ParameterDeclaration> parameters;
+                parameters.push_back(placed(nf.createParameterDeclaration(undefined, undefined, itemName(), undefined, undefined)));
+                NodeArray<Expression> mapArguments;
+                mapArguments.push_back(placed(nf.createArrowFunction(undefined, undefined, parameters, undefined,
+                                                                     nf.createToken(SyntaxKind::EqualsGreaterThanToken), textOf(itemName()))));
+                auto mapped = placed(nf.createCallExpression(
+                    placed(nf.createPropertyAccessExpression(argument.as<SpreadElement>()->expression, placed(nf.createIdentifier(S("map"))))),
+                    undefined, mapArguments));
+                values.push_back(placed(nf.createSpreadElement(mapped)));
+            }
+
+            NodeArray<TypeNode> stringType;
+            auto valuesType = placed(nf.createArrayTypeNode(nf.createToken(SyntaxKind::StringKeyword).as<TypeNode>()));
+            auto valuesArray = placed(nf.createAsExpression(placed(nf.createArrayLiteralExpression(values, false)), valuesType));
+            NodeArray<Expression> rawArguments;
+            rawArguments.push_back(placed(nf.createPropertyAccessExpression(callExpression->arguments[0], placed(nf.createIdentifier(S("raw"))))));
+            rawArguments.push_back(valuesArray);
+            auto rawCall = placed(nf.createCallExpression(placed(nf.createIdentifier(S(".string_raw"))), undefined, rawArguments));
+            return mlirGen(rawCall.as<Expression>(), genContext);
+        }
+
         // `s.replace(/a/g, m => m + m)`: a function in place of the text (#1635), the default library's `__replaceWith`
         if (callExpr == SyntaxKind::PropertyAccessExpression && callExpression->arguments.size() == 2)
         {
@@ -6603,7 +6874,7 @@ namespace mlirgen
                 NodeArray<Expression> arguments;
                 arguments.push_back(callExpression->arguments[0]);
                 arguments.push_back(nf.createToken(name == "replaceAll" ? SyntaxKind::TrueKeyword : SyntaxKind::FalseKeyword).as<Expression>());
-                arguments.push_back(callExpression->arguments[1]);
+                arguments.push_back(replacerOfTexts(callExpression->arguments[0], callExpression->arguments[1], genContext));
                 auto replaceWith = nf.createPropertyAccessExpression(access->expression, nf.createIdentifier(S("__replaceWith")));
                 replaceWith->pos = access->pos;
                 replaceWith->_end = access->_end;
@@ -7791,6 +8062,25 @@ namespace mlirgen
             || llvm::any_of(expression.as<ObjectLiteralExpression>()->properties, isResultInferredMember);
     }
 
+    // `[c => c + 1, c => c * 2]`: an array literal of functions only, one of them with a parameter of no written type
+    static bool isArrayOfUntypedFunctions(Expression expression)
+    {
+        if (expression != SyntaxKind::ArrayLiteralExpression)
+        {
+            return false;
+        }
+
+        auto elements = expression.as<ArrayLiteralExpression>()->elements;
+        auto isFunction = [](Expression element) {
+            return element == SyntaxKind::ArrowFunction || element == SyntaxKind::FunctionExpression;
+        };
+        return llvm::all_of(elements, isFunction) && llvm::any_of(elements, [](Expression element) {
+                   return llvm::any_of(element.as<FunctionLikeDeclarationBase>()->parameters, [](ParameterDeclaration parameter) {
+                       return !parameter->type && !parameter->initializer;
+                   });
+               });
+    }
+
     // a function with a parameter of no written type (`max => ...`, `(max = 3) => ...`), or an object literal with one
     static bool hasUntypedParameter(Node node)
     {
@@ -8101,7 +8391,10 @@ namespace mlirgen
     {
         auto symbolOp = funcResult.getDefiningOp<mlir_ts::SymbolRefOp>();
         if (!symbolOp || !symbolOp->hasAttrOfType<mlir::BoolAttr>(GENERIC_ATTR_NAME)
-            || llvm::none_of(arguments, isReceiverTypedObjectLiteral) || !genContext.postponedMessages)
+            || llvm::none_of(arguments, [](Expression argument) {
+                   return isReceiverTypedObjectLiteral(argument) || isArrayOfUntypedFunctions(argument);
+               })
+            || !genContext.postponedMessages)
         {
             return;
         }
@@ -8137,6 +8430,12 @@ namespace mlirgen
             if (argument == SyntaxKind::ArrowFunction || argument == SyntaxKind::FunctionExpression)
             {
                 // a lambda's own types are inferred with the call
+                continue;
+            }
+
+            // (nor those of an array of them: they are given below)
+            if (isArrayOfUntypedFunctions(argument))
+            {
                 continue;
             }
 
@@ -8231,24 +8530,93 @@ namespace mlirgen
             }
 
             // the parameter's type, read where the function is declared
-            auto receiverOf = [&](size_t index) -> mlir::Type {
+            auto receiverOf = [&](size_t index, bool integersAsNumbers = false) -> mlir::Type {
+                // (T of `3` is an s32, which would cut what `c => c / 2` gives)
+                GenContext typeGenContextOfParameter(typeGenContext);
+                if (integersAsNumbers)
+                {
+                    for (auto &typeParam : functionGenericTypeInfo->typeParams)
+                    {
+                        auto found = typeGenContextOfParameter.typeParamsWithArgs.find(typeParam->getName());
+                        if (found != typeGenContextOfParameter.typeParamsWithArgs.end()
+                            && isa_and_nonnull<mlir::IntegerType>(found->getValue().second)
+                            && found->getValue().second.getIntOrFloatBitWidth() > 1)
+                        {
+                            found->getValue().second = getNumberType();
+                        }
+                    }
+                }
+
                 MLIRNamespaceGuard ng(currentNamespace);
                 currentNamespace = functionGenericTypeInfo->elementNamespace;
                 SourceFileScope sourceFileScope(*this, functionGenericTypeInfo->sourceFile, functionGenericTypeInfo->fileName);
-                auto type = getType(declarationParams[index]->type, typeGenContext);
+                auto type = getType(declarationParams[index]->type, typeGenContextOfParameter);
                 return type && !mth.isNoneType(type) ? type : mlir::Type();
             };
 
             receivers.resize(arguments.size());
             for (auto [index, argument] : enumerate(arguments))
             {
-                if (index >= declarationParams.size() || !declarationParams[index]->type
-                    || !isReceiverTypedObjectLiteral(argument))
+                if (index >= declarationParams.size() || !declarationParams[index]->type)
                 {
                     continue;
                 }
 
-                auto type = receiverOf(index);
+                // `pipe(3, [c => c + 1, c => c * 2])` of `(d: T, fs: ((c: T) => T)[])`: the functions take their parameters'
+                // types from the parameter's, T given by the call's other arguments. Made on their own, their
+                // parameters were `any` and the array was not the one asked for (#2234)
+                if (isArrayOfUntypedFunctions(argument) && !declarationParams[index]->dotDotDotToken)
+                {
+                    auto type = receiverOf(index, true);
+                    if (type && !mth.isGenericType(type) && isa<mlir_ts::ArrayType>(mth.stripOptionalType(type)))
+                    {
+                        receivers[index] = type;
+                    }
+
+                    continue;
+                }
+
+                if (!isReceiverTypedObjectLiteral(argument))
+                {
+                    continue;
+                }
+
+                // (T of an integer given by itself, `ap(3, { g: c => c / 2 })` of `(d: T, f: { g: (c: T) => T })`, is a number for
+                // the literal's functions too, #2256)
+                auto givenByItself = [&]() {
+                    auto ofFunction = false;
+                    for (auto property : argument.as<ObjectLiteralExpression>()->properties)
+                    {
+                        // (`{ w: x => x, r: () => 0 }` of `{ w: (x: T) => U; r: () => T }`: its `r` gives a T too, an integer)
+                        if (isResultInferredMember(property) && !hasUntypedParameter(property.as<PropertyAssignment>()->initializer))
+                        {
+                            return false;
+                        }
+
+                        ofFunction = ofFunction || (property == SyntaxKind::PropertyAssignment
+                            && property.as<PropertyAssignment>()->initializer != SyntaxKind::ObjectLiteralExpression
+                            && hasUntypedParameter(property.as<PropertyAssignment>()->initializer));
+                    }
+
+                    for (auto [other, otherArgument] : enumerate(arguments))
+                    {
+                        if (other == index || other >= declarationParams.size() || !declarationParams[other]->type
+                            || declarationParams[other]->type == SyntaxKind::TypeReference)
+                        {
+                            continue;
+                        }
+
+                        FilterVisitorAST<Node> namesVisitor(SyntaxKind::Identifier, [&](auto identifier) {
+                            ofFunction = ofFunction && llvm::none_of(functionGenericTypeInfo->typeParams, [&](auto &typeParam) {
+                                return typeParam->getName() == MLIRHelper::getName(identifier.template as<Identifier>());
+                            });
+                        });
+                        namesVisitor.visit(declarationParams[other]->type);
+                    }
+
+                    return ofFunction;
+                };
+                auto type = receiverOf(index, givenByItself());
                 receivers[index] = type;
 
                 // a receiver still of a type parameter (`Int<string, U>`) types the literal's members as far as it
@@ -8635,7 +9003,7 @@ namespace mlirgen
         auto isTypedArray = newClassName != "Array" && StringRef(newClassName).ends_with("Array") && newExpression->typeArguments.size() == 0
             && (StringRef(newClassName).starts_with("Int") || StringRef(newClassName).starts_with("Uint")
                 || StringRef(newClassName).starts_with("Float") || StringRef(newClassName).starts_with("Big"));
-        if ((newClassName == "Set" || isTypedArray)
+        if ((newClassName == "Set" || newClassName == "Map" || isTypedArray)
             && newExpression->arguments.size() == 1 && newExpression->arguments[0] != SyntaxKind::SpreadElement)
         {
             auto argumentType = evaluate(newExpression->arguments[0], genContext);
@@ -8683,10 +9051,12 @@ namespace mlirgen
             auto ofIterableClass = [&]() {
                 auto classType = argumentType ? dyn_cast<mlir_ts::ClassType>(argumentType) : mlir_ts::ClassType();
                 auto name = classType ? classType.getName().getValue() : StringRef();
-                return classType && !name.starts_with("Set<") && !name.starts_with("Map<") && isIterable();
+                // (and an object literal with a `[Symbol.iterator]`, or an iterator: `new Set(map.keys())`, #2250)
+                auto isIterableObject = argumentType && isa<mlir_ts::ObjectType>(argumentType) && isIterable();
+                return isIterableObject || (classType && !name.starts_with("Set<") && !name.starts_with("Map<") && isIterable());
             };
             if (!isTypedArray && argumentType
-                && (isa<mlir_ts::StringType>(mth.stripLiteralType(argumentType)) || ofIterableClass()))
+                && ((newClassName == "Set" && isa<mlir_ts::StringType>(mth.stripLiteralType(argumentType))) || ofIterableClass()))
             {
                 NodeFactory nf(NodeFactoryFlags::None);
                 NodeArray<Expression> spreadItems;

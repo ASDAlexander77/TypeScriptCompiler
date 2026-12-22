@@ -2267,6 +2267,31 @@ namespace mlirgen
         }
     }
 
+    // `typeof a !== "object" || !b || ...` with a test of `typeof` among them that is always true for the types there are
+    bool MLIRGenImpl::isTrueByTypeOf(Expression test, const GenContext &genContext)
+    {
+        test = stripParentheses(test);
+        if (test != SyntaxKind::BinaryExpression)
+        {
+            return false;
+        }
+
+        auto binary = test.as<BinaryExpression>();
+        if (binary->operatorToken == SyntaxKind::BarBarToken)
+        {
+            return isTrueByTypeOf(binary->left, genContext) || isTrueByTypeOf(binary->right, genContext);
+        }
+
+        if (stripParentheses(binary->left) != SyntaxKind::TypeOfExpression && stripParentheses(binary->right) != SyntaxKind::TypeOfExpression)
+        {
+            return false;
+        }
+
+        auto always = false;
+        evaluate(test, [&](mlir::Value value) { always = getStaticBoolean(value).value_or(false); }, genContext);
+        return always || isTypeOfTestOfNoMember(test, genContext, /*negated=*/true);
+    }
+
     mlir::LogicalResult MLIRGenImpl::mlirGen(IfStatement ifStatementAST, const GenContext &genContext)
     {
         auto location = loc(ifStatementAST);
@@ -2288,6 +2313,11 @@ namespace mlirgen
         {
             literalValue = true;
         }
+
+        // (asked before the tested names are narrowed)
+        auto neverGoesOn = !hasElse && genContext.funcOp && !genContext.typeParamsWithArgs.empty()
+            && statementAlwaysExits(ifStatementAST->thenStatement)
+            && (literalValue.has_value() ? literalValue.value() : isTrueByTypeOf(ifStatementAST->expression, genContext));
 
         // default implementation of IfOp
         if (condValue.getType() != getBooleanType())
@@ -2395,6 +2425,10 @@ namespace mlirgen
                                 elseSafeCases.end());
             addElseSafeCastStatements(elseSafeCases, genContext);
         }
+
+        // an instance of a generic function: what follows is for another type (`if (typeof a !== "object") return a === b;` of a
+        // number, then `Object.keys(a)`, #2253)
+        instanceNeverGoesOn = neverGoesOn;
 
         return mlir::success();
     }
@@ -3654,8 +3688,12 @@ namespace mlirgen
         // a dictionary that may be missing, read from another (`for (const m in g["a"])`): `const d = g["a"]; if (d !==
         // undefined) for (const m in d) ...`; a missing one has no keys (#1699)
         if (auto optionalType = dyn_cast_or_null<mlir_ts::OptionalType>(iteratedType);
-            optionalType && dictionaryClassInfoOf(optionalType.getElementType(), genContext)
-            && forInStatementAST->expression != SyntaxKind::Identifier)
+            optionalType
+            && ((dictionaryClassInfoOf(optionalType.getElementType(), genContext)
+                 && forInStatementAST->expression != SyntaxKind::Identifier)
+                // (an object of known fields, read from a dictionary, #2227)
+                || isa<mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::ObjectType, mlir_ts::ClassType>(optionalType.getElementType())
+                       && !dictionaryClassInfoOf(optionalType.getElementType(), genContext)))
         {
             auto placed = [&](auto made) {
                 made->pos = forInStatementAST->expression->pos;

@@ -619,6 +619,13 @@ namespace mlirgen
                 }
             }
 
+            // `p: E[K]` of a member that is void (`{ logout: void }`): given `undefined`, or nothing (#2247). Not a parameter
+            // written `void`
+            if (isa<mlir_ts::VoidType>(type) && arg->type && arg->type != SyntaxKind::VoidKeyword)
+            {
+                type = getUndefinedType();
+            }
+
             if (isa<mlir_ts::VoidType>(type))
             {
                 emitError(location) << TSLANG_CODE(20513) << "'Void' can't be used as parameter type";
@@ -1132,6 +1139,15 @@ namespace mlirgen
             {
                 auto classInfo = getClassInfoByFullName(classType.getName().getValue());
                 auto methodName = MLIRHelper::getName(functionLikeDeclarationBaseAST->name);
+                // (`*[Symbol.iterator](): Generator<number> { if (this.l) yield* this.l; ... }`, #2226)
+                if (methodName.empty() && functionLikeDeclarationBaseAST->name == SyntaxKind::ComputedPropertyName)
+                {
+                    if (auto computedName = dyn_cast_or_null<mlir::StringAttr>(TupleFieldName(functionLikeDeclarationBaseAST->name, genContext)))
+                    {
+                        methodName = computedName.getValue().str();
+                    }
+                }
+
                 auto isStatic = hasModifier(functionLikeDeclarationBaseAST, SyntaxKind::StaticKeyword);
                 if (classInfo && !methodName.empty() && !isGenericInstance && classInfo->getMethodIndexExact(methodName, isStatic) < 0)
                 {
@@ -1185,7 +1201,7 @@ namespace mlirgen
                  && (functionLikeDeclarationBaseAST->internalFlags & InternalFlags::GeneratorWrapper) != InternalFlags::GeneratorWrapper
                  && !functionLikeDeclarationBaseAST->asteriskToken
                  && !hasModifier(functionLikeDeclarationBaseAST, SyntaxKind::AsyncKeyword)
-                 && llvm::all_of(functionLikeDeclarationBaseAST->parameters, [](auto parameter) { return !!parameter->type; })
+                 && llvm::all_of(functionLikeDeclarationBaseAST->parameters, [](auto parameter) { return (bool)parameter->type || (bool)parameter->initializer; })
                  && (!getFunctionMap().count(funcProto->getNameWithoutNamespace())
                      || preRegisteredFunctions.contains(funcProto->getNameWithoutNamespace())))
         {
@@ -3266,7 +3282,7 @@ namespace mlirgen
         // `xs.sort(by<Item, "n">("n"))` of `by = <T, K extends keyof T>(k: K) => (a: T, b: T) => ...`: what is asked for is
         // what the call returns, not the function called - it was made one that returns sort's number (#2206)
         if (instantiateSpecializedFunction && functionLikeDeclarationBaseAST->typeParameters.size() > 0
-            && llvm::all_of(functionLikeDeclarationBaseAST->parameters, [](auto parameter) { return !!parameter->type; }))
+            && llvm::all_of(functionLikeDeclarationBaseAST->parameters, [](auto parameter) { return (bool)parameter->type || (bool)parameter->initializer; }))
         {
             funcDeclGenContext.clearReceiverTypes();
         }
