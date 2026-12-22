@@ -2660,6 +2660,25 @@ class MLIRTypeHelper
         return typeLeft;
     }
 
+    // `s32[]` and `number[]`, `s32[][]` and `number[][]`: arrays alike but for their elements, integers and numbers
+    static bool arrayIntegersWiden(mlir::Type from, mlir::Type to)
+    {
+        auto elementOf = [](mlir::Type type) {
+            auto arrayType = dyn_cast<mlir_ts::ArrayType>(type);
+            auto constArrayType = dyn_cast<mlir_ts::ConstArrayType>(type);
+            return arrayType ? arrayType.getElementType() : constArrayType ? constArrayType.getElementType() : mlir::Type();
+        };
+
+        auto fromElement = elementOf(from);
+        auto toElement = elementOf(to);
+        if (!fromElement || !toElement)
+        {
+            return false;
+        }
+
+        return isa<mlir::IntegerType>(fromElement) && isa<mlir_ts::NumberType>(toElement) || arrayIntegersWiden(fromElement, toElement);
+    }
+
     mlir::Type findBaseTupleType(mlir::Type typeLeft, mlir::Type typeRight)
     {
         auto fieldsOf = [](mlir::Type type) -> std::optional<mlir::ArrayRef<mlir_ts::FieldInfo>> {
@@ -3317,7 +3336,11 @@ class MLIRTypeHelper
                                             << "\n";);
 
                     auto merged = false;
-                    currentType = findBaseType(existType.second, currentType, merged, defaultUnionType);
+                    // (`s32[]` and `number[]`: numbers, #2090)
+                    currentType = arrayIntegersWiden(existType.second, currentType) ? currentType
+                                  : arrayIntegersWiden(currentType, existType.second)
+                                      ? existType.second
+                                      : findBaseType(existType.second, currentType, merged, defaultUnionType);
                 }
 
                 LLVM_DEBUG(llvm::dbgs() << "\n!! result type: " << currentType << "\n";);
