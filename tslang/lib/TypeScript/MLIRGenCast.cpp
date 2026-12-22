@@ -1071,6 +1071,27 @@ namespace mlirgen
 
             strs.push_back(text(start));
 
+            // what a generator's `next()` gives when it is done, `{ value: undefined, done: true }`: its `value` is typed as
+            // what the generator yields, and holds nothing - a null pointer, read as an object (#2297)
+            auto isDoneField = [](const std::pair<mlir::Attribute, mlir::Value> &other) {
+                auto name = dyn_cast_or_null<mlir::StringAttr>(other.first);
+                return name && name.getValue() == "done" && isa<mlir_ts::BooleanType>(other.second.getType());
+            };
+            if (fieldName == "value" && fieldValues.size() == 2 && llvm::any_of(fieldValues, isDoneField)
+                && isa<mlir_ts::ObjectType, mlir_ts::ClassType, mlir_ts::ArrayType, mlir_ts::StringType>(fieldValue.getType()))
+            {
+                CAST_A(address, location, getOpaqueType(), fieldValue, genContext);
+                auto nullValue = builder.create<mlir_ts::NullOp>(location, getNullType());
+                auto isThere = builder.create<mlir_ts::LogicalBinaryOp>(
+                    location, getBooleanType(), builder.getI32IntegerAttr((int)SyntaxKind::ExclamationEqualsEqualsToken), address, nullValue);
+                auto inspected = conditionalValue(location, isThere,
+                    [&]() -> ValueOrLogicalResult { return mlirGenInspectMarked(location, fieldValue, true, genContext); },
+                    [&](mlir::Type) -> ValueOrLogicalResult { return text("undefined"); });
+                EXIT_IF_FAILED_OR_NO_VALUE(inspected)
+                strs.push_back(V(inspected));
+                continue;
+            }
+
             if (mth.isAnyFunctionType(fieldValue.getType()))
             {
                 strs.push_back(text(fieldName.empty() ? "[Function (anonymous)]" : "[Function: " + fieldName + "]"));
@@ -1735,6 +1756,25 @@ function __inspect_layout<TLayout>(__t: TLayout, __level: number, __indent: numb
             return builder.create<mlir_ts::ConstantOp>(location, getNumberType(), builder.getF64FloatAttr(value));
         };
         return callInspectHelper(location, "inspect_layout", INSPECT_LAYOUT_SOURCE, {V(marked), number(isDeep ? 3 : 2), number(0)}, genContext);
+    }
+
+    // The text of `console.dir`: what is inside `depth` others is not printed (what the layout counts from is 2 for the usual)
+    ValueOrLogicalResult MLIRGenImpl::mlirGenInspectDeep(mlir::Location location, mlir::Value value, mlir::Value depth, const GenContext &genContext)
+    {
+        auto type = value.getType();
+        auto marked = mlirGenInspectMarked(location, value, true, genContext);
+        EXIT_IF_FAILED_OR_NO_VALUE(marked)
+        if (!isInspectedWithMarks(type, genContext) && !isa<mlir_ts::StringType, mlir_ts::CharType>(mth.stripLiteralType(type)))
+        {
+            return marked;
+        }
+
+        auto number = [&](double value) -> mlir::Value {
+            return builder.create<mlir_ts::ConstantOp>(location, getNumberType(), builder.getF64FloatAttr(value));
+        };
+        auto level = builder.create<mlir_ts::ArithmeticBinaryOp>(location, getNumberType(),
+                                                                 builder.getI32IntegerAttr((int)SyntaxKind::MinusToken), number(2), depth);
+        return callInspectHelper(location, "inspect_layout", INSPECT_LAYOUT_SOURCE, {V(marked), level, number(0)}, genContext);
     }
 
     // The cells of one row of `console.table`: for each its column, \x01, its text and \x02. A value with no fields has one of
@@ -3745,6 +3785,28 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             return mlir::failure();
         }
 
+        // a function given to `{ (x: number): string; desc?: string }`: the object it is the `.call` of, whose other fields are
+        // absent until the program sets them, as one given to such an interface has (castToInterfaceSpecialCases, #2295)
+        if (auto callType = mth.isAnyFunctionType(valueType) ? callableObjectCallType(type) : mlir::Type())
+        {
+            SmallVector<mlir::Value> fieldValues;
+            for (auto [index, field] : llvm::enumerate(callableObjectFields(type).getFields()))
+            {
+                if (index == 0)
+                {
+                    CAST_A(callValue, location, callType, value, genContext);
+                    fieldValues.push_back(callValue);
+                    continue;
+                }
+
+                auto fieldValue = absentFieldValue(location, field.type, genContext);
+                fieldValues.push_back(fieldValue ? fieldValue : builder.create<mlir_ts::DefaultOp>(location, field.type).getResult());
+            }
+
+            auto callObject = builder.create<mlir_ts::CreateTupleOp>(location, callableObjectFields(type), fieldValues);
+            return cast(location, type, callObject, genContext);
+        }
+
         if (mlir::failed(verifyCastPreconditions(location, type, valueType, disableStrictNullCheck)))
         {
             return mlir::failure();
@@ -4214,7 +4276,11 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                     auto res = mlirGenCallThisMethod(location, value, "get_" SYMBOL_TO_STRING_TAG, undefined, undefined, genContext);
                     if (!res.failed_or_no_value())
                     {
-                        return res;
+                        // (it was the tag alone, #2294)
+                        CAST_A(tag, location, stringType, V(res), genContext);
+                        auto before = V(builder.create<mlir_ts::ConstantOp>(location, stringType, getStringAttr("[object ")));
+                        auto after = V(builder.create<mlir_ts::ConstantOp>(location, stringType, getStringAttr("]")));
+                        return concatStrings(location, {before, tag, after});
                     }
                 }
 
@@ -4633,6 +4699,18 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 }
             }
 
+            // ...and one given where only a length is wanted, `{ length: number }`: an object that reads it (#2302)
+            if (isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType, mlir_ts::StringType>(baseValueType))
+            {
+                auto interfaceInfo = getInterfaceInfoByFullName(interfaceType.getName().getValue());
+                if (interfaceInfo && interfaceInfo->fields.size() == 1 && interfaceInfo->getVTableSize() == 1
+                    && interfaceInfo->fields.front().id == MLIRHelper::TupleFieldName(LENGTH_FIELD_NAME, builder.getContext())
+                    && mth.isNumericType(interfaceInfo->fields.front().type))
+                {
+                    return castLengthToInterface(location, value, baseValueType, interfaceType, genContext);
+                }
+            }
+
             if (baseValueType.isIntOrIndexOrFloat()
                 || isa<mlir_ts::NumberType, mlir_ts::StringType, mlir_ts::BooleanType, mlir_ts::CharType,
                        mlir_ts::BigIntType, mlir_ts::ArrayType, mlir_ts::ConstArrayType>(baseValueType))
@@ -4648,6 +4726,51 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         }
 
         return std::nullopt;
+    }
+
+    // `["a", [1, 2]] as HasLen[]` of `interface HasLen { length: number }`: an object of a class that holds the string or the
+    // array and has its length
+    ValueOrLogicalResult MLIRGenImpl::castLengthToInterface(mlir::Location location, mlir::Value value, mlir::Type baseValueType,
+        mlir_ts::InterfaceType interfaceType, const GenContext &genContext)
+    {
+        auto heldType = isa<mlir_ts::StringType>(baseValueType) ? mlir::Type(getStringType())
+            : isa<mlir_ts::ConstArrayType>(baseValueType)
+                ? mlir::Type(getArrayType(mlir::cast<mlir_ts::ConstArrayType>(baseValueType).getElementType()))
+                : baseValueType;
+        CAST_A(held, location, heldType, value, genContext);
+
+        auto funcRef = resolveIdentifier(location, ".length_of", genContext);
+        if (!funcRef)
+        {
+            MLIRLocationGuard vgLoc(overwriteLoc);
+            overwriteLoc = location;
+            std::string src = "class __LengthOf<T> {\n"
+                              "v: T;\n"
+                              "constructor(v: T) { this.v = v; }\n"
+                              "get length(): number { return this.v.length; }\n"
+                              "}\n"
+                              "function __length_of<T, I>(v: T): I { return <I>new __LengthOf<T>(v); }\n";
+            if (mlir::failed(parsePartialStatements(stows(src))))
+            {
+                return mlir::failure();
+            }
+
+            funcRef = resolveIdentifier(location, ".length_of", genContext);
+            if (!funcRef)
+            {
+                return mlir::failure();
+            }
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        GenContext lengthGenContext(genContext);
+        lengthGenContext.typeAliasMap.insert_or_assign(".LENGTH_T", heldType);
+        lengthGenContext.typeAliasMap.insert_or_assign(".LENGTH_I", interfaceType);
+        NodeArray<TypeNode> typeArguments;
+        typeArguments.push_back(nf.createTypeReferenceNode(nf.createIdentifier(S(".LENGTH_T")).as<Node>()));
+        typeArguments.push_back(nf.createTypeReferenceNode(nf.createIdentifier(S(".LENGTH_I")).as<Node>()));
+        SmallVector<mlir::Value, 4> operands{held};
+        return mlirGenCallExpression(location, funcRef, typeArguments, operands, lengthGenContext);
     }
 
     // `sum([1.5, 2])` of `sum(v: Iterable<number>)`, `cat("abc")` of `cat(v: Iterable<string>)`: the interface is
@@ -4810,23 +4933,45 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         auto funcRef = resolveIdentifier(location, funcName, genContext);
         if (!funcRef)
         {
+            // An Iterable is read from its start by each `for...of` and spread of it, and the library's is an object with
+            // `next`: when it has given its last value, or is left early, the next read of it starts again (`[...i], [...i]`
+            // had nothing the second time, #2287). Not under -mm=own, whose generator lends or keeps what it reads
+            auto againSource = [&](std::string name, std::string parameters, std::string arguments, std::string type) {
+                auto interfaceInfo = getInterfaceInfoByFullName(interfaceType.getName().getValue());
+                auto closes = interfaceInfo && interfaceInfo->findField(builder.getStringAttr("return"));
+                return "function __" + name + parameters + "(c: " + type + "): I {\n"
+                       "let g = __" + name + "_once" + arguments + "(c);\n"
+                       "return <I>{\n"
+                       "next: (): { value: T, done: boolean } => {\n"
+                       "const r = g.next();\n"
+                       "if (r.done) g = __" + name + "_once" + arguments + "(c);\n"
+                       "return { value: <T>r.value, done: r.done };\n"
+                       "}" + (closes ? ",\nreturn: (v?: T): { value: T, done: boolean } => {\n"
+                                       "g = __" + name + "_once" + arguments + "(c);\n"
+                                       "return { value: <T>v, done: true };\n"
+                                       "}\n" : "\n") +
+                       "};\n"
+                       "}\n";
+            };
             // under -mm=own declared to return the interface (I): there a generator object becomes an interface only
             // at its function's own return ("a value takes a second reference" anywhere else)
             std::string src = isClass && ownModel ? "@borrows(\"c\")\n"
                                         "function* __iterable_values_lent<T, C, I>(c: C): I {\n"
                                         "for (const v of c) yield <T>v;\n"
                                         "}\n"
-                              : isClass ? "function* __iterable_values<T, C>(c: C) {\n"
+                              : isClass ? "function* __iterable_values_once<T, C>(c: C) {\n"
                                         "for (const v of c) yield <T>v;\n"
-                                        "}\n"
+                                        "}\n" +
+                                        againSource("iterable_values", "<T, C, I>", "<T, C>", "C")
                               : isString && ownModel ? "@keeps(\"s\")\n"
                                                      "function* __string_values_owned<T, I>(s: string): I {\n"
                                                      "for (const c of s) yield <T><string>c;\n"
                                                      "}\n"
                               : isString ? "@borrows(\"s\")\n"
-                                         "function* __string_values<T>(s: string) {\n"
+                                         "function* __string_values_once<T>(s: string) {\n"
                                          "for (const c of s) yield <T><string>c;\n"
-                                         "}\n"
+                                         "}\n" +
+                                         againSource("string_values", "<T, I>", "<T>", "string")
                               : ownsCopy ? "@keeps(\"c\")\n"
                                            "function* __array_values_of_copy<T, I>(c: T[]): I {\n"
                                            "for (const v of c) yield v;\n"
@@ -4837,9 +4982,10 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                                            "return __array_values_of_copy<T, I>(c);\n"
                                            "}\n"
                                          : "@borrows(\"a\")\n"
-                                           "function* __array_values<T>(a: T[]) {\n"
+                                           "function* __array_values_once<T>(a: T[]) {\n"
                                            "for (const v of a) yield v;\n"
-                                           "}\n";
+                                           "}\n" +
+                                           againSource("array_values", "<T, I>", "<T>", "T[]");
             MLIRLocationGuard vgLoc(overwriteLoc);
             overwriteLoc = location;
             if (mlir::failed(parsePartialStatements(stows(src))))
@@ -4895,7 +5041,6 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             typeArguments.push_back(nf.createTypeReferenceNode(nf.createIdentifier(S(".ITER_C")).as<Node>()));
         }
 
-        if (ownModel)
         {
             iterGenContext.typeAliasMap.insert_or_assign(".ITER_I", interfaceType);
             typeArguments.push_back(nf.createTypeReferenceNode(nf.createIdentifier(S(".ITER_I")).as<Node>()));
@@ -5570,9 +5715,46 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 && widensFields(srcElementType, elementType);
         };
 
+        // ...and an array of a type given as an array of a union it is a member of, or of what may be undefined (`const u:
+        // (number | string)[] = names` of a `string[]`): each element is made the union's, which is laid out with its tag.
+        // It was refused when lowered, "cast from array type ... is not supported"; an `s32[]` was taken
+        auto joinsUnion = [&]() {
+            std::function<void(mlir::Type, SmallVector<mlir::Type> &)> addMembers = [&](mlir::Type type, SmallVector<mlir::Type> &members) {
+                if (auto unionType = dyn_cast<mlir_ts::UnionType>(type))
+                {
+                    for (auto member : unionType.getTypes())
+                    {
+                        addMembers(member, members);
+                    }
+                }
+                else if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(type))
+                {
+                    addMembers(optionalType.getElementType(), members);
+                    members.push_back(getUndefinedType());
+                }
+                else
+                {
+                    members.push_back(type);
+                }
+            };
+
+            // (one with no tag - classes, `T | null` of a reference - is laid out as its members are: the same array)
+            mlir::Type baseType;
+            auto unionType = dyn_cast<mlir_ts::UnionType>(elementType);
+            if (!isa<mlir_ts::OptionalType>(elementType) && !(unionType && mth.isUnionTypeNeedsTag(location, unionType, baseType)))
+            {
+                return false;
+            }
+
+            SmallVector<mlir::Type> srcMembers, members;
+            addMembers(srcElementType, srcMembers);
+            addMembers(elementType, members);
+            return llvm::all_of(srcMembers, [&](mlir::Type member) { return llvm::is_contained(members, member); });
+        };
+
         if (srcElementType == elementType
             || !((isNumericSource(srcElementType) && isNumericTarget(elementType)) || boxesElements() || narrowsElements()
-                 || adaptsFunctions() || boxesTuples() || makesInterfaces() || unboxesElements() || widensObjects()))
+                 || adaptsFunctions() || boxesTuples() || makesInterfaces() || unboxesElements() || widensObjects() || joinsUnion()))
         {
             return std::nullopt;
         }
@@ -7934,6 +8116,12 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         llvm::raw_string_ostream typeStream(typeText);
         typeStream << thunkType;
         auto thunkName = (calleeName + ".adapt." + llvm::utohexstr(llvm::xxh3_64bits(typeText))).str();
+        // (its `length` is the function's own, #2304)
+        if (auto found = functionLengths.find(calleeName); found != functionLengths.end())
+        {
+            auto calleeLength = found->second;
+            functionLengths[thunkName] = calleeLength;
+        }
         if (!lookupModuleSymbol(thunkName))
         {
             mlir::OpBuilder::InsertionGuard guard(builder);
@@ -8130,6 +8318,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             return mlir::Value();
         }
 
+        auto sourceLength = functionLengthOf(srcInputs, srcType.isVarArg());
         if (restToRest)
         {
             sourceRest = {};
@@ -8155,6 +8344,8 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         llvm::raw_string_ostream typesStream(typesText);
         typesStream << valueType << "|" << thunkType;
         auto thunkName = (sourceRest ? ".value_adapter.rest." : ".value_adapter.") + llvm::utohexstr(llvm::xxh3_64bits(typesText));
+        // (its `length`: which function it holds is not known, but what its type takes is)
+        functionLengths[thunkName] = sourceLength;
         if (!lookupModuleSymbol(thunkName))
         {
             mlir::OpBuilder::InsertionGuard guard(builder);
@@ -11807,6 +11998,13 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             emitWarning(location) << TSLANG_CODE(20379) << "" << "Cloned object is used. Ensure all types are matching to interface: " << interfaceInfo->fullName;
         }
 
+        // the arrays of a literal that stayed a constant are its constant data: the object's are arrays of its own, as a tuple's are
+        // (copyArraysOfConstTuple). `const c: Ctx = { log: [] }; c.log.push("a")` grew the constant (#2293)
+        if (isa<mlir_ts::ConstTupleType>(inEffective.getType()) && MLIRTypeHelper::constTupleHoldsArray(inEffective.getType()))
+        {
+            CAST(inEffective, location, tupleType, inEffective, genContext);
+        }
+
         // TODO: finish it, what to finish it? maybe optimization not to create extra object?
         // convert Tuple to Object
         auto objType = mlir_ts::ObjectType::get(tupleType);
@@ -13003,9 +13201,9 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         return mlir::success();
     }
 
-    mlir::Value MLIRGenImpl::functionNameText(mlir::Location location, mlir::Value value)
+    // the address of the function of a function value: a closure's is beside its captures. Null for any other value
+    mlir::Value MLIRGenImpl::functionAddress(mlir::Location location, mlir::Value value)
     {
-        // the function's own address: a closure's is beside its captures
         auto type = value.getType();
         if (auto unionType = dyn_cast<mlir_ts::UnionType>(type))
         {
@@ -13026,6 +13224,17 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             return mlir::Value();
         }
 
+        return builder.create<mlir_ts::CastOp>(location, getOpaqueType(), value);
+    }
+
+    mlir::Value MLIRGenImpl::functionNameText(mlir::Location location, mlir::Value value)
+    {
+        auto address = functionAddress(location, value);
+        if (!address)
+        {
+            return mlir::Value();
+        }
+
         auto funcOp = theModule.lookupSymbol<mlir_ts::FuncOp>(FUNCTION_NAME_TEXT);
         if (!funcOp)
         {
@@ -13036,8 +13245,70 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             pushFunction(funcOp);
         }
 
-        auto address = builder.create<mlir_ts::CastOp>(location, getOpaqueType(), value);
         return builder.create<mlir_ts::CallOp>(location, funcOp, mlir::ValueRange{address}).getResult(0);
+    }
+
+    mlir::Value MLIRGenImpl::functionLengthAtRunTime(mlir::Location location, mlir::Value value)
+    {
+        auto funcType = mth.GetFunctionType(value.getType());
+        auto address = funcType ? functionAddress(location, value) : mlir::Value();
+        if (!address)
+        {
+            return mlir::Value();
+        }
+
+        auto numberType = getNumberType();
+        auto funcOp = theModule.lookupSymbol<mlir_ts::FuncOp>(FUNCTION_LENGTH_NAME);
+        if (!funcOp)
+        {
+            mlir::OpBuilder::InsertionGuard guard(builder);
+            funcOp = mlir_ts::FuncOp::create(mlir::UnknownLoc::get(builder.getContext()), FUNCTION_LENGTH_NAME,
+                                             getFunctionType({getOpaqueType(), numberType}, {numberType}, false));
+            funcOp.setPrivate();
+            pushFunction(funcOp);
+        }
+
+        auto inputs = funcType.getInputs();
+        if (isa<mlir_ts::BoundFunctionType>(value.getType()) && !inputs.empty())
+        {
+            inputs = inputs.drop_front();
+        }
+
+        auto ofType = builder.create<mlir_ts::ConstantOp>(
+            location, numberType, builder.getF64FloatAttr(functionLengthOf(inputs, funcType.isVarArg())));
+        return builder.create<mlir_ts::CallOp>(location, funcOp, mlir::ValueRange{address, ofType}).getResult(0);
+    }
+
+    void MLIRGenImpl::chooseByFunctionAddress(mlir::Location location, mlir::Value address, mlir::Value result,
+                                              llvm::function_ref<bool(StringRef)> has,
+                                              llvm::function_ref<mlir::Value(StringRef)> valueOf)
+    {
+        // the functions taken as values: one only called is not kept for its name
+        llvm::MapVector<mlir::StringAttr, mlir::Type> taken;
+        theModule.walk([&](mlir_ts::SymbolRefOp symbolRefOp) {
+            auto name = symbolRefOp.getIdentifierAttr().getAttr();
+            auto onlyCalled = llvm::all_of(symbolRefOp->getUses(), [](mlir::OpOperand &use) {
+                return isa<mlir_ts::CallIndirectOp>(use.getOwner()) && use.getOperandNumber() == 0;
+            });
+            if (!onlyCalled && has(name.getValue()) && isa<mlir_ts::FunctionType>(symbolRefOp.getType())
+                && theModule.lookupSymbol<mlir_ts::FuncOp>(name))
+            {
+                taken.insert({name, symbolRefOp.getType()});
+            }
+        });
+
+        for (auto &[symbol, type] : taken)
+        {
+            auto function = builder.create<mlir_ts::SymbolRefOp>(location, type, mlir::FlatSymbolRefAttr::get(symbol));
+            auto ofFunction = builder.create<mlir_ts::CastOp>(location, getOpaqueType(), function);
+            auto same = builder.create<mlir_ts::LogicalBinaryOp>(location, getBooleanType(),
+                                                                 builder.getI32IntegerAttr((int)SyntaxKind::EqualsEqualsToken),
+                                                                 address, ofFunction);
+            auto ifOp = builder.create<mlir_ts::IfOp>(location, mlir::TypeRange{}, same, false);
+            mlir::OpBuilder::InsertionGuard thenGuard(builder);
+            builder.setInsertionPointToStart(&ifOp.getThenRegion().front());
+            builder.create<mlir_ts::StoreOp>(location, valueOf(symbol.getValue()), result);
+        }
     }
 
     void MLIRGenImpl::makeFunctionNameText()
@@ -13047,20 +13318,6 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         {
             return;
         }
-
-        // the functions taken as values: one only called is not kept for its name
-        llvm::MapVector<mlir::StringAttr, mlir::Type> taken;
-        theModule.walk([&](mlir_ts::SymbolRefOp symbolRefOp) {
-            auto name = symbolRefOp.getIdentifierAttr().getAttr();
-            auto onlyCalled = llvm::all_of(symbolRefOp->getUses(), [](mlir::OpOperand &use) {
-                return isa<mlir_ts::CallIndirectOp>(use.getOwner()) && use.getOperandNumber() == 0;
-            });
-            if (!onlyCalled && functionNames.contains(name.getValue()) && isa<mlir_ts::FunctionType>(symbolRefOp.getType())
-                && theModule.lookupSymbol<mlir_ts::FuncOp>(name))
-            {
-                taken.insert({name, symbolRefOp.getType()});
-            }
-        });
 
         mlir::OpBuilder::InsertionGuard guard(builder);
         auto location = funcOp->getLoc();
@@ -13073,20 +13330,32 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         };
 
         builder.create<mlir_ts::StoreOp>(location, textOf("[Function (anonymous)]"), entryOp.getReference());
-        for (auto &[symbol, type] : taken)
+        chooseByFunctionAddress(location, entryBlock.getArgument(0), entryOp.getReference(),
+            [&](StringRef name) { return functionNames.contains(name); },
+            [&](StringRef name) { return textOf("[Function: " + functionNames[name] + "]"); });
+        builder.create<mlir_ts::ExitOp>(location, entryOp.getReference());
+    }
+
+    void MLIRGenImpl::makeFunctionLength()
+    {
+        auto funcOp = theModule.lookupSymbol<mlir_ts::FuncOp>(FUNCTION_LENGTH_NAME);
+        if (!funcOp || !funcOp.getBody().empty())
         {
-            auto function = builder.create<mlir_ts::SymbolRefOp>(location, type, mlir::FlatSymbolRefAttr::get(symbol));
-            auto address = builder.create<mlir_ts::CastOp>(location, getOpaqueType(), function);
-            auto same = builder.create<mlir_ts::LogicalBinaryOp>(location, getBooleanType(),
-                                                                 builder.getI32IntegerAttr((int)SyntaxKind::EqualsEqualsToken),
-                                                                 entryBlock.getArgument(0), address);
-            auto ifOp = builder.create<mlir_ts::IfOp>(location, mlir::TypeRange{}, same, false);
-            mlir::OpBuilder::InsertionGuard thenGuard(builder);
-            builder.setInsertionPointToStart(&ifOp.getThenRegion().front());
-            builder.create<mlir_ts::StoreOp>(location, textOf("[Function: " + functionNames[symbol.getValue()] + "]"),
-                                             entryOp.getReference());
+            return;
         }
 
+        mlir::OpBuilder::InsertionGuard guard(builder);
+        auto location = funcOp->getLoc();
+        auto numberType = getNumberType();
+        auto &entryBlock = *funcOp.addEntryBlock();
+        builder.setInsertionPointToStart(&entryBlock);
+        auto entryOp = builder.create<mlir_ts::EntryOp>(location, mlir_ts::RefType::get(numberType));
+        builder.create<mlir_ts::StoreOp>(location, entryBlock.getArgument(1), entryOp.getReference());
+        chooseByFunctionAddress(location, entryBlock.getArgument(0), entryOp.getReference(),
+            [&](StringRef name) { return functionLengths.contains(name); },
+            [&](StringRef name) -> mlir::Value {
+                return builder.create<mlir_ts::ConstantOp>(location, numberType, builder.getF64FloatAttr(functionLengths[name]));
+            });
         builder.create<mlir_ts::ExitOp>(location, entryOp.getReference());
     }
 

@@ -1,0 +1,19 @@
+[ 1, 2 ] [ 1, 2 ]
+[ 'a', 'b' ] 2
+3 { pen: { q: 3 }, ink: { q: 1 } }
+[ 'a', 'b!' ]
+r1 d i1 e z3
+1 2 5
+1
+{ id: 1, kids: [ { id: 2, kids: [] } ] }
+{ value: { page: 1 }, done: false } { value: undefined, done: true }
+1 true false
+[ 1, 2, 3 ]
+3 7
+6
+3
+made
+tried worse
+5
+bad
+done.

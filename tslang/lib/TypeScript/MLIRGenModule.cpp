@@ -604,7 +604,9 @@ namespace mlirgen
                     }
 
                     auto name = MLIRHelper::getName(variable->name.as<Identifier>());
-                    if (variable->initializer == SyntaxKind::ArrowFunction || variable->initializer == SyntaxKind::FunctionExpression)
+                    // (one with a type written is a value of it, which has the properties: `const f: Fn = ...`, #2295)
+                    if (!variable->type
+                        && (variable->initializer == SyntaxKind::ArrowFunction || variable->initializer == SyntaxKind::FunctionExpression))
                     {
                         functions[name] = hasModifier(statement, SyntaxKind::ExportKeyword);
                     }
@@ -3163,6 +3165,40 @@ namespace mlirgen
         return next->second++;
     }
 
+    // `const base = f(); class K { static x = base; }`: a class's static fields and blocks run where it is written. Run from
+    // global constructors, before the file's own code, `base` was not made yet: K.x was null (#2301)
+    void MLIRGenImpl::runStaticConstructorsHere(Statement statement)
+    {
+        auto found = staticConstructorsOfClass.find(statement.operator->());
+        if (found == staticConstructorsOfClass.end())
+        {
+            return;
+        }
+
+        // (in the order they would run)
+        SmallVector<mlir_ts::GlobalConstructorOp> constructorOps;
+        for (auto existing : theModule.getBody()->getOps<mlir_ts::GlobalConstructorOp>())
+        {
+            if (llvm::is_contained(found->second, existing.getGlobalName()))
+            {
+                constructorOps.push_back(existing);
+            }
+        }
+
+        llvm::stable_sort(constructorOps, [](mlir_ts::GlobalConstructorOp left, mlir_ts::GlobalConstructorOp right) {
+            return left.getPriority().getSExtValue() < right.getPriority().getSExtValue();
+        });
+
+        for (auto constructorOp : constructorOps)
+        {
+            if (auto funcOp = theModule.lookupSymbol<mlir_ts::FuncOp>(constructorOp.getGlobalName()))
+            {
+                constructorOp.erase();
+                builder.create<mlir_ts::CallOp>(loc(statement), funcOp, mlir::ValueRange{});
+            }
+        }
+    }
+
     mlir::LogicalResult MLIRGenImpl::generateGlobalEntryCode(mlir::Location location, NodeArray<Statement> statements,
                           bool hasDeferredStatements, const GenContext &genContext)
     {
@@ -3215,11 +3251,39 @@ namespace mlirgen
                 GenContext rootGenContext(genContext);
                 rootGenContext.rootStatementsFuncOp = genContext.funcOp;
 
-                for (auto &statement : statements)
+                // (a namespace's own code runs before this function, and may read a class written before it: such a class is
+                // made before it too)
+                auto lastNamespace = size_t(0);
+                for (auto [index, statement] : llvm::enumerate(statements))
+                {
+                    if (statement != SyntaxKind::ModuleDeclaration)
+                    {
+                        continue;
+                    }
+
+                    auto body = statement.as<ModuleDeclaration>()->body;
+                    if (body && (body != SyntaxKind::ModuleBlock
+                                 || llvm::any_of(body.as<ModuleBlock>()->statements, [&](Statement inner) {
+                                        return isCodeStatment(inner) || inner == SyntaxKind::VariableStatement
+                                               || inner == SyntaxKind::ClassDeclaration || inner == SyntaxKind::ModuleDeclaration;
+                                    })))
+                    {
+                        lastNamespace = index;
+                    }
+                }
+
+                auto anyCodeBefore = false;
+                for (auto [index, statement] : llvm::enumerate(statements))
                 {
                     auto isVariableStatement = statement == SyntaxKind::VariableStatement;
+                    if (statement == SyntaxKind::ClassDeclaration && anyCodeBefore && index >= lastNamespace)
+                    {
+                        runStaticConstructorsHere(statement);
+                    }
+
                     if (isCodeStatment(statement) || isVariableStatement)
                     {
+                        anyCodeBefore = true;
                         auto wasConst = isVariableStatement && (statement.as<VariableStatement>()->declarationList->flags &
                                                                 NodeFlags::Const) == NodeFlags::Const;
                         if (isVariableStatement)
@@ -4142,6 +4206,7 @@ namespace mlirgen
         }
 
         makeFunctionNameText();
+        makeFunctionLength();
 
         // the `any` to interface casts made before a later body gave a class a vtable for the interface
         refreshAnyToInterfaceCasts(genContext);

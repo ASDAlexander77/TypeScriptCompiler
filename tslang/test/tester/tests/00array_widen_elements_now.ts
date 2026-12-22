@@ -53,11 +53,17 @@ function main() {
     const fromEmpty: number[] = empty;
     assert(fromEmpty.length == 0, "empty array");
 
-    // the widened array is a copy: a write to it does not reach the original
-    const copy: number[] = written;
+    // an array declared `s32[]` is copied: a write to the copy does not reach the original
+    const integers: s32[] = [42, 1, 2];
+    const copy: number[] = integers;
     copy[1] = 100;
-    assert(written[1] == 1, "copy: original unchanged");
+    assert(integers[1] == 1, "copy: original unchanged");
     assert(copy[1] == 100, "copy: written");
+
+    // an untyped literal given where a `number[]` is expected is that array (#2306)
+    const shared: number[] = written;
+    shared[1] = 100;
+    assert(written[1] == 100, "shared: original changed");
 
     // module level: widened in the global initializer, after the writes before it
     assert(moduleWidened.length == 4, "module: length");

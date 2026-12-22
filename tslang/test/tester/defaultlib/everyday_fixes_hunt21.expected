@@ -1,0 +1,22 @@
+before the class
+make base
+make base.a
+init
+block base.a 3
+3 1.0 3
+2 9
+1.50 2.0 undefined
+[object WW] [object WW]
+4 4 40
+2
+4
+1 2
+[ 1, 2, 9 ] 4
+1
+undefined
+2
+none
+[ 1, 2, 9, 4 ]
+base.a 3 6
+[ 'a', 'b' ] [ 1.5, 2 ] [ 'a', 'b' ] 2 2
+done.

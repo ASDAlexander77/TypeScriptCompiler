@@ -2519,6 +2519,7 @@ namespace mlirgen
         for (auto &[location, name] : staticBlockConstructors)
         {
             addGlobalConstructor(location, name);
+            noteStaticConstructor(classDeclarationAST.operator->(), name);
         }
 
         staticBlockConstructors.clear();
@@ -4443,6 +4444,14 @@ namespace mlirgen
                         }
                     },
                     genContext);
+
+                // `static n = (log("init"), 3)`: the value is a constant, but what comes before it is run (#2301)
+                auto written = stripParentheses(propertyDeclaration->initializer);
+                if (written == SyntaxKind::BinaryExpression
+                    && (SyntaxKind)written.as<BinaryExpression>()->operatorToken == SyntaxKind::CommaToken)
+                {
+                    isConst = false;
+                }
 
                 if (!newClassPtr->isDeclaration)
                 {
@@ -7502,6 +7511,10 @@ genContext);
         auto funcName = getNameOfFunction(classMember, genContext);
 
         addGlobalConstructor(location, std::get<0>(funcName));
+        if (classMember->parent)
+        {
+            noteStaticConstructor(classMember->parent.operator->(), std::get<0>(funcName));
+        }
 
         return mlir::success();
     }
@@ -7530,7 +7543,10 @@ genContext);
 
                 if (staticConstructor)
                 {
+                    auto written = stripParentheses(propertyDeclaration->initializer);
                     auto isConst = !isRunTimeStaticInitializer(propertyDeclaration, genContext)
+                        && !(written == SyntaxKind::BinaryExpression
+                             && (SyntaxKind)written.as<BinaryExpression>()->operatorToken == SyntaxKind::CommaToken)
                         && isConstValue(propertyDeclaration->initializer, genContext);
                     if (isConst)
                     {

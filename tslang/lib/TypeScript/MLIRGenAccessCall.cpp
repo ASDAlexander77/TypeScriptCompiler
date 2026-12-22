@@ -942,7 +942,8 @@ namespace mlirgen
 
         // an integer (`1..toString()`: an integer literal is an s32) has the members a number has: the default
         // library declares them on `number`. A member `number` has not got either is reported for the integer.
-        if (!value && isa<mlir::IntegerType>(objectValue.getType()))
+        // (`xs.length.toString()`: a length is an index, #2286)
+        if (!value && isa<mlir::IntegerType, mlir::IndexType>(objectValue.getType()))
         {
             auto numberValue = builder.create<mlir_ts::CastOp>(location, getNumberType(), objectValue);
             if (evaluateProperty(location, numberValue, name.str(), genContext))
@@ -13566,6 +13567,14 @@ function __gpu_sort_T(__a: T[]) {
                         return;
                     }
 
+                    // `Number(s[i])`: a character is a string of one, read as a number (its code was the number, #2300)
+                    if ((name == "Number" || name == "BigInt") && isa<mlir_ts::CharType>(operands.front().getType()))
+                    {
+                        auto text = cast(location, getStringType(), operands.front(), genContext);
+                        value = text.failed_or_no_value() ? ValueOrLogicalResult(mlir::failure()) : cast(location, primitiveType, V(text), genContext);
+                        return;
+                    }
+
                     if (primitiveType)
                     {
                         value = operands.front().getType() == primitiveType
@@ -14200,6 +14209,17 @@ function __gpu_sort_T(__a: T[]) {
 
         auto classInfo = getClassInfoByFullName(classType.getName().getValue());
         return classInfo && classInfo->isDictionary ? classInfo : ClassInfo::TypePtr();
+    }
+
+    mlir::Type MLIRGenImpl::dictionaryValueTypeOf(mlir::Type type, const GenContext &genContext)
+    {
+        auto classInfo = dictionaryClassInfoOf(mth.stripOptionalType(type), genContext);
+        if (!classInfo || classInfo->typeParamsWithArgs.size() != 1)
+        {
+            return mlir::Type();
+        }
+
+        return classInfo->typeParamsWithArgs.begin()->getValue().second;
     }
 
     mlir::Type MLIRGenImpl::getObjectDictionaryType(mlir::Location location, mlir::Type valueType, const GenContext &genContext)

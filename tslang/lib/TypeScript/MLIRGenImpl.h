@@ -542,6 +542,19 @@ class MLIRGenImpl
     void addGlobalConstructor(mlir::Location location, StringRef funcName, bool afterGlobals = false,
                               std::optional<int64_t> reservedPriority = std::nullopt);
 
+    // the global constructors of a class of the file (its static fields', then its static blocks'), and the call of them where the
+    // class is written instead, among the file's own code (#2301)
+    llvm::DenseMap<const void *, SmallVector<std::string>> staticConstructorsOfClass;
+    void noteStaticConstructor(const void *classDeclaration, StringRef funcName)
+    {
+        auto &names = staticConstructorsOfClass[classDeclaration];
+        if (!llvm::is_contained(names, funcName))
+        {
+            names.push_back(funcName.str());
+        }
+    }
+    void runStaticConstructorsHere(Statement statement);
+
     mlir::LogicalResult generateGlobalEntryCode(mlir::Location location, NodeArray<Statement> statements,
                           bool hasDeferredStatements, const GenContext &genContext);
 
@@ -5033,6 +5046,7 @@ class MLIRGenImpl
                                                                    genContext.globalWrittenType, location);
             provisional->functionName = declaredConstFunction.name;
             provisional->functionLength = declaredConstFunction.length;
+            provisional->rejectedPromise = declaredRejectedPromise;
             if (!variableDeclarationInfo.isConst)
             {
                 provisional->setReadWriteAccess();
@@ -5719,6 +5733,13 @@ class MLIRGenImpl
                 isNamedByReceiver = false;
             }
 
+            // ...and one of an object the function becomes the `.call` of, `interface Fn { (x: number): string; desc?: string }`,
+            // which is no function type (#2295)
+            if (isNamedByReceiver && type && isa<mlir_ts::InterfaceType, mlir_ts::TupleType, mlir_ts::ObjectType>(type))
+            {
+                isNamedByReceiver = false;
+            }
+
             // ...as is any function type the function is adapted to: one with other parameters, or with a rest parameter
             // (`const f: (...a: number[]) => number = (a, b) => a + b`, #1683)
             if (isNamedByReceiver && type && mth.isAnyFunctionType(type))
@@ -6133,6 +6154,23 @@ class MLIRGenImpl
             return NoLiterals;
         }
     }
+
+    // `const p = Promise.reject(e)`: a rejected promise is an exception here, thrown where it was made, before any `p.catch(f)`
+    // or `try { await p }`. p is the reason instead, and is rejected at each place that reads it (#2305)
+    llvm::DenseSet<const void *> rejectedPromises;
+    bool declaredRejectedPromise = false;
+    bool readingRejectionReason = false;
+    bool isRejectedPromise(StringRef name)
+    {
+        if (rejectedPromises.empty() || readingRejectionReason)
+        {
+            return false;
+        }
+
+        auto declaration = declarationOfVariable(name);
+        return declaration && declaration->rejectedPromise;
+    }
+    void keepRejectionReason(VariableDeclaration item);
 
     // the local or the module's own variable of that name
     VariableDeclarationDOM::TypePtr declarationOfVariable(StringRef name)
@@ -9137,6 +9175,29 @@ class MLIRGenImpl
             && mth.isUnionTypeNeedsTag(location, unionType, baseType);
     }
 
+    // the optional of a tagged union without the member a test was false for: `number | Leaf | undefined` without `number` is
+    // `Leaf | undefined`. Null when the type is no such optional, or only null would be left
+    mlir::Type optionalUnionWithout(mlir::Location location, mlir::Type type, mlir::Type excluded)
+    {
+        auto optType = dyn_cast<mlir_ts::OptionalType>(type);
+        auto unionType = optType ? dyn_cast<mlir_ts::UnionType>(optType.getElementType()) : mlir_ts::UnionType();
+        if (!unionType || !isTaggedMemberBesidesNull(location, unionType, excluded))
+        {
+            return mlir::Type();
+        }
+
+        SmallVector<mlir::Type> rest;
+        for (auto member : unionType.getTypes())
+        {
+            if (member != excluded)
+            {
+                rest.push_back(member);
+            }
+        }
+
+        return mlir_ts::OptionalType::get(getUnionType(rest));
+    }
+
     mlir::LogicalResult addSafeCastStatement(mlir::Location location, StringRef parameterName, mlir::Value exprValue, mlir::Type safeType, bool inverse, ElseSafeCase* elseSafeCase, const GenContext &genContext)
     {
         // the narrowing is an `instanceof` test's: taken here, for its cast below only
@@ -9274,6 +9335,16 @@ class MLIRGenImpl
                 return addSafeCastStatement(location, parameterName, exprValue, newSafeType, false, nullptr, genContext);
             }
         }
+        // `typeof v !== "number"` of a `number | Leaf | undefined` (what a record's read gives, too): v is a `Leaf | undefined`
+        else if (auto restType = inverse ? optionalUnionWithout(location, exprValue.getType(), safeType) : mlir::Type())
+        {
+            if (elseSafeCase)
+            {
+                elseSafeCase->safeType = safeType;
+            }
+
+            return addSafeCastStatement(location, parameterName, exprValue, restType, false, nullptr, genContext);
+        }
         // `typeof x === "number"` of an `x?: number | string`: the test says there is a value, so the union is
         // taken out of the optional as it is and narrowed. Cast whole, it warned "casting from optional (undefined)
         // value", with no location (TSLANG 167)
@@ -9287,6 +9358,14 @@ class MLIRGenImpl
                                    [](mlir::Type member) { return isa<mlir_ts::NullType, mlir_ts::UndefinedType>(member); })
                      || isTaggedMemberBesidesNull(location, mlir::cast<mlir_ts::UnionType>(optType.getElementType()), safeType)))
         {
+            if (elseSafeCase)
+            {
+                if (auto restType = optionalUnionWithout(location, exprValue.getType(), safeType))
+                {
+                    elseSafeCase->safeType = restType;
+                }
+            }
+
             auto unionValue = builder.create<mlir_ts::ValueOp>(location, optType.getElementType(), exprValue);
             return addSafeCastStatement(location, parameterName, unionValue, safeType, false, nullptr, genContext);
         }
@@ -9348,6 +9427,21 @@ class MLIRGenImpl
                     auto hasValue = builder.create<mlir_ts::HasValueOp>(location, getBooleanType(), exprValue);
                     auto value = builder.create<mlir_ts::ValueOrDefaultOp>(location, exprOptType.getElementType(), exprValue);
                     auto narrowed = builder.create<mlir_ts::CastOp>(location, safeOptType.getElementType(), value);
+                    castedValue = builder.create<mlir_ts::OptionalValueOp>(location, safeType, narrowed, hasValue);
+                }
+            }
+
+            // ...or to the optional of its one member left
+            if (exprOptType && safeOptType && !castedValue)
+            {
+                auto exprUnionType = dyn_cast<mlir_ts::UnionType>(exprOptType.getElementType());
+                mlir::Type exprBaseType;
+                if (exprUnionType && llvm::is_contained(exprUnionType.getTypes(), safeOptType.getElementType())
+                    && mth.isUnionTypeNeedsTag(location, exprUnionType, exprBaseType))
+                {
+                    auto hasValue = builder.create<mlir_ts::HasValueOp>(location, getBooleanType(), exprValue);
+                    auto value = builder.create<mlir_ts::ValueOrDefaultOp>(location, exprUnionType, exprValue);
+                    auto narrowed = builder.create<mlir_ts::GetValueFromUnionOp>(location, safeOptType.getElementType(), value);
                     castedValue = builder.create<mlir_ts::OptionalValueOp>(location, safeType, narrowed, hasValue);
                 }
             }
@@ -20586,7 +20680,10 @@ class MLIRGenImpl
         auto access = callExpression->expression.as<PropertyAccessExpression>();
         auto member = MLIRHelper::getName(access->name);
         // (`Promise.reject(e).then(f)`: never called)
-        if (member == "then" && stripParentheses(access->expression) == SyntaxKind::CallExpression
+        if (member == "then"
+            && (stripParentheses(access->expression) == SyntaxKind::CallExpression
+                || (stripParentheses(access->expression) == SyntaxKind::Identifier
+                    && isRejectedPromise(MLIRHelper::getName(stripParentheses(access->expression).as<Identifier>()))))
             && isa_and_nonnull<mlir_ts::NeverType>(evaluate(access->expression, genContext)))
         {
             return access->expression;
@@ -20733,6 +20830,9 @@ class MLIRGenImpl
     llvm::StringSet<> templateStringsParameters;
     // an array literal the compiler made of a template's strings: their texts as written
     llvm::DenseMap<const void *, SmallVector<std::string>> templateRawTexts;
+    // the literals that are a [key, value] pair, not an array of a union (notePairLiterals)
+    llvm::DenseSet<const void *> pairLiterals;
+    void notePairLiterals(Expression entries);
 
     // `print` or `console.log` given for a function of N parameters: `(a, b) => print(a, b)`. Neither is a function value: each
     // call makes text of its own arguments. Null for anything else, or where what asks is no function
@@ -21564,6 +21664,30 @@ class MLIRGenImpl
     static constexpr const char *FUNCTION_NAME_TEXT = ".function_name_text";
     mlir::Value functionNameText(mlir::Location location, mlir::Value value);
     void makeFunctionNameText();
+    // `f.length` of such a value (#2304), asked the same way. A function that is not of the module has what its type says
+    static constexpr const char *FUNCTION_LENGTH_NAME = ".function_length";
+    mlir::Value functionAddress(mlir::Location location, mlir::Value value);
+    mlir::Value functionLengthAtRunTime(mlir::Location location, mlir::Value value);
+    void makeFunctionLength();
+    // a function by its address: `result` is `valueOf` it where it is one of `functions`, taken as values by the module
+    void chooseByFunctionAddress(mlir::Location location, mlir::Value address, mlir::Value result,
+                                 llvm::function_ref<bool(StringRef)> has, llvm::function_ref<mlir::Value(StringRef)> valueOf);
+    // the parameters before the first optional one
+    static int functionLengthOf(mlir::ArrayRef<mlir::Type> inputs, bool hasRest)
+    {
+        auto length = 0;
+        for (auto input : hasRest && !inputs.empty() ? inputs.drop_back() : inputs)
+        {
+            if (isa<mlir_ts::OptionalType>(input))
+            {
+                break;
+            }
+
+            length++;
+        }
+
+        return length;
+    }
 
     // types a keys adapter is being made for: a class with a field of its own type is not made twice
     llvm::DenseSet<uint64_t> anyKeysAdaptersInProgress;
@@ -26975,6 +27099,10 @@ class MLIRGenImpl
         return mlir::success();
     }    
 
+    // `type Rec = { [k: string]: number | Rec }` (#2303), by the index signature: `number | Rec` with the dictionary written in it
+    llvm::DenseMap<const void *, TypeNode> recordValueTypes;
+    void splitRecordOfItself(TypeAliasDeclaration typeAliasDeclarationAST, StringRef name);
+
     mlir::LogicalResult mlirGen(TypeAliasDeclaration typeAliasDeclarationAST, const GenContext &genContext)
     {
         auto namePtr = MLIRHelper::getName(typeAliasDeclarationAST->name, stringAllocator);
@@ -27015,6 +27143,7 @@ class MLIRGenImpl
             }
             else
             {
+                splitRecordOfItself(typeAliasDeclarationAST, namePtr);
                 if (hasExportModifier)
                 {
                     // registered unresolved first, so a mention of itself inside is found - and
@@ -28836,6 +28965,37 @@ class MLIRGenImpl
     // the functions declared `async`, by their full names: what a call of one gives is a promise (#2032)
     llvm::StringSet<> asyncFunctionNames;
 
+    // a type whose values are copied, and own nothing
+    bool isPlainValueType(mlir::Type type)
+    {
+        return type && (type.isIntOrIndexOrFloat() || isa<mlir_ts::NumberType, mlir_ts::BooleanType, mlir_ts::CharType>(type));
+    }
+
+    // the fields of an object type, held by reference or not
+    mlir_ts::TupleType callableObjectFields(mlir::Type type)
+    {
+        if (auto objectType = dyn_cast_or_null<mlir_ts::ObjectType>(type))
+        {
+            type = objectType.getStorageType();
+        }
+
+        return dyn_cast_or_null<mlir_ts::TupleType>(type);
+    }
+
+    // the function type of the call signature of `{ (x: number): string; desc?: string }`, whose first field is `.call`
+    mlir::Type callableObjectCallType(mlir::Type type)
+    {
+        auto tupleType = callableObjectFields(type);
+        if (!tupleType || tupleType.size() < 2
+            || tupleType.getFieldInfo(0).id != MLIRHelper::TupleFieldName(CALL_FIELD_NAME, builder.getContext())
+            || !mth.isAnyFunctionType(tupleType.getFieldInfo(0).type))
+        {
+            return mlir::Type();
+        }
+
+        return tupleType.getFieldInfo(0).type;
+    }
+
     // The function type of the call signature of an interface of that one member that stays an interface (it names
     // another such interface that names it: callSignatureOnlyType), without the `this` its method takes: what a
     // function given to it is made as (an arrow's parameter and result types), before it becomes the object of its
@@ -29615,6 +29775,8 @@ class MLIRGenImpl
 
     // a string index signature's value (OBJECT_DICTIONARY_CLASS_NAME): see MLIRGenAccessCall.cpp
     ClassInfo::TypePtr dictionaryClassInfoOf(mlir::Type type, const GenContext &genContext);
+    // T of a dictionary `{ [k: string]: T }`; null for any other type
+    mlir::Type dictionaryValueTypeOf(mlir::Type type, const GenContext &genContext);
     mlir::Type getObjectDictionaryType(mlir::Location location, mlir::Type valueType, const GenContext &genContext);
     mlir::Type instantiatedDictionaryType(mlir::Location location, mlir::Type type, const GenContext &genContext);
     // the constant key of a computed property name an object literal's check for a dictionary made already
@@ -29637,6 +29799,8 @@ class MLIRGenImpl
     std::optional<ValueOrLogicalResult> castIterableToIterator(mlir::Location location, mlir::Value value,
         mlir::Type baseValueType, mlir_ts::InterfaceType interfaceType, const GenContext &genContext);
     mlir::Type iteratorElementType(mlir_ts::InterfaceType interfaceType);
+    ValueOrLogicalResult castLengthToInterface(mlir::Location location, mlir::Value value, mlir::Type baseValueType,
+        mlir_ts::InterfaceType interfaceType, const GenContext &genContext);
     mlir::Type elementTypeOfIterated(mlir::Type type);
     std::optional<ValueOrLogicalResult> castIteratorToIterator(mlir::Location location, mlir::Value value,
         mlir_ts::InterfaceType srcInterfaceType, mlir_ts::InterfaceType interfaceType, const GenContext &genContext);
@@ -29644,7 +29808,8 @@ class MLIRGenImpl
         mlir_ts::ClassType classType, const GenContext &genContext);
     std::optional<ValueOrLogicalResult> mlirGenObjectLiteralAsDictionary(mlir::Location location,
         ObjectLiteralExpression objectLiteral, const GenContext &genContext);
-    void collectFieldsNumberAtUse(ObjectLiteralExpression objectLiteral, llvm::StringSet<> &fields, const GenContext &genContext);
+    // (`numberArray`: for an array literal, the `number[]` it is given to)
+    void collectFieldsNumberAtUse(Expression literal, llvm::StringSet<> &fields, const GenContext &genContext, mlir::Type *numberArray = nullptr);
 
     mlir::Type unionMemberNamedByLiteral(mlir_ts::UnionType unionType, ObjectLiteralExpression objectLiteral,
         const GenContext &genContext);
@@ -29676,6 +29841,7 @@ class MLIRGenImpl
     ValueOrLogicalResult mlirGenTableText(mlir::Location location, mlir::Value value, mlir::Value columns, const GenContext &genContext);
     ValueOrLogicalResult mlirGenTableCell(mlir::Location location, mlir::Value value, const GenContext &genContext);
     ValueOrLogicalResult mlirGenTableRow(mlir::Location location, mlir::Value value, const GenContext &genContext);
+    ValueOrLogicalResult mlirGenInspectDeep(mlir::Location location, mlir::Value value, mlir::Value depth, const GenContext &genContext);
     bool tableFieldsOf(mlir::Type type, SmallVector<std::string> &names, llvm::StringSet<> &optionals);
 
     ValueOrLogicalResult callInspectOwnHelper(mlir::Location location, mlir::Value value, const GenContext &genContext);

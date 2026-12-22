@@ -852,9 +852,56 @@ export function createHost(options = {})
     const jsFlags = (flags) => "d" + (flags.includes("i") ? "i" : "") + (flags.includes("m") ? "m" : "") + (flags.includes("s") ? "s" : "");
     // the search starts at `position` of the text, whose characters before it `^` and `\b` look at; the match's places
     // are counted from there, and `text` is what is after it, as std::cmatch's are
+    // (characters, not bytes, are what a pattern matches: `/./` of "é" is all of it, `[\u0300-\u036f]` one character, as the
+    // library's own engine has it. The text and the pattern are read as UTF-8 and matched as JavaScript does, and the match is
+    // told in bytes. A text that is no UTF-8 - a part of a character - is matched by its bytes)
+    const fatalDecoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+    const fromUtf8 = (bytes) =>
+    {
+        // eslint-disable-next-line no-control-regex
+        if (/^[\x00-\x7f]*$/.test(bytes)) return bytes;
+        try { return fatalDecoder.decode(Uint8Array.from(bytes, (c) => c.charCodeAt(0))); } catch { return null; }
+    };
+    const toUtf8 = (text) =>
+    {
+        // eslint-disable-next-line no-control-regex
+        if (/^[\x00-\x7f]*$/.test(text)) return text;
+        let bytes = "";
+        for (const byte of utf8Encoder.encode(text)) bytes += String.fromCharCode(byte);
+        return bytes;
+    };
+    const characterRegExp = (source, flags, text) =>
+    {
+        const plain = "g" + jsFlags(flags);
+        const pairs = /[\ud800-\udfff]/;
+        if (flags.includes("u") || flags.includes("v") || /\\[pP]\{|\\u\{/.test(source) || pairs.test(source) || pairs.test(text))
+        {
+            // (a pattern "u" is too strict for is taken as it is)
+            try { return new RegExp(source, plain + "u"); } catch { /* as below */ }
+        }
+
+        return new RegExp(source, plain);
+    };
     const searchFrom = (expr, flags, s, position) =>
     {
         const from = N(position), text = readLatin1(s);
+        const source = fromUtf8(readLatin1(expr)), characters = fromUtf8(text);
+        if (source !== null && characters !== null)
+        {
+            // (from inside a character: the next one)
+            let start = from;
+            while (start < text.length && (text.charCodeAt(start) & 0xc0) === 0x80) start++;
+            const re = characterRegExp(source, readStr(flags), characters);
+            re.lastIndex = fromUtf8(text.slice(0, start)).length;
+            const found = re.exec(characters);
+            if (!found) return null;
+            const place = (at) => toUtf8(characters.slice(0, at)).length - from;
+            const m = Array.from(found, (part) => part === undefined ? undefined : toUtf8(part));
+            m.index = place(found.index);
+            m.indices = found.indices.map((at) => at && [place(at[0]), place(at[1])]);
+            return { m, text: text.slice(from) };
+        }
+
         const re = new RegExp(readLatin1(expr), "g" + jsFlags(readStr(flags)));
         re.lastIndex = from;
         const m = re.exec(text);
@@ -1268,7 +1315,7 @@ export function createHost(options = {})
         // JavaScript's own RegExp, with its "u" mode for a property escape, whose name only that mode checks
         regexp_check: (expr, flags) =>
         {
-            const source = readLatin1(expr);
+            const source = fromUtf8(readLatin1(expr)) ?? readLatin1(expr);
             try
             {
                 new RegExp(source, jsFlags(readStr(flags)) + (/\\[pP]\{/.test(source) ? "u" : ""));
@@ -1321,9 +1368,12 @@ export function createHost(options = {})
         {
             try
             {
-                const text = readLatin1(s);
-                const repl = readLatin1(replacement);
-                const re = new RegExp(readLatin1(expr), "g" + jsFlags(readStr(flags)));
+                const source = fromUtf8(readLatin1(expr)), characters = fromUtf8(readLatin1(s)), given = fromUtf8(readLatin1(replacement));
+                const areCharacters = source !== null && characters !== null && given !== null;
+                const text = areCharacters ? characters : readLatin1(s);
+                const repl = areCharacters ? given : readLatin1(replacement);
+                const re = areCharacters ? characterRegExp(source, readStr(flags), text)
+                    : new RegExp(readLatin1(expr), "g" + jsFlags(readStr(flags)));
                 const result = text.replace(re, (...a) =>
                 {
                     const groupsAt = typeof a[a.length - 1] === "object" ? a.length - 3 : a.length - 2;
@@ -1331,7 +1381,7 @@ export function createHost(options = {})
                     m.index = a[groupsAt];
                     return formatMatch(m, text, repl);
                 });
-                return P(mallocBytesZ(latin1Bytes(result)));
+                return P(mallocBytesZ(areCharacters ? utf8Encoder.encode(result) : latin1Bytes(result)));
             }
             catch (e) { regexError(e); return P(0); }
         },

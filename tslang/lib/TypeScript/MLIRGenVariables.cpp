@@ -556,6 +556,7 @@ namespace mlirgen
         auto varDecl = variableDeclarationInfo.createVariableDeclaration(location, genContext);
         varDecl->functionName = declaredConstFunction.name;
         varDecl->functionLength = declaredConstFunction.length;
+        varDecl->rejectedPromise = declaredRejectedPromise;
         if (genContext.usingVars != nullptr && varDecl->getUsing())
         {
             varDecl->setDisposeGuard(variableDeclarationInfo.disposeGuard);
@@ -2396,6 +2397,7 @@ namespace mlirgen
             || (item->internalFlags & InternalFlags::ForceConstRef) == InternalFlags::ForceConstRef;
         // (a variable declared inside the initializer has its own, or none)
         MLIRValueGuard<WrittenFunction> functionGuard(declaredConstFunction, isConstVariable ? writtenFunctionOf(item) : WrittenFunction());
+        MLIRValueGuard<bool> rejectedGuard(declaredRejectedPromise, rejectedPromises.contains(item.operator->()));
         // (asked before the variable is declared: in `let x = x0` the name of another one)
         auto wideningLiterals = [&]() -> unsigned {
             return !item->type && item->initializer && item->name == SyntaxKind::Identifier
@@ -3403,9 +3405,38 @@ namespace mlirgen
             // we need it for support "undefined type" in 'let' without initialization
             item->parent = variableDeclarationListAST;
             // ...and an untyped literal its value finds its declaration from it (collectFieldsNumberAtUse, #1316)
-            if (!item->type && item->initializer && item->initializer == SyntaxKind::ObjectLiteralExpression)
+            if (!item->type && item->initializer
+                && (item->initializer == SyntaxKind::ObjectLiteralExpression || item->initializer == SyntaxKind::ArrayLiteralExpression))
             {
                 item->initializer->parent = item;
+            }
+
+            if ((variableDeclarationListAST->flags & NodeFlags::Const) == NodeFlags::Const || genContext.rootStatementWasConst)
+            {
+                keepRejectionReason(item);
+            }
+
+            // `const walk = function* (n) { ... yield* walk(n - 1) ... }`: a generator's body is a function inside it, which finds
+            // the function by a name of its own, not the const being made - named as JavaScript names it (#2299)
+            if (item->name == SyntaxKind::Identifier && item->initializer && item->initializer == SyntaxKind::FunctionExpression
+                && item->initializer.as<FunctionExpression>()->asteriskToken && !item->initializer.as<FunctionExpression>()->name
+                && (variableDeclarationListAST->flags & NodeFlags::Const) == NodeFlags::Const)
+            {
+                auto generator = item->initializer.as<FunctionExpression>();
+                auto itemName = MLIRHelper::getName(item->name);
+                auto callsItself = false;
+                FilterVisitorAST<Identifier> nameVisitor(SyntaxKind::Identifier, [&](Identifier identifier) {
+                    callsItself = callsItself || MLIRHelper::getName(identifier) == itemName;
+                });
+                nameVisitor.visit(generator->body);
+                if (callsItself)
+                {
+                    NodeFactory nf(NodeFactoryFlags::None);
+                    auto ownName = nf.createIdentifier(stows(itemName));
+                    ownName->pos = item->name->pos;
+                    ownName->_end = item->name->_end;
+                    generator->name = ownName;
+                }
             }
 
             // --export filters by name, and one statement can declare several names. Only a
@@ -4806,6 +4837,121 @@ namespace mlirgen
         }
 
         return mlir::Value();
+    }
+
+    void MLIRGenImpl::keepRejectionReason(VariableDeclaration item)
+    {
+        if (item->name != SyntaxKind::Identifier || !item->initializer || rejectedPromises.contains(item.operator->()))
+        {
+            return;
+        }
+
+        auto call = stripParentheses(item->initializer);
+        if (call != SyntaxKind::CallExpression || call.as<CallExpression>()->arguments.size() != 1
+            || call.as<CallExpression>()->arguments.front() == SyntaxKind::SpreadElement
+            || call.as<CallExpression>()->expression != SyntaxKind::PropertyAccessExpression)
+        {
+            return;
+        }
+
+        auto access = call.as<CallExpression>()->expression.as<PropertyAccessExpression>();
+        if (access->expression != SyntaxKind::Identifier || MLIRHelper::getName(access->expression.as<Identifier>()) != "Promise"
+            || MLIRHelper::getName(access->name) != "reject")
+        {
+            return;
+        }
+
+        rejectedPromises.insert(item.operator->());
+        item->initializer = call.as<CallExpression>()->arguments.front();
+        item->type = undefined;
+    }
+
+    // `type Rec = { [k: string]: number | Rec }`: a dictionary can hold only itself by name (recursiveAliasDictionary), so
+    // what it holds is made the alias that names itself: `type .Rec_value = number | { [k: string]: .Rec_value }` and
+    // `type Rec = { [k: string]: .Rec_value }` (an `interface Rec` with only that signature too, #2303)
+    void MLIRGenImpl::splitRecordOfItself(TypeAliasDeclaration typeAliasDeclarationAST, StringRef name)
+    {
+        if (typeAliasDeclarationAST->type != SyntaxKind::TypeLiteral || !getGenericClassInfoByFullName(OBJECT_DICTIONARY_CLASS_NAME))
+        {
+            return;
+        }
+
+        auto members = typeAliasDeclarationAST->type.as<TypeLiteralNode>()->members;
+        if (members.size() != 1 || members.front() != SyntaxKind::IndexSignature)
+        {
+            return;
+        }
+
+        auto signature = ts::Node(members.front()).as<IndexSignatureDeclaration>();
+        auto valueName = "." + name.str() + "_value";
+        auto registerValue = [&](TypeNode valueType) {
+            getTypeAliasMap().insert({StringRef(valueName).copy(stringAllocator), {mlir::Type(), valueType}});
+        };
+
+        // (the declaration is met in each pass over the file)
+        auto key = static_cast<const void *>(signature.operator->());
+        if (auto found = recordValueTypes.find(key); found != recordValueTypes.end())
+        {
+            registerValue(found->second);
+            return;
+        }
+
+        if (!signature->type || signature->type != SyntaxKind::UnionType || signature->parameters.size() != 1 || !signature->parameters.front()->type
+            || (signature->parameters.front()->type != SyntaxKind::StringKeyword && signature->parameters.front()->type != SyntaxKind::NumberKeyword))
+        {
+            return;
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        auto placed = [](auto made, Node source) {
+            made->pos = source->pos;
+            made->_end = source->_end;
+            return made;
+        };
+
+        auto namesItself = false;
+        std::function<TypeNode(TypeNode)> withoutName = [&](TypeNode type) -> TypeNode {
+            if (type == SyntaxKind::ParenthesizedType)
+            {
+                return withoutName(type.as<ParenthesizedTypeNode>()->type);
+            }
+
+            if (type == SyntaxKind::ArrayType)
+            {
+                return placed(nf.createArrayTypeNode(withoutName(type.as<ArrayTypeNode>()->elementType)), type).as<TypeNode>();
+            }
+
+            if (type == SyntaxKind::UnionType)
+            {
+                NodeArray<TypeNode> types;
+                for (auto member : type.as<UnionTypeNode>()->types)
+                {
+                    types.push_back(withoutName(member));
+                }
+
+                return placed(nf.createUnionTypeNode(types), type).as<TypeNode>();
+            }
+
+            if (type == SyntaxKind::TypeReference && type.as<TypeReferenceNode>()->typeName == SyntaxKind::Identifier
+                && type.as<TypeReferenceNode>()->typeArguments.empty()
+                && MLIRHelper::getName(type.as<TypeReferenceNode>()->typeName.as<Identifier>()) == name)
+            {
+                namesItself = true;
+                return placed(nf.createTypeLiteralNode(members), type).as<TypeNode>();
+            }
+
+            return type;
+        };
+
+        auto valueType = withoutName(signature->type);
+        if (!namesItself)
+        {
+            return;
+        }
+
+        signature->type = placed(nf.createTypeReferenceNode(nf.createIdentifier(stows(valueName)).as<Node>()), signature->type).as<TypeNode>();
+        recordValueTypes[key] = valueType;
+        registerValue(valueType);
     }
 
     // `type Node = { value: number, next: Node }`: the declaration names itself, and each mention
