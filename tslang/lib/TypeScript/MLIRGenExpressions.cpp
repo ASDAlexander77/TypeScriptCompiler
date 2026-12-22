@@ -1,5 +1,6 @@
 // Expression-level code generation methods of MLIRGenImpl (see MLIRGenImpl.h).
 
+#include "llvm/ADT/ScopeExit.h"
 #include "MLIRGenImpl.h"
 
 #include "mlir/Dialect/Async/IR/Async.h"
@@ -11326,6 +11327,15 @@ namespace mlirgen
             return;
         }
 
+        // (`xs` given where an `s32[]` is expected too: it stays an array of integers, and is copied where a `number[]` is)
+        auto isGivenAsIntegers = false;
+        auto keepIntegers = llvm::make_scope_exit([&]() {
+            if (isGivenAsIntegers)
+            {
+                *numberArray = mlir::Type();
+            }
+        });
+
         std::function<void(mlir::Type)> expectsShape;
         // (a literal in an array literal: the element type of the array type expected, #1786)
         auto expects = [&](mlir::Type type) {
@@ -11370,6 +11380,7 @@ namespace mlirgen
                     *numberArray = type;
                 }
 
+                isGivenAsIntegers = isGivenAsIntegers || (innermost != type && isa_and_nonnull<mlir::IntegerType>(innermost));
                 return;
             }
 
