@@ -10542,15 +10542,22 @@ namespace mlirgen
         // union is, and null is not a number.
         if (auto unionType = dyn_cast<mlir_ts::UnionType>(value.getType()))
         {
-            mlir::Type baseType;
-            if (mth.isUnionTypeNeedsTag(loc(nonNullExpression), unionType, baseType))
+            SmallVector<mlir::Type> members;
+            llvm::copy_if(unionType.getTypes(), std::back_inserter(members),
+                [](mlir::Type member) { return !isa<mlir_ts::NullType>(member); });
+            if (members.size() == 1 && members.size() != unionType.getTypes().size())
             {
-                SmallVector<mlir::Type> members;
-                llvm::copy_if(unionType.getTypes(), std::back_inserter(members),
-                    [](mlir::Type member) { return !isa<mlir_ts::NullType>(member); });
-                if (members.size() == 1 && members.size() != unionType.getTypes().size())
+                mlir::Type baseType;
+                if (mth.isUnionTypeNeedsTag(loc(nonNullExpression), unionType, baseType))
                 {
                     return V(builder.create<mlir_ts::GetValueFromUnionOp>(loc(nonNullExpression), members.front(), value));
+                }
+
+                // ...and of a `string | null`, whose null is the pointer itself, the same pointer: left a union, `s.length + s`
+                // of a `const s = w!` was the number alone (#2396), and `Object.keys(r)` of a Record was refused (#2397)
+                if (baseType == members.front())
+                {
+                    return V(builder.create<mlir_ts::CastOp>(loc(nonNullExpression), baseType, value));
                 }
             }
         }
