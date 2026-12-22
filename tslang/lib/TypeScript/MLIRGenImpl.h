@@ -14400,8 +14400,11 @@ class MLIRGenImpl
                 givenType = getNumberType();
             }
 
+            // (not null or undefined: `hn = null; if (hn) hn()` tests the variable as before, which a null type could
+            // not be tested for truth)
             if (!unionType || genContext.allocateVarsInContextThis || !plainLoad.getReference().getDefiningOp<mlir_ts::VariableOp>() ||
-                !llvm::is_contained(unionType.getTypes(), givenType))
+                !llvm::is_contained(unionType.getTypes(), givenType) ||
+                isa<mlir_ts::NullType, mlir_ts::UndefinedType>(givenType))
             {
                 return;
             }
@@ -21203,6 +21206,25 @@ class MLIRGenImpl
 
         auto isLoose = opCode == SyntaxKind::EqualsEqualsToken || opCode == SyntaxKind::ExclamationEqualsToken;
         auto isNullish = [](mlir::Type type) { return isa<mlir_ts::NullType>(type) || isa<mlir_ts::UndefinedType>(type); };
+
+        // an object strictly compared with a number, a string or a boolean is never the same value (`v === 3` of a
+        // `v: C | number` given an object, which the assignment narrows to C, #2073): no comparison of a pointer
+        // with a number to make
+        if (!isLoose)
+        {
+            auto isObject = [](mlir::Type type) {
+                return isa<mlir_ts::ClassType, mlir_ts::ObjectType, mlir_ts::ArrayType, mlir_ts::InterfaceType>(type);
+            };
+            auto isPrimitive = [&](mlir::Type type) {
+                type = mth.stripLiteralType(type);
+                return mth.isNumericType(type) || isa<mlir_ts::StringType, mlir_ts::BooleanType, mlir_ts::CharType>(type);
+            };
+            if ((isObject(leftValue.getType()) && isPrimitive(rightValue.getType())) ||
+                (isPrimitive(leftValue.getType()) && isObject(rightValue.getType())))
+            {
+                return mlirGenBooleanValue(location, isNotEquals);
+            }
+        }
 
         mlir::Value otherValue;
         mlir::Type nullishType;
