@@ -333,9 +333,23 @@ namespace mlirgen
                     return mlir::failure();
                 }
 
+                // (an element of an alias that holds itself, held alike in both: its box as it is)
+                if (srcTupleType.getFieldInfo(index).type == fieldInfo.type && MLIRTypeHelper::boxedAliasBody(fieldInfo.type))
+                {
+                    values.push_back(builder.create<mlir_ts::ExtractPropertyOp>(location, fieldInfo.type, value,
+                                                                                MLIRHelper::getStructIndex(builder, index)));
+                    continue;
+                }
+
                 MLIRPropertyAccessCodeLogic cl(compileOptions, builder, location, value, builder.getI32IntegerAttr(index));
                 auto value = cl.Tuple(srcTupleType, true);
                 VALIDATE(value, location)
+                // (read out of the box it is held in, put in one again: recursiveAliasTupleElement)
+                if (MLIRTypeHelper::boxedAliasBody(fieldInfo.type))
+                {
+                    CAST(value, location, fieldInfo.type, value, genContext)
+                }
+
                 values.push_back(value);
             }
             else
@@ -2468,6 +2482,24 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
 
         if (auto tupleType = dyn_cast<mlir_ts::TupleType>(type))
         {
+            // (one that holds itself, `type Ast = number | [string, Ast, Ast]`: its text made inline has no end, #2223)
+            auto holdsItself = llvm::any_of(tupleType.getFields(), [](auto &field) { return !!MLIRTypeHelper::boxedAliasBody(field.type); });
+            if (holdsItself && llvm::is_contained(typesBeingPrinted, type))
+            {
+                return callInspectOwnHelper(location, value, genContext);
+            }
+
+            if (holdsItself)
+            {
+                typesBeingPrinted.push_back(type);
+            }
+
+            auto popPrinted = llvm::make_scope_exit([&]() {
+                if (holdsItself)
+                {
+                    typesBeingPrinted.pop_back();
+                }
+            });
             return castTupleToString(location, value, tupleType, tupleType.getFields(), true, genContext);
         }
 
@@ -2595,9 +2627,11 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
     ValueOrLogicalResult MLIRGenImpl::callInspectOwnHelper(mlir::Location location, mlir::Value value, const GenContext &genContext)
     {
         auto helperName = "inspect_own_" + std::to_string(MLIRHelper::hashOfType(value.getType()));
+        // (what is too deep is told an array from an object: a tuple is one)
+        std::string tooDeep = isa<mlir_ts::TupleType>(value.getType()) ? "\\x01Array\\x02[\\x02\\x03" : "\\x01Object\\x02{\\x02\\x03";
         return callInspectHelper(location, helperName,
             "function __" + helperName + "<TInspectOwn>(__o: TInspectOwn): string {\n"
-            "    let __s = \"\\x01Object\\x02{\\x02\\x03\";\n"
+            "    let __s = \"" + tooDeep + "\";\n"
             "    if (__inspect_enter(1) < 4) __s = __inspect_own(__o);\n"
             "    __inspect_enter(-1);\n"
             "    return __s;\n"
@@ -3070,6 +3104,21 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
 
         auto valueType = value.getType();
 
+        // a tuple's element that is the alias the tuple is in, held in a box (recursiveAliasTupleElement, #2223)
+        if (auto body = MLIRTypeHelper::boxedAliasBody(type))
+        {
+            auto held = cast(location, body, value, genContext, disableStrictNullCheck);
+            EXIT_IF_FAILED_OR_NO_VALUE(held)
+            // (the box holds a reference of its own, as an array literal does of its elements)
+            mlirGenRetainCaptured(location, mlir::ValueRange{V(held)});
+            return V(builder.create<mlir_ts::CreateArrayOp>(location, type, mlir::ValueRange{V(held)}));
+        }
+
+        if (MLIRTypeHelper::boxedAliasBody(valueType))
+        {
+            return cast(location, type, MLIRCodeLogic(builder, compileOptions).openAliasBox(location, value), genContext, disableStrictNullCheck);
+        }
+
         // `o as { b: [number, string] }` of an `o` whose `b` is an array: its first elements, as `a as [number, string]` is (#2361)
         if (arraysAssertedAsTuples && isa<mlir_ts::ArrayType>(valueType))
         {
@@ -3317,6 +3366,15 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         // one was a bare class reference with nothing to lower to ("failed to legalize operation 'ts.ClassRef'")
         if (isa<mlir_ts::ConstructFunctionType>(type))
         {
+            // (the value of a class that holds locals: 'typeof C' has no place for them either, #2364)
+            if (auto classType = dyn_cast<mlir_ts::ClassType>(valueType))
+            {
+                if (auto classInfo = getClassInfoByFullName(classType.getName().getValue()); classInfo && classInfo->holdsCaptures())
+                {
+                    return mlirGenConstructorFactory(location, classType, mlir::cast<mlir_ts::ConstructFunctionType>(type), genContext);
+                }
+            }
+
             emitError(location) << TSLANG_CODE(20341) << "a value of the constructor type '" << to_print(type)
                                 << "' is not supported: use the class's type, 'typeof C'";
             return mlir::failure();
@@ -4532,6 +4590,31 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                     return mlirGenCallThisMethod(location, value, TO_STRING, undefined, undefined, genContext);
                 }
 
+                // `type Ast = number | [string, Ast, Ast]`: a function of the type, whose text of an element calls it again
+                // (made inline it has no end, #2223)
+                if (llvm::any_of(srcTupleType.getFields(), [](auto &field) { return !!MLIRTypeHelper::boxedAliasBody(field.type); }))
+                {
+                    std::string source;
+                    for (auto [index, field] : enumerate(srcTupleType.getFields()))
+                    {
+                        auto elementType = MLIRTypeHelper::boxedAliasBody(field.type);
+                        auto elementUnion = dyn_cast<mlir_ts::UnionType>(elementType ? elementType : field.type);
+                        auto hasNull = elementUnion && llvm::any_of(elementUnion.getTypes(), [](mlir::Type member) {
+                            return isa<mlir_ts::NullType>(member); });
+                        auto element = "__t[" + std::to_string(index) + "]";
+                        source += index > 0 ? "    __s += \",\";\n" : "";
+                        source += (hasNull ? "    if (" + element + " !== null) __s += " : "    __s += ") + element + ";\n";
+                    }
+
+                    auto helperName = "recursive_tuple_text_" + std::to_string(MLIRHelper::hashOfType(srcTupleType));
+                    return callInspectHelper(location, helperName,
+                        "function __" + helperName + "<TRecursiveTuple>(__t: TRecursiveTuple): string {\n"
+                        "    let __s = \"\";\n" + source +
+                        "    return __s;\n"
+                        "}\n",
+                        value, genContext);
+                }
+
                 return castTupleToString(location, value, srcTupleType, srcTupleType.getFields(), false, genContext);
             }
         }
@@ -4990,10 +5073,10 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
 
         // info, we add "_" extra as scanner append "_" in front of "__";
         // one left early is closed by its return(), which closes the Generator it reads: an object of the two, not a
-        // generator, which would have to be resumed to do so (#2106). (Not under -mm=own, whose for...of calls none)
-        auto closes = [&](mlir_ts::InterfaceType type) {
+        // generator, which would have to be resumed to do so (#2106). (Under -mm=own by its __close(), which takes no value to keep)
+        auto closes = [&](mlir_ts::InterfaceType type, StringRef name = "return") {
             auto interfaceInfo = getInterfaceInfoByFullName(type.getName().getValue());
-            return interfaceInfo && interfaceInfo->findField(builder.getStringAttr("return"));
+            return interfaceInfo && interfaceInfo->findField(builder.getStringAttr(name));
         };
         auto closing = compileOptions.memoryModel != MemoryModelOwn && (!srcInterfaceType || closes(srcInterfaceType))
                        && closes(interfaceType);
@@ -5004,7 +5087,9 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             return std::nullopt;
         }
 
-        auto funcName = closingObject ? ".object_iterator_values_closing" : closing ? ".iterator_values_closing" : ".iterator_values";
+        auto closingOwn = compileOptions.memoryModel == MemoryModelOwn && srcInterfaceType
+                          && closes(srcInterfaceType, GENERATOR_CLOSE_NAME) && closes(interfaceType, GENERATOR_CLOSE_NAME);
+        auto funcName = closingOwn ? ".iterator_values_closed" : closingObject ? ".object_iterator_values_closing" : closing ? ".iterator_values_closing" : ".iterator_values";
         auto funcRef = resolveIdentifier(location, funcName, genContext);
         if (!funcRef)
         {
@@ -5019,6 +5104,17 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                               + (closingObject ? "g.return(<any>v);" : "g.return?.(<T>v);")
                               + " return { value: <T>v, done: true }; }\n"
                               "};\n"
+                              "}\n"
+                            : closingOwn ? "@keeps(\"g\")\n"
+                              "function* __iterator_values_closed<T, S, I>(g: S): I {\n"
+                              "let left = true;\n"
+                              "try {\n"
+                              "while (true) {\n"
+                              "const r = g.next();\n"
+                              "if (r.done) { left = false; break; }\n"
+                              "yield <T>r.value;\n"
+                              "}\n"
+                              "} finally { if (left) g[\"__close\"]?.(); }\n"
                               "}\n"
                             : "@keeps(\"g\")\n"
                               "function* __iterator_values<T, S, I>(g: S): I {\n"
@@ -11737,8 +11833,12 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             // of an alias that holds itself: the text of a J has the text of a J in it (which is refused below)
             auto memberText = isa<mlir_ts::StringType>(type) && llvm::any_of(unionType.getTypes(), [&](mlir::Type member) {
                 auto arrayType = dyn_cast<mlir_ts::ArrayType>(member);
+                auto tupleType = dyn_cast<mlir_ts::TupleType>(member);
                 return dictionaryClassInfoOf(member, genContext) != nullptr
-                    || (arrayType && isa<mlir_ts::RecursiveAliasType>(arrayType.getStoredElement()));
+                    || (arrayType && isa<mlir_ts::RecursiveAliasType>(arrayType.getStoredElement()))
+                    // (and its tuple's, `[string, Ast, Ast]`)
+                    || (tupleType && llvm::any_of(tupleType.getFields(), [](auto &field) {
+                           return !!MLIRTypeHelper::boxedAliasBody(field.type); }));
             });
             // ...and two arrays, `typeof` of which is "array" for both: the function made below read the first as the last
             // (`"" + [[1], ["a"]][0]`, #1676)

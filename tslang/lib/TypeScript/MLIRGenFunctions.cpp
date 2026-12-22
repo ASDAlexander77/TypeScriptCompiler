@@ -2209,13 +2209,33 @@ namespace mlirgen
                     (kind == SyntaxKind::MethodDeclaration || kind == SyntaxKind::Constructor ||
                      kind == SyntaxKind::GetAccessor || kind == SyntaxKind::SetAccessor))
                 {
-                    std::string captured = passResult->outerVariables.begin()->getKey().str();
                     auto classInfo = getClassInfoByFullName(mlir::cast<mlir_ts::ClassType>(genContext.thisType).getName().getValue());
-                    std::string className = classInfo ? classInfo->name.str() : to_print(genContext.thisType);
-                    emitError(loc(functionLikeDeclarationBaseAST)) << TSLANG_CODE(20519)
-                        << "a member of class '" << className.c_str() << "' reads '" << captured.c_str()
-                        << "', a local of the function the class is declared in: a class can't capture yet";
-                    return mlir::failure();
+                    // (what the instance holds is read from it, #2364)
+                    auto *held = capturesOfClassMember(functionLikeDeclarationBaseAST, genContext);
+                    std::string captured;
+                    for (auto &outerVariable : passResult->outerVariables)
+                    {
+                        if (!held || !held->contains(outerVariable.getKey()))
+                        {
+                            captured = outerVariable.getKey().str();
+                            break;
+                        }
+                    }
+
+                    if (!captured.empty())
+                    {
+                        std::string className = classInfo ? classInfo->name.str() : to_print(genContext.thisType);
+                        // (an instance of a generic class: `Counter<!ts.string>`)
+                        className = className.substr(0, className.find('<'));
+                        emitError(loc(functionLikeDeclarationBaseAST)) << TSLANG_CODE(20519)
+                            << "a member of class '" << className.c_str() << "' reads '" << captured.c_str()
+                            << "', a local of the function the class is declared in: only the instance members of a class that is "
+                               "not generic can, and only a local declared before the class";
+                        return mlir::failure();
+                    }
+
+                    passResult->outerVariables.clear();
+                    passResult->outerVariableUses.clear();
                 }
 
                 // if we have captured parameters, add first param to send lambda's type(class)
@@ -2431,7 +2451,8 @@ namespace mlirgen
     // (mlirGenGeneratorResumeChecks). A finally block that yields on the way out pauses the generator again:
     // return() gives what it yields, and the value is the generator's result when the finally is done.
     void MLIRGenImpl::addGeneratorResumeMethods(NodeFactory &nf, FunctionLikeDeclarationBase functionLikeDeclarationBaseAST,
-                                                TypeNode yieldType, NodeArray<ObjectLiteralElementLike> &generatorObjectProperties)
+                                                TypeNode yieldType, NodeArray<ObjectLiteralElementLike> &generatorObjectProperties,
+                                                bool optionalReturnValue)
     {
         // the yields of the body - not of a function inside it - resume checking the mode
         // (a yield* hands it on to the yields its loop makes, mlirGenYieldStar)
@@ -2505,8 +2526,11 @@ namespace mlirgen
         if (compileOptions.memoryModel != MemoryModelOwn || ownsNothing)
         {
             NodeArray<ParameterDeclaration> parameters;
+            auto valueName = nf.createIdentifier(S("value"));
             parameters.push_back(
-                nf.createParameterDeclaration(undefined, undefined, nf.createIdentifier(S("value")), undefined, yieldType));
+                optionalReturnValue
+                    ? nf.createParameterDeclaration(undefined, undefined, valueName, nf.createToken(SyntaxKind::QuestionToken), yieldType)
+                    : nf.createParameterDeclaration(undefined, undefined, valueName, undefined, yieldType));
 
             NodeArray<Statement> resume;
             resume.push_back(assign(thisProp(GENERATOR_MODE_NAME), number("2")));
@@ -2516,7 +2540,10 @@ namespace mlirgen
             resume.push_back(nf.createReturnStatement(callNext()));
 
             NodeArray<ObjectLiteralElementLike> resultProperties;
-            resultProperties.push_back(nf.createPropertyAssignment(nf.createIdentifier(S("value")), nf.createIdentifier(S("value"))));
+            resultProperties.push_back(nf.createPropertyAssignment(
+                nf.createIdentifier(S("value")),
+                optionalReturnValue ? Expression(nf.createTypeAssertion(yieldType, nf.createIdentifier(S("value"))))
+                                    : Expression(nf.createIdentifier(S("value")))));
             resultProperties.push_back(nf.createPropertyAssignment(nf.createIdentifier(S("done")), nf.createToken(SyntaxKind::TrueKeyword)));
 
             NodeArray<Statement> statements;
@@ -2568,6 +2595,82 @@ namespace mlirgen
             statements.push_back(nf.createThrowStatement(nf.createIdentifier(S("e"))));
             addMethod("throw", parameters, statements);
         }
+    }
+
+    // -mm=own: `__close() { if (this.step > 0) { this.mode = 3; this.next(); } this.step = -1; }`, what a for...of left early
+    // calls: the generator finishes at its yield, its finally blocks run. It takes no value, so a generator of strings or
+    // objects, or with no type written, has it, whose return(value) would have to keep what it is lent (#2106)
+    void MLIRGenImpl::addGeneratorCloseMethod(NodeFactory &nf, FunctionLikeDeclarationBase functionLikeDeclarationBaseAST,
+                                              NodeArray<ObjectLiteralElementLike> &generatorObjectProperties)
+    {
+        auto needsResume = false;
+        FilterVisitorSkipFuncsAST<TryStatement> tryVisitor(SyntaxKind::TryStatement, [&](auto) { needsResume = true; });
+        tryVisitor.visit(functionLikeDeclarationBaseAST->body);
+        FilterVisitorSkipFuncsAST<ForOfStatement> loopVisitor(SyntaxKind::ForOfStatement, [&](auto forOfStatement) {
+            FilterVisitorSkipFuncsAST<YieldExpression> yieldInLoop(SyntaxKind::YieldExpression, [&](auto) { needsResume = true; });
+            yieldInLoop.visit(forOfStatement->statement);
+        });
+        loopVisitor.visit(functionLikeDeclarationBaseAST->body);
+        // (a yield* of a name or a call is resumed at its yield, one of anything else is not: mlirGenYieldStar)
+        auto resumable = true;
+        FilterVisitorSkipFuncsAST<YieldExpression> yieldsVisitor(SyntaxKind::YieldExpression, [&](auto yieldExpression) {
+            if (yieldExpression->asteriskToken)
+            {
+                Expression delegate = yieldExpression->expression;
+                while (delegate == SyntaxKind::ParenthesizedExpression)
+                {
+                    delegate = delegate.as<ParenthesizedExpression>()->expression;
+                }
+
+                needsResume = true;
+                resumable &= delegate == SyntaxKind::Identifier || delegate == SyntaxKind::CallExpression;
+            }
+        });
+        yieldsVisitor.visit(functionLikeDeclarationBaseAST->body);
+        if (!needsResume || !resumable)
+        {
+            return;
+        }
+
+        auto thisProp = [&](const char *name) {
+            return nf.createPropertyAccessExpression(nf.createToken(SyntaxKind::ThisKeyword), nf.createIdentifier(stows(std::string(name))));
+        };
+        auto number = [&](const char *value) { return nf.createNumericLiteral(stows(std::string(value)), TokenFlags::None); };
+        auto assign = [&](Expression target, Expression value) {
+            return nf.createExpressionStatement(nf.createBinaryExpression(target, nf.createToken(SyntaxKind::EqualsToken), value));
+        };
+
+        auto hasMode = llvm::any_of(generatorObjectProperties, [&](auto property) {
+            return property == SyntaxKind::PropertyAssignment
+                   && MLIRHelper::getName(Node(property).as<PropertyAssignment>()->name) == GENERATOR_MODE_NAME;
+        });
+        if (!hasMode)
+        {
+            FilterVisitorSkipFuncsAST<YieldExpression> marks(SyntaxKind::YieldExpression, [&](auto yieldExpression) {
+                yieldExpression->internalFlags |= InternalFlags::GeneratorResumable;
+            });
+            marks.visit(functionLikeDeclarationBaseAST->body);
+            generatorObjectProperties.push_back(
+                nf.createPropertyAssignment(nf.createIdentifier(S(GENERATOR_MODE_NAME)), number("0")));
+        }
+
+        NodeArray<Statement> resume;
+        resume.push_back(assign(thisProp(GENERATOR_MODE_NAME), number("3")));
+        resume.push_back(nf.createExpressionStatement(
+            nf.createCallExpression(thisProp(ITERATOR_NEXT), undefined, NodeArray<Expression>())));
+
+        NodeArray<Statement> statements;
+        statements.push_back(nf.createIfStatement(
+            nf.createBinaryExpression(thisProp(GENERATOR_STEP), nf.createToken(SyntaxKind::GreaterThanToken), number("0")),
+            nf.createBlock(resume, false), undefined));
+        statements.push_back(assign(thisProp(GENERATOR_STEP), nf.createPrefixUnaryExpression(SyntaxKind::MinusToken, number("1"))));
+        auto method = nf.createMethodDeclaration(undefined, undefined, nf.createIdentifier(S(GENERATOR_CLOSE_NAME)), undefined,
+                                                 undefined, NodeArray<ParameterDeclaration>(),
+                                                 nf.createToken(SyntaxKind::VoidKeyword).as<TypeNode>(),
+                                                 nf.createBlock(statements, /*multiLine*/ false));
+        method->pos = functionLikeDeclarationBaseAST->pos;
+        method->_end = functionLikeDeclarationBaseAST->_end;
+        generatorObjectProperties.push_back(method);
     }
 
     // return(value) and throw(e) of a generator with no type written and nothing to run on the way out (no try, no yield*)
@@ -2811,10 +2914,55 @@ namespace mlirgen
 
         returnStatements.push_back(finish);
 
+        // __close() (-mm=own): nothing is given back; the delegate of a yield* is closed first
+        NodeArray<Statement> closeStatements;
+        if (compileOptions.memoryModel == MemoryModelOwn)
+        {
+            closeStatements.push_back(resetMode());
+            if (genContext.yieldStarDelegate)
+            {
+                auto delegateType = ownDelegate ? genContext.typeAliasMap.lookup(".YS_G")
+                                                : evaluate(nf.createIdentifier(stows(std::string(genContext.yieldStarDelegate))), genContext);
+                auto delegateInterface = dyn_cast_or_null<mlir_ts::InterfaceType>(delegateType);
+                auto delegateInfo = delegateInterface ? getInterfaceInfoByFullName(delegateInterface.getName().getValue()) : InterfaceInfo::TypePtr();
+                if (delegateInfo && delegateInfo->findField(builder.getStringAttr(GENERATOR_CLOSE_NAME)))
+                {
+                    auto delegate = ownDelegate ? Expression(nf.createNonNullExpression(delegateLocal()))
+                                                : Expression(nf.createIdentifier(stows(std::string(genContext.yieldStarDelegate))));
+                    auto call = nf.createExpressionStatement(nf.createCallChain(
+                        nf.createPropertyAccessExpression(delegate, nf.createIdentifier(S(GENERATOR_CLOSE_NAME))),
+                        nf.createToken(SyntaxKind::QuestionDotToken), undefined, NodeArray<Expression>()));
+                    if (ownDelegate)
+                    {
+                        NodeArray<Statement> callStatements;
+                        callStatements.push_back(call);
+                        closeStatements.push_back(withDelegateLocal(callStatements));
+                    }
+                    else
+                    {
+                        closeStatements.push_back(call);
+                    }
+                }
+            }
+
+            auto finishClosed = nf.createReturnStatement(nf.createIdentifier(S(UNDEFINED_NAME)));
+            finishClosed->internalFlags |= InternalFlags::GeneratorReturn;
+            closeStatements.push_back(finishClosed);
+        }
+
+        // (one with __close() only has nothing return() or throw() was given)
+        auto closesOnly = compileOptions.memoryModel == MemoryModelOwn
+                          && !evaluateProperty(nf.createToken(SyntaxKind::ThisKeyword), GENERATOR_THROWN_NAME, genContext);
         LocationHelper lh(builder.getContext());
         auto [pos, _end] = lh.getSpan(location);
-        for (auto [mode, statements] : {std::make_pair("1", throwStatements), std::make_pair("2", returnStatements)})
+        for (auto [mode, statements] :
+             {std::make_pair("1", throwStatements), std::make_pair("2", returnStatements), std::make_pair("3", closeStatements)})
         {
+            if (statements.empty() || (closesOnly && StringRef(mode) != "3"))
+            {
+                continue;
+            }
+
             auto ifStatement = nf.createIfStatement(modeIs(mode), nf.createBlock(statements, false), undefined);
             ifStatement->pos = pos;
             ifStatement->_end = _end;
@@ -2968,6 +3116,7 @@ namespace mlirgen
         NodeArray<ParameterDeclaration> nextParameters;
         // Generator<T, ...>: return(value: T) and throw(e) besides next() (generatorResumeMethods)
         TypeNode resumableYieldType = undefined;
+        auto optionalReturnValue = false;
         if (auto declaredType = functionLikeDeclarationBaseAST->type;
             declaredType && declaredType == SyntaxKind::TypeReference && !hasModifier(functionLikeDeclarationBaseAST, SyntaxKind::AsyncKeyword))
         {
@@ -2985,9 +3134,11 @@ namespace mlirgen
                                                                  nf.createToken(SyntaxKind::BooleanKeyword).as<TypeNode>()));
                     nextResultType = nf.createTypeLiteralNode(members);
 
-                    if (typeName == "Generator")
+                    // (an Iterator, an Iterable too: a for...of left early calls its return(), of an optional value, #2106)
+                    if (typeName == "Generator" || compileOptions.memoryModel != MemoryModelOwn)
                     {
                         resumableYieldType = typeReference->typeArguments.front();
+                        optionalReturnValue = typeName != "Generator";
                     }
 
                     // Generator<T, TReturn, TNext>: next(value?: TNext), the value what the resumed `yield` is
@@ -3126,7 +3277,7 @@ namespace mlirgen
 
         if (resumableYieldType)
         {
-            addGeneratorResumeMethods(nf, functionLikeDeclarationBaseAST, resumableYieldType, generatorObjectProperties);
+            addGeneratorResumeMethods(nf, functionLikeDeclarationBaseAST, resumableYieldType, generatorObjectProperties, optionalReturnValue);
         }
         // a generator with no type written has return() and throw() too, as JavaScript's (#1874: "Can't resolve property
         // 'return'"): with no try statement and no yield* in its body there is nothing to run on the way out, so either
@@ -3162,6 +3313,12 @@ namespace mlirgen
                 addGeneratorResumeMethods(nf, functionLikeDeclarationBaseAST, nf.createToken(SyntaxKind::AnyKeyword).as<TypeNode>(),
                                           generatorObjectProperties);
             }
+        }
+
+        if (compileOptions.memoryModel == MemoryModelOwn && functionLikeDeclarationBaseAST->body
+            && !hasModifier(functionLikeDeclarationBaseAST, SyntaxKind::AsyncKeyword))
+        {
+            addGeneratorCloseMethod(nf, functionLikeDeclarationBaseAST, generatorObjectProperties);
         }
 
         auto generatorObject = nf.createObjectLiteralExpression(generatorObjectProperties, false);
@@ -3423,6 +3580,11 @@ namespace mlirgen
 
             LLVM_DEBUG(llvm::dbgs() << "\n!! func has captured vars: " << funcProto->getName() << "\n";);
         }
+        else if (auto *held = capturesOfClassMember(functionLikeDeclarationBaseAST, genContext))
+        {
+            funcGenContext.capturedVars = held;
+            funcGenContext.capturesInClass = true;
+        }
         else
         {
             assert(funcGenContext.capturedVars == nullptr);
@@ -3650,7 +3812,7 @@ namespace mlirgen
         }
 
         auto isObjectType = genContext.thisType != nullptr && isa<mlir_ts::ObjectType>(genContext.thisType);
-        if (isObjectType)
+        if (isObjectType || genContext.capturesInClass)
         {
             return mlir::success();
         }
@@ -3676,7 +3838,7 @@ namespace mlirgen
         }
 
         auto isObjectType = genContext.thisType != nullptr && isa<mlir_ts::ObjectType>(genContext.thisType);
-        if (isObjectType)
+        if (isObjectType || (genContext.capturesInClass && compileOptions.memoryModel != MemoryModelOwn))
         {
 
             auto thisVal = resolveIdentifier(location, THIS_NAME, genContext);
@@ -3810,6 +3972,14 @@ namespace mlirgen
                 }
 
                 DECLARE(param, paramValue);
+
+                // before the parameters after it, whose default values may read them
+                if (genContext.capturesInClass && param->getName() == THIS_NAME && index == firstIndex
+                    && (failed(mlirGenFunctionCapturedParamIfObject(location, firstIndex, funcProto, arguments, genContext))
+                        || failed(mlirGenFunctionCaptures(location, funcProto, genContext))))
+                {
+                    return mlir::failure();
+                }
             }
         }
 
@@ -4194,6 +4364,19 @@ namespace mlirgen
             auto varItem = capturedVar.getValue();
             auto variableInfo = varItem;
             auto name = variableInfo->getName();
+            // (a class's under -mm=own: a field of the instance each)
+            if (genContext.capturesInClass && compileOptions.memoryModel == MemoryModelOwn)
+            {
+                auto field = mlirGen(nf.createPropertyAccessExpression(nf.createToken(SyntaxKind::ThisKeyword),
+                                                                       nf.createIdentifier(stows(ownCaptureField(name))))
+                                         .as<Expression>(),
+                                     genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(field)
+                auto heldParam = std::make_shared<VariableDeclarationDOM>(name, variableInfo->getType(), variableInfo->getLoc());
+                DECLARE(heldParam, V(field));
+                continue;
+            }
+
             // (a generator's variable captured by reference is named `<variable>.gen` in the box:
             // MLIRCodeLogic::CaptureTypeStorage)
             auto borrowsGeneratorField = variableInfo->getGeneratorField() && variableInfo->getCaptureByReference();
@@ -4376,7 +4559,8 @@ namespace mlirgen
         // "'ts.Load' op using value defined outside the region". Captures held by an object's `this` are
         // reached through that parameter, and come after it (below).
         auto capturesInThis = funcGenContext.thisType != nullptr && isa<mlir_ts::ObjectType>(funcGenContext.thisType);
-        if (!capturesInThis && failed(mlirGenFunctionCaptures(location, funcProto, funcGenContext)))
+        // (a class's member has them of its `this` as soon as that is declared: mlirGenFunctionParams)
+        if (!capturesInThis && !funcGenContext.capturesInClass && failed(mlirGenFunctionCaptures(location, funcProto, funcGenContext)))
         {
             return mlir::failure();
         }
@@ -4444,7 +4628,7 @@ namespace mlirgen
             return mlir::failure();
         }
 
-        if (failed(mlirGenFunctionCapturedParamIfObject(location, firstIndex, funcProto, arguments, funcGenContext)))
+        if (!funcGenContext.capturesInClass && failed(mlirGenFunctionCapturedParamIfObject(location, firstIndex, funcProto, arguments, funcGenContext)))
         {
             return mlir::failure();
         }

@@ -1,18 +1,17 @@
-// A member of a class declared in a function reads one of its locals: nothing would pass it to the
-// member, so it is an error naming the variable (docs/classes-as-values-design.md §3).
+// A static member of a class declared in a function reads one of its locals: only an instance holds them
+// (docs/classes-as-values-design.md section 3), so it is an error naming the variable.
 function counter(start: number) {
     class Counter {
         n = 0;
 
-        inc() {
-            this.n += start;
-            return this.n;
+        static first() {
+            return start;
         }
     }
 
-    return new Counter();
+    return Counter.first();
 }
 
 function main() {
-    print(counter(2).inc());
+    print(counter(2));
 }

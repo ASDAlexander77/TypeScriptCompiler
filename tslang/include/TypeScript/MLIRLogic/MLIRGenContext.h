@@ -138,6 +138,7 @@ struct GenContext
     {
         passResult = nullptr;
         capturedVars = nullptr;
+        capturesInClass = false;
         usingVars = nullptr;
         ownedVars = nullptr;
         isUnwindCleanupScope = false;
@@ -302,6 +303,8 @@ struct GenContext
     // declare() puts the name in this symbol scope instead of the current one
     void *declareIntoScope = nullptr;
     llvm::StringMap<ts::VariableDeclarationDOM::TypePtr> *capturedVars = nullptr;
+    // ...held by the instance (`this`) of the class this is a member of (ClassInfo::capturedVars)
+    bool capturesInClass = false;
     llvm::SmallVector<ts::VariableDeclarationDOM::TypePtr> *usingVars = nullptr;
     // Storage of the locals declared in this scope that took a reference of their own and owe
     // a release on the way out. Filled unconditionally, whatever the memory model: what it

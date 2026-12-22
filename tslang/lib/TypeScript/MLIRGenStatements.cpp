@@ -3483,7 +3483,41 @@ namespace mlirgen
 
         // increment
         builder.setInsertionPointToStart(&forOp.getIncr().front());
-        mlirGen(forStatementAST->incrementor, loopGenContext);
+        if (forStatementAST->incrementor)
+        {
+            // it runs where the condition held: `for (let p: List = l; p !== null; p = p[1])` reads the
+            // member there too. (One the body gives another value is read as it is declared)
+            auto narrowStep = narrowBody && forStatementAST->condition;
+            if (narrowStep)
+            {
+                auto written = false;
+                FilterVisitorSkipFuncsAST<Identifier> namesVisitor(SyntaxKind::Identifier, [&](auto identifier) {
+                    auto name = MLIRHelper::getName(identifier);
+                    FilterVisitorAST<BinaryExpression> writesVisitor(SyntaxKind::BinaryExpression, [&](auto binary) {
+                        SyntaxKind opCode = (SyntaxKind)binary->operatorToken;
+                        auto assigns = opCode == SyntaxKind::EqualsToken || MLIRLogicHelper::isNeededToSaveData(opCode);
+                        written = written
+                            || (assigns && binary->left == SyntaxKind::Identifier
+                                && MLIRHelper::getName(binary->left.template as<Identifier>()) == name);
+                    });
+                    writesVisitor.visit(forStatementAST->statement);
+                });
+                namesVisitor.visit(forStatementAST->condition);
+                narrowStep = !written;
+            }
+
+            SymbolTableScopeT varScopeStep(symbolTable);
+            SafeTypesMapScopeT safeTypesMapScope(safeTypesMap);
+            if (narrowStep)
+            {
+                checkSafeCast(forStatementAST->condition, testedValue, nullptr, loopGenContext);
+            }
+
+            // (its error was dropped, and the loop had no step)
+            auto stepResult = mlirGen(forStatementAST->incrementor, loopGenContext);
+            EXIT_IF_FAILED(stepResult)
+        }
+
         builder.create<mlir_ts::ResultOp>(location);
 
         builder.setInsertionPointAfter(forOp);

@@ -3916,6 +3916,23 @@ namespace mlirgen
         return mlir_ts::RecursiveAliasType::get(builder.getContext(), builder.getStringAttr(fullName));
     }
 
+    // `Ast` in the tuple of `type Ast = number | [string, Ast, Ast]` (#2223): a tuple holds its elements in place, and can't
+    // hold itself, so the element is a box - an array of one Ast, by its name - that a cast to it makes (cast) and a read of
+    // it opens (openAliasBox). `onlyOne`: `[Ast]` is an array of it already
+    mlir::Type MLIRGenImpl::recursiveAliasTupleElement(TypeNode elementType, bool onlyOne, const GenContext &genContext)
+    {
+        auto alias = recursiveAliasArrayElement(elementType, genContext);
+        if (!alias || onlyOne)
+        {
+            return alias;
+        }
+
+        auto fullName = typeAliasStack.back().first;
+        recursiveBoxAliases.insert(fullName);
+        return mlir_ts::ArrayType::get(mlir_ts::RecursiveAliasType::get(
+            builder.getContext(), builder.getStringAttr(fullName + RECURSIVE_ALIAS_BOX_SUFFIX)));
+    }
+
     // `{ [k: string]: J }` inside `type J = string | { [k: string]: J }`: the dictionary of J, by its name. It is made when J
     // is known (expandTypeAlias). None without the library's dictionary.
     mlir::Type MLIRGenImpl::recursiveAliasDictionary(TypeNode valueType, const GenContext &genContext)
@@ -4189,7 +4206,13 @@ namespace mlirgen
             {
                 auto namedTupleMember = typeItem.as<NamedTupleMember>();
 
-                auto type = getType(namedTupleMember->type, genContext);
+                auto type = !!namedTupleMember->questionToken || !!namedTupleMember->dotDotDotToken
+                    ? mlir::Type() : recursiveAliasTupleElement(namedTupleMember->type, false, genContext);
+                if (!type)
+                {
+                    type = getType(namedTupleMember->type, genContext);
+                }
+
                 if (!type)
                 {
                     return {arrayMode, mlir::failure()};
@@ -4250,7 +4273,12 @@ namespace mlirgen
             }
             else
             {
-                auto type = getType(typeItem, genContext);
+                auto type = recursiveAliasTupleElement(typeItem.as<TypeNode>(), tupleType->elements.size() == 1, genContext);
+                if (!type)
+                {
+                    type = getType(typeItem, genContext);
+                }
+
                 if (!type)
                 {
                     return {arrayMode, mlir::failure()};

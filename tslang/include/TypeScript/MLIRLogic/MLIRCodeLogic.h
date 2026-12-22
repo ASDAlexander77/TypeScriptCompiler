@@ -120,6 +120,20 @@ class MLIRCodeLogic
         return mlir::StringAttr();
     }
 
+    // what a tuple's element holds in a box, a place that can be written; any other value as it is (#2223)
+    mlir::Value openAliasBox(mlir::Location location, mlir::Value value)
+    {
+        auto body = value ? MLIRTypeHelper::boxedAliasBody(value.getType()) : mlir::Type();
+        if (!body)
+        {
+            return value;
+        }
+
+        auto first = builder.create<mlir_ts::ConstantOp>(location, builder.getI32Type(), builder.getI32IntegerAttr(0));
+        auto reference = builder.create<mlir_ts::ElementRefOp>(location, mlir_ts::RefType::get(body), value, first);
+        return builder.create<mlir_ts::LoadOp>(location, body, reference);
+    }
+
     mlir::Value GetReferenceFromValue(mlir::Location location, mlir::Value object)
     {
         if (!object)
@@ -2184,11 +2198,11 @@ class MLIRPropertyAccessCodeLogic
             auto propRef = builder.create<mlir_ts::PropertyRefOp>(location, refType, refValue,
                                                                   builder.getI32IntegerAttr(fieldIndex));
 
-            return builder.create<mlir_ts::LoadOp>(location, elementType, propRef);
+            return mcl.openAliasBox(location, builder.create<mlir_ts::LoadOp>(location, elementType, propRef));
         }
 
-        return builder.create<mlir_ts::ExtractPropertyOp>(
-            location, elementTypeForRef, expression, MLIRHelper::getStructIndex(builder, fieldIndex));
+        return mcl.openAliasBox(location, builder.create<mlir_ts::ExtractPropertyOp>(
+            location, elementTypeForRef, expression, MLIRHelper::getStructIndex(builder, fieldIndex)));
     }
 
     template <typename T> ValueOrLogicalResult TupleGetSetAccessor(T tupleType, mlir::Attribute fieldId)
@@ -2391,11 +2405,11 @@ class MLIRPropertyAccessCodeLogic
             auto propRef = builder.create<mlir_ts::PropertyRefOp>(location, refType, refValue,
                                                                   builder.getI32IntegerAttr(fieldIndex));
 
-            return builder.create<mlir_ts::LoadOp>(location, elementType, propRef);
+            return mcl.openAliasBox(location, builder.create<mlir_ts::LoadOp>(location, elementType, propRef));
         }
 
-        return builder.create<mlir_ts::ExtractPropertyOp>(
-            location, elementTypeForRef, expression, MLIRHelper::getStructIndex(builder, fieldIndex));
+        return mcl.openAliasBox(location, builder.create<mlir_ts::ExtractPropertyOp>(
+            location, elementTypeForRef, expression, MLIRHelper::getStructIndex(builder, fieldIndex)));
     }
 
     mlir::Value String(mlir_ts::StringType stringType)
@@ -2653,7 +2667,7 @@ class MLIRPropertyAccessCodeLogic
         auto propRef = builder.create<mlir_ts::PropertyRefOp>(location, refType, expression,
                                                               builder.getI32IntegerAttr(fieldIndex));
 
-        return builder.create<mlir_ts::LoadOp>(location, elementType, propRef);
+        return mcl.openAliasBox(location, builder.create<mlir_ts::LoadOp>(location, elementType, propRef));
     }
 
     mlir::Value Class(mlir_ts::ClassType classType, mlir_ts::AccessLevel accessingFromLevel)

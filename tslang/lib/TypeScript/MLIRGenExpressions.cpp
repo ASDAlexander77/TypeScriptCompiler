@@ -11545,6 +11545,15 @@ namespace mlirgen
             });
 
             auto addShape = [&](auto members) {
+                // (the objects in it are asserted with it: `o as { n: { q: number } }`, #2353)
+                for (auto member : members)
+                {
+                    if (member == SyntaxKind::PropertySignature && member.template as<PropertySignature>()->type)
+                    {
+                        asserted.push_back(member.template as<PropertySignature>()->type);
+                    }
+                }
+
                 AssertedShape shape;
                 for (auto member : members)
                 {
@@ -11576,18 +11585,38 @@ namespace mlirgen
                     assertedShapes.push_back(shape);
                 }
             };
-            for (auto type : asserted)
+            // (a type names itself in a member: each once)
+            llvm::StringSet<> followed;
+            for (size_t index = 0; index < asserted.size(); index++)
             {
+                auto type = asserted[index];
                 while (type && type == SyntaxKind::ParenthesizedType)
                 {
                     type = type.as<ParenthesizedTypeNode>()->type;
                 }
 
+                if (type && type == SyntaxKind::ArrayType)
+                {
+                    asserted.push_back(type.as<ArrayTypeNode>()->elementType);
+                    continue;
+                }
+
+                if (type && type == SyntaxKind::UnionType)
+                {
+                    for (auto member : type.as<UnionTypeNode>()->types)
+                    {
+                        asserted.push_back(member);
+                    }
+
+                    continue;
+                }
+
                 if (type && type == SyntaxKind::TypeReference && !type.as<TypeReferenceNode>()->typeArguments
                     && type.as<TypeReferenceNode>()->typeName == SyntaxKind::Identifier)
                 {
-                    auto found = declared.find(MLIRHelper::getName(type.as<TypeReferenceNode>()->typeName));
-                    if (found == declared.end())
+                    auto typeName = MLIRHelper::getName(type.as<TypeReferenceNode>()->typeName);
+                    auto found = declared.find(typeName);
+                    if (found == declared.end() || !followed.insert(typeName).second)
                     {
                         continue;
                     }
@@ -11604,6 +11633,11 @@ namespace mlirgen
                     }
 
                     type = declaration.as<TypeAliasDeclaration>()->type;
+                    if (type && type != SyntaxKind::TypeLiteral)
+                    {
+                        asserted.push_back(type);
+                        continue;
+                    }
                 }
 
                 if (type && type == SyntaxKind::TypeLiteral)
@@ -13731,13 +13765,8 @@ namespace mlirgen
                 // the class definition, with no arguments for its parameters.
                 // It is a new object as `new C()`'s is, and arrives owned the same way (NewClassInstanceAsMethodCallOp):
                 // unmarked, nothing gave it back (rc and own leaked one at each evaluation of the expression).
-                auto newOp = NewClassInstanceLogicAsOp(location, classInfo, false, genContext);
-                if (auto *definingOp = newOp.getDefiningOp())
-                {
-                    definingOp->setAttr(OWNED_RESULT_ATTR_NAME, builder.getUnitAttr());
-                }
-
-                return V(newOp);
+                // With the locals of the function around it that its members read (#2364)
+                return mlirGenClassStandIn(location, classExpressionAST.as<ClassLikeDeclaration>(), classInfo, genContext);
             }
         }
 

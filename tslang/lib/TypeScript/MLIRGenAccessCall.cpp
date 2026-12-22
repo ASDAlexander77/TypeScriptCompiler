@@ -13991,12 +13991,33 @@ function __gpu_sort_T(__a: T[]) {
                     mlirGen(argument, genContext);
                 }
 
+                // (nor `this`, whose locals the new one is given)
+                if (methodCallWay && classInfo->holdsCaptures())
+                {
+                    auto holder = classCapturesHolder(location, classInfo, value, genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(holder)
+                }
+
                 newOp = builder.create<mlir_ts::NewOp>(location, classInfo->classType, builder.getBoolAttr(false));
                 return newOp;
             }
 
+            // the locals its members read (#2364): of the instance standing for the class
+            mlir::Value capturesHolder;
+            if (methodCallWay && classInfo->holdsCaptures())
+            {
+                auto holder = classCapturesHolder(location, classInfo, value, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(holder)
+                capturesHolder = V(holder);
+            }
+
             auto newOp = NewClassInstanceAsMethodCallOp(location, classInfo, methodCallWay, genContext);
             if (!newOp)
+            {
+                return mlir::failure();
+            }
+
+            if (capturesHolder && mlir::failed(copyClassCaptures(location, classInfo, capturesHolder, newOp, genContext)))
             {
                 return mlir::failure();
             }
