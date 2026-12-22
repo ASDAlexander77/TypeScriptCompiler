@@ -357,6 +357,14 @@ namespace mlirgen
             return mlir::success();
         }
 
+        // the compiler's own (`@dictionary class ...`), a function of the program named so or not
+        static const llvm::StringSet<> known{
+                "atomic", "borrows", "boxed", "cdecl", "copies", "cpp", "cppname", "cppnontrivial", "cppvtable",
+                "destructor", "dictionary", "dllexport", "dllimport", "dllname", "dynamic", "final", "gpu",
+                "immortalizes", "inline", "invariant", "keeps", "kernel", "lends", "linkname", "nodrops", "noinline",
+                "nontemporal", "optnone", "owned", "record", "sharedElements", "sharesElements", "slot", "static",
+                "stdcall", "used", "value", "varargs", "virtual", "volatile", "vtablesize", "weak"};
+
         auto result = mlir::success();
         auto check = [&](Node node) {
             for (auto modifier : node->modifiers)
@@ -379,6 +387,11 @@ namespace mlirgen
 
                 auto name = MLIRHelper::getName(decorator.as<Identifier>());
                 auto isFunction = [&]() {
+                    if (known.contains(name))
+                    {
+                        return false;
+                    }
+
                     if (auto variable = symbolTable.lookup(name).first)
                     {
                         auto refType = dyn_cast<mlir_ts::RefType>(variable.getType());

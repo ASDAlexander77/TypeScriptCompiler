@@ -1,0 +1,15 @@
+true 2
+1 Inner Unnamed Declared
+{ a: 1, b: [Getter/Setter] }
+{ z: [Getter] } { q: [Setter] }
+{ k: 1 }
+{ '0': 1, '1': 2 } { '0': 'a', '1': 'b' }
+true true true false false true
+0
+1
+2
+1 1
+3 2
+Object [Generator] {}
+[ [Function: named], [Function: arrow] ]
+done.

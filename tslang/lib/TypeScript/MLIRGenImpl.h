@@ -1485,6 +1485,8 @@ class MLIRGenImpl
     {
         std::string name;
         int length = -1;
+        // where the function is written: the initializer, not a function inside it
+        int64_t pos = -1;
 
         // of a class expression, which has a name only
         static constexpr int ClassLength = -2;
@@ -1492,6 +1494,8 @@ class MLIRGenImpl
 
     // of the functions made, by their symbols' names
     llvm::StringMap<int> functionLengths;
+    // ...and their names as they are written, for console.log of a function found at run time (functionNameText)
+    llvm::StringMap<std::string> functionNames;
     // of the `const` being declared, whose initializer is a function
     WrittenFunction declaredConstFunction;
 
@@ -1535,6 +1539,7 @@ class MLIRGenImpl
             }
 
             written.length = functionLengthOf(functionLike->parameters);
+            written.pos = (int64_t)functionLike->pos.pos;
         }
         else if (function == SyntaxKind::ClassExpression)
         {
@@ -14721,6 +14726,18 @@ class MLIRGenImpl
         auto saved = mlirGenSaveLogicOneItem(location, leftExpressionValue, rightExpressionValue, genContext);
         EXIT_IF_FAILED(saved)
 
+        // `while ((k = g.exec(s)) !== null)` of a module's `k` under -mm=own: the value given is the variable's now, and is
+        // read from there - used itself it was "used here after its value was moved" (#2195). A local's is so already
+        if (compileOptions.memoryModel == MemoryModelOwn && leftExpression == SyntaxKind::Identifier)
+        {
+            auto loadOp = leftExpressionValue.getDefiningOp<mlir_ts::LoadOp>();
+            if (loadOp && loadOp.getReference().getDefiningOp<mlir_ts::AddressOfOp>()
+                && loadOp.getType() == rightExpressionValue.getType() && mth.ownsHeapMemory(location, loadOp.getType()))
+            {
+                saved = V(builder.create<mlir_ts::LoadOp>(location, loadOp.getType(), loadOp.getReference()));
+            }
+        }
+
         if (leftExpression == SyntaxKind::Identifier)
         {
             renarrowAfterAssignment(location, MLIRHelper::getName(leftExpression.as<Identifier>()), leftExpressionValue,
@@ -21386,6 +21403,12 @@ class MLIRGenImpl
 
     // the adapters of the types boxed while the module's statements were made
     void makePendingAnyKeysAdapters(const GenContext &genContext);
+
+    // `[Function: name]` of a function value whose function is known at run time only (#2186): asked of a function made at
+    // the end of the module, which compares it with each function the module takes as a value
+    static constexpr const char *FUNCTION_NAME_TEXT = ".function_name_text";
+    mlir::Value functionNameText(mlir::Location location, mlir::Value value);
+    void makeFunctionNameText();
 
     // types a keys adapter is being made for: a class with a field of its own type is not made twice
     llvm::DenseSet<uint64_t> anyKeysAdaptersInProgress;
@@ -29609,6 +29632,11 @@ class MLIRGenImpl
 
     std::optional<ValueOrLogicalResult> castAnyToUnionOfInterfaces(mlir::Location location, mlir_ts::UnionType unionType,
                                                                    mlir::Value value, const GenContext &genContext);
+    std::optional<ValueOrLogicalResult> castAnyToArrayChecked(mlir::Location location, mlir_ts::ArrayType arrayType,
+                                                               mlir::Value value, const GenContext &genContext);
+    // the cast castAnyToArrayChecked makes itself
+    bool castingAnyOfArrayChecked = false;
+
     ValueOrLogicalResult castAnyToObjectByFields(mlir::Location location, mlir_ts::ObjectType objectType,
                                                  mlir::Value value, const GenContext &genContext);
     ValueOrLogicalResult castAnyToTupleOfNumbers(mlir::Location location, mlir::Type type, mlir::Value value,
@@ -33770,7 +33798,8 @@ class MLIRGenImpl
     // the fields of an object type and of the object types they hold, counted up to `limit`
     static size_t countObjectMembers(mlir::Type type, size_t limit)
     {
-        auto tupleType = dyn_cast_or_null<mlir_ts::TupleType>(type);
+        auto objectType = dyn_cast_or_null<mlir_ts::ObjectType>(type);
+        auto tupleType = dyn_cast_or_null<mlir_ts::TupleType>(objectType ? objectType.getStorageType() : type);
         if (!tupleType)
         {
             return 0;

@@ -168,10 +168,10 @@ namespace mlirgen
         else if (kind == SyntaxKind::MappedType)
         {
             // an object type as `{ ... }` is: a reference to the object (`Partial<T>`; it was a value, and `const q = p` of
-            // one a copy, #2197)
+            // one a copy, #2197). A value still under -mm=own, which moves a returned `{ ...fields }` of one
             auto type = getMappedType(typeReferenceAST.as<MappedTypeNode>(), genContext);
             if (auto tupleType = dyn_cast_or_null<mlir_ts::TupleType>(type);
-                tupleType && objectTypesAreReferences && !tupleType.getFields().empty()
+                tupleType && objectTypesAreReferences && compileOptions.memoryModel != MemoryModelOwn && !tupleType.getFields().empty()
                 && !isIteratorResultShape(tupleType.getFields()) && !hasConstructSignature(tupleType.getFields())
                 && llvm::all_of(tupleType.getFields(), [](auto &field) { return isa_and_nonnull<mlir::StringAttr>(field.id); }))
             {
@@ -3209,7 +3209,7 @@ namespace mlirgen
                                && MLIRHelper::getName(objectName.as<Identifier>(), stringAllocator) == paramName
                                && isKeyItself(access->indexType);
                     };
-                    if (!questionToken && !hasNameType
+                    if (!questionToken && !hasNameType && compileOptions.memoryModel != MemoryModelOwn
                         && isa_and_nonnull<mlir_ts::ObjectType, mlir_ts::InterfaceType, mlir_ts::ClassType>(givenType)
                         && isMemberItself(mappedTypeNode->type))
                     {
