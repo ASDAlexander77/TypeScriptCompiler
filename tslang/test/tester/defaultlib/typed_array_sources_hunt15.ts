@@ -21,4 +21,5 @@ function main() {
     const f = new Float32Array(3);
     f.set(fractions, 1);
     console.log(f);
+    console.log("done.");
 }

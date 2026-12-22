@@ -4,3 +4,4 @@ Uint8Array(6) [ 1, 2, 3, 0, 9, 8 ]
 1,1,2,3,9,8
 out of bounds
 Float32Array(3) [ 0, 1.5, 2.5 ]
+done.

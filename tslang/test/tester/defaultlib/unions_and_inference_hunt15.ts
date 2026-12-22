@@ -61,5 +61,5 @@ function main() {
     console.log(letters);
     const j: Json = { a: [1, 2, { b: "x" }], c: null, d: true };
     console.log(walk(j), JSON.stringify(j));
-    stopped();
+    stopped().then(() => console.log("done."));
 }

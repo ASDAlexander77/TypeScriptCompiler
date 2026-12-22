@@ -14472,11 +14472,69 @@ class MLIRGenImpl
     // the write of `undefined` made by mlirGenSaveLogic for an object that has the field
     bool writesUndefinedWherePresent = false;
 
+    // `(o as { q: number }).q = 5` of an object whose q is an integer (`const o = { q: 1 }`): `o.q = 5`. The assertion makes
+    // an object of the asserted type, and what was written was that copy's; of a frozen object nothing threw (#2166). Only
+    // where the value written fits the field as it is: an integer, or a value of the field's own type
+    Expression withoutObjectAssertion(Expression target, Expression value, const GenContext &genContext)
+    {
+        if (target != SyntaxKind::PropertyAccessExpression)
+        {
+            return target;
+        }
+
+        auto access = target.as<PropertyAccessExpression>();
+        auto asserted = stripParentheses(access->expression);
+        Expression object;
+        if (asserted == SyntaxKind::AsExpression)
+        {
+            object = asserted.as<AsExpression>()->expression;
+        }
+        else if (asserted == SyntaxKind::TypeAssertionExpression)
+        {
+            object = asserted.as<TypeAssertion>()->expression;
+        }
+
+        if (!object || stripParentheses(object) != SyntaxKind::Identifier)
+        {
+            return target;
+        }
+
+        auto objectType = evaluate(object, genContext);
+        auto assertedType = evaluate(asserted, genContext);
+        if (!objectType || !assertedType || objectType == assertedType
+            || !isa<mlir_ts::ObjectType, mlir_ts::InterfaceType>(objectType)
+            || !isa<mlir_ts::ObjectType, mlir_ts::InterfaceType>(assertedType))
+        {
+            return target;
+        }
+
+        auto written = evaluateProperty(object, MLIRHelper::getName(access->name), genContext);
+        if (!written)
+        {
+            return target;
+        }
+
+        auto valueType = evaluate(value, genContext);
+        auto fieldType = mth.stripLiteralType(written);
+        valueType = valueType ? mth.stripLiteralType(valueType) : valueType;
+        if (!valueType || (valueType != fieldType && !(isa<mlir_ts::NumberType>(fieldType) && isa<mlir::IntegerType>(valueType))))
+        {
+            return target;
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        auto direct = nf.createPropertyAccessExpression(object, access->name);
+        direct->pos = access->pos;
+        direct->_end = access->_end;
+        direct->parent = access->parent;
+        return direct;
+    }
+
     ValueOrLogicalResult mlirGenSaveLogic(BinaryExpression binaryExpressionAST, const GenContext &genContext)
     {
         auto location = loc(binaryExpressionAST);
 
-        auto leftExpression = binaryExpressionAST->left;
+        auto leftExpression = withoutObjectAssertion(binaryExpressionAST->left, binaryExpressionAST->right, genContext);
         auto rightExpression = binaryExpressionAST->right;
 
         // `o.n = undefined` of an interface's `n?: T`: an object made without one has no place for it, and is as it should

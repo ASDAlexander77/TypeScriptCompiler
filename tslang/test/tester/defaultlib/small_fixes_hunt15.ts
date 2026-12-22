@@ -31,6 +31,18 @@ function main() {
     }
     console.log(frozen.q, Object.isFrozen(frozen));
 
+    const counted = { q: 1, n: "a" };
+    (counted as { q: number }).q = 5;
+    (<{ n: string }>counted).n = "b";
+    const still = Object.freeze({ q: 1 });
+    try {
+        (still as { q: number }).q = 2;
+        console.log("written");
+    } catch (e) {
+        console.log("refused");
+    }
+    console.log(counted, still.q);
+
     console.log("%j", { a: 1 });
     console.log("%s", "a", "%d");
     console.log(() => 1, function () {}, g, Math.max);
@@ -40,4 +52,5 @@ function main() {
     console.log(a < b, a > b, a <= b, a >= b);
     const t = new Temp();
     console.log(`${t}`, +t, (t as any) + 1);
+    console.log("done.");
 }
