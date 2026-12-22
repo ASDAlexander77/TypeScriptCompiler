@@ -2334,6 +2334,9 @@ namespace mlirgen
         stage = Stages::Discovering;
         auto storeDebugInfo = compileOptions.generateDebugInfo;
         compileOptions.generateDebugInfo = false;
+        // (before the discovery pass: a class or a function made in `main` is named after it, and the pass left ones of
+        // another name behind, `.f_main.B` beside `.f_.u.main.B`, whose members the vtable did not have, #2399)
+        mainCalledByFile = hasGlobalCode(module->statements) && callsMainAtTopLevel(module->statements);
         if (mlir::succeeded(mlirDiscoverAllDependencies(module, includeFiles)))
         {
             stage = Stages::SourceGeneration;
@@ -4500,6 +4503,8 @@ namespace mlirgen
 
         auto anyGlobalCode = hasGlobalCode(module->statements);
         // `function main() {} ... main();`: the file runs its `main` itself, once (#1215)
+        // (an imported file's is its own: the importing file's comes back)
+        MLIRValueGuard<bool> mainCalledGuard(mainCalledByFile);
         mainCalledByFile = isMain && anyGlobalCode && callsMainAtTopLevel(module->statements);
         // an imported file's code, run by global constructors, is cut where its namespaces are (#1193); the main file's
         // runs in its entry point, after every global's initializer and every constructor
