@@ -10606,8 +10606,12 @@ namespace mlirgen
         auto isVarArg = mth.getVarArgFromFuncRef(type);
         if ((!inputs.empty() && mth.isThisParamType(inputs.front()))
             || (isVarArg && (inputs.empty() || !isa<mlir_ts::ArrayType>(inputs.back())))
-            || llvm::any_of(inputs, [&](mlir::Type input) { return !input || isa<mlir_ts::UnionType>(mth.stripOptionalType(input)); })
-            || (!results.empty() && isa_and_nonnull<mlir_ts::UnionType, mlir_ts::NeverType>(mth.stripOptionalType(results.front()))))
+            // (an interface is held the same way whatever its name, and a class need not have declared the one the function in the
+            // box takes: such a function is taken as it is)
+            || llvm::any_of(inputs, [&](mlir::Type input) {
+                   return !input || isa<mlir_ts::UnionType, mlir_ts::InterfaceType>(mth.stripOptionalType(input)); })
+            || (!results.empty()
+                && isa_and_nonnull<mlir_ts::UnionType, mlir_ts::NeverType, mlir_ts::InterfaceType>(mth.stripOptionalType(results.front()))))
         {
             return std::nullopt;
         }

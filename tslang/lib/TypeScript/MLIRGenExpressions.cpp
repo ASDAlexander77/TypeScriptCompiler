@@ -5312,10 +5312,21 @@ namespace mlirgen
                     return mlir::failure();
                 }
 
-                // (a union of two settled shapes, of values of two types, has no place to move a reason out of: none is
-                // kept, #2014)
+                // (settled shapes of values of two types, a union or one made of both, copy the reason: none is kept, #2014)
                 auto settledType = dyn_cast_or_null<mlir_ts::ArrayType>(mth.convertConstArrayTypeToArrayType(evaluate(settled, genContext)));
-                if (settledType && isa<mlir_ts::UnionType>(settledType.getElementType()))
+                auto severalShapes = settledType && isa<mlir_ts::UnionType>(settledType.getElementType());
+                if (settled == SyntaxKind::ArrayLiteralExpression)
+                {
+                    mlir::Type firstShape;
+                    for (auto element : settled.as<ArrayLiteralExpression>()->elements)
+                    {
+                        auto shape = evaluate(element, genContext);
+                        severalShapes |= firstShape && shape != firstShape;
+                        firstShape = shape;
+                    }
+                }
+
+                if (severalShapes)
                 {
                     MLIRValueGuard<bool> droppedGuard(settledReasonsDropped);
                     settledReasonsDropped = true;
