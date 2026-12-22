@@ -4122,9 +4122,10 @@ namespace mlirgen
                                                        nf.createToken(SyntaxKind::EqualsGreaterThanToken), body), body);
             NodeArray<Expression> arguments;
             arguments.push_back(thunk);
-            // (one that keeps no reason for Promise.any under -mm=own: mlirGen(CallExpression), #2014)
-            auto keepReason = !(MLIRHelper::getName(access->name) == "any" && compileOptions.memoryModel == MemoryModelOwn);
-            return placed(nf.createCallExpression(placed(nf.createIdentifier(keepReason ? S(".settle") : S(".settle_value")), body),
+            // (one that moves its reason, or keeps none, for Promise.any under -mm=own: mlirGen(CallExpression), #2014, #2112)
+            auto ownAny = MLIRHelper::getName(access->name) == "any" && compileOptions.memoryModel == MemoryModelOwn;
+            auto settleName = !ownAny ? S(".settle") : settledReasonsDropped ? S(".settle_value") : S(".settle_moved");
+            return placed(nf.createCallExpression(placed(nf.createIdentifier(settleName), body),
                                                   undefined, arguments),
                           body);
         };
@@ -5295,13 +5296,37 @@ namespace mlirgen
 
         if (auto settled = allSettledOfCalls(callExpression, genContext))
         {
-            // (Promise.any under -mm=own reads no reason, below: one kept was an `any` holding an Error, which a union of
-            // two settled shapes copied, and -mm=own can't, #2014)
             auto method = MLIRHelper::getName(callExpression->expression.as<PropertyAccessExpression>()->name);
-            auto keepReason = !(method == "any" && compileOptions.memoryModel == MemoryModelOwn);
-            removeGenericFunctionMap(keepReason ? ".settle" : ".settle_value");
-            if (mlir::failed(parsePartialStatements(
-                    keepReason ? S("function __settle<T>(f: () => T): { status: string, value?: T, reason?: any } {\n"
+            auto ownAny = method == "any" && compileOptions.memoryModel == MemoryModelOwn;
+            auto dropsReasons = false;
+            if (ownAny)
+            {
+                // -mm=own can't copy an `any` that holds an object: what was caught is moved into the settled value, and from
+                // there into the errors below (#2112)
+                removeGenericFunctionMap(".settle_moved");
+                if (mlir::failed(parsePartialStatements(
+                        S("function __settle_moved<T>(f: () => T): { status: string, value?: T, reason: any } {\n"
+                          "try { return { status: 'fulfilled', value: f(), reason: 0 }; }\n"
+                          "catch (e) { let r: any = 0; [r, e] = [e, r]; return { status: 'rejected', reason: r }; }\n}\n"))))
+                {
+                    return mlir::failure();
+                }
+
+                // (a union of two settled shapes, of values of two types, has no place to move a reason out of: none is
+                // kept, #2014)
+                auto settledType = dyn_cast_or_null<mlir_ts::ArrayType>(mth.convertConstArrayTypeToArrayType(evaluate(settled, genContext)));
+                if (settledType && isa<mlir_ts::UnionType>(settledType.getElementType()))
+                {
+                    MLIRValueGuard<bool> droppedGuard(settledReasonsDropped);
+                    settledReasonsDropped = true;
+                    settled = allSettledOfCalls(callExpression, genContext);
+                    dropsReasons = true;
+                }
+            }
+
+            removeGenericFunctionMap(dropsReasons ? ".settle_value" : ".settle");
+            if ((!ownAny || dropsReasons) && mlir::failed(parsePartialStatements(
+                    !dropsReasons ? S("function __settle<T>(f: () => T): { status: string, value?: T, reason?: any } {\n"
                                    "try { return { status: 'fulfilled', value: f() }; }\n"
                                    "catch (e) { return { status: 'rejected', reason: e }; }\n}\n")
                                : S("function __settle_value<T>(f: () => T): { status: string, value?: T } {\n"
@@ -5316,12 +5341,20 @@ namespace mlirgen
             if (method == "any")
             {
                 removeGenericFunctionMap(".promise_any");
-                // (-mm=own can't copy an `any` holding an object into the errors: there, as before, an Error). Of the
-                // settled array's own element: of values of two types (`[bad(), v(3)]` of a function that only throws,
+                // (-mm=own can't copy an `any` holding an object into the errors: it is moved there, or an Error is thrown
+                // where the reasons were dropped). Of the settled array's own element: of values of two types (`[bad(), v(3)]` of a function that only throws,
                 // whose value is an `any`) it is a union of two settled shapes, and an array of one of them it was not
                 // (#2014)
                 if (mlir::failed(parsePartialStatements(
-                        compileOptions.memoryModel == MemoryModelOwn
+                        ownAny && !dropsReasons
+                            ? S("function __promise_any<S>(settled: S[]) {\n"
+                                "for (const s of settled) if (s.status == 'fulfilled') return s.value!;\n"
+                                "const failed = new AggregateError([], 'All promises were rejected');\n"
+                                "for (let i = 0; i < settled.length; i++) {\n"
+                                "failed.errors.push(0);\n"
+                                "[failed.errors[i], settled[i].reason] = [settled[i].reason, failed.errors[i]];\n}\n"
+                                "throw failed;\n}\n")
+                        : ownAny
                             ? S("function __promise_any<S>(settled: S[]) {\n"
                                 "for (const s of settled) if (s.status == 'fulfilled') return s.value!;\n"
                                 "throw new Error('All promises were rejected');\n}\n")

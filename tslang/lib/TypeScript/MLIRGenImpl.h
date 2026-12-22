@@ -3359,6 +3359,8 @@ class MLIRGenImpl
                         StringMap<mlir::Type> &results, const GenContext &genContext);
 
     Expression allSettledOfCalls(CallExpression callExpression, const GenContext &genContext);
+    // -mm=own's Promise.any of values that settle to several shapes: no reason is kept (allSettledOfCalls)
+    bool settledReasonsDropped = false;
 
     bool isKeysOfMappedParameter(GenericFunctionInfo::TypePtr functionGenericTypeInfo, StringRef typeParamName);
 
@@ -4678,6 +4680,34 @@ class MLIRGenImpl
     }    
    
     // the function a block is in (null at module level)
+    // whether the state object of the generator whose next() is made, its `this`, has the field
+    bool generatorStateHasField(StringRef name)
+    {
+        auto thisValue = symbolTable.count(THIS_NAME) ? symbolTable.lookup(THIS_NAME).first : mlir::Value();
+        if (!thisValue)
+        {
+            return false;
+        }
+
+        auto thisType = thisValue.getType();
+        if (auto refType = dyn_cast<mlir_ts::RefType>(thisType))
+        {
+            thisType = refType.getElementType();
+        }
+
+        mlir::SmallVector<mlir_ts::FieldInfo> fields;
+        auto fieldId = MLIRHelper::TupleFieldName(name, builder.getContext());
+        if (auto objectType = dyn_cast<mlir_ts::ObjectType>(thisType))
+        {
+            if (auto storageType = dyn_cast<mlir_ts::ObjectStorageType>(objectType.getStorageType()))
+            {
+                return llvm::any_of(storageType.getFields(), [&](auto &field) { return field.id == fieldId; });
+            }
+        }
+
+        return mlir::succeeded(mth.getFields(thisType, fields)) && llvm::any_of(fields, [&](auto &field) { return field.id == fieldId; });
+    }
+
     static mlir::Operation *enclosingFunction(mlir::Block *block)
     {
         auto *op = block ? block->getParentOp() : nullptr;
@@ -4756,13 +4786,35 @@ class MLIRGenImpl
                 // state object can see such a local and the one that generates the body cannot - the field had two
                 // names, and under -mm=own the state released the string it only borrowed (a `value` local beside the
                 // first `new Set<string>`, DefaultLib collection_literal_arguments.ts)
+                // Nor does what the body captures, a parameter of the generator above all: the first pass sees it in the
+                // function around, the second as a value of this one, and `const k` hiding a parameter `k` was looked for
+                // in a field nobody laid out (#2110)
+                // One of a block beside another's of its name has a field of its own where the two are of different types
+                // (`{ const x = "s"; yield x; } { const x = 5; ... }`): the one field held both, garbage or a crash.
+                // So the first pass, which lays the fields out, decides, and the second takes the local's own field where
+                // it finds one
                 std::string fieldName = variableDeclarationInfo.variableName.str();
-                if (symbolTable.count(variableDeclarationInfo.variableName)
-                    && enclosingFunction(symbolTable.lookup(variableDeclarationInfo.variableName).first)
-                        == enclosingFunction(builder.getInsertionBlock()))
+                LocationHelper lh(builder.getContext());
+                auto ownFieldName = fieldName + "@" + std::to_string(std::get<0>(lh.getSpan(location)));
+                if (genContext.passResult)
                 {
-                    LocationHelper lh(builder.getContext());
-                    fieldName += "@" + std::to_string(std::get<0>(lh.getSpan(location)));
+                    auto declared = symbolTable.count(variableDeclarationInfo.variableName)
+                                        ? symbolTable.lookup(variableDeclarationInfo.variableName)
+                                        : VariablePairT();
+                    auto hidesLocal = declared.second && declared.second->getGeneratorField()
+                                      && enclosingFunction(declared.first) == enclosingFunction(builder.getInsertionBlock());
+                    auto fieldId = MLIRHelper::TupleFieldName(fieldName, builder.getContext());
+                    auto otherType = llvm::any_of(genContext.passResult->extraFieldsInThisContext, [&](auto &field) {
+                        return field.id == fieldId && field.type != variableDeclarationInfo.type;
+                    });
+                    if (hidesLocal || otherType)
+                    {
+                        fieldName = ownFieldName;
+                    }
+                }
+                else if (generatorStateHasField(ownFieldName))
+                {
+                    fieldName = ownFieldName;
                 }
 
                 auto varValueInThisContext = registerVariableInThisContext(location, fieldName, variableDeclarationInfo.type, genContext);
@@ -10661,6 +10713,13 @@ class MLIRGenImpl
             }
         }
 
+        // (in a generator each loop's is told from another's by its place: a field of its own where their types differ)
+        if (genContext.allocateVarsInContextThis && !heldByLoop)
+        {
+            arrayVar->pos = forOfStatementAST->expression->pos;
+            arrayVar->_end = forOfStatementAST->expression->_end;
+        }
+
         declarations.push_back(arrayVar);
 
         // condition
@@ -10792,6 +10851,12 @@ class MLIRGenImpl
         auto _b = nf.createIdentifier(S(".b"));
         auto _next = nf.createIdentifier(S(ITERATOR_NEXT));
         auto _bVar = nf.createVariableDeclaration(_b, undefined, undefined, nf.createIdentifier(S(EXPR_TEMPVAR_NAME)));
+        if (genContext.allocateVarsInContextThis)
+        {
+            _bVar->pos = forOfStatementAST->expression->pos;
+            _bVar->_end = forOfStatementAST->expression->_end;
+        }
+
         // -mm=own: an iterator read out of a place - a parameter, a variable, a field - is lent to the
         // loop, which never assigns `.b`. As a `let` it was a second owner: `for (const v of iter)`
         // kept the parameter `iter`. A `const` names the same value, a borrow the inference checks.
@@ -10820,6 +10885,13 @@ class MLIRGenImpl
         auto _cVar = nf.createVariableDeclaration(
             _c, undefined, undefined,
             nf.createCallExpression(nf.createPropertyAccessExpression(_b, _next), undefined, nextArgs));
+        // (in a generator told from another loop's by their place, as in mlirGenES3; `.b` may be declared already)
+        if (genContext.allocateVarsInContextThis)
+        {
+            _cVar->pos = forOfStatementAST->expression->pos;
+            _cVar->_end = forOfStatementAST->expression->_end;
+        }
+
         declarations.push_back(_cVar);
 
         // condition
