@@ -348,6 +348,64 @@ namespace mlirgen
         classDeclarationAST->members = members;
     }
 
+    // `@log m() {}` of a function `log` of the program: it was never called, and nothing said so (#2182). The decorators
+    // here are the compiler's own marks (`@final`, `@dllexport`), whose names no function has
+    mlir::LogicalResult MLIRGenImpl::checkDecoratorFunctions(ClassLikeDeclaration classDeclarationAST, const GenContext &genContext)
+    {
+        if (isGeneratingDefaultLib() || genContext.allowPartialResolve)
+        {
+            return mlir::success();
+        }
+
+        auto result = mlir::success();
+        auto check = [&](Node node) {
+            for (auto modifier : node->modifiers)
+            {
+                if (modifier != SyntaxKind::Decorator)
+                {
+                    continue;
+                }
+
+                auto decorator = modifier.as<Decorator>()->expression;
+                if (decorator == SyntaxKind::CallExpression)
+                {
+                    decorator = decorator.as<CallExpression>()->expression;
+                }
+
+                if (decorator != SyntaxKind::Identifier)
+                {
+                    continue;
+                }
+
+                auto name = MLIRHelper::getName(decorator.as<Identifier>());
+                auto isFunction = [&]() {
+                    if (auto variable = symbolTable.lookup(name).first)
+                    {
+                        auto refType = dyn_cast<mlir_ts::RefType>(variable.getType());
+                        return mth.isAnyFunctionType(refType ? refType.getElementType() : variable.getType());
+                    }
+
+                    return getFunctionMap().count(name) > 0 || getGenericFunctionMap().count(name) > 0
+                        || (getGlobalsMap().count(name) > 0 && mth.isAnyFunctionType(getGlobalsMap().lookup(name)->getType()));
+                };
+                if (isFunction())
+                {
+                    emitError(loc(modifier)) << TSLANG_CODE(20887) << "decorator functions are not supported: '" << name
+                                             << "' would never be called. Call it, or wrap the method in it, where the class is used";
+                    result = mlir::failure();
+                }
+            }
+        };
+
+        check(classDeclarationAST);
+        for (auto &member : classDeclarationAST->members)
+        {
+            check(member);
+        }
+
+        return result;
+    }
+
     std::pair<mlir::LogicalResult, mlir::StringRef> MLIRGenImpl::mlirGen(ClassLikeDeclaration classDeclarationAST,
                                                             const GenContext &genContext)
     {
@@ -370,6 +428,11 @@ namespace mlirgen
                        "another name";
                 return {mlir::failure(), ""};
             }
+        }
+
+        if (mlir::failed(checkDecoratorFunctions(classDeclarationAST, genContext)))
+        {
+            return {mlir::failure(), ""};
         }
 
         // do not proceed for Generic Interfaces for declaration

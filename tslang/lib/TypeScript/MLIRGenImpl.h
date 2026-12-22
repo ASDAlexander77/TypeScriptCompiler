@@ -1485,6 +1485,9 @@ class MLIRGenImpl
     {
         std::string name;
         int length = -1;
+
+        // of a class expression, which has a name only
+        static constexpr int ClassLength = -2;
     };
 
     // of the functions made, by their symbols' names
@@ -1532,6 +1535,12 @@ class MLIRGenImpl
             }
 
             written.length = functionLengthOf(functionLike->parameters);
+        }
+        else if (function == SyntaxKind::ClassExpression)
+        {
+            auto classLike = function.as<ClassExpression>();
+            written.name = classLike->name ? MLIRHelper::getName(classLike->name) : MLIRHelper::getName(item->name);
+            written.length = WrittenFunction::ClassLength;
         }
 
         return written;
@@ -19083,6 +19092,10 @@ class MLIRGenImpl
     // mlirGen(CallExpression) after its `new Array(n).fill(v)` hint (#1980)
     ValueOrLogicalResult mlirGenCallExpressionBody(CallExpression callExpression, const GenContext &genContext);
     std::optional<ValueOrLogicalResult> mlirGenFunctionBind(CallExpression callExpression, const GenContext &genContext);
+    std::optional<ValueOrLogicalResult> mlirGenPrototypeCall(CallExpression callExpression, const GenContext &genContext);
+
+    std::optional<ValueOrLogicalResult> mlirGenTimerWithArguments(CallExpression callExpression, const GenContext &genContext);
+
     std::optional<ValueOrLogicalResult> mlirGenFunctionCallApply(CallExpression callExpression, const GenContext &genContext);
     bool declaresThisParameter(Expression callee, Node from);
     mlir::Type overloadReturnTypeOfCall(CallExpression callExpression, const GenContext &genContext);
@@ -25250,9 +25263,35 @@ class MLIRGenImpl
                     spreadGenContext.clearReceiverTypes();
                 }
 
+                // `...[1, 2]`: the elements by their numbers (#2194)
+                if (spreadNode == SyntaxKind::ArrayLiteralExpression
+                    && llvm::none_of(spreadNode.as<ArrayLiteralExpression>()->elements, [](Expression element) {
+                           return element == SyntaxKind::SpreadElement || element == SyntaxKind::OmittedExpression;
+                       }))
+                {
+                    for (auto [index, element] : enumerate(spreadNode.as<ArrayLiteralExpression>()->elements))
+                    {
+                        auto elementValue = mlirGen(element, spreadGenContext);
+                        EXIT_IF_FAILED_OR_NO_VALUE(elementValue)
+                        auto elementName = MLIRHelper::TupleFieldName(std::to_string(index), builder.getContext());
+                        EXIT_IF_FAILED(addSpreadFieldInfo(location, oli, elementName, V(elementValue),
+                                                          oli.receiverType ? getTypeByFieldNameFromReceiverType(elementName, oli.receiverType)
+                                                                           : mlir::Type(),
+                                                          genContext))
+                    }
+
+                    continue;
+                }
+
                 auto result = mlirGen(spreadAssignment->expression, spreadGenContext);
                 EXIT_IF_FAILED_OR_NO_VALUE(result)
                 auto tupleValue = V(result);
+
+                // `...null`, `...undefined`: nothing
+                if (isa<mlir_ts::NullType, mlir_ts::UndefinedType>(tupleValue.getType()))
+                {
+                    continue;
+                }
 
                 // `...opt` of a `v?: T` field: spread T's fields - with their defaults when it has no value, as for
                 // a plain T field before `?` made it optional (`{...undefined}` adds no field, which a fixed
@@ -26509,6 +26548,8 @@ class MLIRGenImpl
             newClassPtr->processing = state;
         }        
     }
+
+    mlir::LogicalResult checkDecoratorFunctions(ClassLikeDeclaration classDeclarationAST, const GenContext &genContext);
 
     std::pair<mlir::LogicalResult, mlir::StringRef> mlirGen(ClassLikeDeclaration classDeclarationAST,
                                                             const GenContext &genContext);
@@ -29510,6 +29551,14 @@ class MLIRGenImpl
                                                     const GenContext &genContext);
     ValueOrLogicalResult castAnyToTuple(mlir::Location location, mlir::Type type, mlir::Value value,
                                         const GenContext &genContext);
+    // the interfaces an `any` is being cast to, the innermost last (castAnyToInterface)
+    SmallVector<mlir::Type> interfacesBeingUnboxed;
+    bool unboxingInterfaceNested = false;
+
+    std::optional<ValueOrLogicalResult> castAnyToUnionOfInterfaces(mlir::Location location, mlir_ts::UnionType unionType,
+                                                                   mlir::Value value, const GenContext &genContext);
+    ValueOrLogicalResult castAnyToObjectByFields(mlir::Location location, mlir_ts::ObjectType objectType,
+                                                 mlir::Value value, const GenContext &genContext);
     ValueOrLogicalResult castAnyToTupleOfNumbers(mlir::Location location, mlir::Type type, mlir::Value value,
                                                  const GenContext &genContext);
 

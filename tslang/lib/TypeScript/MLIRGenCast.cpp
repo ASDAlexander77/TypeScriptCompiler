@@ -974,12 +974,36 @@ namespace mlirgen
             return builder.create<mlir_ts::ConstantOp>(location, stringType, getStringAttr(s));
         };
 
+        // `get_b` and `set_b` are the accessors of b: `b: [Getter/Setter]` (#2188)
+        auto hasField = [&](StringRef name) {
+            return llvm::any_of(fieldValues, [&](auto &field) {
+                auto nameAttr = dyn_cast_or_null<mlir::StringAttr>(field.first);
+                return nameAttr && nameAttr.getValue() == name && mth.isAnyFunctionType(field.second.getType());
+            });
+        };
+
         SmallVector<mlir::Value> strs;
         strs.push_back(text(isArray ? "\x01" "Array\x02[" : "\x01" "Object\x02{"));
         for (auto [index, field] : enumerate(fieldValues))
         {
             auto fieldId = field.first;
             auto fieldValue = field.second;
+
+            auto accessor = dyn_cast_or_null<mlir::StringAttr>(fieldId);
+            auto accessorName = accessor && mth.isAnyFunctionType(fieldValue.getType()) ? accessor.getValue() : StringRef();
+            if (accessorName.size() > 4 && (accessorName.starts_with("get_") || accessorName.starts_with("set_")))
+            {
+                auto isGetter = accessorName.starts_with("get_");
+                auto key = accessorName.substr(4);
+                auto isPair = hasField(((isGetter ? "set_" : "get_") + key).str());
+                if (isGetter || !isPair)
+                {
+                    strs.push_back(text("\x02" + inspectedKey(key.str()) + ": "
+                                        + (isPair ? "[Getter/Setter]" : isGetter ? "[Getter]" : "[Setter]")));
+                }
+
+                continue;
+            }
 
             std::string fieldName;
             if (auto nameAttr = dyn_cast_or_null<mlir::StringAttr>(fieldId))
@@ -6655,6 +6679,11 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                     return *result;
                 }
 
+                if (auto result = castAnyToUnionOfInterfaces(location, unionType, value, genContext))
+                {
+                    return *result;
+                }
+
                 if (auto result = castAnyToUnionOfPrimitives(location, unionType, value, genContext))
                 {
                     return *result;
@@ -8916,6 +8945,40 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                                                          InterfaceInfo::TypePtr interfaceInfo, mlir::Value value,
                                                          const GenContext &genContext, bool late)
     {
+        // of an interface with a field of itself (`interface N { l?: N }`), met in the cast to it: that function reads each
+        // field as its type, and was made inside itself without end ("Type instantiation is excessively deep", #2185). A call
+        // of a function of the interface, whose body has the cast. In there every interface met is cast so, one function each:
+        // of two interfaces with fields of each other one was made twice
+        if (llvm::is_contained(interfacesBeingUnboxed, interfaceType) || (unboxingInterfaceNested && !interfacesBeingUnboxed.empty()))
+        {
+            SmallVector<mlir::Type> outside;
+            std::swap(outside, interfacesBeingUnboxed);
+            auto restore = llvm::make_scope_exit([&]() { std::swap(outside, interfacesBeingUnboxed); });
+            // (the functions of the casts made in here have a name of their own: the ones being made around it are not done)
+            MLIRValueGuard<bool> nestedGuard(unboxingInterfaceNested);
+            unboxingInterfaceNested = true;
+            GenContext helperGenContext(genContext);
+            helperGenContext.receiverType = mlir::Type();
+            helperGenContext.inspectArguments = false;
+            auto funcRef = ensureSourceHelper(location, "interface_of_any",
+                "function __interface_of_any<TInterfaceOfAny>(__v: any): TInterfaceOfAny {\n"
+                "    return <TInterfaceOfAny>__v;\n"
+                "}\n", helperGenContext);
+            if (!funcRef)
+            {
+                return mlir::failure();
+            }
+
+            helperGenContext.typeAliasMap.insert_or_assign(".TYPE_ALIAS_T", interfaceType);
+            NodeFactory nf(NodeFactoryFlags::None);
+            SmallVector<mlir::Value, 4> operands{value};
+            return mlirGenCallExpression(location, funcRef,
+                {nf.createTypeReferenceNode(nf.createIdentifier(S(".TYPE_ALIAS_T")).as<Node>())}, operands, helperGenContext);
+        }
+
+        interfacesBeingUnboxed.push_back(interfaceType);
+        auto unboxed = llvm::make_scope_exit([&]() { interfacesBeingUnboxed.pop_back(); });
+
         SmallVector<ClassInfo::TypePtr> implementers;
         SmallVector<ClassInfo::TypePtr> others;
         collectAnyToInterfaceClasses(interfaceInfo, implementers, others);
@@ -8988,7 +9051,11 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
 
         // info, we add "_" extra as scanner append "_" in front of "__";
         // (one made at the end of the module has a name of its own: refreshAnyToInterfaceCasts)
-        auto funcName = late ? ".unbox_interface_late" : ".unbox_interface";
+        std::string funcName = late ? ".unbox_interface_late" : ".unbox_interface";
+        if (unboxingInterfaceNested)
+        {
+            funcName += "_nested";
+        }
 
         // the classes asked differ from one interface to another
         removeGenericFunctionMap(funcName);
@@ -9000,7 +9067,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
 
         // `a` narrowed by `typeof` is the first word of the box; `b` is the box
         stringstream ss;
-        ss << S("function __") << convertUTF8toWide(std::string(funcName + 1)) << S("<TInterface>(a: any) : TInterface {\nconst b = a;\n");
+        ss << S("function __") << convertUTF8toWide(funcName.substr(1)) << S("<TInterface>(a: any) : TInterface {\nconst b = a;\n");
         ss << S("if (typeof a == 'class') {\n");
         for (auto [index, _] : enumerate(implementers))
         {
@@ -9410,6 +9477,123 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         return castOf(0);
     }
 
+    // `any` to a union with interfaces in it, each member told by a string literal field of one name (`type E = { k: "num";
+    // v: number } | { k: "neg"; e: E }`, whose recursive members are interfaces): the member whose literal the box's field
+    // is. There was no such cast ("'ts.Cast' op type ['!ts.any'] can't be stored", #2185). None under -mm=own, where a
+    // field of an `any` is not read by its name
+    std::optional<ValueOrLogicalResult> MLIRGenImpl::castAnyToUnionOfInterfaces(
+        mlir::Location location, mlir_ts::UnionType unionType, mlir::Value value, const GenContext &genContext)
+    {
+        SmallVector<mlir::Type> members(unionType.getTypes().begin(), unionType.getTypes().end());
+        if (compileOptions.memoryModel == MemoryModelOwn || genContext.allowPartialResolve || members.size() < 2
+            || llvm::none_of(members, [](mlir::Type member) { return isa<mlir_ts::InterfaceType>(member); }))
+        {
+            return std::nullopt;
+        }
+
+        // the string literal fields of each member
+        SmallVector<llvm::StringMap<std::string>> literals;
+        for (auto member : members)
+        {
+            llvm::StringMap<std::string> ofMember;
+            auto add = [&](mlir::Attribute id, mlir::Type fieldType) {
+                auto name = dyn_cast_or_null<mlir::StringAttr>(id);
+                auto literal = dyn_cast_or_null<mlir_ts::LiteralType>(fieldType);
+                auto text = literal ? dyn_cast<mlir::StringAttr>(literal.getValue()) : mlir::StringAttr();
+                if (name && text)
+                {
+                    ofMember[name.getValue()] = text.getValue().str();
+                }
+            };
+
+            if (auto interfaceType = dyn_cast<mlir_ts::InterfaceType>(member))
+            {
+                std::function<void(InterfaceInfo::TypePtr)> addFields = [&](InterfaceInfo::TypePtr info) {
+                    if (!info)
+                    {
+                        return;
+                    }
+
+                    for (auto &field : info->fields)
+                    {
+                        add(field.id, field.type);
+                    }
+
+                    for (auto &extent : info->extends)
+                    {
+                        addFields(std::get<1>(extent));
+                    }
+                };
+                addFields(getInterfaceInfoByFullName(interfaceType.getName().getValue()));
+            }
+            else if (auto objectType = dyn_cast<mlir_ts::ObjectType>(member))
+            {
+                if (auto storage = dyn_cast<mlir_ts::TupleType>(objectType.getStorageType()))
+                {
+                    for (auto &field : storage.getFields())
+                    {
+                        add(field.id, field.type);
+                    }
+                }
+            }
+
+            literals.push_back(std::move(ofMember));
+        }
+
+        // the field that has another literal in every member
+        std::string tag;
+        for (auto &candidate : literals.front())
+        {
+            llvm::StringSet<> texts;
+            if (llvm::all_of(literals, [&](auto &ofMember) {
+                    auto found = ofMember.find(candidate.first());
+                    return found != ofMember.end() && texts.insert(found->second).second;
+                })
+                && (tag.empty() || candidate.first() < tag))
+            {
+                tag = candidate.first().str();
+            }
+        }
+
+        if (tag.empty())
+        {
+            return std::nullopt;
+        }
+
+        auto text = callInspectHelper(location, "text_field_of_any",
+            "function __text_field_of_any<TTextFieldOfAny>(__v: TTextFieldOfAny, __k: string): string {\n"
+            "    const __f = __v[__k];\n"
+            "    if (typeof __f == 'string') return <string>__f;\n"
+            "    return \"\";\n"
+            "}\n",
+            {value, builder.create<mlir_ts::ConstantOp>(location, getStringType(), builder.getStringAttr(tag))}, genContext);
+        if (text.failed_or_no_value())
+        {
+            return ValueOrLogicalResult(mlir::failure());
+        }
+
+        std::function<ValueOrLogicalResult(size_t)> castOf = [&](size_t index) -> ValueOrLogicalResult {
+            auto asMember = [&]() -> ValueOrLogicalResult {
+                auto memberValue = cast(location, members[index], value, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(memberValue)
+                return cast(location, unionType, V(memberValue), genContext);
+            };
+
+            // (what is no member's is read as the last one, whose cast says what is wrong)
+            if (index + 1 == members.size())
+            {
+                return asMember();
+            }
+
+            auto literal = builder.create<mlir_ts::ConstantOp>(location, getStringType(), builder.getStringAttr(literals[index][tag]));
+            auto isMember = builder.create<mlir_ts::StringCompareOp>(location, getBooleanType(), V(text), literal,
+                                                                     builder.getI32IntegerAttr((int)SyntaxKind::EqualsEqualsToken));
+            return conditionalValue(location, isMember, asMember, [&](mlir::Type) { return castOf(index + 1); });
+        };
+
+        return castOf(0);
+    }
+
     ValueOrLogicalResult MLIRGenImpl::castAnyToUnionOfTuples(mlir::Location location, mlir_ts::UnionType unionType,
                                                              mlir::Value value, const GenContext &genContext)
     {
@@ -9497,6 +9681,68 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         };
 
         return castOf(0);
+    }
+
+    // `any` to an object type with optional fields, `{ v: string; c?: number }`: an object made without one of them is of
+    // another layout, and was refused (#2178). An object that has every field that is not optional is read by its keys, an
+    // object of the type made of them. Anything else is castAnyToObjectOfTupleOtherwise's, and so is every cast under
+    // -mm=own, where an `any` is not read by keys
+    ValueOrLogicalResult MLIRGenImpl::castAnyToObjectByFields(mlir::Location location, mlir_ts::ObjectType objectType,
+                                                              mlir::Value value, const GenContext &genContext)
+    {
+        auto storageTuple = dyn_cast<mlir_ts::TupleType>(objectType.getStorageType());
+        if (!storageTuple || compileOptions.memoryModel == MemoryModelOwn || genContext.allowPartialResolve
+            || isInHelperSource(location, genContext)
+            || llvm::none_of(storageTuple.getFields(), [](auto &field) { return isa<mlir_ts::OptionalType>(field.type); })
+            || !llvm::all_of(storageTuple.getFields(), [&](auto &field) {
+                   return isa_and_nonnull<mlir::StringAttr>(field.id) && !mth.isAnyFunctionType(mth.stripOptionalType(field.type));
+               }))
+        {
+            return castAnyToObjectOfTupleOtherwise(location, objectType, value, genContext);
+        }
+
+        auto keyOf = [](const mlir_ts::FieldInfo &field) {
+            return "\"" + wstos(nameInGeneratedString(mlir::cast<mlir::StringAttr>(field.id).getValue())) + "\"";
+        };
+
+        std::string conditions;
+        for (auto &field : storageTuple.getFields())
+        {
+            if (!isa<mlir_ts::OptionalType>(field.type))
+            {
+                conditions += " && " + keyOf(field) + " in __v";
+            }
+        }
+
+        auto name = "has_fields_" + std::to_string(MLIRHelper::hashOfType(objectType));
+        auto has = callInspectHelper(location, name,
+            "function __" + name + "<THasFields>(__v: THasFields): boolean {\n"
+            "    const __t = typeof __v;\n"
+            "    return (__t == 'object' || __t == 'tuple')" + conditions + ";\n"
+            "}\n", {value}, genContext);
+        EXIT_IF_FAILED_OR_NO_VALUE(has)
+
+        return conditionalValue(location, V(has),
+            [&]() -> ValueOrLogicalResult {
+                SmallVector<mlir::Value> fields;
+                for (auto &field : storageTuple.getFields())
+                {
+                    auto key = builder.create<mlir_ts::ConstantOp>(location, getStringType(), mlir::cast<mlir::StringAttr>(field.id));
+                    auto entry = callInspectHelper(location, "field_of_any",
+                        "function __field_of_any<TFieldOfAny>(__v: TFieldOfAny, __k: string): any {\n"
+                        "    return __v[__k];\n"
+                        "}\n", {value, key}, genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(entry)
+                    auto fieldValue = cast(location, field.type, V(entry), genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(fieldValue)
+                    fields.push_back(V(fieldValue));
+                }
+
+                return cast(location, objectType, ownTupleOfFields(location, storageTuple, fields), genContext);
+            },
+            [&](mlir::Type) -> ValueOrLogicalResult {
+                return castAnyToObjectOfTupleOtherwise(location, objectType, value, genContext);
+            });
     }
 
     // `any` to an object type over a tuple (object-literal references): the box says "tuple" for a literal boxed as a
@@ -9635,7 +9881,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         std::function<ValueOrLogicalResult(size_t)> fromLayout = [&](size_t index) -> ValueOrLogicalResult {
             if (index == intLayouts.size())
             {
-                return castAnyToObjectOfTupleOtherwise(location, objectType, value, genContext);
+                return castAnyToObjectByFields(location, objectType, value, genContext);
             }
 
             auto intObjectType = intLayouts[index];
