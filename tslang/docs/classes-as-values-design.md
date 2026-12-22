@@ -1,7 +1,7 @@
 # Classes as values, and local classes that capture: design
 
-Status: **class values implemented for module-level classes; local classes that capture are an error
-(option C)** (2026-10-29); see §5. Captures in the instance (option A) are not done.
+Status: **class values implemented for module-level classes; local classes that capture hold their captures in
+the instance (option A)** (2026-12-22); see §5.
 
 ## 1. What works and what fails today
 
@@ -161,10 +161,29 @@ is anything else (`new (s: number) => Shape` of an interface) holds a function:
 **Ownership:** the value owns nothing (its parts are static data and functions). The instance `new` makes
 through it is a fresh owned result.
 
-**Local classes (option C).** A method, constructor or accessor of a class declared in a function that reads
-one of the function's locals is an error naming the variable, in place of "Expected 1 arguments, but got
-0". So is a field initializer's: the discovery pass of a constructor, implicit or not, is given the field
-initializers (`generatedStatements`) with its body, so what they read is found as the body's reads are.
+**Local classes that capture (option A, #2364).** A class declared in a function holds the locals its instance
+members read:
+- **Found before the layout** (`findClassCaptures`): the names the members read that nothing in them declares, and that
+  are locals of the function, or are read by a function of it that a member calls (`ClassInfo::capturedVars`).
+- **The box:** the class has a hidden field, `.captured`, a capture box as a closure's. A local that is written is held
+  by reference, so the function, its closures and the instances see one variable.
+- **The class's value:** `class C {}` declares a `const C` holding an instance that stands for the class, as the value of
+  a class expression does, with the box in it (`mlirGenClassStandIn`). Each time the class is reached there is a new one.
+- **`new C()`** gives the new instance the same box, before its constructor runs (`copyClassCaptures`). In a member of the
+  class itself the box is `this`'s.
+- **A member** reads the locals of `this..captured`, declared as soon as `this` is, so a parameter's default value may
+  read them too (`GenContext::capturesInClass`).
+- **A subclass** has a box of its own for what its members read; its base's comes from the base's value.
+
+- **-mm=own:** a box would have an owner for each instance, so there is none: the class has a field for each local,
+  `.captured.<name>`, given a copy as any field is. A local that is written is an error (20894).
+
+Still an error, naming the variable or the class:
+- a static member that reads a local, or a member of a generic class (20519);
+- a class used before its declaration, or made in a static member of its own (20892);
+- one given as a value of a class or constructor type, `typeof C` or `new () => I`: that value has no place for the box
+  (20893);
+- a class of the module extending one (20891); `const D = class extends mk() {}` does it.
 
 **Tests:**
 - **`00class_values`:** a factory, an array, a return, a field, a class without a constructor, a subclass
@@ -175,6 +194,8 @@ initializers (`generatedStatements`) with its body, so what they read is found a
   one, as values both ways; linked, -shared and -jit -shared, under every memory model.
 - **`00cpp_class_values`:** @cpp classes implemented here, made through a value and called through their
   C++ slots (one by hand, as C++ would), in an array, compared; under gc, rc, none and own.
+- **`00class_captures`:** classes that read the locals of their function: methods, fields, accessors, constructors,
+  subclasses, a local that is written, one class per turn of a loop; under gc, rc, none and own.
 - **`class_value_constructor_error`**, **`class_local_capture_error`**, **`class_field_capture_error`** and
   **`cpp_class_value_error`:** the errors.
 

@@ -1435,7 +1435,7 @@ namespace mlirgen
                 && evaluateProperty(location, iterator, GENERATOR_CLOSE_NAME, genContext)
             ? GENERATOR_CLOSE_NAME : "return";
         auto returnType = evaluateProperty(location, iterator, closeName, genContext);
-        if (!returnType || lastIteratorDone.getParentBlock() != builder.getInsertionBlock())
+        if (!returnType || keepsValueOfReturn(location, returnType) || lastIteratorDone.getParentBlock() != builder.getInsertionBlock())
         {
             return mlir::success();
         }

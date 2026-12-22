@@ -5833,6 +5833,17 @@ protected:
             return ownsHeapMemory(location, optionalType.getElementType(), visiting);
         }
 
+        // a class whose members read its function's locals holds a box of them (#2364): the part of a class that extends
+        // it may own nothing else
+        if (auto classStorageType = dyn_cast<mlir_ts::ClassStorageType>(type);
+            classStorageType && llvm::any_of(classStorageType.getFields(), [](auto &field) {
+                auto name = dyn_cast_or_null<mlir::StringAttr>(field.id);
+                return name && name.getValue() == CAPTURED_NAME && isa<mlir_ts::RefType>(field.type);
+            }))
+        {
+            return true;
+        }
+
         for (auto fieldType : getOwnershipFieldTypes(type))
         {
             if (ownsHeapMemory(location, fieldType, visiting))

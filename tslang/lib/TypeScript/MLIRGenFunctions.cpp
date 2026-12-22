@@ -2209,13 +2209,31 @@ namespace mlirgen
                     (kind == SyntaxKind::MethodDeclaration || kind == SyntaxKind::Constructor ||
                      kind == SyntaxKind::GetAccessor || kind == SyntaxKind::SetAccessor))
                 {
-                    std::string captured = passResult->outerVariables.begin()->getKey().str();
                     auto classInfo = getClassInfoByFullName(mlir::cast<mlir_ts::ClassType>(genContext.thisType).getName().getValue());
-                    std::string className = classInfo ? classInfo->name.str() : to_print(genContext.thisType);
-                    emitError(loc(functionLikeDeclarationBaseAST)) << TSLANG_CODE(20519)
-                        << "a member of class '" << className.c_str() << "' reads '" << captured.c_str()
-                        << "', a local of the function the class is declared in: a class can't capture yet";
-                    return mlir::failure();
+                    // (what the instance holds is read from it, #2364)
+                    auto *held = capturesOfClassMember(functionLikeDeclarationBaseAST, genContext);
+                    std::string captured;
+                    for (auto &outerVariable : passResult->outerVariables)
+                    {
+                        if (!held || !held->contains(outerVariable.getKey()))
+                        {
+                            captured = outerVariable.getKey().str();
+                            break;
+                        }
+                    }
+
+                    if (!captured.empty())
+                    {
+                        std::string className = classInfo ? classInfo->name.str() : to_print(genContext.thisType);
+                        emitError(loc(functionLikeDeclarationBaseAST)) << TSLANG_CODE(20519)
+                            << "a member of class '" << className.c_str() << "' reads '" << captured.c_str()
+                            << "', a local of the function the class is declared in: only the instance members of a class that is "
+                               "not generic can, and only a local declared before the class";
+                        return mlir::failure();
+                    }
+
+                    passResult->outerVariables.clear();
+                    passResult->outerVariableUses.clear();
                 }
 
                 // if we have captured parameters, add first param to send lambda's type(class)
@@ -3560,6 +3578,11 @@ namespace mlirgen
 
             LLVM_DEBUG(llvm::dbgs() << "\n!! func has captured vars: " << funcProto->getName() << "\n";);
         }
+        else if (auto *held = capturesOfClassMember(functionLikeDeclarationBaseAST, genContext))
+        {
+            funcGenContext.capturedVars = held;
+            funcGenContext.capturesInClass = true;
+        }
         else
         {
             assert(funcGenContext.capturedVars == nullptr);
@@ -3787,7 +3810,7 @@ namespace mlirgen
         }
 
         auto isObjectType = genContext.thisType != nullptr && isa<mlir_ts::ObjectType>(genContext.thisType);
-        if (isObjectType)
+        if (isObjectType || genContext.capturesInClass)
         {
             return mlir::success();
         }
@@ -3813,7 +3836,7 @@ namespace mlirgen
         }
 
         auto isObjectType = genContext.thisType != nullptr && isa<mlir_ts::ObjectType>(genContext.thisType);
-        if (isObjectType)
+        if (isObjectType || (genContext.capturesInClass && compileOptions.memoryModel != MemoryModelOwn))
         {
 
             auto thisVal = resolveIdentifier(location, THIS_NAME, genContext);
@@ -3947,6 +3970,14 @@ namespace mlirgen
                 }
 
                 DECLARE(param, paramValue);
+
+                // before the parameters after it, whose default values may read them
+                if (genContext.capturesInClass && param->getName() == THIS_NAME && index == firstIndex
+                    && (failed(mlirGenFunctionCapturedParamIfObject(location, firstIndex, funcProto, arguments, genContext))
+                        || failed(mlirGenFunctionCaptures(location, funcProto, genContext))))
+                {
+                    return mlir::failure();
+                }
             }
         }
 
@@ -4331,6 +4362,19 @@ namespace mlirgen
             auto varItem = capturedVar.getValue();
             auto variableInfo = varItem;
             auto name = variableInfo->getName();
+            // (a class's under -mm=own: a field of the instance each)
+            if (genContext.capturesInClass && compileOptions.memoryModel == MemoryModelOwn)
+            {
+                auto field = mlirGen(nf.createPropertyAccessExpression(nf.createToken(SyntaxKind::ThisKeyword),
+                                                                       nf.createIdentifier(stows(ownCaptureField(name))))
+                                         .as<Expression>(),
+                                     genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(field)
+                auto heldParam = std::make_shared<VariableDeclarationDOM>(name, variableInfo->getType(), variableInfo->getLoc());
+                DECLARE(heldParam, V(field));
+                continue;
+            }
+
             // (a generator's variable captured by reference is named `<variable>.gen` in the box:
             // MLIRCodeLogic::CaptureTypeStorage)
             auto borrowsGeneratorField = variableInfo->getGeneratorField() && variableInfo->getCaptureByReference();
@@ -4513,7 +4557,8 @@ namespace mlirgen
         // "'ts.Load' op using value defined outside the region". Captures held by an object's `this` are
         // reached through that parameter, and come after it (below).
         auto capturesInThis = funcGenContext.thisType != nullptr && isa<mlir_ts::ObjectType>(funcGenContext.thisType);
-        if (!capturesInThis && failed(mlirGenFunctionCaptures(location, funcProto, funcGenContext)))
+        // (a class's member has them of its `this` as soon as that is declared: mlirGenFunctionParams)
+        if (!capturesInThis && !funcGenContext.capturesInClass && failed(mlirGenFunctionCaptures(location, funcProto, funcGenContext)))
         {
             return mlir::failure();
         }
@@ -4581,7 +4626,7 @@ namespace mlirgen
             return mlir::failure();
         }
 
-        if (failed(mlirGenFunctionCapturedParamIfObject(location, firstIndex, funcProto, arguments, funcGenContext)))
+        if (!funcGenContext.capturesInClass && failed(mlirGenFunctionCapturedParamIfObject(location, firstIndex, funcProto, arguments, funcGenContext)))
         {
             return mlir::failure();
         }

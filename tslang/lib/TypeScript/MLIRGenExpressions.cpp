@@ -13765,13 +13765,8 @@ namespace mlirgen
                 // the class definition, with no arguments for its parameters.
                 // It is a new object as `new C()`'s is, and arrives owned the same way (NewClassInstanceAsMethodCallOp):
                 // unmarked, nothing gave it back (rc and own leaked one at each evaluation of the expression).
-                auto newOp = NewClassInstanceLogicAsOp(location, classInfo, false, genContext);
-                if (auto *definingOp = newOp.getDefiningOp())
-                {
-                    definingOp->setAttr(OWNED_RESULT_ATTR_NAME, builder.getUnitAttr());
-                }
-
-                return V(newOp);
+                // With the locals of the function around it that its members read (#2364)
+                return mlirGenClassStandIn(location, classExpressionAST.as<ClassLikeDeclaration>(), classInfo, genContext);
             }
         }
 

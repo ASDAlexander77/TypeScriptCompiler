@@ -3395,6 +3395,33 @@ endforeach()
 foreach(mixin_mm gc rc none own)
     tslang_add_test(NAME test-jit-00-mixins-${mixin_mm} COMMAND test-runner -jit -mm=${mixin_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00mixins.ts")
 endforeach()
+# A class declared in a function whose members read the function's locals (#2364) under every memory model
+foreach(captures_mm gc rc none own)
+    tslang_add_test(NAME test-jit-00-class-captures-${captures_mm} COMMAND test-runner -jit -mm=${captures_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_captures.ts")
+    tslang_add_test(NAME test-compile-00-class-captures-${captures_mm} COMMAND test-runner -mm=${captures_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_captures.ts")
+endforeach()
+# ...a local that is written is shared: not under -mm=own, whose instances hold copies
+foreach(captures_mm gc rc none)
+    tslang_add_test(NAME test-jit-00-class-captures-written-${captures_mm} COMMAND test-runner -jit -mm=${captures_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_captures_written.ts")
+    tslang_add_test(NAME test-compile-00-class-captures-written-${captures_mm} COMMAND test-runner -mm=${captures_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_captures_written.ts")
+endforeach()
+add_test(NAME test-compile-class-capture-written-error
+         COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/class_capture_written_error.ts")
+set_tests_properties(test-compile-class-capture-written-error PROPERTIES PASS_REGULAR_EXPRESSION "a member of class 'Acc' reads 'total', a local of the function the class is declared in that is written"
+                                                                    FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+# ...what an instance can't be given the locals for
+add_test(NAME test-compile-class-capture-unknown-error
+         COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/class_capture_unknown_error.ts")
+set_tests_properties(test-compile-class-capture-unknown-error PROPERTIES PASS_REGULAR_EXPRESSION "class 'Counter' reads locals of the function it is declared in, which are not known here"
+                                                                    FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+add_test(NAME test-compile-class-capture-value-error
+         COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/class_capture_value_error.ts")
+set_tests_properties(test-compile-class-capture-value-error PROPERTIES PASS_REGULAR_EXPRESSION "class 'Square' reads locals of the function it is declared in, which a value of"
+                                                                    FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+add_test(NAME test-compile-class-capture-module-error
+         COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/class_capture_module_error.ts")
+set_tests_properties(test-compile-class-capture-module-error PROPERTIES PASS_REGULAR_EXPRESSION "class 'Derived' extends a class that reads locals of the function it is declared in"
+                                                                    FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
 # TSLANG_ISSUES 24-26 (bitwise results are s32, an empty array literal in a conditional, references laid
 # out alike) under every memory model
 foreach(issues_mm gc rc none own)
@@ -4422,12 +4449,12 @@ add_test(NAME test-compile-mixin-runtime-base-error
          COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/mixin_runtime_base_error.ts")
 set_tests_properties(test-compile-mixin-runtime-base-error PROPERTIES PASS_REGULAR_EXPRESSION "class cannot extend a class value \\(typeof A\\): its class is known at run time only"
                                                                     FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
-# ...and a local class's member reading the function's locals is an error naming the variable
+# ...and a local class's static member reading the function's locals is an error naming the variable (an instance holds them)
 add_test(NAME test-compile-class-local-capture-error
          COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/class_local_capture_error.ts")
 set_tests_properties(test-compile-class-local-capture-error PROPERTIES PASS_REGULAR_EXPRESSION "a member of class 'Counter' reads 'start', a local of the function the class is declared in"
                                                                     FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
-# ...a field initializer's too, in a class without a constructor of its own
+# ...a member of a generic one too, here a field initializer
 add_test(NAME test-compile-class-field-capture-error
          COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/class_field_capture_error.ts")
 set_tests_properties(test-compile-class-field-capture-error PROPERTIES PASS_REGULAR_EXPRESSION "a member of class 'Counter' reads 'start', a local of the function the class is declared in"

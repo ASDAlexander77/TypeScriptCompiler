@@ -110,6 +110,10 @@ set(not_compilable_alone
     tuple_union_cast_fill_nonstrict.ts
     class_local_capture_error.ts
     class_field_capture_error.ts
+    class_capture_written_error.ts
+    class_capture_unknown_error.ts
+    class_capture_value_error.ts
+    class_capture_module_error.ts
     cpp_class_value_error.ts
     final_interface_export_error.ts
     final_interface_extends_error.ts

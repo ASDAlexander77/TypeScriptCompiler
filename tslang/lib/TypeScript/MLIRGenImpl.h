@@ -7512,6 +7512,22 @@ class MLIRGenImpl
         FunctionLikeDeclarationBase functionLikeDeclarationBaseAST, mlir::Location location,
         const GenContext *genContext = nullptr);
 
+    // -mm=own: an iterator's `return(value)` that takes a value its caller owns - a string, an object - would keep what a loop
+    // or a pattern only lends it. One left early is not closed by it: "a value that borrows a field cannot be stored" (a
+    // `Generator` interface of the program's own, which has no `__close`)
+    bool keepsValueOfReturn(mlir::Location location, mlir::Type returnType)
+    {
+        if (compileOptions.memoryModel != MemoryModelOwn)
+        {
+            return false;
+        }
+
+        auto funcType = mth.stripOptionalType(returnType);
+        auto params = mth.getParamsFromFuncRef(funcType);
+        auto hasThis = !params.empty() && (isa<mlir_ts::BoundFunctionType>(funcType) || isa<mlir_ts::OpaqueType>(params.front()));
+        return params.size() > (hasThis ? 1 : 0) && mth.ownsHeapMemory(location, params.back());
+    }
+
     void addGeneratorCloseMethod(NodeFactory &nf, FunctionLikeDeclarationBase functionLikeDeclarationBaseAST,
                                  NodeArray<ObjectLiteralElementLike> &generatorObjectProperties);
 
@@ -11420,6 +11436,11 @@ class MLIRGenImpl
                 && evaluateProperty(location, exprValue, GENERATOR_CLOSE_NAME, genContext)
             ? GENERATOR_CLOSE_NAME : "return";
         auto returnType = closes ? evaluateProperty(location, exprValue, closeName, genContext) : mlir::Type();
+        if (returnType && keepsValueOfReturn(location, returnType))
+        {
+            returnType = mlir::Type();
+        }
+
         if (returnType)
         {
             NodeArray<Statement> outer;
@@ -18517,27 +18538,26 @@ class MLIRGenImpl
     mlir_ts::AccessLevel detectAccessLevel(mlir_ts::ClassType classType, const GenContext &genContext)
     {
         auto accessingFromLevel = mlir_ts::AccessLevel::Public;
-        if (genContext.thisClassType) {
-            LLVM_DEBUG(llvm::dbgs() << "\n\t scope type \t'" << genContext.thisClassType << "' \n\t accessing type: \t" << classType << "\n";);
+        // (code of a class declared in a member of another is that one's too)
+        for (auto thisClassType = genContext.thisClassType; thisClassType && accessingFromLevel != mlir_ts::AccessLevel::Private;) {
+            LLVM_DEBUG(llvm::dbgs() << "\n\t scope type \t'" << thisClassType << "' \n\t accessing type: \t" << classType << "\n";);
 
             // (and code of a generic class is inside every instance of it: `new Maybe<A>(v)` in its static `some<A>` - its
             // private constructor was not called, #1760)
             auto isSameGeneric = [&]() {
                 auto genericName = genericClassNameOfInstance(classType.getName().getValue());
-                auto thisName = genContext.thisClassType.getName().getValue();
+                auto thisName = thisClassType.getName().getValue();
                 return !genericName.empty() && (thisName == genericName || genericClassNameOfInstance(thisName) == genericName);
             };
-            if (genContext.thisClassType == classType || isSameGeneric()) {
+            auto classInfo = getClassInfoByFullName(thisClassType.getName().getValue());
+            if (thisClassType == classType || isSameGeneric()) {
                 accessingFromLevel = mlir_ts::AccessLevel::Private;
-            } else {
+            } else if (classInfo && classInfo->hasBase(classType)) {
                 // check if protected level
-                if (auto classInfo = getClassInfoByFullName(genContext.thisClassType.getName().getValue()))
-                {
-                    if (classInfo->hasBase(classType)) {
-                        accessingFromLevel = mlir_ts::AccessLevel::Protected;
-                    }
-                }                    
+                accessingFromLevel = mlir_ts::AccessLevel::Protected;
             }
+
+            thisClassType = classInfo ? classInfo->enclosingClassType : mlir_ts::ClassType();
         }
 
         return accessingFromLevel;
@@ -27992,6 +28012,29 @@ class MLIRGenImpl
 
     mlir::LogicalResult mlirGenClassTypeSetFields(ClassInfo::TypePtr newClassPtr,
                                                   SmallVector<mlir_ts::FieldInfo> &fieldInfos);
+
+    // a class that reads locals of the function it is declared in (ClassInfo::capturedVars, #2364)
+    void findClassCaptures(ClassLikeDeclaration classDeclarationAST, ClassInfo::TypePtr classInfo, const GenContext &genContext);
+
+    llvm::StringMap<ts::VariableDeclarationDOM::TypePtr> *capturesOfClassMember(FunctionLikeDeclarationBase member, const GenContext &genContext);
+
+    // -mm=own: the field of the instance that holds the local `name` (elsewhere they are in one box, `.captured`)
+    static std::string ownCaptureField(StringRef name)
+    {
+        return (CAPTURED_NAME "." + name).str();
+    }
+
+    mlir::LogicalResult setClassCaptureField(mlir::Location location, mlir::Value instance, StringRef name, Expression value,
+                                             mlir::Value from, const GenContext &genContext);
+
+    mlir::LogicalResult copyClassCaptures(mlir::Location location, ClassInfo::TypePtr classInfo, mlir::Value from, mlir::Value to,
+                                          const GenContext &genContext);
+
+    ValueOrLogicalResult classCapturesHolder(mlir::Location location, ClassInfo::TypePtr classInfo, mlir::Value value,
+                                             const GenContext &genContext);
+
+    ValueOrLogicalResult mlirGenClassStandIn(mlir::Location location, ClassLikeDeclaration classDeclarationAST,
+                                             ClassInfo::TypePtr classInfo, const GenContext &genContext);
 
     mlir::LogicalResult mlirGenClassStorageType(mlir::Location location, ClassLikeDeclaration classDeclarationAST,
                                                 ClassInfo::TypePtr newClassPtr, const GenContext &genContext);

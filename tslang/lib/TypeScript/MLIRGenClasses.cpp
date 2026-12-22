@@ -93,11 +93,659 @@ namespace mlirgen
 
     mlir::LogicalResult MLIRGenImpl::mlirGen(ClassDeclaration classDeclarationAST, const GenContext &genContext)
     {
-        mlir::OpBuilder::InsertionGuard guard(builder);
-        builder.setInsertionPointToStart(theModule.getBody());
+        StringRef fullName;
+        {
+            mlir::OpBuilder::InsertionGuard guard(builder);
+            builder.setInsertionPointToStart(theModule.getBody());
 
-        auto value = mlirGen(classDeclarationAST.as<ClassLikeDeclaration>(), genContext);
-        return std::get<0>(value);
+            auto [result, fullNameRet] = mlirGen(classDeclarationAST.as<ClassLikeDeclaration>(), genContext);
+            if (mlir::failed(result))
+            {
+                return result;
+            }
+
+            fullName = fullNameRet;
+        }
+
+        // a class whose members read the locals around it: its name is a `const` holding the instance that stands for it,
+        // with those locals in it, as `const C = class { ... }` would be (#2364)
+        auto classInfo = fullName.empty() ? ClassInfo::TypePtr() : getClassInfoByFullName(fullName);
+        if (!classInfo || !classInfo->holdsCaptures() || !classDeclarationAST->name || classDeclarationAST->typeParameters.size() > 0)
+        {
+            return mlir::success();
+        }
+
+        auto location = loc(classDeclarationAST);
+        auto inFunction = genContext.funcOp && genContext.funcOp != genContext.rootStatementsFuncOp;
+        if (!inFunction && !(genContext.funcOp && classInfo->inModuleBlock))
+        {
+            emitError(location) << TSLANG_CODE(20891) << "class '" << classInfo->name
+                                << "' extends a class that reads locals of the function it is declared in, which a class of the module "
+                                   "can't hold: write it as `const " << classInfo->name << " = class extends ...`";
+            return mlir::failure();
+        }
+
+        auto standIn = mlirGenClassStandIn(location, classDeclarationAST.as<ClassLikeDeclaration>(), classInfo, genContext);
+        EXIT_IF_FAILED_OR_NO_VALUE(standIn)
+        auto standInValue = V(standIn);
+        return mlir::success(!!registerVariable(
+            location, classInfo->name, false, VariableType::Const,
+            [&](mlir::Location, const GenContext &) -> TypeValueInitType {
+                return {standInValue.getType(), standInValue, TypeProvided::No};
+            },
+            genContext));
+    }
+
+    // The names `node` reads that nothing in it declares: what it may capture. Not a type's, but for `typeof x`, nor a
+    // member's (`p.next`, `{ next: p }`).
+    static void collectFreeNames(Node node, const llvm::StringSet<> &bound, llvm::StringSet<> &found)
+    {
+        if (!node)
+        {
+            return;
+        }
+
+        auto kind = (SyntaxKind)node;
+        auto visitChildren = [&](Node parent, const llvm::StringSet<> &names, Node except = undefined) {
+            ts::FuncT<> visitNode = [&](Node child) -> Node {
+                if (!(except && child == except))
+                {
+                    collectFreeNames(child, names, found);
+                }
+
+                return undefined;
+            };
+            ts::ArrayFuncT<> visitArray = [&](NodeArray<Node> nodes) -> Node {
+                for (auto child : nodes)
+                {
+                    collectFreeNames(child, names, found);
+                }
+
+                return undefined;
+            };
+            ts::forEachChild(parent, visitNode, visitArray);
+        };
+
+        if (kind >= SyntaxKind::FirstTypeNode && kind <= SyntaxKind::LastTypeNode && kind != SyntaxKind::ExpressionWithTypeArguments)
+        {
+            ts::VisitorAST typeQueries([&](Node child) {
+                if (child == SyntaxKind::TypeQuery)
+                {
+                    Node queried = child.as<TypeQueryNode>()->exprName;
+                    while (queried == SyntaxKind::QualifiedName)
+                    {
+                        queried = queried.as<QualifiedName>()->left;
+                    }
+
+                    if (queried == SyntaxKind::Identifier)
+                    {
+                        collectFreeNames(queried, bound, found);
+                    }
+                }
+            });
+            typeQueries.visit(node);
+            return;
+        }
+
+        std::function<void(Node, llvm::StringSet<> &)> declare = [&](Node name, llvm::StringSet<> &names) {
+            if (name == SyntaxKind::Identifier)
+            {
+                names.insert(MLIRHelper::getName(name.as<Identifier>()));
+            }
+            else if (name == SyntaxKind::ObjectBindingPattern)
+            {
+                for (auto element : name.as<ObjectBindingPattern>()->elements)
+                {
+                    declare(element->name, names);
+                }
+            }
+            else if (name == SyntaxKind::ArrayBindingPattern)
+            {
+                for (auto element : name.as<ArrayBindingPattern>()->elements)
+                {
+                    if (element == SyntaxKind::BindingElement)
+                    {
+                        declare(element.as<BindingElement>()->name, names);
+                    }
+                }
+            }
+        };
+        auto declareList = [&](Node list, llvm::StringSet<> &names) {
+            if (list && list == SyntaxKind::VariableDeclarationList)
+            {
+                for (auto declaration : list.as<VariableDeclarationList>()->declarations)
+                {
+                    declare(declaration->name, names);
+                }
+            }
+        };
+
+        switch (kind)
+        {
+        case SyntaxKind::Identifier: {
+            auto name = MLIRHelper::getName(node.as<Identifier>());
+            if (!bound.contains(name))
+            {
+                found.insert(name);
+            }
+
+            return;
+        }
+        case SyntaxKind::PropertyAccessExpression:
+            collectFreeNames(node.as<PropertyAccessExpression>()->expression, bound, found);
+            return;
+        case SyntaxKind::PropertyAssignment:
+            if (node.as<PropertyAssignment>()->name == SyntaxKind::ComputedPropertyName)
+            {
+                collectFreeNames(node.as<PropertyAssignment>()->name, bound, found);
+            }
+
+            collectFreeNames(node.as<PropertyAssignment>()->initializer, bound, found);
+            return;
+        case SyntaxKind::PropertyDeclaration:
+            if (node.as<PropertyDeclaration>()->name == SyntaxKind::ComputedPropertyName)
+            {
+                collectFreeNames(node.as<PropertyDeclaration>()->name, bound, found);
+            }
+
+            collectFreeNames(node.as<PropertyDeclaration>()->type, bound, found);
+            collectFreeNames(node.as<PropertyDeclaration>()->initializer, bound, found);
+            return;
+        case SyntaxKind::VariableDeclaration: {
+            auto declaration = node.as<VariableDeclaration>();
+            if (declaration->name != SyntaxKind::Identifier)
+            {
+                collectFreeNames(declaration->name, bound, found);
+            }
+
+            collectFreeNames(declaration->type, bound, found);
+            collectFreeNames(declaration->initializer, bound, found);
+            return;
+        }
+        case SyntaxKind::BindingElement: {
+            auto element = node.as<BindingElement>();
+            if (element->propertyName == SyntaxKind::ComputedPropertyName)
+            {
+                collectFreeNames(element->propertyName, bound, found);
+            }
+
+            if (element->name != SyntaxKind::Identifier)
+            {
+                collectFreeNames(element->name, bound, found);
+            }
+
+            collectFreeNames(element->initializer, bound, found);
+            return;
+        }
+        case SyntaxKind::LabeledStatement:
+            collectFreeNames(node.as<LabeledStatement>()->statement, bound, found);
+            return;
+        case SyntaxKind::BreakStatement:
+        case SyntaxKind::ContinueStatement:
+        case SyntaxKind::InterfaceDeclaration:
+        case SyntaxKind::TypeAliasDeclaration:
+            return;
+        case SyntaxKind::ArrowFunction:
+        case SyntaxKind::FunctionExpression:
+        case SyntaxKind::FunctionDeclaration:
+        case SyntaxKind::MethodDeclaration:
+        case SyntaxKind::Constructor:
+        case SyntaxKind::GetAccessor:
+        case SyntaxKind::SetAccessor: {
+            auto function = node.as<FunctionLikeDeclarationBase>();
+            llvm::StringSet<> names(bound);
+            if (function->name && function->name == SyntaxKind::Identifier
+                && (kind == SyntaxKind::FunctionExpression || kind == SyntaxKind::FunctionDeclaration))
+            {
+                declare(function->name, names);
+            }
+
+            for (auto parameter : function->parameters)
+            {
+                declare(parameter->name, names);
+            }
+
+            if (function->name && function->name == SyntaxKind::ComputedPropertyName)
+            {
+                collectFreeNames(function->name, bound, found);
+            }
+
+            for (auto parameter : function->parameters)
+            {
+                if (parameter->name != SyntaxKind::Identifier)
+                {
+                    collectFreeNames(parameter->name, names, found);
+                }
+
+                collectFreeNames(parameter->type, names, found);
+                collectFreeNames(parameter->initializer, names, found);
+            }
+
+            collectFreeNames(function->type, names, found);
+            collectFreeNames(function->body, names, found);
+            return;
+        }
+        case SyntaxKind::ClassDeclaration:
+        case SyntaxKind::ClassExpression: {
+            auto classLike = node.as<ClassLikeDeclaration>();
+            llvm::StringSet<> names(bound);
+            if (classLike->name)
+            {
+                declare(classLike->name, names);
+            }
+
+            for (auto &heritageClause : classLike->heritageClauses)
+            {
+                if (heritageClause->token == SyntaxKind::ExtendsKeyword)
+                {
+                    for (auto &extendingType : heritageClause->types)
+                    {
+                        collectFreeNames(extendingType->expression, bound, found);
+                    }
+                }
+            }
+
+            for (auto &member : classLike->members)
+            {
+                collectFreeNames(member, names, found);
+            }
+
+            return;
+        }
+        case SyntaxKind::Block:
+        case SyntaxKind::CaseBlock: {
+            llvm::StringSet<> names(bound);
+            auto declareStatements = [&](auto &statements) {
+                for (auto &statement : statements)
+                {
+                    if (statement == SyntaxKind::VariableStatement)
+                    {
+                        declareList(statement.template as<VariableStatement>()->declarationList, names);
+                    }
+                    else if (statement == SyntaxKind::FunctionDeclaration)
+                    {
+                        declare(statement.template as<FunctionDeclaration>()->name, names);
+                    }
+                    else if (statement == SyntaxKind::ClassDeclaration && statement.template as<ClassDeclaration>()->name)
+                    {
+                        declare(statement.template as<ClassDeclaration>()->name, names);
+                    }
+                }
+            };
+            if (kind == SyntaxKind::Block)
+            {
+                declareStatements(node.as<ts::Block>()->statements);
+            }
+            else
+            {
+                for (auto &clause : node.as<CaseBlock>()->clauses)
+                {
+                    declareStatements(clause->statements);
+                }
+            }
+
+            visitChildren(node, names);
+            return;
+        }
+        case SyntaxKind::ForStatement:
+        case SyntaxKind::ForOfStatement:
+        case SyntaxKind::ForInStatement: {
+            llvm::StringSet<> names(bound);
+            declareList(kind == SyntaxKind::ForStatement     ? node.as<ForStatement>()->initializer.as<Node>()
+                        : kind == SyntaxKind::ForOfStatement ? node.as<ForOfStatement>()->initializer.as<Node>()
+                                                             : node.as<ForInStatement>()->initializer.as<Node>(),
+                        names);
+            visitChildren(node, names);
+            return;
+        }
+        case SyntaxKind::CatchClause: {
+            llvm::StringSet<> names(bound);
+            if (auto declaration = node.as<CatchClause>()->variableDeclaration)
+            {
+                declare(declaration->name, names);
+            }
+
+            visitChildren(node, names);
+            return;
+        }
+        default:
+            visitChildren(node, bound);
+            return;
+        }
+    }
+
+    // The locals of the function a class is declared in that its instance members read (ClassInfo::capturedVars), found
+    // before the class is laid out: they are a field of it (#2364). A generic class is made where it is used, a @value one is
+    // copied, and a @cpp one is laid out as C++ does: those can't hold them (error 20519 where a member reads one).
+    void MLIRGenImpl::findClassCaptures(ClassLikeDeclaration classDeclarationAST, ClassInfo::TypePtr classInfo, const GenContext &genContext)
+    {
+        classInfo->capturedVars.clear();
+        auto inFunction = genContext.funcOp && genContext.funcOp != genContext.rootStatementsFuncOp;
+        if ((!inFunction && !classInfo->inModuleBlock) || classDeclarationAST->typeParameters.size() > 0 || classInfo->isDeclaration
+            || classInfo->isStatic || classInfo->isValue || classInfo->isCppVTable || classInfo->isImport || classInfo->isDynamicImport)
+        {
+            return;
+        }
+
+        llvm::StringSet<> bound;
+        if (classDeclarationAST->name)
+        {
+            bound.insert(MLIRHelper::getName(classDeclarationAST->name));
+        }
+
+        llvm::StringSet<> names;
+        for (auto &member : classDeclarationAST->members)
+        {
+            if (!hasModifier(member, SyntaxKind::StaticKeyword) && member != SyntaxKind::ClassStaticBlockDeclaration
+                && member != SyntaxKind::IndexSignature)
+            {
+                collectFreeNames(member, bound, names);
+            }
+        }
+
+        std::function<void(StringRef)> capture = [&](StringRef name) {
+            auto value = symbolTable.lookup(name);
+            if (!value.first || !value.second)
+            {
+                // a function declared in that function, with captures of its own: what it reads is read by the member calling it
+                for (auto inNamespace = currentNamespace; inNamespace; inNamespace = inNamespace->parentNamespace)
+                {
+                    auto function = inNamespace->functionMap.find(name);
+                    if (function == inNamespace->functionMap.end())
+                    {
+                        continue;
+                    }
+
+                    if (auto captured = getCaptureVarsMap().find(function->getValue().name); captured != getCaptureVarsMap().end())
+                    {
+                        for (auto &capturedVar : captured->getValue())
+                        {
+                            if (!classInfo->capturedVars.contains(capturedVar.getKey()) && capturedVar.getKey() != name)
+                            {
+                                capture(capturedVar.getKey());
+                            }
+                        }
+                    }
+
+                    return;
+                }
+
+                return;
+            }
+
+            // as a closure's (resolveIdentifierAsVariable)
+            auto valueRegion = value.first.getParentRegion();
+            if (!valueRegion || !valueRegion->getParentOp() || value.second->getIgnoreCapturing() || isGenericFunctionReference(value.first))
+            {
+                return;
+            }
+
+            if (!lexicalFuncOps.empty()
+                && (isa<mlir_ts::FuncOp>(valueRegion->getParentOp()) || valueRegion->getParentOp()->getParentOfType<mlir_ts::FuncOp>()))
+            {
+                auto holds = [&](mlir_ts::FuncOp funcOp) {
+                    return funcOp && funcOp.getCallableRegion() && funcOp.getCallableRegion()->isAncestor(valueRegion);
+                };
+                if (llvm::none_of(lexicalFuncOps, holds) && !holds(genContext.funcOp) && !holds(genContext.rootStatementsFuncOp))
+                {
+                    return;
+                }
+            }
+
+            auto variable = value.second;
+            if (variable->getNarrowedVariable())
+            {
+                variable = variable->getNarrowedVariable();
+            }
+            else if (auto widened = closureWidenedNarrowing(name, value.first))
+            {
+                variable = widened->second;
+            }
+
+            // (-mm=own: a `let` nothing writes is held as a `const` is, a copy)
+            if (compileOptions.memoryModel == MemoryModelOwn && variable->getCaptureByReference() && inFunction && !assignedNamesStack.empty()
+                && llvm::none_of(assignedNamesStack, [&](auto &assigned) { return assigned && assigned->contains(name); }))
+            {
+                variable = std::make_shared<VariableDeclarationDOM>(*variable);
+                variable->setCaptureByValue();
+            }
+
+            classInfo->capturedVars.insert({variable->getName(), variable});
+        };
+
+        for (auto &name : names)
+        {
+            capture(name.getKey());
+        }
+    }
+
+    // What `member`, an instance member of a class, reads of the locals its instance holds; null for none
+    llvm::StringMap<ts::VariableDeclarationDOM::TypePtr> *MLIRGenImpl::capturesOfClassMember(FunctionLikeDeclarationBase member,
+                                                                                            const GenContext &genContext)
+    {
+        auto kind = (SyntaxKind)member;
+        auto classType = dyn_cast_or_null<mlir_ts::ClassType>(genContext.thisType);
+        if (!classType || hasModifier(member, SyntaxKind::StaticKeyword)
+            || (kind != SyntaxKind::MethodDeclaration && kind != SyntaxKind::Constructor && kind != SyntaxKind::GetAccessor
+                && kind != SyntaxKind::SetAccessor))
+        {
+            return nullptr;
+        }
+
+        // (the compiler's own: `.instanceOf`, `.new`)
+        if (member->name && member->name == SyntaxKind::Identifier && StringRef(MLIRHelper::getName(member->name.as<Identifier>())).starts_with("."))
+        {
+            return nullptr;
+        }
+
+        auto classInfo = getClassInfoByFullName(classType.getName().getValue());
+        return classInfo && !classInfo->capturedVars.empty() ? &classInfo->capturedVars : nullptr;
+    }
+
+    // -mm=own: `instance..captured.name = value`, the value given as to any field: a string is copied, an object is the
+    // instance's
+    mlir::LogicalResult MLIRGenImpl::setClassCaptureField(mlir::Location location, mlir::Value instance, StringRef name, Expression value,
+                                                          mlir::Value from, const GenContext &genContext)
+    {
+        SymbolTableScopeT varScope(symbolTable);
+        for (auto [declaredName, declaredValue] : {std::make_pair(".captures_to", instance), std::make_pair(".captures_from", from)})
+        {
+            if (declaredValue)
+            {
+                auto varDecl = std::make_shared<VariableDeclarationDOM>(declaredName, declaredValue.getType(), location);
+                varDecl->setIgnoreCapturing();
+                DECLARE(varDecl, declaredValue);
+            }
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        auto assignment = nf.createBinaryExpression(nf.createPropertyAccessExpression(nf.createIdentifier(S(".captures_to")),
+                                                                                      nf.createIdentifier(stows(ownCaptureField(name)))),
+                                                    nf.createToken(SyntaxKind::EqualsToken), value);
+        MLIRLocationGuard vgLoc(overwriteLoc);
+        overwriteLoc = location;
+        auto result = mlirGen(assignment.as<Expression>(), genContext);
+        EXIT_IF_FAILED(result)
+        return mlir::success();
+    }
+
+    // `to`, a new instance of the class, holds the locals `from`, an instance of it (or of a class extending it), does
+    mlir::LogicalResult MLIRGenImpl::copyClassCaptures(mlir::Location location, ClassInfo::TypePtr classInfo, mlir::Value from,
+                                                       mlir::Value to, const GenContext &genContext)
+    {
+        MLIRCodeLogic mcl(builder, compileOptions);
+        auto captured = MLIRHelper::TupleFieldName(CAPTURED_NAME, builder.getContext());
+        for (auto info = classInfo; info; info = info->baseClasses.empty() ? ClassInfo::TypePtr() : info->baseClasses.front())
+        {
+            if (info->capturedVars.empty())
+            {
+                continue;
+            }
+
+            CAST_A(fromValue, location, info->classType, from, genContext);
+            CAST_A(toValue, location, info->classType, to, genContext);
+            if (compileOptions.memoryModel == MemoryModelOwn)
+            {
+                NodeFactory nf(NodeFactoryFlags::None);
+                for (auto &item : info->capturedVars)
+                {
+                    auto name = item.getValue()->getName();
+                    auto held = nf.createPropertyAccessExpression(nf.createIdentifier(S(".captures_from")),
+                                                                  nf.createIdentifier(stows(ownCaptureField(name))));
+                    if (mlir::failed(setClassCaptureField(location, toValue, name, held, fromValue, genContext)))
+                    {
+                        return mlir::failure();
+                    }
+                }
+
+                continue;
+            }
+
+            auto box = mlirGenPropertyAccessExpression(location, fromValue, captured, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(box)
+            auto boxValue = V(box);
+            auto field = mlirGenPropertyAccessExpression(location, toValue, captured, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(field)
+            // the instance is an owner of the box
+            if (compileOptions.tracksOwnership())
+            {
+                builder.create<mlir_ts::RetainCellOp>(location, boxValue);
+            }
+
+            builder.create<mlir_ts::StoreOp>(location, boxValue, mcl.GetReferenceFromValue(location, V(field)));
+        }
+
+        return mlir::success();
+    }
+
+    // The instance `new C()` takes the locals from: the one standing for the class, which `C` names, or, in a member of the
+    // class itself, `this`
+    ValueOrLogicalResult MLIRGenImpl::classCapturesHolder(mlir::Location location, ClassInfo::TypePtr classInfo, mlir::Value value,
+                                                          const GenContext &genContext)
+    {
+        if (!value.getDefiningOp<mlir_ts::ClassRefOp>())
+        {
+            return value;
+        }
+
+        // (the variable `this`: an arrow given to a generic function is made with no `this` type in its context)
+        auto thisVariable = symbolTable.lookup(THIS_NAME);
+        if (auto thisType = thisVariable.first ? dyn_cast<mlir_ts::ClassType>(thisVariable.second->getType()) : mlir_ts::ClassType())
+        {
+            auto thisInfo = getClassInfoByFullName(thisType.getName().getValue());
+            if (thisInfo && (thisInfo == classInfo || thisInfo->isOrDerivesFrom(classInfo.get())))
+            {
+                if (auto thisValue = resolveIdentifier(location, THIS_NAME, genContext);
+                    thisValue && isa<mlir_ts::ClassType>(thisValue.getType()) && !thisValue.getDefiningOp<mlir_ts::ClassRefOp>())
+                {
+                    return thisValue;
+                }
+            }
+        }
+
+        emitError(location) << TSLANG_CODE(20892) << "class '" << classInfo->name
+                            << "' reads locals of the function it is declared in, which are not known here: it is used before its "
+                               "declaration, or in a static member of its own";
+        return mlir::failure();
+    }
+
+    // The instance that stands for a class, where the class is written: allocated, with its vtable and the locals its members
+    // read; its constructor is not run
+    ValueOrLogicalResult MLIRGenImpl::mlirGenClassStandIn(mlir::Location location, ClassLikeDeclaration classDeclarationAST,
+                                                          ClassInfo::TypePtr classInfo, const GenContext &genContext)
+    {
+        MLIRCodeLogic mcl(builder, compileOptions);
+
+        // the base's are its own value's: `class D extends C`, `class extends mk("a")`
+        mlir::Value baseHolder;
+        auto baseInfo = classInfo->baseClasses.empty() ? ClassInfo::TypePtr() : classInfo->baseClasses.front();
+        if (baseInfo && baseInfo->holdsCaptures())
+        {
+            for (auto &heritageClause : classDeclarationAST->heritageClauses)
+            {
+                if (heritageClause->token == SyntaxKind::ExtendsKeyword)
+                {
+                    auto base = mlirGen(heritageClause->types.front(), genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(base)
+                    auto holder = classCapturesHolder(location, baseInfo, V(base), genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(holder)
+                    baseHolder = V(holder);
+                }
+            }
+        }
+
+        auto own = compileOptions.memoryModel == MemoryModelOwn;
+        for (auto &item : classInfo->capturedVars)
+        {
+            // (one variable of the function and of every instance: nothing would be its owner)
+            if (own && item.getValue()->getCaptureByReference())
+            {
+                emitError(location) << TSLANG_CODE(20894) << "a member of class '" << classInfo->name << "' reads '" << item.getKey()
+                                    << "', a local of the function the class is declared in that is written: under -mm=own the instances "
+                                       "hold copies of the function's locals, so only one nothing writes can be read (hold it in a field "
+                                       "of an object)";
+                return mlir::failure();
+            }
+        }
+
+        mlir::Value box;
+        if (!classInfo->capturedVars.empty() && !own)
+        {
+            SmallVector<mlir::Value> capturedValues;
+            if (mlir::failed(mlirGenResolveCapturedVars(location, classInfo->capturedVars, capturedValues, genContext)))
+            {
+                return mlir::failure();
+            }
+
+            auto created = mlirGenCreateCapture(location, mcl.CaptureType(classInfo->capturedVars), capturedValues, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(created)
+            box = V(created);
+        }
+
+        auto standIn = NewClassInstanceLogicAsOp(location, classInfo, false, genContext);
+        if (auto *definingOp = standIn.getDefiningOp())
+        {
+            definingOp->setAttr(OWNED_RESULT_ATTR_NAME, builder.getUnitAttr());
+        }
+
+        if (box)
+        {
+            if (compileOptions.tracksOwnership())
+            {
+                builder.create<mlir_ts::RetainCellOp>(location, box);
+            }
+
+            auto field = mlirGenPropertyAccessExpression(
+                location, standIn, MLIRHelper::TupleFieldName(CAPTURED_NAME, builder.getContext()), genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(field)
+            builder.create<mlir_ts::StoreOp>(location, box, mcl.GetReferenceFromValue(location, V(field)));
+        }
+
+        if (own)
+        {
+            NodeFactory nf(NodeFactoryFlags::None);
+            for (auto &item : classInfo->capturedVars)
+            {
+                Expression value = nf.createIdentifier(stows(item.getKey().str()));
+                // (a copy: the function goes on using its own)
+                if (isa<mlir_ts::StringType>(mth.stripLiteralType(item.getValue()->getType())))
+                {
+                    value = nf.createBinaryExpression(nf.createStringLiteral(S("")), nf.createToken(SyntaxKind::PlusToken), value);
+                }
+
+                if (mlir::failed(setClassCaptureField(location, standIn, item.getValue()->getName(), value, mlir::Value(), genContext)))
+                {
+                    return mlir::failure();
+                }
+            }
+        }
+
+        if (baseHolder && mlir::failed(copyClassCaptures(location, baseInfo, baseHolder, standIn, genContext)))
+        {
+            return mlir::failure();
+        }
+
+        return standIn;
     }
 
     // `static create<T extends A>(this: new (n: string) => T, n: string): T { return new this(n); }`: the class it is called
@@ -716,6 +1364,13 @@ namespace mlirgen
         classGenContext.thisType = newClassPtr->classType;
         classGenContext.thisClassType = newClassPtr->classType;
         classGenContext.specialization = isGenericClass;
+
+        findClassCaptures(classDeclarationAST, newClassPtr, genContext);
+        // (a generic class is made where it is used, which is not where it is declared)
+        if (!isGenericClass && genContext.thisClassType && genContext.thisClassType != newClassPtr->classType)
+        {
+            newClassPtr->enclosingClassType = genContext.thisClassType;
+        }
 
         // we need THIS in params
         SymbolTableScopeT varScope(symbolTable);
@@ -2336,6 +2991,22 @@ namespace mlirgen
         if (!newClassPtr->isStatic && (!newClassPtr->isCppVTable || newClassPtr->isCppVTableImplementation))
         {
             mlirGenClassSizeStaticField(location, classDeclarationAST, newClassPtr, genContext);
+        }
+
+        // the locals of the function around it its members read (findClassCaptures)
+        if (compileOptions.memoryModel == MemoryModelOwn)
+        {
+            for (auto &item : newClassPtr->capturedVars)
+            {
+                fieldInfos.push_back({MLIRHelper::TupleFieldName(ownCaptureField(item.getValue()->getName()), builder.getContext()),
+                                      mth.convertConstArrayTypeToArrayType(mth.convertConstTupleTypeToTupleType(item.getValue()->getType())),
+                                      false, mlir_ts::AccessLevel::Public});
+            }
+        }
+        else if (!newClassPtr->capturedVars.empty())
+        {
+            fieldInfos.push_back({MLIRHelper::TupleFieldName(CAPTURED_NAME, builder.getContext()),
+                                  mcl.CaptureType(newClassPtr->capturedVars), false, mlir_ts::AccessLevel::Public});
         }
 
         // non-static first
@@ -7846,6 +8517,14 @@ genContext);
         return V(builder.create<mlir_ts::CastOp>(location, mlir_ts::ClassValueType::get(classType), storage));
     }
 
+    static void emitClassHoldsCaptures(mlir::Location location, ClassInfo::TypePtr classInfo, const std::string &typeText)
+    {
+        emitError(location) << TSLANG_CODE(20893) << "class '" << classInfo->name
+                            << "' reads locals of the function it is declared in, which a value of '" << typeText
+                            << "' can't hold: leave the type out, or give a function that makes one, `() => new "
+                            << classInfo->name << "()`";
+    }
+
     ValueOrLogicalResult MLIRGenImpl::castToClassValue(mlir::Location location, mlir_ts::ClassValueType classValueType,
                                                        mlir::Value value, const GenContext &genContext)
     {
@@ -7895,6 +8574,14 @@ genContext);
         {
             emitError(location) << TSLANG_CODE(20447) << "'" << to_print(value.getType()) << "' is not a class, so it can't be a value of '"
                                 << to_print(classValueType) << "'";
+            return mlir::failure();
+        }
+
+        // (its value is data of the program's, with no place for them)
+        if (auto valueInfo = classValue ? ClassInfo::TypePtr() : getClassInfoByFullName(classType.getName().getValue());
+            valueInfo && valueInfo->holdsCaptures())
+        {
+            emitClassHoldsCaptures(location, valueInfo, to_print(classValueType));
             return mlir::failure();
         }
 
@@ -8055,6 +8742,12 @@ genContext);
         {
             emitError(location) << TSLANG_CODE(20450) << "Cannot create an instance of an abstract class through a value of '"
                                 << to_print(constructType) << "'";
+            return mlir::failure();
+        }
+
+        if (classInfo->holdsCaptures())
+        {
+            emitClassHoldsCaptures(location, classInfo, to_print(constructType));
             return mlir::failure();
         }
 

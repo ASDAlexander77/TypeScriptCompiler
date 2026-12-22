@@ -936,6 +936,19 @@ struct ClassInfo
     // declared in a block of the module's code (`for (let i...) { class C { f = i; } }`): its members are discovered
     // where they are generated, as a function of such a block is (InternalFlags::InModuleBlock)
     bool inModuleBlock = false;
+    // the locals of the function around it that its members read (#2364): each instance holds them in a box, its field
+    // `.captured`, as an object literal's methods have theirs. The class's own value is an instance standing for it
+    // (as a class expression's is), made where the class is declared with the box in it; `new` gives the new instance
+    // the same box
+    llvm::StringMap<ts::VariableDeclarationDOM::TypePtr> capturedVars;
+    // the class whose member it is declared in: its members may use that one's private members
+    mlir_ts::ClassType enclosingClassType;
+    // it or a base class of it does
+    bool holdsCaptures() const
+    {
+        return !capturedVars.empty()
+            || llvm::any_of(baseClasses, [](const ClassInfo::TypePtr &base) { return base && base->holdsCaptures(); });
+    }
     // made by a class expression (`const P = class { ... }`): its value is an instance standing for the class, which
     // is given as the class where a constructor is asked for (#1861)
     bool isExpression = false;

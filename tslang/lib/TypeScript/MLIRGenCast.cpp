@@ -3366,6 +3366,15 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         // one was a bare class reference with nothing to lower to ("failed to legalize operation 'ts.ClassRef'")
         if (isa<mlir_ts::ConstructFunctionType>(type))
         {
+            // (the value of a class that holds locals: 'typeof C' has no place for them either, #2364)
+            if (auto classType = dyn_cast<mlir_ts::ClassType>(valueType))
+            {
+                if (auto classInfo = getClassInfoByFullName(classType.getName().getValue()); classInfo && classInfo->holdsCaptures())
+                {
+                    return mlirGenConstructorFactory(location, classType, mlir::cast<mlir_ts::ConstructFunctionType>(type), genContext);
+                }
+            }
+
             emitError(location) << TSLANG_CODE(20341) << "a value of the constructor type '" << to_print(type)
                                 << "' is not supported: use the class's type, 'typeof C'";
             return mlir::failure();
