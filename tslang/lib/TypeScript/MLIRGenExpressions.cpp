@@ -1198,13 +1198,16 @@ namespace mlirgen
             }
 
             // a narrowed name (`x = 5; x++` of a `number | string`) is no place to store to: `x += 1`
-            if (expression == SyntaxKind::Identifier && expressionValue.getDefiningOp<mlir_ts::SafeCastOp>()
+            // (and so is a narrowed field, `if (typeof this.v === "number") this.v++`)
+            if ((expression == SyntaxKind::Identifier || expression == SyntaxKind::PropertyAccessExpression)
+                && expressionValue.getDefiningOp<mlir_ts::SafeCastOp>()
                 && mth.isNumericType(expressionValue.getType()) && narrowedVariableLoad(expressionValue))
             {
                 return mlirGenKeyChoiceIncrement(location, opCode, expression, true, genContext);
             }
 
-            if (isa<mlir_ts::AnyType>(expressionValue.getType()))
+            // (a union too, which no narrowing told: a generator's local, `x = k; x++`, #2109)
+            if (isa<mlir_ts::AnyType>(expressionValue.getType()) || isUnionWithNumber(expressionValue.getType()))
             {
                 return mlirGenAnyIncrement(location, opCode, expressionValue, true, genContext);
             }
@@ -1262,13 +1265,16 @@ namespace mlirgen
             }
 
             // a narrowed name (`x = 5; x++` of a `number | string`) is no place to store to: `x += 1`
-            if (expression == SyntaxKind::Identifier && expressionValue.getDefiningOp<mlir_ts::SafeCastOp>()
+            // (and so is a narrowed field, `if (typeof this.v === "number") this.v++`)
+            if ((expression == SyntaxKind::Identifier || expression == SyntaxKind::PropertyAccessExpression)
+                && expressionValue.getDefiningOp<mlir_ts::SafeCastOp>()
                 && mth.isNumericType(expressionValue.getType()) && narrowedVariableLoad(expressionValue))
             {
                 return mlirGenKeyChoiceIncrement(location, opCode, expression, false, genContext);
             }
 
-            if (isa<mlir_ts::AnyType>(expressionValue.getType()))
+            // (a union too, which no narrowing told: a generator's local, `x = k; x++`, #2109)
+            if (isa<mlir_ts::AnyType>(expressionValue.getType()) || isUnionWithNumber(expressionValue.getType()))
             {
                 return mlirGenAnyIncrement(location, opCode, expressionValue, false, genContext);
             }
@@ -2276,6 +2282,26 @@ namespace mlirgen
             }
 
             return resultAny;
+        }
+
+        // `x + 1` of an `x: number | string` no narrowing told the type of - a generator's local, which an assignment does not
+        // narrow (#2109): joined or added by what it holds, as two `any`s are
+        if (opCode == SyntaxKind::PlusToken && leftExpressionValue && rightExpressionValue
+            && isPrimitiveSumOfUnion(leftExpressionValue.getType(), rightExpressionValue.getType()))
+        {
+            CAST_A(leftAny, location, getAnyType(), leftExpressionValue, genContext);
+            CAST_A(rightAny, location, getAnyType(), rightExpressionValue, genContext);
+            auto sumAny = mlirGenAnyPlusAny(location, leftAny, rightAny, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(sumAny)
+            SmallVector<mlir::Type> sumTypes{getNumberType(), getStringType()};
+            auto sumType = getUnionType(sumTypes);
+            CAST_A(sum, location, sumType, V(sumAny), genContext);
+            if (saveResult)
+            {
+                return mlirGenSaveLogicOneItem(location, leftExpressionValueBeforeCast, sum, genContext);
+            }
+
+            return sum;
         }
 
         // An `any` compared for equality with a primitive (`u == 1`, `"x" === u`, `u != false`) is compared as an
@@ -4096,9 +4122,10 @@ namespace mlirgen
                                                        nf.createToken(SyntaxKind::EqualsGreaterThanToken), body), body);
             NodeArray<Expression> arguments;
             arguments.push_back(thunk);
-            // (one that keeps no reason for Promise.any under -mm=own: mlirGen(CallExpression), #2014)
-            auto keepReason = !(MLIRHelper::getName(access->name) == "any" && compileOptions.memoryModel == MemoryModelOwn);
-            return placed(nf.createCallExpression(placed(nf.createIdentifier(keepReason ? S(".settle") : S(".settle_value")), body),
+            // (one that moves its reason, or keeps none, for Promise.any under -mm=own: mlirGen(CallExpression), #2014, #2112)
+            auto ownAny = MLIRHelper::getName(access->name) == "any" && compileOptions.memoryModel == MemoryModelOwn;
+            auto settleName = !ownAny ? S(".settle") : settledReasonsDropped ? S(".settle_value") : S(".settle_moved");
+            return placed(nf.createCallExpression(placed(nf.createIdentifier(settleName), body),
                                                   undefined, arguments),
                           body);
         };
@@ -5269,13 +5296,49 @@ namespace mlirgen
 
         if (auto settled = allSettledOfCalls(callExpression, genContext))
         {
-            // (Promise.any under -mm=own reads no reason, below: one kept was an `any` holding an Error, which a union of
-            // two settled shapes copied, and -mm=own can't, #2014)
             auto method = MLIRHelper::getName(callExpression->expression.as<PropertyAccessExpression>()->name);
-            auto keepReason = !(method == "any" && compileOptions.memoryModel == MemoryModelOwn);
-            removeGenericFunctionMap(keepReason ? ".settle" : ".settle_value");
-            if (mlir::failed(parsePartialStatements(
-                    keepReason ? S("function __settle<T>(f: () => T): { status: string, value?: T, reason?: any } {\n"
+            auto ownAny = method == "any" && compileOptions.memoryModel == MemoryModelOwn;
+            auto dropsReasons = false;
+            if (ownAny)
+            {
+                // -mm=own can't copy an `any` that holds an object: what was caught is moved into the settled value, and from
+                // there into the errors below (#2112)
+                removeGenericFunctionMap(".settle_moved");
+                if (mlir::failed(parsePartialStatements(
+                        S("function __settle_moved<T>(f: () => T): { status: string, value?: T, reason: any } {\n"
+                          "try { return { status: 'fulfilled', value: f(), reason: 0 }; }\n"
+                        // (its value said to be undefined: of a function that returns nothing the object was made again, the reason copied)
+                          "catch (e) { let r: any = 0; [r, e] = [e, r]; return { status: 'rejected', value: undefined, reason: r }; }\n}\n"))))
+                {
+                    return mlir::failure();
+                }
+
+                // (settled shapes of values of two types, a union or one made of both, copy the reason: none is kept, #2014)
+                auto settledType = dyn_cast_or_null<mlir_ts::ArrayType>(mth.convertConstArrayTypeToArrayType(evaluate(settled, genContext)));
+                auto severalShapes = settledType && isa<mlir_ts::UnionType>(settledType.getElementType());
+                if (settled == SyntaxKind::ArrayLiteralExpression)
+                {
+                    mlir::Type firstShape;
+                    for (auto element : settled.as<ArrayLiteralExpression>()->elements)
+                    {
+                        auto shape = evaluate(element, genContext);
+                        severalShapes |= firstShape && shape != firstShape;
+                        firstShape = shape;
+                    }
+                }
+
+                if (severalShapes)
+                {
+                    MLIRValueGuard<bool> droppedGuard(settledReasonsDropped);
+                    settledReasonsDropped = true;
+                    settled = allSettledOfCalls(callExpression, genContext);
+                    dropsReasons = true;
+                }
+            }
+
+            removeGenericFunctionMap(dropsReasons ? ".settle_value" : ".settle");
+            if ((!ownAny || dropsReasons) && mlir::failed(parsePartialStatements(
+                    !dropsReasons ? S("function __settle<T>(f: () => T): { status: string, value?: T, reason?: any } {\n"
                                    "try { return { status: 'fulfilled', value: f() }; }\n"
                                    "catch (e) { return { status: 'rejected', reason: e }; }\n}\n")
                                : S("function __settle_value<T>(f: () => T): { status: string, value?: T } {\n"
@@ -5290,12 +5353,20 @@ namespace mlirgen
             if (method == "any")
             {
                 removeGenericFunctionMap(".promise_any");
-                // (-mm=own can't copy an `any` holding an object into the errors: there, as before, an Error). Of the
-                // settled array's own element: of values of two types (`[bad(), v(3)]` of a function that only throws,
+                // (-mm=own can't copy an `any` holding an object into the errors: it is moved there, or an Error is thrown
+                // where the reasons were dropped). Of the settled array's own element: of values of two types (`[bad(), v(3)]` of a function that only throws,
                 // whose value is an `any`) it is a union of two settled shapes, and an array of one of them it was not
                 // (#2014)
                 if (mlir::failed(parsePartialStatements(
-                        compileOptions.memoryModel == MemoryModelOwn
+                        ownAny && !dropsReasons
+                            ? S("function __promise_any<S>(settled: S[]) {\n"
+                                "for (const s of settled) if (s.status == 'fulfilled') return s.value!;\n"
+                                "const failed = new AggregateError([], 'All promises were rejected');\n"
+                                "for (let i = 0; i < settled.length; i++) {\n"
+                                "failed.errors.push(0);\n"
+                                "[failed.errors[i], settled[i].reason] = [settled[i].reason, failed.errors[i]];\n}\n"
+                                "throw failed;\n}\n")
+                        : ownAny
                             ? S("function __promise_any<S>(settled: S[]) {\n"
                                 "for (const s of settled) if (s.status == 'fulfilled') return s.value!;\n"
                                 "throw new Error('All promises were rejected');\n}\n")
@@ -6499,6 +6570,11 @@ namespace mlirgen
                 mlirGen(argument, genContext);
             }
 
+            if (genContext.passResult && callExpr == SyntaxKind::Identifier)
+            {
+                genContext.passResult->hasUnresolvedCall = true;
+            }
+
             // we need to return success to continue code traversing
             return V(builder.create<mlir_ts::UndefOp>(location, builder.getNoneType()));
         }
@@ -7607,6 +7683,64 @@ namespace mlirgen
                                     << memoryModelName(compileOptions.memoryModel) << " does not have; it needs -mm=gc (a Map "
                                     << "keyed by the objects keeps them alive instead)";
                 return mlir::failure();
+            }
+        }
+
+        // -mm=own: `new Error("...", { cause: e })` of the library's errors is `new Error("...")` whose `cause` is given `e`: the
+        // constructor copied it out of the options it is lent, and an `any` that holds an object can't be copied - the
+        // program ended (#2113)
+        if (compileOptions.memoryModel == MemoryModelOwn && typeExpression == SyntaxKind::Identifier && newExpression->arguments.size() > 1
+            && newExpression->arguments.back() == SyntaxKind::ObjectLiteralExpression
+            && llvm::is_contained({"Error", "TypeError", "RangeError", "SyntaxError", "URIError", "ReferenceError", "EvalError", "AggregateError"},
+                                  MLIRHelper::getName(typeExpression.as<Identifier>())))
+        {
+            auto options = newExpression->arguments.back().as<ObjectLiteralExpression>();
+            Expression cause = undefined;
+            if (options->properties.size() == 1)
+            {
+                auto property = options->properties.front();
+                if (property == SyntaxKind::PropertyAssignment && property.as<PropertyAssignment>()->name == SyntaxKind::Identifier
+                    && MLIRHelper::getName(property.as<PropertyAssignment>()->name.as<Identifier>()) == "cause")
+                {
+                    cause = property.as<PropertyAssignment>()->initializer;
+                }
+                else if (property == SyntaxKind::ShorthandPropertyAssignment
+                         && MLIRHelper::getName(property.as<ShorthandPropertyAssignment>()->name.as<Identifier>()) == "cause")
+                {
+                    cause = property.as<ShorthandPropertyAssignment>()->name.as<Expression>();
+                }
+            }
+
+            auto errorType = cause ? evaluate(typeExpression, genContext) : mlir::Type();
+            auto errorClass = dyn_cast_or_null<mlir_ts::ClassType>(errorType);
+            if (errorClass && errorClass.getName().getValue() == MLIRHelper::getName(typeExpression.as<Identifier>()))
+            {
+                NodeFactory nf(NodeFactoryFlags::None);
+                NodeArray<Expression> arguments;
+                for (size_t index = 0; index + 1 < newExpression->arguments.size(); index++)
+                {
+                    arguments.push_back(newExpression->arguments[index]);
+                }
+
+                auto withoutOptions = nf.createNewExpression(typeExpression, newExpression->typeArguments, arguments);
+                withoutOptions->pos = newExpression->pos;
+                withoutOptions->_end = newExpression->_end;
+                withoutOptions->parent = newExpression->parent;
+                auto made = mlirGen(withoutOptions.as<NewExpression>(), genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(made)
+
+                SymbolTableScopeT varScope(symbolTable);
+                auto errorDecl = std::make_shared<VariableDeclarationDOM>(EXPR_TEMPVAR_NAME, V(made).getType(), location);
+                errorDecl->setIgnoreCapturing();
+                DECLARE(errorDecl, V(made));
+                auto assignment = nf.createBinaryExpression(
+                    nf.createPropertyAccessExpression(nf.createIdentifier(S(EXPR_TEMPVAR_NAME)), nf.createIdentifier(S("cause"))),
+                    nf.createToken(SyntaxKind::EqualsToken), cause);
+                assignment->pos = newExpression->pos;
+                assignment->_end = newExpression->_end;
+                auto given = mlirGen(assignment.as<Expression>(), genContext);
+                EXIT_IF_FAILED(given)
+                return made;
             }
         }
 

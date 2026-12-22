@@ -3684,13 +3684,27 @@ namespace mlirgen
         }
 
         // info, we add "_" extra as scanner append "_" in front of "__";
-        auto funcName = ".iterator_values";
+        // one left early is closed by its return(), which closes the Generator it reads: an object of the two, not a
+        // generator, which would have to be resumed to do so (#2106). (Not under -mm=own, whose for...of calls none)
+        auto closes = [&](mlir_ts::InterfaceType type) {
+            auto interfaceInfo = getInterfaceInfoByFullName(type.getName().getValue());
+            return interfaceInfo && interfaceInfo->findField(builder.getStringAttr("return"));
+        };
+        auto closing = compileOptions.memoryModel != MemoryModelOwn && closes(srcInterfaceType) && closes(interfaceType);
+        auto funcName = closing ? ".iterator_values_closing" : ".iterator_values";
         auto funcRef = resolveIdentifier(location, funcName, genContext);
         if (!funcRef)
         {
             // (a while over next(), not a for...of: under -mm=own the for...of's read of the kept iterator was "a
             // value that borrows a field ... may be released" across the yield)
-            std::string src = "@keeps(\"g\")\n"
+            std::string src = closing
+                            ? "function __iterator_values_closing<T, S, I>(g: S): I {\n"
+                              "return <I>{\n"
+                              "next: (): { value: T, done: boolean } => { const r = g.next(); return { value: <T>r.value, done: r.done }; },\n"
+                              "return: (v?: T): { value: T, done: boolean } => { g.return?.(<T>v); return { value: <T>v, done: true }; }\n"
+                              "};\n"
+                              "}\n"
+                            : "@keeps(\"g\")\n"
                               "function* __iterator_values<T, S, I>(g: S): I {\n"
                               "while (true) {\n"
                               "const r = g.next();\n"
@@ -5742,8 +5756,8 @@ namespace mlirgen
                 return castPrimitiveTypeFromAny(location, type, value, genContext);
             }
 
-            // a function (user ruling 11-18): what is not one is a TypeError, not a call of garbage. The box
-            // says only "function", so a function of another type still passes. Checked apart from the cast:
+            // a function (user ruling 11-18): what is not one is a TypeError, not a call of garbage. One of another type is
+            // called through its adapter (castAnyToFunction). Checked apart from the cast:
             // `typeof` narrows to an Opaque, and a closure read out as one lost what it captured. Not under
             // -mm=own, where the check's argument is a second reference to the box
             if (isa<mlir_ts::FunctionType, mlir_ts::HybridFunctionType, mlir_ts::BoundFunctionType>(type)
@@ -5752,6 +5766,11 @@ namespace mlirgen
                 if (mlir::failed(mlirGenAnyCheckFunction(location, value, genContext)))
                 {
                     return mlir::failure();
+                }
+
+                if (auto casted = castAnyToFunction(location, type, value, genContext))
+                {
+                    return *casted;
                 }
 
                 return V(builder.create<mlir_ts::CastOp>(location, type, value));
@@ -5796,8 +5815,12 @@ namespace mlirgen
             // as Ts: numbers of garbage, an interface[] crashed (#1886)
             if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(type); arrayType && !genContext.allowPartialResolve
                 && !isa<mlir_ts::AnyType, mlir_ts::UnknownType>(arrayType.getElementType()) && !castingAnyHoldingBoxes
-                // (not of a union or an array of elements - `flat`'s `(T | T[])[]` - a box is no such element to read)
-                && !isa<mlir_ts::UnionType, mlir_ts::ArrayType>(arrayType.getElementType())
+                // (in the library not of a union or an array of elements - `flat`'s `(T | T[])[]` - a box is no such element to
+                // read; a program's `JSON.parse(t) as number[][]` is)
+                && (!isa<mlir_ts::UnionType, mlir_ts::ArrayType>(arrayType.getElementType())
+                    || (!isLocationInDefaultLib(location) && !isInHelperSource(location, genContext)
+                        && (!isa<mlir_ts::UnionType>(arrayType.getElementType())
+                            || canCastAnyToUnion(location, mlir::cast<mlir_ts::UnionType>(arrayType.getElementType())))))
                 && compileOptions.memoryModel != MemoryModelOwn
                 // (in a helper too - `.unbox_interface`'s fields of a JSON.parse object, #1939 - of elements that make no
                 // helper of their own to be read)
@@ -5868,6 +5891,11 @@ namespace mlirgen
             // a union of primitives (`const v: number | string = a`): the member whose tag the box has
             if (auto unionType = dyn_cast<mlir_ts::UnionType>(type); unionType && !genContext.allowPartialResolve)
             {
+                if (auto result = castAnyToRecursiveUnion(location, unionType, value, genContext))
+                {
+                    return *result;
+                }
+
                 if (auto result = castAnyToUnionOfPrimitives(location, unionType, value, genContext))
                 {
                     return *result;
@@ -9009,6 +9037,24 @@ namespace mlirgen
             funcCallGenContext);
     }
 
+    // the library's dictionary, `Record<string, T>`
+    static bool isDictionaryClass(mlir::Type type)
+    {
+        auto classType = dyn_cast<mlir_ts::ClassType>(type);
+        return classType && classType.getName().getValue().starts_with("ObjectDictionary<");
+    }
+
+    // a member that holds values of a type alias that holds itself: `Json[]`, `{ [k: string]: Json }`
+    static bool holdsRecursiveAlias(mlir::Type type)
+    {
+        if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(type))
+        {
+            return isa<mlir_ts::RecursiveAliasType>(arrayType.getStoredElement());
+        }
+
+        return isDictionaryClass(type) && mlir::cast<mlir_ts::ClassType>(type).getName().getValue().contains("recursive_alias<");
+    }
+
     // `any` to a union whose members the box's tag tells apart (`number | string | null`), or, for several classes,
     // `instanceof` (`L | R`, #1522): each member tested in turn, the last read as its member (castPrimitiveTypeFromAny
     // throws there if the box holds another). Several object shapes (`{ a: number } | { b: string } | null`) are one
@@ -9063,7 +9109,8 @@ namespace mlirgen
                 EXIT_IF_FAILED_OR_NO_VALUE(result)
                 memberValue = V(result);
             }
-            else if (isa<mlir_ts::InterfaceType>(member))
+            // (an array and a dictionary as a plain cast to one reads the box: JSON.parse's hold boxes, #2107)
+            else if (isa<mlir_ts::InterfaceType, mlir_ts::ArrayType>(member) || isDictionaryClass(member))
             {
                 auto result = cast(location, member, value, genContext);
                 EXIT_IF_FAILED_OR_NO_VALUE(result)
@@ -9153,9 +9200,131 @@ namespace mlirgen
             return true;
         }
 
+        if (isRecursiveUnionFromAny(unionType))
+        {
+            return true;
+        }
+
         SmallVector<AnyUnionMember> members;
         llvm::StringSet<> tags;
         return membersOfUnionFromAny(unionType, members, tags);
+    }
+
+    // a union alias that holds itself in an array of it, in a dictionary of it or both, and is not read from a box in any
+    // other way: what castAnyToRecursiveUnion reads
+    bool MLIRGenImpl::isRecursiveUnionFromAny(mlir_ts::UnionType unionType)
+    {
+        auto arrays = 0;
+        auto dictionaries = 0;
+        if (compileOptions.memoryModel == MemoryModelOwn)
+        {
+            return false;
+        }
+
+        for (auto member : unionType.getTypes())
+        {
+            if (!holdsRecursiveAlias(member))
+            {
+                // (told from the dictionary by nothing its tag says)
+                if (!isa<mlir_ts::NumberType, mlir_ts::StringType, mlir_ts::BooleanType, mlir_ts::NullType, mlir_ts::UndefinedType,
+                         mlir::IntegerType, mlir::FloatType>(member))
+                {
+                    return false;
+                }
+
+                continue;
+            }
+
+            if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(member))
+            {
+                if (arrayType.getElementType() != unionType)
+                {
+                    return false;
+                }
+
+                arrays++;
+                continue;
+            }
+
+            // (named by the alias it holds: `ObjectDictionary<!ts.recursive_alias<"Json">>`)
+            dictionaries++;
+        }
+
+        return arrays + dictionaries > 0 && arrays < 2 && dictionaries < 2;
+    }
+
+    // `JSON.parse(t) as Json` of `type Json = string | number | null | Json[] | { [k: string]: Json }` (#2108): a function made
+    // for it calls itself for each element and each entry - the cast written out where it is would hold itself without end
+    std::optional<ValueOrLogicalResult> MLIRGenImpl::castAnyToRecursiveUnion(mlir::Location location, mlir_ts::UnionType unionType,
+                                                                             mlir::Value value, const GenContext &genContext)
+    {
+        if (!isRecursiveUnionFromAny(unionType))
+        {
+            return std::nullopt;
+        }
+
+        mlir::Type arrayMember;
+        mlir::Type dictionaryMember;
+        SmallVector<mlir::Type> rest;
+        for (auto member : unionType.getTypes())
+        {
+            (!holdsRecursiveAlias(member) ? rest.emplace_back() : isa<mlir_ts::ArrayType>(member) ? arrayMember : dictionaryMember) = member;
+        }
+
+        auto name = std::string("any_to_recursive") + (arrayMember ? "_a" : "") + (dictionaryMember ? "_d" : "") + (rest.empty() ? "" : "_r");
+        std::string params = "TRecursiveSelf";
+        params += arrayMember ? ", TRecursiveArray" : "";
+        params += rest.empty() ? "" : ", TRecursiveRest";
+        auto self = "__" + name + "<" + params + ">";
+        auto source = "function " + self + "(__value: any): TRecursiveSelf {\n"
+                      "    const __box = __value;\n" +
+                      std::string(!arrayMember ? "" :
+                      "    if (typeof __value == 'array') {\n"
+                      "        const __items: TRecursiveArray = [];\n"
+                      "        let __index = 0;\n"
+                      "        for (const __key in __box) { __items.push(" + self + "(__box[__index])); __index++; }\n"
+                      "        return __items;\n"
+                      "    }\n") +
+                      (!dictionaryMember ? "" :
+                      "    if (typeof __value == 'class' || typeof __value == 'object' || typeof __value == 'tuple') {\n"
+                      "        const __entries = new TYPE_RECURSIVE_DICT_ALIAS();\n"
+                      "        for (const __name in __box) { __entries[__name] = " + self + "(__box[__name]); }\n"
+                      "        return __entries;\n"
+                      "    }\n") +
+                      (rest.empty() ? "    " + throwTypeErrorSource("the value of type any is not of the type it is cast to") + "\n"
+                                    : std::string("    return <TRecursiveRest>__box;\n")) +
+                      "}\n";
+        auto helper = ensureSourceHelper(location, name, source, genContext);
+        if (!helper)
+        {
+            return ValueOrLogicalResult(mlir::failure());
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        GenContext helperGenContext(genContext);
+        NodeArray<TypeNode> typeArguments;
+        auto addTypeArgument = [&](const std::string &alias, mlir::Type argument) {
+            helperGenContext.typeAliasMap.insert_or_assign(alias, argument);
+            typeArguments.push_back(nf.createTypeReferenceNode(nf.createIdentifier(stows(alias)).as<Node>()));
+        };
+        addTypeArgument(".RECURSIVE_SELF", unionType);
+        if (arrayMember)
+        {
+            addTypeArgument(".RECURSIVE_ARRAY", arrayMember);
+        }
+
+        if (!rest.empty())
+        {
+            addTypeArgument(".RECURSIVE_REST", rest.size() == 1 ? rest.front() : getUnionType(rest));
+        }
+
+        if (dictionaryMember)
+        {
+            helperGenContext.typeAliasMap.insert_or_assign("TYPE_RECURSIVE_DICT_ALIAS", dictionaryMember);
+        }
+
+        SmallVector<mlir::Value, 4> operands{value};
+        return mlirGenCallExpression(location, helper, typeArguments, operands, helperGenContext);
     }
 
     // the members of castAnyToUnionOfPrimitives, in the order they are tested; false for a union it does not read
@@ -9204,7 +9373,9 @@ namespace mlirgen
             // (a tuple too, its box saying "tuple": `string | [string, string]`, read as a tuple is from a box)
             auto supported = isa<mlir_ts::NumberType, mlir_ts::BooleanType, mlir_ts::StringType, mlir_ts::BigIntType,
                                  mlir::IntegerType, mlir::FloatType, mlir_ts::ClassType, mlir_ts::NullType, mlir_ts::UndefinedType,
-                                 mlir_ts::TupleType, mlir_ts::InterfaceType>(member);
+                                 mlir_ts::TupleType, mlir_ts::InterfaceType>(member)
+                             // (an array, the only one, and not of a type that holds itself: castAnyToRecursiveUnion)
+                             || (isa<mlir_ts::ArrayType>(member) && !holdsRecursiveAlias(member));
             // (and an object type, object-literal references: its box says "object", or "tuple" for a literal boxed as
             // a value, both read by castAnyToObjectOfTuple)
             auto objectMember = dyn_cast<mlir_ts::ObjectType>(member);
@@ -9224,6 +9395,12 @@ namespace mlirgen
                 }
 
                 memberTags.push_back("tuple");
+                // (what JSON.parse makes of an object, a dictionary, read by the type's fields: castAnyToObjectOfTuple)
+                if (llvm::none_of(unionType.getTypes(), isClass))
+                {
+                    tags.insert("class");
+                    memberTags.push_back("class");
+                }
             }
 
             if (isNumeric(member) && numericMembers == 1)
@@ -10341,10 +10518,11 @@ namespace mlirgen
         NodeArray<Expression> elements;
         for (auto argument : callExpression->arguments)
         {
+            // (the array the arguments are passed in takes its elements: `f(...args)` of an `args: any[]`)
             if (argument == SyntaxKind::SpreadElement)
             {
-                emitError(loc(argument)) << TSLANG_CODE(20381) << "a spread argument in a call of a value of type 'any' is not supported";
-                return mlir::failure();
+                elements.push_back(argument);
+                continue;
             }
 
             elements.push_back(nf.createAsExpression(argument, nf.createToken(SyntaxKind::AnyKeyword)));
@@ -10357,32 +10535,10 @@ namespace mlirgen
         auto argumentsResult = mlirGen(argumentsArray.as<Expression>(), genContext);
         EXIT_IF_FAILED_OR_NO_VALUE(argumentsResult)
 
-        // info, we add "_" extra as scanner append "_" in front of "__";
-        auto funcName = ".any_invoke";
-        auto funcRef = resolveIdentifier(location, funcName, genContext);
+        auto funcRef = anyInvokeFunction(location, genContext);
         if (!funcRef)
         {
-            // `b`: `box` before `typeof` narrowed it
-            std::string src = "function __any_invoke<T>(box: any, args: any[]): T {\n"
-                              "const b = box;\n"
-                              "if (typeof box != \"function\") " + throwTypeErrorSource("the value of type any called is not a function") + "\n"
-                              "const call = __any_call_adapter(b);\n"
-                              "if (call == null) " + throwTypeErrorSource("the function in the value of type any called has no adapter: its type can't be called through any") + "\n"
-                              "return <T>(<(box: any, args: any[]) => any>call)(b, args);\n"
-                              "}\n";
-
-            MLIRLocationGuard vgLoc(overwriteLoc);
-            overwriteLoc = location;
-            if (mlir::failed(parsePartialStatements(stows(src))))
-            {
-                return mlir::failure();
-            }
-
-            funcRef = resolveIdentifier(location, funcName, genContext);
-            if (!funcRef)
-            {
-                return mlir::failure();
-            }
+            return mlir::failure();
         }
 
         GenContext invokeGenContext(genContext);
@@ -10401,6 +10557,129 @@ namespace mlirgen
         markAnyAdapterCalls("___any_invoke<");
 
         return result;
+    }
+
+    mlir::Value MLIRGenImpl::anyInvokeFunction(mlir::Location location, const GenContext &genContext)
+    {
+        // info, we add "_" extra as scanner append "_" in front of "__";
+        auto funcName = ".any_invoke";
+        auto funcRef = resolveIdentifier(location, funcName, genContext);
+        if (!funcRef)
+        {
+            // `b`: `box` before `typeof` narrowed it
+            std::string src = "function __any_invoke<T>(box: any, args: any[]): T {\n"
+                              "const b = box;\n"
+                              "if (typeof box != \"function\") " + throwTypeErrorSource("the value of type any called is not a function") + "\n"
+                              "const call = __any_call_adapter(b);\n"
+                              "if (call == null) " + throwTypeErrorSource("the function in the value of type any called has no adapter: its type can't be called through any") + "\n"
+                              "return <T>(<(box: any, args: any[]) => any>call)(b, args);\n"
+                              "}\n";
+
+            MLIRLocationGuard vgLoc(overwriteLoc);
+            overwriteLoc = location;
+            if (mlir::failed(parsePartialStatements(stows(src))))
+            {
+                return mlir::Value();
+            }
+
+            funcRef = resolveIdentifier(location, funcName, genContext);
+        }
+
+        return funcRef;
+    }
+
+    // `f as any` given where a function of another type is wanted (an array of `(...a: any[]) => void`, #2101): a function
+    // of that type that calls the one in the box through its adapter, each argument cast to what it takes. Unboxed as it
+    // was, it read its arguments out of the wrong places. One of the type itself is unboxed (the same function), and so is
+    // one with no adapter, as before. None where the type is one no such function can be made for.
+    std::optional<ValueOrLogicalResult> MLIRGenImpl::castAnyToFunction(mlir::Location location, mlir::Type type, mlir::Value value,
+                                                                       const GenContext &genContext)
+    {
+        // (an adapter's own cast is to the type of the function in the box)
+        if (isInHelperSource(location, genContext) || mth.isGenericType(type) || !isa<mlir_ts::HybridFunctionType, mlir_ts::FunctionType>(type))
+        {
+            return std::nullopt;
+        }
+
+        auto inputs = mth.getParamsFromFuncRef(type);
+        auto results = mth.getReturnsFromFuncRef(type);
+        auto isVarArg = mth.getVarArgFromFuncRef(type);
+        if ((!inputs.empty() && mth.isThisParamType(inputs.front()))
+            || (isVarArg && (inputs.empty() || !isa<mlir_ts::ArrayType>(inputs.back())))
+            // (an interface is held the same way whatever its name, and a class need not have declared the one the function in the
+            // box takes: such a function is taken as it is)
+            || llvm::any_of(inputs, [&](mlir::Type input) {
+                   return !input || isa<mlir_ts::UnionType, mlir_ts::InterfaceType>(mth.stripOptionalType(input)); })
+            || (!results.empty()
+                && isa_and_nonnull<mlir_ts::UnionType, mlir_ts::NeverType, mlir_ts::InterfaceType>(mth.stripOptionalType(results.front()))))
+        {
+            return std::nullopt;
+        }
+
+        if (!anyInvokeFunction(location, genContext))
+        {
+            return ValueOrLogicalResult(mlir::failure());
+        }
+
+        auto isVoid = results.empty() || isa<mlir_ts::VoidType>(results.front());
+        auto helperName = "any_as_function_" + std::to_string(inputs.size()) + (isVarArg ? "_r" : "") + (isVoid ? "_v" : "");
+        std::string typeParams = "R";
+        std::string params;
+        std::string taken;
+        for (size_t index = 0; index < inputs.size(); index++)
+        {
+            auto number = std::to_string(index);
+            auto isRest = isVarArg && index + 1 == inputs.size();
+            typeParams += ", P" + number;
+            params += (index ? ", " : "") + std::string(isRest ? "...__p" : "__p") + number + ": P" + number + (isRest ? "[]" : "");
+            taken += isRest ? "for (const __e of __p" + number + ") __args.push(<any>__e);\n" : "__args.push(<any>__p" + number + ");\n";
+        }
+
+        auto source = "function __" + helperName + "<" + typeParams + ">(__f: any): (" + params + ") => " + (isVoid ? "void" : "R") + " {\n"
+                      "return (" + params + "): " + (isVoid ? "void" : "R") + " => {\n"
+                      "const __args: any[] = [];\n" + taken +
+                      (isVoid ? "__any_invoke<any>(__f, __args);\n" : "return <R>__any_invoke<any>(__f, __args);\n") + "};\n}\n";
+        auto helper = ensureSourceHelper(location, helperName, source, genContext);
+        if (!helper)
+        {
+            return ValueOrLogicalResult(mlir::failure());
+        }
+
+        auto adapter = builder.create<mlir_ts::AnyCallAdapterOp>(location, getOpaqueType(), value);
+        auto noAdapter = mlirGenBinaryValues(location, SyntaxKind::EqualsEqualsToken, adapter,
+                                             builder.create<mlir_ts::NullOp>(location, getNullType()), genContext);
+        if (noAdapter.failed_or_no_value())
+        {
+            return ValueOrLogicalResult(mlir::failure());
+        }
+
+        auto isOfType = builder.create<mlir_ts::IsTupleOfLayoutOp>(location, getBooleanType(), value, mlir::TypeAttr::get(type));
+        auto asItIs = builder.create<mlir_ts::ArithmeticBinaryOp>(location, getBooleanType(), builder.getI32IntegerAttr((int)SyntaxKind::BarToken),
+                                                                  V(noAdapter), isOfType);
+        return conditionalValue(location, asItIs,
+            [&]() -> ValueOrLogicalResult { return V(builder.create<mlir_ts::CastOp>(location, type, value)); },
+            [&](mlir::Type) -> ValueOrLogicalResult {
+                NodeFactory nf(NodeFactoryFlags::None);
+                GenContext helperGenContext(genContext);
+                NodeArray<TypeNode> typeArguments;
+                auto addTypeArgument = [&](const std::string &alias, mlir::Type argument) {
+                    helperGenContext.typeAliasMap.insert_or_assign(alias, argument);
+                    typeArguments.push_back(nf.createTypeReferenceNode(nf.createIdentifier(stows(alias)).as<Node>()));
+                };
+                addTypeArgument(".ANY_FUNCTION_R", isVoid ? mlir::Type(getAnyType()) : results.front());
+                for (auto [index, input] : enumerate(inputs))
+                {
+                    auto isRest = isVarArg && index + 1 == inputs.size();
+                    addTypeArgument(".ANY_FUNCTION_P" + std::to_string(index),
+                                    isRest ? mlir::cast<mlir_ts::ArrayType>(input).getElementType() : input);
+                }
+
+                SmallVector<mlir::Value, 4> operands{value};
+                auto made = mlirGenCallExpression(location, helper, typeArguments, operands, helperGenContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(made)
+                markAnyAdapterCalls("___any_invoke<");
+                return cast(location, type, V(made), genContext);
+            });
     }
 
     // a number key, boxed as a number or as an integer (a literal given as `any`: "s32"), by its `typeof` in
@@ -11121,8 +11400,12 @@ namespace mlirgen
                   "const a = <T>box;\n" +
                   fixedKeys("0", "an element of an array can't be deleted through a value of type any") +
                   "if (op == " + keysOp + ") { const r: string[] = []; for (let i = 0; i < a.length; i++) r.push(\"\" + i); return <any>r; }\n"
-                  "if (" + anyKeyIsNumberSource + ") {\n"
-                  "const i = <number>key;\n"
+                  // (an index as text, as Object.keys and for...in give it: `a["1"]`, #2100)
+                  "let i = -1;\n"
+                  "let isIndex = false;\n"
+                  "if (" + anyKeyIsNumberSource + ") { i = <number>key; isIndex = true; }\n"
+                  "else if (kt == \"string\") { const s = <string>key; const n = +s; if (\"\" + n == s) { i = n; isIndex = true; } }\n"
+                  "if (isIndex) {\n"
                   "const inside = i >= 0 && i < a.length && i % 1 == 0;\n"
                   "if (op == " + set + ") {\n" + write +
                   "}\n"

@@ -3904,6 +3904,41 @@ namespace mlirgen
     {
         auto location = loc(forOfStatementAST);
 
+        // -mm=own: `for (const q of [1, 2]) { ... }` in a generator: the array is a `const` of its own first, which the
+        // generator's state holds, and the loop is one over a local, below (#2111)
+        if (compileOptions.memoryModel == MemoryModelOwn && genContext.allocateVarsInContextThis && !forOfStatementAST->awaitModifier
+            && stripParentheses(forOfStatementAST->expression) == SyntaxKind::ArrayLiteralExpression
+            && !stripParentheses(forOfStatementAST->expression).as<ArrayLiteralExpression>()->elements.empty())
+        {
+            NodeFactory nf(NodeFactoryFlags::None);
+            // (named by its place: two loops one after the other are two arrays)
+            auto literal = stripParentheses(forOfStatementAST->expression);
+            auto _l = nf.createIdentifier(stows(".l" + std::to_string((int)literal->pos)));
+            NodeArray<VariableDeclaration> literalDeclarations;
+            literalDeclarations.push_back(nf.createVariableDeclaration(_l, undefined, undefined, literal));
+            auto literalStatement =
+                nf.createVariableStatement(undefined, nf.createVariableDeclarationList(literalDeclarations, NodeFlags::Const));
+            for (Node node : std::initializer_list<Node>{_l, literalDeclarations.front(), literalStatement})
+            {
+                node->pos = literal->pos;
+                node->_end = literal->_end;
+            }
+
+            SymbolTableScopeT literalScope(symbolTable);
+            auto loopLabel = label;
+            label = "";
+            if (mlir::failed(mlirGen(literalStatement.as<Statement>(), genContext)))
+            {
+                return mlir::failure();
+            }
+
+            label = loopLabel;
+            auto forOfLocal = nf.createForOfStatement(undefined, forOfStatementAST->initializer, _l, forOfStatementAST->statement);
+            forOfLocal->pos = forOfStatementAST->pos;
+            forOfLocal->_end = forOfStatementAST->_end;
+            return mlirGen(forOfLocal, genContext);
+        }
+
         // -mm=own: `for (const s of this.items) yield s` in a generator kept the field's array in the generator's
         // state across its yields, a borrow of a field stored (TSLANG 158). The field is read again at each step,
         // `for (let .i = 0; .i < this.items.length; .i++) { const s = this.items[.i]; ... }` (USER RULING 2026-11-24:
@@ -3918,7 +3953,19 @@ namespace mlirgen
                 root = stripParentheses(root.as<PropertyAccessExpression>()->expression);
             }
 
-            auto iteratedType = iterated == SyntaxKind::PropertyAccessExpression && root == SyntaxKind::ThisKeyword
+            // (and a local of the generator, which its state holds too: the loop's own name for it was a second holder of the
+            // array, #2111. Not one the loop assigns: JavaScript walks the array the loop began with)
+            auto ofLocal = false;
+            if (iterated == SyntaxKind::Identifier)
+            {
+                auto localName = MLIRHelper::getName(iterated.as<Identifier>());
+                auto declared = symbolTable.count(localName) ? symbolTable.lookup(localName).second : VariableDeclarationDOM::TypePtr();
+                llvm::StringSet<> assignedNames;
+                assignedNamesOf(forOfStatementAST->statement, assignedNames, nullptr);
+                ofLocal = declared && declared->getGeneratorField() && !assignedNames.contains(localName);
+            }
+
+            auto iteratedType = ofLocal || iterated == SyntaxKind::PropertyAccessExpression && root == SyntaxKind::ThisKeyword
                                     ? evaluate(iterated, genContext)
                                     : mlir::Type();
             if (iteratedType && isa<mlir_ts::ArrayType>(iteratedType))
@@ -4000,6 +4047,14 @@ namespace mlirgen
             {
                 exprValue = V(arrayValue);
             }
+        }
+
+        // an array that may be missing, `for (const v of record["a"])`: the array, as the direct loop reads it - through the
+        // library's iterator, -mm=own refused one of tuples (#2114)
+        if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(exprValue.getType());
+            optionalType && isa<mlir_ts::ArrayType>(optionalType.getElementType()))
+        {
+            exprValue = builder.create<mlir_ts::ValueOp>(location, optionalType.getElementType(), exprValue);
         }
 
         auto skip = isa<mlir_ts::ArrayType>(exprValue.getType())

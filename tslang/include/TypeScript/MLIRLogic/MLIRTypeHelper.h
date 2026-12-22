@@ -2097,6 +2097,16 @@ class MLIRTypeHelper
                         }
                     }
 
+                    // return() and throw() of a generator with no type written take and give an `any`: a `return?(value?: number)`
+                    // of an interface (an Iterable's) is not one of these, and is absent (#2106)
+                    if (!test && isConditional && tupleStorageType.getIndex(MLIRHelper::TupleFieldName(GENERATOR_STEP, id.getContext())) >= 0)
+                    {
+                        if (auto name = dyn_cast<mlir::StringAttr>(id); name && (name.getValue() == "return" || name.getValue() == "throw"))
+                        {
+                            return {missingFieldInfo, mlir::success()};
+                        }
+                    }
+
                     if (!test)
                     {
                         LLVM_DEBUG(llvm::dbgs() << "field " << id << " not matching type: " << fieldType << " and "

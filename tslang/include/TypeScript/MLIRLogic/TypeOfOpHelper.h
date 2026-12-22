@@ -142,6 +142,49 @@ class TypeOfOpHelper
         os << "}";
     }
 
+    static bool functionText(mlir::Type type, llvm::raw_ostream &os)
+    {
+        auto print = [&](mlir::ArrayRef<mlir::Type> inputs, mlir::ArrayRef<mlir::Type> results, bool isVarArg) {
+            os << "function (";
+            for (auto input : inputs)
+            {
+                input.print(os);
+                os << ",";
+            }
+
+            os << (isVarArg ? "...)" : ")");
+            for (auto result : results)
+            {
+                if (!isa<mlir_ts::VoidType>(result))
+                {
+                    result.print(os);
+                }
+            }
+
+            return true;
+        };
+        auto withoutBound = [](mlir::ArrayRef<mlir::Type> inputs) {
+            return !inputs.empty() && isa<mlir_ts::OpaqueType>(inputs.front()) ? inputs.drop_front() : inputs;
+        };
+        if (auto functionType = dyn_cast<mlir_ts::FunctionType>(type))
+        {
+            return print(withoutBound(functionType.getInputs()), functionType.getResults(), functionType.isVarArg());
+        }
+
+        if (auto hybridType = dyn_cast<mlir_ts::HybridFunctionType>(type))
+        {
+            return print(withoutBound(hybridType.getInputs()), hybridType.getResults(), hybridType.isVarArg());
+        }
+
+        if (auto boundType = dyn_cast<mlir_ts::BoundFunctionType>(type))
+        {
+            return print(boundType.getInputs().empty() ? boundType.getInputs() : boundType.getInputs().drop_front(),
+                         boundType.getResults(), boundType.isVarArg());
+        }
+
+        return false;
+    }
+
     // TYPE_DESCR_LAYOUT of a type's descriptor: an id of a tuple's layout text, or of an interface's
     // name (never 0), and 0 for anything else. A hash of the text, not of the type: the type's own
     // hash differs between modules, which a tuple boxed in one and cast in another must not, nor an
@@ -203,6 +246,11 @@ class TypeOfOpHelper
         else if (isa<mlir_ts::ClassValueType>(type))
         {
             os << "class value";
+        }
+        // a function by its parameters and its result, whether it is one of the module, a closure or a bound one (what is
+        // bound is no parameter): a cast of an `any` to a function type tells a function of the type from another (#2101)
+        else if (functionText(type, os))
+        {
         }
         else
         {
