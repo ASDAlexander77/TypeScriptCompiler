@@ -3417,6 +3417,17 @@ foreach(grid_mm gc rc none own)
     tslang_add_test(NAME test-jit-00-non-null-pointer-member-${grid_mm} COMMAND test-runner -jit -mm=${grid_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00non_null_pointer_member.ts")
     tslang_add_test(NAME test-compile-00-non-null-pointer-member-${grid_mm} COMMAND test-runner -mm=${grid_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00non_null_pointer_member.ts")
 endforeach()
+# a write to a tuple's element that would be lost is refused, and only one that would be (#2395)
+foreach(lost_mm gc rc none own)
+    add_test(NAME test-compile-tuple-write-lost-error-${lost_mm}
+             COMMAND test-runner -mm=${lost_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/tuple_write_lost_error.ts")
+    set_tests_properties(test-compile-tuple-write-lost-error-${lost_mm} PROPERTIES PASS_REGULAR_EXPRESSION "_error.ts:7:5: error: this write would be lost.*_error.ts:9:5: error: this write would be lost.*_error.ts:11:5: error: this write would be lost.*_error.ts:14:5: error: this write would be lost.*_error.ts:17:5: error: this write would be lost.*_error.ts:19:5: error: this write would be lost.*_error.ts:21:5: error: this write would be lost"
+                                                                                   FAIL_REGULAR_EXPRESSION "Stack dump|Exception Code")
+endforeach()
+foreach(kept_mm gc rc none)
+    tslang_add_test(NAME test-jit-00-tuple-writes-kept-${kept_mm} COMMAND test-runner -jit -mm=${kept_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tuple_writes_kept.ts")
+    tslang_add_test(NAME test-compile-00-tuple-writes-kept-${kept_mm} COMMAND test-runner -mm=${kept_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tuple_writes_kept.ts")
+endforeach()
 add_test(NAME test-compile-class-as-tuple-error
          COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/class_as_tuple_error.ts")
 set_tests_properties(test-compile-class-as-tuple-error PROPERTIES PASS_REGULAR_EXPRESSION "Cast from D to \\[number, string\\] is not supported"

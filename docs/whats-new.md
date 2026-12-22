@@ -1,5 +1,8 @@
 # What's new
 
+- A write to a tuple's element that would be lost is a compile error (#2395). A tuple is a value: `const r = v; r[0] = 2`
+  changed `r`'s copy only, and said nothing. Write to the place that holds the tuple, or make a copy that is meant to be
+  one: `[...v]`. Tuples a function made, and a `reduce`'s accumulator, are written as before.
 - Everyday programs (#1871-#1906): two local `const` arrows that call each other compile (#1871); ``String.raw`a\n${x}` ``
   (#1872); a generator with no type written has `return()` and `throw()`, under gc and rc, when its body has no `try` and
   no `yield*` (#1874); `Number([5])` is 5 and `Number([1, 2])` NaN, not the array's address (#1878); a written type

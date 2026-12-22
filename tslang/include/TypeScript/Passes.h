@@ -63,6 +63,7 @@ std::unique_ptr<mlir::Pass> createOwnershipSignaturePass(bool executable = false
 /// Runs on the whole module, after MLIRGen, because deciding which callees retain their result
 /// needs every function to be present - see docs/reference-counting-evaluation.md section 9.27.
 std::unique_ptr<mlir::Pass> createOwnedReturnConsumptionPass(CompileOptions&);
+std::unique_ptr<mlir::Pass> createLostTupleWritePass();
 
 /// The limits stack promotion works within, and whether it reports its decisions. See
 /// docs/superpowers/specs/2026-10-18-stack-promotion-design.md section 5.4.
