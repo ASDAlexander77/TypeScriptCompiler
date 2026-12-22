@@ -3890,6 +3890,13 @@ struct FuncOpLowering : public TsLlvmPattern<mlir_ts::FuncOp>
             funcAttrs.push_back(TS_ATTR("noreturn"));
         }
 
+        // (castPrimitiveTypeFromAny: the helper that calls it is short, to be inlined)
+        auto isUnboxRest = funcOp.getSymName().starts_with(".unbox") && funcOp.getSymName().contains(UNBOX_REST_SUFFIX "<");
+        if (isUnboxRest)
+        {
+            funcAttrs.push_back(TS_ATTR("noinline"));
+        }
+
         if (funcOp.getPersonality().has_value() && funcOp.getPersonality().value())
         {
             LLVMRTTIHelperVC rttih(funcOp, rewriter, typeConverter, tsLlvmContext->compileOptions);
@@ -3899,7 +3906,7 @@ struct FuncOpLowering : public TsLlvmPattern<mlir_ts::FuncOp>
             // that rewrite is per function and is not made to survive the function's body being
             // copied into another. Itanium landing pads are what LLVM's inliner is written for,
             // so elsewhere a function is not kept out of line for having a `try` or a `using`.
-            if (tsLlvmContext->compileOptions.isWindows)
+            if (tsLlvmContext->compileOptions.isWindows && !isUnboxRest)
             {
                 funcAttrs.push_back(TS_ATTR("noinline"));
             }

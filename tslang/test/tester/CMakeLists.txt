@@ -3424,6 +3424,35 @@ foreach(lost_mm gc rc none own)
     set_tests_properties(test-compile-tuple-write-lost-error-${lost_mm} PROPERTIES PASS_REGULAR_EXPRESSION "_error.ts:7:5: error: this write would be lost.*_error.ts:9:5: error: this write would be lost.*_error.ts:11:5: error: this write would be lost.*_error.ts:14:5: error: this write would be lost.*_error.ts:17:5: error: this write would be lost.*_error.ts:19:5: error: this write would be lost.*_error.ts:21:5: error: this write would be lost.*_error.ts:25:5: error: this write would be lost.*_error.ts:27:5: error: this write would be lost.*_error.ts:29:5: error: this write would be lost.*_error.ts:31:5: error: this write would be lost.*_error.ts:33:5: error: this write would be lost"
                                                                                    FAIL_REGULAR_EXPRESSION "Stack dump|Exception Code")
 endforeach()
+# a number read out of an `any`, of every kind of value it may hold; the loop that does it makes no block (#2403)
+foreach(any_mm gc rc none)
+    tslang_add_test(NAME test-jit-00-any-to-number-every-kind-${any_mm} COMMAND test-runner -jit -mm=${any_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_to_number_every_kind.ts")
+    tslang_add_test(NAME test-compile-00-any-to-number-every-kind-${any_mm} COMMAND test-runner -mm=${any_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_to_number_every_kind.ts")
+    add_test(NAME test-any-to-number-inline-${any_mm}
+             COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang> -DMM=${any_mm}
+                     "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00any_to_number_every_kind.ts"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/any-to-number-inline.cmake")
+endforeach()
+# the result of a call through a function value is given back under rc in a program with a function that only throws (a
+# generator's `throw`), an abstract member or a class from another module (#2402)
+foreach(value_call generator throws abstract import_class runs_off)
+    set(value_call_expected 1)
+    if(value_call STREQUAL "runs_off")
+        set(value_call_expected 0)
+    endif()
+    add_test(NAME test-rc-owned-result-of-value-call-${value_call}
+             COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang> -DEXPECTED=${value_call_expected}
+                     "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/owned-result-of-value-call/${value_call}.ts"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/owned-result-of-value-call.cmake")
+    foreach(value_call_mm gc rc none own)
+        if(value_call STREQUAL "import_class")
+            tslang_add_test(NAME test-compile-owned-result-of-value-call-${value_call}-${value_call_mm} COMMAND test-runner -mm=${value_call_mm} "${PROJECT_SOURCE_DIR}/test/tester/owned-result-of-value-call/import_class.ts" "${PROJECT_SOURCE_DIR}/test/tester/owned-result-of-value-call/export_class.ts")
+        else()
+            tslang_add_test(NAME test-compile-owned-result-of-value-call-${value_call}-${value_call_mm} COMMAND test-runner -mm=${value_call_mm} "${PROJECT_SOURCE_DIR}/test/tester/owned-result-of-value-call/${value_call}.ts")
+            tslang_add_test(NAME test-jit-owned-result-of-value-call-${value_call}-${value_call_mm} COMMAND test-runner -jit -mm=${value_call_mm} "${PROJECT_SOURCE_DIR}/test/tester/owned-result-of-value-call/${value_call}.ts")
+        endif()
+    endforeach()
+endforeach()
 foreach(kept_mm gc rc none)
     tslang_add_test(NAME test-jit-00-tuple-writes-kept-${kept_mm} COMMAND test-runner -jit -mm=${kept_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tuple_writes_kept.ts")
     tslang_add_test(NAME test-compile-00-tuple-writes-kept-${kept_mm} COMMAND test-runner -mm=${kept_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tuple_writes_kept.ts")
