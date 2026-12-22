@@ -1554,8 +1554,8 @@ function __table_text<TCells>(__cells: TCells[], __columns: number): string {
     // Written with what a program has without the default library: a string's length and its characters.
     static const char *INSPECT_LAYOUT_SOURCE = R"TS(
 function __inspect_width<TWidth>(__t: TWidth, __wide: boolean): number {
-    let __w = 0;
-    for (let __i = 0; __i < __t.length; __i++) {
+    let __w: number = 0;
+    for (let __i: number = 0; __i < __t.length; __i++) {
         const __b = <int>__t[__i] & 255;
         if (__b >= 128 && __b < 192) continue;
         __w += __b >= 240 || (__wide && __b >= 227) ? 2 : 1;
@@ -1564,37 +1564,37 @@ function __inspect_width<TWidth>(__t: TWidth, __wide: boolean): number {
 }
 function __inspect_spaces<TSpaces>(__n: TSpaces): string {
     let __s = "";
-    for (let __i = 0; __i < __n; __i++) __s += " ";
+    for (let __i: number = 0; __i < __n; __i++) __s += " ";
     return __s;
 }
 function __inspect_columns<TColumns>(__widths: TColumns[], __count: number, __all: number, __indent: number): number {
-    let __total = 0;
-    let __max = 0;
-    for (let __i = 0; __i < __count; __i++) {
+    let __total: number = 0;
+    let __max: number = 0;
+    for (let __i: number = 0; __i < __count; __i++) {
         __total += __widths[__i] + 2;
         if (__widths[__i] > __max) __max = __widths[__i];
     }
     const __actual = __max + 2;
     if (!(__actual * 3 + __indent < 80 && (__total / __actual > 5 || __max <= 6))) return 1;
     const __square = __actual - __total / __all;
-    let __bias = __square > 1 ? __square : 1;
-    for (let __i = 0; __i < 40; __i++) __bias = (__bias + __square / __bias) / 2;
+    let __bias: number = __square > 1 ? __square : 1;
+    for (let __i: number = 0; __i < 40; __i++) __bias = (__bias + __square / __bias) / 2;
     if (__square <= 0) __bias = 0;
-    let __biased = __actual - 3 - __bias;
+    let __biased: number = __actual - 3 - __bias;
     if (__biased < 1) __biased = 1;
-    let __columns = 1;
+    let __columns: number = 1;
     while (__columns < 12 && (__columns + 0.5) * (__columns + 0.5) * __biased <= 2.5 * __count) __columns++;
     while (__columns > 1 && __columns * __actual > 80 - __indent) __columns--;
     return __columns;
 }
 function __inspect_layout<TLayout>(__t: TLayout, __level: number, __indent: number): string {
     let __out = "";
-    let __i = 0;
+    let __i: number = 0;
     while (__i < __t.length) {
         const __c = __t[__i];
         if (__c == "\x04") {
-            let __raw = 0;
-            let __j = __i + 2;
+            let __raw: number = 0;
+            let __j: number = __i + 2;
             while (__j < __t.length && __t[__j] != "\x04") {
                 if (__t[__j] == "\x05") { __j += 2; continue; }
                 if (__t[__j] == "\\") __j += __t[__j + 1] == "x" ? 3 : 1;
@@ -1632,7 +1632,7 @@ function __inspect_layout<TLayout>(__t: TLayout, __level: number, __indent: numb
         while (__i < __t.length && __t[__i] == "\x02") {
             __i++;
             let __item = "";
-            let __depth = 0;
+            let __depth: number = 0;
             while (__i < __t.length) {
                 const __d = __t[__i];
                 if (__depth == 0 && (__d == "\x02" || __d == "\x03")) break;
@@ -1656,12 +1656,12 @@ function __inspect_layout<TLayout>(__t: TLayout, __level: number, __indent: numb
         const __widths: number[] = [];
         let __numbers = true;
         let __broken = false;
-        let __length = __all + __all + __indent + __open.length + 10;
-        for (let __k = 0; __k < __all; __k++) {
+        let __length: number = __all + __all + __indent + __open.length + 10;
+        for (let __k: number = 0; __k < __all; __k++) {
             const __item = __items[__k];
             __widths.push(__inspect_width(__item, true));
             __length += __inspect_width(__item, false);
-            for (let __m = 0; __m < __item.length; __m++) if (__item[__m] == "\n") __broken = true;
+            for (let __m: number = 0; __m < __item.length; __m++) if (__item[__m] == "\n") __broken = true;
             const __first = __item[0];
             if (__k < 100 && !((__first >= "0" && __first <= "9") || __first == "-" || __item == "NaN" || __item == "Infinity")) __numbers = false;
         }
@@ -1671,7 +1671,7 @@ function __inspect_layout<TLayout>(__t: TLayout, __level: number, __indent: numb
         if (__columns == 1) {
             const __one = !__broken && __length <= 80;
             __out += __open + (__one ? " " : __line + "  ");
-            for (let __k = 0; __k < __all; __k++) {
+            for (let __k: number = 0; __k < __all; __k++) {
                 if (__k > 0) __out += __one ? ", " : "," + __line + "  ";
                 __out += __items[__k];
             }
@@ -1679,13 +1679,13 @@ function __inspect_layout<TLayout>(__t: TLayout, __level: number, __indent: numb
             continue;
         }
         const __wide: number[] = [];
-        for (let __k = 0; __k < __columns; __k++) {
-            let __max = 0;
-            for (let __m = __k; __m < __count; __m += __columns) if (__widths[__m] > __max) __max = __widths[__m];
+        for (let __k: number = 0; __k < __columns; __k++) {
+            let __max: number = 0;
+            for (let __m: number = __k; __m < __count; __m += __columns) if (__widths[__m] > __max) __max = __widths[__m];
             __wide.push(__max);
         }
         __out += __open;
-        for (let __k = 0; __k < __count; __k++) {
+        for (let __k: number = 0; __k < __count; __k++) {
             const __column = __k % __columns;
             if (__column == 0) __out += (__k > 0 ? "," : "") + __line + "  ";
             const __pad = __inspect_spaces(__wide[__column] - __widths[__k]);

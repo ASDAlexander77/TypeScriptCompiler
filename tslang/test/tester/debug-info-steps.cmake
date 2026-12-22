@@ -55,7 +55,8 @@ foreach(model gc rc none own)
         continue()
     endif()
 
-    file(STRINGS "${ll}" ir_lines)
+    # (not the constants: a `[` alone in a string makes one list element of all that follows)
+    file(STRINGS "${ll}" ir_lines REGEX "^[^@]")
     file(REMOVE "${ll}")
 
     # !N = !DILocation(line: L, ...) -> line_N = L
