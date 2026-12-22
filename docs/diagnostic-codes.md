@@ -781,7 +781,7 @@ In the text, `…` stands for the parts of the message made at compile time (nam
 | 20770 | error | -mm=own: an object literal that borrows what its arrows capture can't outlive this function | OwnershipInferenceClosures.cpp |
 | 20771 | error | a view of an array borrows its elements, but something that may free one runs while the view is still read; read the view first, or copy it | OwnershipInferenceClosures.cpp |
 | 20772 | error | an element taken out of a rest parameter is the caller's: -mm=own lets a function take one only when it keeps what it takes; read it by its index instead | OwnershipInferenceClosures.cpp |
-| 20773 | error | '…' would give an element of type '…' a second owner, which -mm=own cannot do; hold the elements as 'Shared<…>' | OwnershipInferenceClosures.cpp |
+| 20773 | error | '…' would give an element of type '…' a second owner, which -mm=own cannot do; hold the elements as 'Shared<…>' | OwnershipInferenceClosures.cpp, OwnershipInferenceDiagnostics.cpp |
 | 20774 | warning | -mm=own counts this object here (--own-fallback=count): the cell of a variable a closure that escapes shares with the function that declared it | OwnershipInferenceClosures.cpp |
 | 20775 | warning | -mm=own counts this object here (--own-fallback=count): a captured parameter that is assigned holds a count of its value | OwnershipInferenceClosures.cpp |
 | 20776 | warning | -mm=own counts this object here (--own-fallback=count): a closure stores or returns the value of a variable it captured | OwnershipInferenceDiagnostics.cpp |
@@ -891,3 +891,7 @@ In the text, `…` stands for the parts of the message made at compile time (nam
 | 20880 | error | '…' holds its keys through the garbage collector's weak links, which -mm=… does not have; it needs -mm=gc (a Map …keyed by the objects keeps them alive instead) | MLIRGenExpressions.cpp |
 | 20881 | error | element … of a tuple ending in a rest element is read by a rest element ('const [..., ...r] = t') | MLIRGenAccessCall.cpp, MLIRGenVariables.cpp |
 | 20882 | error | -mm=own: '…' with no initial value starts from an element of '…', which the array owns and does not give up; give an initial value the accumulator owns ('…(f, init)') | MLIRGenExpressions.cpp |
+| 20883 | error | -mm=own: 'JSON.stringify' of a value of type '…' is not supported: it would read an 'any' by its keys, which -mm=own does not | MLIRGenExpressions.cpp |
+| 20884 | error | -mm=own: this '…' callback returns its accumulator '…', a borrow of what '…' gave it, which -mm=own cannot give back; return a new accumulator ('{ ...acc, k: v }', '[...acc, x]'), or write the loop with 'for...of' | MLIRGenExpressions.cpp |
+| 20885 | error | -mm=own: this 'map' callback returns its element '…', which the array owns and the new array would own too; return a copy ('[...…]', '{ ...… }'), or hold 'Shared<T>' elements | MLIRGenExpressions.cpp |
+| 20886 | error | can't read the field '…' of '…' to spread it | MLIRGenImpl.h |

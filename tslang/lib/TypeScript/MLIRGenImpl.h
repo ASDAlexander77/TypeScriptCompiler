@@ -6225,6 +6225,9 @@ class MLIRGenImpl
     }
 
     mlir::LogicalResult mlirGen(VariableDeclaration item, VariableClass varClass, const GenContext &genContext);
+    void narrowByInitializer(mlir::Location location, VariableDeclaration item, const GenContext &genContext);
+    std::optional<mlir::LogicalResult> mlirGenRestOfFreshArray(VariableDeclaration item, VariableClass varClass,
+                                                               const GenContext &genContext);
 
     // members are filtered by the name of the class or interface they belong to
     StringRef getExportFilterName(Node node)
@@ -9177,12 +9180,33 @@ class MLIRGenImpl
             return declare(location, view, loadOp.getReference(), narrowingGenContext);
         }
 
+        // A local a closure assigns is a view too, read at each use: a call may have given it another value since the test
+        // (`if (p != null) { make(2); print(p.n) }` printed the first p's, #2093).
+        if (auto current = symbolTable.lookup(parameterName);
+            current.first && current.second && current.second->getReadWriteAccess()
+            && llvm::any_of(closureAssignedNamesStack, [&](auto &names) { return names && names->contains(parameterName); }))
+        {
+            auto loadOp = exprValue.getDefiningOp<mlir_ts::LoadOp>();
+            if (loadOp && loadOp.getReference() == current.first
+                && isa_and_nonnull<mlir_ts::VariableOp, mlir_ts::ParamOp, mlir_ts::ParamOptionalOp>(current.first.getDefiningOp()))
+            {
+                auto view = std::make_shared<VariableDeclarationDOM>(parameterName, safeType, location);
+                view->setReadWriteAccess();
+                view->setNarrowedType(safeType);
+                view->setNarrowedVariable(current.second->getNarrowedVariable() ? current.second->getNarrowedVariable() : current.second);
+                return declare(location, view, loadOp.getReference(), narrowingGenContext);
+            }
+        }
+
         // a mutable variable narrowed: where its name came from, for a closure that reads it (closureWidenedNarrowing)
+        // (an entry of a value gone since, at the same address, is no origin of this one)
+        narrowedOrigins.erase(wrappedValue);
         if (auto current = symbolTable.lookup(parameterName); current.first && current.second)
         {
             if (auto origin = narrowedOrigins.find(current.first); origin != narrowedOrigins.end())
             {
-                narrowedOrigins[wrappedValue] = origin->second;
+                auto variable = origin->second;
+                narrowedOrigins[wrappedValue] = variable;
             }
             else if (current.second->getReadWriteAccess() && current.first.getDefiningOp<mlir_ts::VariableOp>()
                      && exprValue.getDefiningOp<mlir_ts::LoadOp>()
@@ -10547,6 +10571,7 @@ class MLIRGenImpl
     void mergedAfterIf(mlir::Location location, StringRef name, mlir::Type thenType, const ElseSafeCases &elseSafeCases,
                        const GenContext &genContext);
     void unnarrowWrittenInLoop(mlir::Location location, std::initializer_list<Node> loopParts, const GenContext &genContext);
+    void widenWrittenNames(mlir::Location location, llvm::ArrayRef<Node> parts, const GenContext &genContext);
     mlir::LogicalResult mlirGenBranchStatement(Statement statement, const GenContext &genContext);
 
     mlir::LogicalResult mlirGen(DoStatement doStatementAST, const GenContext &genContext);
@@ -11975,6 +12000,9 @@ class MLIRGenImpl
         auto ifOp = builder.create<mlir_ts::IfOp>(location, mlir::TypeRange{resultType}, ifCond, true);
 
         builder.setInsertionPointToStart(&ifOp.getThenRegion().front());
+        // (what the right side narrows is narrowed there only: `z ?? (x = "s")`)
+        SymbolTableScopeT rightScope(symbolTable);
+        SafeTypesMapScopeT rightSafeTypesScope(safeTypesMap);
         auto result2 = mlirGen(rightExpression, rightGenContext);
         EXIT_IF_FAILED_OR_NO_VALUE(result2)
         auto resultTrue = V(result2);
@@ -14247,6 +14275,14 @@ class MLIRGenImpl
             }
         }
 
+        // (a destructuring write narrows no name again: the ones it writes are read from their places after it)
+        auto widenWritten = llvm::make_scope_exit([&]() {
+            if (leftExpression == SyntaxKind::ArrayLiteralExpression || leftExpression == SyntaxKind::ObjectLiteralExpression)
+            {
+                widenWrittenNames(location, {Node(binaryExpressionAST)}, genContext);
+            }
+        });
+
         if (leftExpression == SyntaxKind::ArrayLiteralExpression)
         {
             if (discardedAssignments.contains(binaryExpressionAST.operator->()))
@@ -14402,6 +14438,12 @@ class MLIRGenImpl
 
             // (not null or undefined: `hn = null; if (hn) hn()` tests the variable as before, which a null type could
             // not be tested for truth)
+            // (nor one a closure assigns: a call may give it another value, `x = 1; g(); print(x)`, #2091)
+            if (llvm::any_of(closureAssignedNamesStack, [&](auto &names) { return names && names->contains(name); }))
+            {
+                return;
+            }
+
             if (!unionType || genContext.allocateVarsInContextThis || !plainLoad.getReference().getDefiningOp<mlir_ts::VariableOp>() ||
                 !llvm::is_contained(unionType.getTypes(), givenType) ||
                 isa<mlir_ts::NullType, mlir_ts::UndefinedType>(givenType))
@@ -14423,6 +14465,13 @@ class MLIRGenImpl
         auto fresh = builder.create<mlir_ts::LoadOp>(location, loadOp.getType(), loadOp.getReference());
         auto declaredType = fresh.getType();
         auto givenType = mth.wideStorageType(assignedType);
+        // (an integer is the union's number, as above)
+        if (auto unionType = dyn_cast<mlir_ts::UnionType>(mth.stripOptionalType(declaredType));
+            unionType && mth.isNumericType(givenType) && !llvm::is_contained(unionType.getTypes(), givenType)
+            && llvm::is_contained(unionType.getTypes(), mlir::Type(getNumberType())))
+        {
+            givenType = getNumberType();
+        }
 
         mlir::Type narrowedType = declaredType;
         if (auto unionType = dyn_cast<mlir_ts::UnionType>(declaredType); unionType && llvm::is_contained(unionType.getTypes(), givenType))
@@ -14452,6 +14501,16 @@ class MLIRGenImpl
         if (genContext.allocateVarsInContextThis)
         {
             return;
+        }
+
+        // (the variable itself where it is known: a closure captures it, and not the value it has now)
+        if (auto current = symbolTable.lookup(name); current.first)
+        {
+            if (auto origin = narrowedOrigins.find(current.first); origin != narrowedOrigins.end())
+            {
+                symbolTable.insert(StringRef(name).copy(stringAllocator), origin->second);
+                return;
+            }
         }
 
         auto wrappedValue = builder.create<mlir_ts::SafeCastOp>(location, declaredType, fresh, fresh);
@@ -20058,10 +20117,12 @@ class MLIRGenImpl
 
     // The names a function body assigns (`x = `, `x += `, `x++`, a destructuring or a for-of/for-in target), its closures'
     // included: a narrowed `let` one of them names is no longer narrowed in a closure (closureWidenedNarrowing)
-    std::shared_ptr<llvm::StringSet<>> assignedNamesIn(Node body)
+    // - and in `closureNames`, those its closures assign
+    std::shared_ptr<llvm::StringSet<>> assignedNamesIn(Node body, llvm::StringSet<> &closureNames)
     {
         // (work lists, not recursion: a body's long binary expression, `0 + 1 + ... + 999`, is as deep as it is long, #1439)
         auto names = std::make_shared<llvm::StringSet<>>();
+        auto inClosure = false;
         auto namesIn = [&](Node target) {
             SmallVector<Node> targets{target};
             while (!targets.empty())
@@ -20075,7 +20136,13 @@ class MLIRGenImpl
 
                 if (node == SyntaxKind::Identifier)
                 {
-                    names->insert(MLIRHelper::getName(node.as<Identifier>()));
+                    auto name = MLIRHelper::getName(node.as<Identifier>());
+                    names->insert(name);
+                    if (inClosure)
+                    {
+                        closureNames.insert(name);
+                    }
+
                     continue;
                 }
 
@@ -20094,14 +20161,31 @@ class MLIRGenImpl
             }
         };
 
-        SmallVector<Node> work{body};
+        SmallVector<std::pair<Node, bool>> work{{body, false}};
         while (!work.empty())
         {
-            auto node = work.pop_back_val();
+            auto [node, nodeInClosure] = work.pop_back_val();
             if (!node)
             {
                 continue;
             }
+
+            switch ((SyntaxKind)node)
+            {
+            case SyntaxKind::ArrowFunction:
+            case SyntaxKind::FunctionExpression:
+            case SyntaxKind::FunctionDeclaration:
+            case SyntaxKind::MethodDeclaration:
+            case SyntaxKind::Constructor:
+            case SyntaxKind::GetAccessor:
+            case SyntaxKind::SetAccessor:
+                nodeInClosure = true;
+                break;
+            default:
+                break;
+            }
+            inClosure = nodeInClosure;
+            auto childInClosure = inClosure;
 
             if (node == SyntaxKind::BinaryExpression)
             {
@@ -20133,9 +20217,9 @@ class MLIRGenImpl
                 }
             }
 
-            ts::FuncT<> visitNode = [&](Node child) -> Node { work.push_back(child); return undefined; };
+            ts::FuncT<> visitNode = [&](Node child) -> Node { work.push_back({child, childInClosure}); return undefined; };
             ts::ArrayFuncT<> visitArray = [&](NodeArray<Node> children) -> Node {
-                for (auto child : children) work.push_back(child);
+                for (auto child : children) work.push_back({child, childInClosure});
                 return undefined;
             };
             ts::forEachChild(node, visitNode, visitArray);
@@ -20146,6 +20230,8 @@ class MLIRGenImpl
 
     // the bodies being made, outer first: the names each assigns (assignedNamesIn)
     SmallVector<std::shared_ptr<llvm::StringSet<>>> assignedNamesStack;
+    // - and those the closures in each assign
+    SmallVector<std::shared_ptr<llvm::StringSet<>>> closureAssignedNamesStack;
 
     // a narrowed name's value (addSafeCastStatement's SafeCastOp) -> the variable it narrows, as the name was registered
     llvm::DenseMap<mlir::Value, std::pair<mlir::Value, VariableDeclarationDOM::TypePtr>> narrowedOrigins;
@@ -21642,7 +21728,7 @@ class MLIRGenImpl
 
     ValueOrLogicalResult mlirGenBinaryValues(mlir::Location location, SyntaxKind opCode, mlir::Value leftExpressionValue,
                                              mlir::Value rightExpressionValue, const GenContext &genContext,
-                                             bool saveResult = false);
+                                             bool saveResult = false, mlir::Type *computedType = nullptr);
 
     // `a + b + c + ...` (left-nested, unparenthesized): its operands from the leftmost, with the
     // `+` expression that adds each one after the first
@@ -24885,7 +24971,7 @@ class MLIRGenImpl
                                     mlir::Value propertyAccess = mlirGenPropertyAccessExpressionLogic(location, ofValue, false, cl, fieldGenContext);
                                     if (!propertyAccess)
                                     {
-                                        emitError(location) << "can't read the field '" << fieldInfo.id << "' of '" << ofClassType
+                                        emitError(location) << TSLANG_CODE(20886) << "can't read the field '" << fieldInfo.id << "' of '" << ofClassType
                                                             << "' to spread it";
                                         return mlir::failure();
                                     }

@@ -35,6 +35,7 @@ class VariableDeclarationDOM
     // a generator's local narrowed by a test: a view of the local's own storage, read and cast
     // to this type at each read (addSafeCastStatement)
     mlir::Type narrowedType;
+    std::shared_ptr<VariableDeclarationDOM> narrowedVariable;
     // a `const` declared before its initializer is given (a function in it reads the const): a variable that
     // is assigned once, by the declaration, and refuses any other assignment
     bool constAssignedOnce = false;
@@ -187,6 +188,16 @@ class VariableDeclarationDOM
     void setNarrowedType(mlir::Type value)
     {
         narrowedType = value;
+    }
+
+    // The variable a narrowed name of a function's own local reads afresh, where a closure assigns it
+    const std::shared_ptr<VariableDeclarationDOM> &getNarrowedVariable() const
+    {
+        return narrowedVariable;
+    }
+    void setNarrowedVariable(std::shared_ptr<VariableDeclarationDOM> value)
+    {
+        narrowedVariable = value;
     }
     void setDisposeGuard(mlir::Value value)
     {

@@ -53,6 +53,7 @@ foreach(case "map_group_by:4:15: error: -mm=own: 'Map.groupBy' makes a 'Map' tha
              "reduce_right_objects_no_initial:3:11: error: -mm=own: 'reduceRight' with no initial value"
              "reduce_returns_accumulator:4:111: error: -mm=own: this 'reduce' callback returns its accumulator 'acc'"
              "reduce_right_returns_accumulator_comma:3:52: error: -mm=own: this 'reduceRight' callback returns its accumulator 'acc'"
+             "map_returns_element:4:34: error: -mm=own: this 'map' callback returns its element 'x'"
              "object_keys_any:3:11: error: 'for...in' or Object.keys of a value of type 'any' is not supported under -mm=own"
              "json_stringify_any:3:11: error: -mm=own: 'JSON.stringify' of a value of type 'any' is not supported"
              "json_stringify_any_array:3:11: error: -mm=own: 'JSON.stringify' of a value of type 'any\\[\\]' is not supported"

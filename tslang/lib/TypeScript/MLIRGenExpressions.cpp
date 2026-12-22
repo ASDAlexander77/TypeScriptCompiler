@@ -111,7 +111,14 @@ namespace mlirgen
         }
         else if (kind == SyntaxKind::ConditionalExpression)
         {
-            return mlirGen(expressionAST.as<ConditionalExpression>(), genContext);
+            auto conditional = expressionAST.as<ConditionalExpression>();
+            auto result = mlirGen(conditional, genContext);
+            if (!result.failed())
+            {
+                widenWrittenNames(loc(expressionAST), {Node(conditional->whenTrue), Node(conditional->whenFalse)}, genContext);
+            }
+
+            return result;
         }
         else if (kind == SyntaxKind::ElementAccessExpression)
         {
@@ -1190,6 +1197,13 @@ namespace mlirgen
                 return mlirGenKeyChoiceIncrement(location, opCode, expression, true, genContext);
             }
 
+            // a narrowed name (`x = 5; x++` of a `number | string`) is no place to store to: `x += 1`
+            if (expression == SyntaxKind::Identifier && expressionValue.getDefiningOp<mlir_ts::SafeCastOp>()
+                && mth.isNumericType(expressionValue.getType()) && narrowedVariableLoad(expressionValue))
+            {
+                return mlirGenKeyChoiceIncrement(location, opCode, expression, true, genContext);
+            }
+
             if (isa<mlir_ts::AnyType>(expressionValue.getType()))
             {
                 return mlirGenAnyIncrement(location, opCode, expressionValue, true, genContext);
@@ -1243,6 +1257,13 @@ namespace mlirgen
             }
 
             if (auto choice = expressionValue.getDefiningOp<mlir_ts::IfOp>(); choice && choice->hasAttr(CLASS_KEY_READ_ATTR_NAME))
+            {
+                return mlirGenKeyChoiceIncrement(location, opCode, expression, false, genContext);
+            }
+
+            // a narrowed name (`x = 5; x++` of a `number | string`) is no place to store to: `x += 1`
+            if (expression == SyntaxKind::Identifier && expressionValue.getDefiningOp<mlir_ts::SafeCastOp>()
+                && mth.isNumericType(expressionValue.getType()) && narrowedVariableLoad(expressionValue))
             {
                 return mlirGenKeyChoiceIncrement(location, opCode, expression, false, genContext);
             }
@@ -1783,18 +1804,34 @@ namespace mlirgen
         if (saveResult && (opCode == SyntaxKind::AmpersandAmpersandToken || opCode == SyntaxKind::BarBarToken ||
                            opCode == SyntaxKind::QuestionQuestionToken))
         {
-            return mlirGenLogicalAssignment(binaryExpressionAST, opCode, genContext);
+            auto result = mlirGenLogicalAssignment(binaryExpressionAST, opCode, genContext);
+            if (!result.failed())
+            {
+                widenWrittenNames(location, {Node(binaryExpressionAST)}, genContext);
+            }
+
+            return result;
         }
+
+        // the right side of `a && b` may not have run: what it writes is read from its place after it
+        auto widenAfter = [&](ValueOrLogicalResult result) {
+            if (!result.failed())
+            {
+                widenWrittenNames(location, {Node(rightExpression)}, genContext);
+            }
+
+            return result;
+        };
 
         if (opCode == SyntaxKind::AmpersandAmpersandToken || opCode == SyntaxKind::BarBarToken)
         {
-            return mlirGenAndOrLogic(binaryExpressionAST, genContext, opCode == SyntaxKind::AmpersandAmpersandToken,
-                                     saveResult);
+            return widenAfter(mlirGenAndOrLogic(binaryExpressionAST, genContext,
+                                                opCode == SyntaxKind::AmpersandAmpersandToken, saveResult));
         }
 
         if (opCode == SyntaxKind::QuestionQuestionToken)
         {
-            return mlirGenQuestionQuestionLogic(binaryExpressionAST, saveResult, genContext);
+            return widenAfter(mlirGenQuestionQuestionLogic(binaryExpressionAST, saveResult, genContext));
         }
 
         if (opCode == SyntaxKind::InKeyword)
@@ -1902,7 +1939,16 @@ namespace mlirgen
             }
         }
 
-        return mlirGenBinaryValues(location, opCode, leftExpressionValue, rightExpressionValue, genContext, saveResult);
+        mlir::Type computedType;
+        auto computed = mlirGenBinaryValues(location, opCode, leftExpressionValue, rightExpressionValue, genContext, saveResult, &computedType);
+        // `x += 1` of a narrowed name: narrowed to what it was given, as `x = x + 1` is
+        if (saveResult && computed.value && leftExpression == SyntaxKind::Identifier)
+        {
+            renarrowAfterAssignment(location, MLIRHelper::getName(leftExpression.as<Identifier>()), leftExpressionValue,
+                                    computedType ? computedType : computed.value.getType(), genContext);
+        }
+
+        return computed;
     }
 
     // `a + "-" + b + "!"` built as one string: `+` groups from the left, so as separate operations
@@ -2065,7 +2111,7 @@ namespace mlirgen
 
     ValueOrLogicalResult MLIRGenImpl::mlirGenBinaryValues(mlir::Location location, SyntaxKind opCode, mlir::Value leftExpressionValue,
                                                           mlir::Value rightExpressionValue, const GenContext &genContext,
-                                                          bool saveResult)
+                                                          bool saveResult, mlir::Type *computedType)
     {
         // a @value value is copied wherever it goes: two of them have no identity to compare, and
         // comparing their fields here would answer differently from the TypeScript program. So also
@@ -2332,6 +2378,10 @@ namespace mlirgen
         }
 
         auto resultReturn = binaryOpLogic(location, opCode, leftExpressionValue, rightExpressionValue, genContext);
+        if (computedType && resultReturn)
+        {
+            *computedType = resultReturn.getType();
+        }
 
         if (saveResult)
         {
@@ -5051,6 +5101,51 @@ namespace mlirgen
                             << "', a borrow of what '" << reduceName << "' gave it, which -mm=own cannot give back; return a new "
                                "accumulator ('{ ...acc, k: v }', '[...acc, x]'), or write the loop with 'for...of'";
                         return mlir::failure();
+                    }
+                }
+            }
+
+            // `xs.map(x => x)` under -mm=own of elements that have an owner: the callback gives back what the array owns, and
+            // the new array would own it too - said here, not in the library's body. `flatMap(x => x)` takes only the
+            // elements of what it is given: it is given a copy (#2089)
+            if (compileOptions.memoryModel == MemoryModelOwn && callExpression->arguments.size() == 1 &&
+                (reduceName == "map" || reduceName == "flatMap") && !isLocationInDefaultLib(loc(callExpression)))
+            {
+                auto callback = stripParentheses(callExpression->arguments.front());
+                if (callback == SyntaxKind::ArrowFunction)
+                {
+                    auto function = callback.as<ArrowFunction>();
+                    auto parameter = function->parameters.size() > 0 ? function->parameters.front() : ParameterDeclaration();
+                    auto body = function->body && function->body != SyntaxKind::Block ? stripParentheses(function->body.as<Expression>())
+                                                                                     : Expression();
+                    if (parameter && parameter->name == SyntaxKind::Identifier && body && body == SyntaxKind::Identifier
+                        && MLIRHelper::getName(parameter->name) == MLIRHelper::getName(body.as<Identifier>()))
+                    {
+                        auto arrayType = dyn_cast_or_null<mlir_ts::ArrayType>(evaluate(object, genContext));
+                        auto elementType = arrayType ? arrayType.getElementType() : mlir::Type();
+                        if (reduceName == "flatMap" && isa_and_nonnull<mlir_ts::ArrayType>(elementType))
+                        {
+                            NodeFactory nf(NodeFactoryFlags::None);
+                            NodeArray<Expression> elements;
+                            auto spread = nf.createSpreadElement(body);
+                            spread->pos = body->pos;
+                            spread->_end = body->_end;
+                            elements.push_back(spread);
+                            auto copy = nf.createArrayLiteralExpression(elements);
+                            copy->pos = body->pos;
+                            copy->_end = body->_end;
+                            function->body = copy;
+                        }
+                        else if (reduceName == "map"
+                                 && isa_and_nonnull<mlir_ts::ArrayType, mlir_ts::ClassType, mlir_ts::ObjectType, mlir_ts::InterfaceType>(
+                                     elementType))
+                        {
+                            emitError(loc(body)) << TSLANG_CODE(20885)
+                                << "-mm=own: this 'map' callback returns its element '" << MLIRHelper::getName(body.as<Identifier>())
+                                << "', which the array owns and the new array would own too; return a copy ('[..." << MLIRHelper::getName(body.as<Identifier>())
+                                << "]', '{ ..." << MLIRHelper::getName(body.as<Identifier>()) << " }'), or hold 'Shared<T>' elements";
+                            return mlir::failure();
+                        }
                     }
                 }
             }

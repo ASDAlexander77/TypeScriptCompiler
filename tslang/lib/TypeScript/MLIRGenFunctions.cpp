@@ -4123,9 +4123,11 @@ namespace mlirgen
         });
 
         // the names this body assigns, anywhere in it (closureWidenedNarrowing)
-        assignedNamesStack.push_back(assignedNamesIn(functionLikeDeclarationBaseAST->body));
+        closureAssignedNamesStack.push_back(std::make_shared<llvm::StringSet<>>());
+        assignedNamesStack.push_back(assignedNamesIn(functionLikeDeclarationBaseAST->body, *closureAssignedNamesStack.back()));
         auto popAssignedNames = llvm::make_scope_exit([&]() {
             assignedNamesStack.pop_back();
+            closureAssignedNamesStack.pop_back();
             // (the values narrowed in bodies no longer being made: their ops may be gone, their addresses reused)
             if (assignedNamesStack.empty())
             {

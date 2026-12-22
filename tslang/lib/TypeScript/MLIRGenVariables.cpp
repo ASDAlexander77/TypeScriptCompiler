@@ -2065,6 +2065,11 @@ namespace mlirgen
             return mlirGen(item, varClass, localGenContext);
         }
 
+        if (auto taken = mlirGenRestOfFreshArray(item, varClass, genContext))
+        {
+            return *taken;
+        }
+
         // `let x: C;` written as a statement, with no value (not a local the compiler makes, nor one a destructuring
         // or a loop's head declares): -mm=own owns a class's or a string's (adjustLocalVariableType), and a union
         // that owns heap memory starts as its type's default in every model
@@ -2540,7 +2545,171 @@ namespace mlirgen
             }
         }
 
+        narrowByInitializer(location, item, genContext);
         return mlir::success();
+    }
+
+    // `const [head, ...rows] = lines.map(l => l.split(","))` under -mm=own: the rest is an array of its own, which would
+    // hold elements the first one owns ("a value that borrows an element cannot be stored", #2079). The first is made
+    // for the pattern alone, so the rest is moved out of it: `const .all = ...; const rows = .all.splice(1, .all.length);
+    // const [head] = .all;`. Only of an array's own `map` and `flatMap`, whose result is a new array: what another call
+    // returns may be a borrow (`getItems()` of a field), which the splice would empty.
+    std::optional<mlir::LogicalResult> MLIRGenImpl::mlirGenRestOfFreshArray(VariableDeclaration item, VariableClass varClass,
+                                                                           const GenContext &genContext)
+    {
+        if (compileOptions.memoryModel != MemoryModelOwn || !genContext.funcOp || declarationMode || item->type || !item->initializer
+            || item->name != SyntaxKind::ArrayBindingPattern)
+        {
+            return std::nullopt;
+        }
+
+        auto elements = item->name.as<ArrayBindingPattern>()->elements;
+        if (elements.empty() || elements.back() != SyntaxKind::BindingElement)
+        {
+            return std::nullopt;
+        }
+
+        auto rest = elements.back().as<BindingElement>();
+        auto initializer = stripParentheses(item->initializer);
+        if (!rest->dotDotDotToken || rest->name != SyntaxKind::Identifier || initializer != SyntaxKind::CallExpression)
+        {
+            return std::nullopt;
+        }
+
+        auto callee = stripParentheses(initializer.as<CallExpression>()->expression);
+        if (callee != SyntaxKind::PropertyAccessExpression)
+        {
+            return std::nullopt;
+        }
+
+        auto access = callee.as<PropertyAccessExpression>();
+        auto method = MLIRHelper::getName(access->name);
+        if ((method != "map" && method != "flatMap")
+            || !isa_and_nonnull<mlir_ts::ArrayType, mlir_ts::ConstArrayType>(evaluate(access->expression, genContext)))
+        {
+            return std::nullopt;
+        }
+
+        // (elements that are copied, a string's too, need no moving)
+        auto arrayType = dyn_cast_if_present<mlir_ts::ArrayType>(evaluate(initializer, genContext));
+        if (!arrayType
+            || !isa<mlir_ts::ArrayType, mlir_ts::ClassType, mlir_ts::ObjectType, mlir_ts::InterfaceType>(arrayType.getElementType()))
+        {
+            return std::nullopt;
+        }
+
+        auto location = loc(item);
+        NodeFactory nf(NodeFactoryFlags::None);
+        auto placed = [&](auto node) {
+            node->pos = item->pos;
+            node->_end = item->_end;
+            return node;
+        };
+        auto arrayName = [&, name = stows(MLIRHelper::getAnonymousName(location, ".all", ""))]() {
+            return placed(nf.createIdentifier(name));
+        };
+        auto declare = [&](BindingName name, Expression value) {
+            auto declaration = placed(nf.createVariableDeclaration(name, undefined, undefined, value));
+            declaration->parent = item->parent;
+            return declaration;
+        };
+
+        if (mlir::failed(mlirGen(declare(arrayName().template as<BindingName>(), item->initializer), VariableType::Const, genContext)))
+        {
+            return mlir::failure();
+        }
+
+        NodeArray<Expression> arguments;
+        arguments.push_back(placed(nf.createNumericLiteral(std::to_wstring(elements.size() - 1))));
+        arguments.push_back(placed(nf.createPropertyAccessExpression(arrayName(), placed(nf.createIdentifier(S(LENGTH_FIELD_NAME))))));
+        auto spliced = placed(nf.createCallExpression(
+            placed(nf.createPropertyAccessExpression(arrayName(), placed(nf.createIdentifier(S("splice"))))), undefined, arguments));
+        if (mlir::failed(mlirGen(declare(rest->name, spliced), varClass, genContext)))
+        {
+            return mlir::failure();
+        }
+
+        NodeArray<ArrayBindingElement> leading;
+        for (size_t index = 0; index + 1 < elements.size(); index++)
+        {
+            leading.push_back(elements[index]);
+        }
+
+        if (leading.empty())
+        {
+            return mlir::success();
+        }
+
+        auto pattern = placed(nf.createArrayBindingPattern(leading));
+        return mlirGen(declare(pattern.template as<BindingName>(), arrayName()), varClass, genContext);
+    }
+
+    // `let w: number | string = 1; w += 1`: a local declared with a union is what it starts as, until it is given
+    // another value, as `w = 1` narrows it (renarrowAfterAssignment, #2088)
+    void MLIRGenImpl::narrowByInitializer(mlir::Location location, VariableDeclaration item, const GenContext &genContext)
+    {
+        if (!item->type || !item->initializer || item->name != SyntaxKind::Identifier || !genContext.funcOp || declarationMode
+            || genContext.allocateVarsInContextThis || genContext.funcOp == genContext.rootStatementsFuncOp)
+        {
+            return;
+        }
+
+        // (a literal or a name only, whose type is asked for without making anything: a function or an object would be
+        // made a second time)
+        auto initializer = stripParentheses(item->initializer);
+        auto operand = initializer == SyntaxKind::PrefixUnaryExpression ? initializer.as<PrefixUnaryExpression>()->operand : initializer;
+        switch ((SyntaxKind)operand)
+        {
+        case SyntaxKind::NumericLiteral:
+        case SyntaxKind::StringLiteral:
+        case SyntaxKind::NoSubstitutionTemplateLiteral:
+        case SyntaxKind::BigIntLiteral:
+        case SyntaxKind::TrueKeyword:
+        case SyntaxKind::FalseKeyword:
+        case SyntaxKind::Identifier:
+            break;
+        default:
+            return;
+        }
+
+        auto name = MLIRHelper::getName(item->name);
+        auto declared = symbolTable.lookup(name);
+        if (!declared.first || !declared.second)
+        {
+            return;
+        }
+
+        auto referenceType = declared.second->getReadWriteAccess() ? dyn_cast<mlir_ts::RefType>(declared.first.getType()) : mlir_ts::RefType();
+        auto unionType = dyn_cast<mlir_ts::UnionType>(referenceType ? referenceType.getElementType() : declared.first.getType());
+        if (!unionType)
+        {
+            return;
+        }
+
+        auto givenType = evaluate(initializer, genContext);
+        if (!givenType)
+        {
+            return;
+        }
+
+        if (referenceType)
+        {
+            renarrowAfterAssignment(location, name, builder.create<mlir_ts::LoadOp>(location, unionType, declared.first), givenType,
+                                    genContext);
+            return;
+        }
+
+        // a `const`, the value itself
+        givenType = mth.wideStorageType(givenType);
+        if (mth.isNumericType(givenType) && !llvm::is_contained(unionType.getTypes(), givenType))
+        {
+            givenType = getNumberType();
+        }
+
+        if (llvm::is_contained(unionType.getTypes(), givenType) && !isa<mlir_ts::NullType, mlir_ts::UndefinedType>(givenType))
+        {
+            (void)addSafeCastStatement(location, name, declared.first, givenType, false, nullptr, genContext);
+        }
     }
     // The type of an object literal that is the initializer of a variable named `name` read in it (#1468, #1475): one
     // with a method or an accessor is the object type named for the literal, which its methods take for `this`; one
@@ -4295,7 +4464,11 @@ namespace mlirgen
             // (a narrowed `let` assigned somewhere: the variable itself, closureWidenedNarrowing)
             if (isOuterVar)
             {
-                if (auto widened = closureWidenedNarrowing(name, value.first))
+                if (value.second->getNarrowedVariable())
+                {
+                    value.second = value.second->getNarrowedVariable();
+                }
+                else if (auto widened = closureWidenedNarrowing(name, value.first))
                 {
                     value = *widened;
                 }
@@ -4369,13 +4542,32 @@ namespace mlirgen
             // a generator's narrowed local: what the local holds now, cast as the test narrowed it
             if (auto narrowedType = value.second->getNarrowedType())
             {
-                auto castValue = castToNarrowedType(location, loadOp, narrowedType, genContext);
+                mlir::Value castValue;
+                if (value.second->getNarrowedVariable() && isa<mlir_ts::UnionType>(loadOp.getType())
+                    && (mth.isNumericType(narrowedType) || isa<mlir_ts::StringType, mlir_ts::BooleanType>(narrowedType)))
+                {
+                    // (a closure may have given the local a value of another type: that value converted, not its bits)
+                    CAST_A(result, location, narrowedType, loadOp, genContext);
+                    castValue = V(result);
+                }
+                else
+                {
+                    castValue = castToNarrowedType(location, loadOp, narrowedType, genContext);
+                }
+
                 if (!castValue)
                 {
                     return mlir::Value();
                 }
 
-                return builder.create<mlir_ts::SafeCastOp>(location, narrowedType, castValue, loadOp);
+                auto narrowed = builder.create<mlir_ts::SafeCastOp>(location, narrowedType, castValue, loadOp);
+                narrowedOrigins.erase(narrowed);
+                if (value.second->getNarrowedVariable())
+                {
+                    narrowedOrigins[narrowed] = {value.first, value.second->getNarrowedVariable()};
+                }
+
+                return narrowed;
             }
 
             return loadOp;
