@@ -849,7 +849,7 @@ export function createHost(options = {})
 
     const matches = new Map();
     let nextMatch = 1;
-    const jsFlags = (flags) => "d" + (flags.includes("i") ? "i" : "") + (flags.includes("m") ? "m" : "");
+    const jsFlags = (flags) => "d" + (flags.includes("i") ? "i" : "") + (flags.includes("m") ? "m" : "") + (flags.includes("s") ? "s" : "");
     // the search starts at `position` of the text, whose characters before it `^` and `\b` look at; the match's places
     // are counted from there, and `text` is what is after it, as std::cmatch's are
     const searchFrom = (expr, flags, s, position) =>
