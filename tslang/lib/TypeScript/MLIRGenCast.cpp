@@ -479,7 +479,10 @@ namespace mlirgen
         };
         auto isMethod = [](mlir_ts::FieldInfo field) {
             auto funcType = dyn_cast<mlir_ts::FunctionType>(field.type);
-            return funcType && funcType.getNumInputs() > 0 && isa<mlir_ts::OpaqueType>(funcType.getInput(0));
+            auto thisType = funcType && funcType.getNumInputs() > 0 ? funcType.getInput(0) : mlir::Type();
+            auto objectType = dyn_cast_or_null<mlir_ts::ObjectType>(thisType);
+            return isa_and_nonnull<mlir_ts::OpaqueType>(thisType)
+                || (objectType && isa<mlir_ts::ObjectStorageType>(objectType.getStorageType()));
         };
         if (llvm::any_of(srcTupleType.getFields(), [&](auto field) { return isNamed(field, CAPTURED_NAME); })
             && llvm::none_of(fields, [&](auto field) { return isNamed(field, CAPTURED_NAME); })
@@ -1749,9 +1752,52 @@ function __inspect_layout<TLayout>(__t: TLayout, __level: number, __indent: numb
     // A value made a string as console.log prints it, Node's util.inspect: an array is `[ 1, 'a' ]`, an object literal
     // `{ a: 1 }`, -0 is "-0". `nested`: it is a part of a text that is laid out as a whole (`.inspect` in the helpers), a
     // string in quotes and arrays and objects with their marks
+    mlir::Value MLIRGenImpl::enumAsObject(mlir::Location location, mlir::Value value)
+    {
+        auto enumType = dyn_cast<mlir_ts::EnumType>(value.getType());
+        auto constantOp = value.getDefiningOp<mlir_ts::ConstantOp>();
+        if (!enumType || !constantOp || !isa<mlir::DictionaryAttr>(constantOp.getValue()))
+        {
+            return mlir::Value();
+        }
+
+        SmallVector<std::pair<std::string, mlir::Attribute>> entries;
+        enumKeysAndValues(enumType, entries);
+        SmallVector<mlir_ts::FieldInfo> fields;
+        SmallVector<mlir::Value> values;
+        for (auto &[key, attribute] : entries)
+        {
+            mlir::Type type = getStringType();
+            auto fieldValue = attribute;
+            if (auto text = dyn_cast<mlir::StringAttr>(attribute))
+            {
+                fieldValue = getStringAttr(text.getValue());
+            }
+            else if (auto number = dyn_cast<mlir::IntegerAttr>(attribute))
+            {
+                type = number.getType();
+            }
+            else
+            {
+                type = getNumberType();
+            }
+
+            fields.push_back({MLIRHelper::TupleFieldName(key, builder.getContext()), type, false, mlir_ts::AccessLevel::Public});
+            values.push_back(builder.create<mlir_ts::ConstantOp>(location, type, fieldValue));
+        }
+
+        return builder.create<mlir_ts::CreateTupleOp>(location, getTupleType(fields), values);
+    }
+
     ValueOrLogicalResult MLIRGenImpl::mlirGenInspectString(mlir::Location location, mlir::Value value, bool nested,
         const GenContext &genContext)
     {
+        // `console.log(Color)` (#2204)
+        if (auto members = enumAsObject(location, value))
+        {
+            value = members;
+        }
+
         auto type = value.getType();
         auto marked = mlirGenInspectMarked(location, value, nested, genContext);
         EXIT_IF_FAILED_OR_NO_VALUE(marked)
@@ -2666,6 +2712,25 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
 
         auto valueType = value.getType();
 
+        // a function value where a method is stored, whose `this` is the object (`const y: G = z` of a `z = { next }`,
+        // `k.next = next`): called so, it read its arguments one off (#2209)
+        if (auto methodType = dyn_cast<mlir_ts::FunctionType>(type); methodType && isa<mlir_ts::HybridFunctionType>(valueType)
+            && methodType.getNumInputs() == mlir::cast<mlir_ts::HybridFunctionType>(valueType).getNumInputs() + 1
+            && isa<mlir_ts::OpaqueType>(methodType.getInput(0)))
+        {
+            emitFunctionValueAsMethodError(location, valueType);
+            return mlir::failure();
+        }
+
+        // an enum itself, given as a value: an object of its members (#2204)
+        if (isa<mlir_ts::AnyType, mlir_ts::UnknownType, mlir_ts::StringType>(type))
+        {
+            if (auto members = enumAsObject(location, value))
+            {
+                return cast(location, type, members, genContext, disableStrictNullCheck);
+            }
+        }
+
         LLVM_DEBUG(llvm::dbgs() << "\n!! cast " << valueType << "\n -> " << type
                                 << "\n";);
 
@@ -2896,7 +2961,10 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                     // (the type's method takes an opaque `this`, the literal's its own object: a first parameter of an
                     // object type, `(o: { a: number }) => o.a`, is not a `this`)
                     auto valueThis = dyn_cast<mlir_ts::ObjectType>(valueFuncType.getInput(0));
-                    return isa<mlir_ts::OpaqueType>(funcType.getInput(0)) && valueThis
+                    // (or, in the type of another literal, `typeof w`, that literal: #2202)
+                    auto typeThis = dyn_cast<mlir_ts::ObjectType>(funcType.getInput(0));
+                    return (isa<mlir_ts::OpaqueType>(funcType.getInput(0))
+                            || (typeThis && isa<mlir_ts::ObjectStorageType>(typeThis.getStorageType()))) && valueThis
                            && isa<mlir_ts::ObjectStorageType>(valueThis.getStorageType())
                            && funcType.getInputs().drop_front() == valueFuncType.getInputs().drop_front();
                 };
@@ -2909,6 +2977,11 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 if (isPrefix)
                 {
                     return V(builder.create<mlir_ts::CastOp>(location, type, value));
+                }
+
+                if (auto made = objectOfFunctionValues(location, value, mlir::cast<mlir_ts::ObjectType>(type), genContext))
+                {
+                    return *made;
                 }
 
                 // (not for a literal boxed right here, `ps.push({ x: 1, bump() {...} })` of a type whose `bump` is a function
@@ -2957,6 +3030,11 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         if (auto objectType = dyn_cast<mlir_ts::ObjectType>(type); objectType
             && isa<mlir_ts::TupleType>(objectType.getStorageType()) && isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(valueType))
         {
+            if (auto made = objectOfFunctionValues(location, value, objectType, genContext))
+            {
+                return *made;
+            }
+
             CAST_A(tupleValue, location, objectType.getStorageType(), value, genContext);
             // -mm=own: a @value's fields (`const tl: { start: Vec } = mk(...)`) given to the block as a literal's are, field
             // by field, so the block is a borrowing record of what the value borrows (spec 32); a whole tuple stored
@@ -4083,6 +4161,17 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 }
             }
 
+            // `{ *[Symbol.iterator]() { ... } }` given where an iterator is wanted: iterated, as a class's object is (#2212)
+            if (isa<mlir_ts::ObjectType, mlir_ts::TupleType>(valueType) && compileOptions.memoryModel != MemoryModelOwn
+                && iteratorElementType(interfaceType) && !withScopeHasProperty(interfaceType, SYMBOL_ITERATOR)
+                && withScopeHasProperty(valueType, SYMBOL_ITERATOR) && !withScopeHasProperty(valueType, ITERATOR_NEXT))
+            {
+                if (auto iterated = castIterableToIterator(location, value, valueType, interfaceType, genContext))
+                {
+                    return *iterated;
+                }
+            }
+
             // A class object is a pointer that may be null (`C | null` is stored as `C`), and null
             // stays null: an interface over a null `this`. The vtable may be read through the object,
             // so it is chosen by a test for null: a null object is seen through the interface's null
@@ -4426,7 +4515,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         }
 
         auto isString = isa<mlir_ts::StringType>(baseValueType);
-        auto isClass = isa<mlir_ts::ClassType>(baseValueType);
+        auto isClass = isa<mlir_ts::ClassType, mlir_ts::ObjectType, mlir_ts::TupleType>(baseValueType);
         auto ownModel = compileOptions.memoryModel == MemoryModelOwn;
         auto ownsCopy = !isString && ownModel;
         // info, we add "_" extra as scanner append "_" in front of "__";
@@ -6859,6 +6948,12 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             return true;
         }
 
+        // a literal, or one of several (`(a, b) => a < b ? -1 : a > b ? 1 : 0`), is its type (#2206)
+        if (auto baseType = MLIRTypeHelper::literalsBaseType(from); baseType != from)
+        {
+            return baseType == to || resultWidensTo(baseType, to);
+        }
+
         // an `any` result is whatever the caller reads it as (`(v: any) => any` given as `(v: any) => string`, as
         // TypeScript allows): the adapter casts it, checked at run time
         if (isa<mlir_ts::AnyType>(from) && !isa<mlir_ts::VoidType>(to))
@@ -6908,6 +7003,14 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             && (optionalType.getElementType() == valueType
                 || (isa<mlir_ts::NumberType>(optionalType.getElementType()) && isa<mlir::IntegerType>(valueType))
                 || (isa<mlir::IntegerType>(optionalType.getElementType()) && isa<mlir_ts::NumberType>(valueType)));
+    }
+
+    // `[0, 5].map(f)` of an `f(c: Color)`: a number given where the function takes an enum of numbers (#2207)
+    static bool enumOfNumbers(mlir::Type srcInput, mlir::Type destInput)
+    {
+        auto enumType = dyn_cast<mlir_ts::EnumType>(srcInput);
+        return enumType && isa<mlir::IntegerType, mlir_ts::NumberType>(destInput)
+            && isa<mlir::IntegerType, mlir_ts::NumberType>(MLIRTypeHelper::literalsBaseType(enumType.getElementType()));
     }
 
     // An object of the same fields whose numbers are integers in what the caller gives (`{ x: s32 }`, an untyped literal's
@@ -7001,7 +7104,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             if (srcInput != destInput && !isOptionalTaking(srcInput, destInput) && !MLIRTypeHelper::takesWiderType(srcInput, destInput)
                 && !(isa<mlir_ts::NumberType>(srcInput) && isa<mlir::IntegerType>(destInput))
                 && !(isa<mlir_ts::AnyType>(destInput) && !isa<mlir_ts::AnyType>(srcInput))
-                && !boxesInput && !objectNumbersWiden(srcInput, destInput))
+                && !boxesInput && !objectNumbersWiden(srcInput, destInput) && !enumOfNumbers(srcInput, destInput))
             {
                 return false;
             }

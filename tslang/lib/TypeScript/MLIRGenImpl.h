@@ -3414,7 +3414,7 @@ class MLIRGenImpl
     }
 
     bool tryInferNamedGeneric(mlir::Location location, mlir::Type templateType, mlir::Type concreteType,
-                              StringMap<mlir::Type> &results);
+                              StringMap<mlir::Type> &results, const GenContext &genContext);
 
     bool tryInferClass(mlir::Location location, mlir::Type templateType, mlir::Type concreteType,
                        StringMap<mlir::Type> &results, const GenContext &genContext);
@@ -5662,6 +5662,12 @@ class MLIRGenImpl
 
         // init
         mlir::Value init;
+        if (type && mth.isAnyFunctionType(type) && item->initializer && isConverterName(item->initializer, genContext))
+        {
+            // `const f: (x: number) => string = String` (#2214)
+            item->initializer = converterAsArrow(item->initializer, undefined);
+        }
+
         if (auto initializer = item->initializer)
         {
             GenContext genContextWithTypeReceiver(genContext);
@@ -11436,7 +11442,8 @@ class MLIRGenImpl
             auto hasBreak = false;
             for (auto statement : statements)
             {
-                if ((SyntaxKind)statement == SyntaxKind::BreakStatement)
+                // (`break label` leaves the labelled statement: it left the switch only, and `for (;;)` never ended, #2201)
+                if ((SyntaxKind)statement == SyntaxKind::BreakStatement && !statement.as<BreakStatement>()->label)
                 {
                     hasBreak = true;
                     break;
@@ -14165,6 +14172,20 @@ class MLIRGenImpl
             assert(destType);
 
             LLVM_DEBUG(llvm::dbgs() << "\n!! Dest type: " << destType << "\n";);
+
+            // `k.next = f` of a method `next(v: number): void`: called with k first, `f` read its arguments one off (#2209)
+            if (auto slotType = dyn_cast<mlir_ts::FunctionType>(destType);
+                slotType && isa<mlir_ts::BoundRefType>(loadOp.getReference().getType()) && slotType.getNumInputs() > 0
+                && isa<mlir_ts::OpaqueType>(slotType.getInput(0)) && mth.isAnyFunctionType(savingValue.getType()))
+            {
+                auto inputs = mth.getParamsFromFuncRef(savingValue.getType());
+                if (inputs.empty() || !isa<mlir_ts::OpaqueType, mlir_ts::ObjectType>(inputs.front())
+                    || isa<mlir_ts::HybridFunctionType>(savingValue.getType()))
+                {
+                    emitFunctionValueAsMethodError(location, savingValue.getType());
+                    return mlir::failure();
+                }
+            }
 
             // an interface's `v?: T` field: a store sets its flag where it is stored as optional<T> (a class's
             // `v?: T`), and a store of undefined clears it - see INTERFACE_OPTIONAL_STORAGE_TAG
@@ -19156,6 +19177,30 @@ class MLIRGenImpl
                                                                  const GenContext &genContext);
 
     void convertersAsCallbacks(CallExpression callExpression, const GenContext &genContext);
+    void takeAllParametersOfMethod(ObjectLiteralElementLike property, mlir_ts::TupleType receiverTuple, const GenContext &genContext);
+    void methodAsFunctionField(ObjectLiteralElementLike &property, mlir_ts::TupleType receiverTuple, const GenContext &genContext);
+    mlir::LogicalResult functionValuesAsMethods(ObjectLiteralExpression objectLiteral, mlir::Type receiverType,
+                                                const GenContext &genContext);
+    // the methods functionValuesAsMethods made, by their literal and place in it, and the values they call
+    llvm::DenseMap<std::pair<void *, int>, Expression> functionValueMethods;
+    llvm::DenseSet<void *> literalsOfFunctionValues;
+    bool isConverterName(Expression expression, const GenContext &genContext);
+    Expression converterAsArrow(Expression argument, TypeNode parameterType);
+    void convertersAsFunctions(NodeArray<Expression> &items, mlir::Type functionType, const GenContext &genContext);
+    // `{}`: an object of no fields
+    static bool isEmptyObject(mlir::Type type)
+    {
+        auto objectType = dyn_cast_or_null<mlir_ts::ObjectType>(type);
+        auto storageType = objectType ? objectType.getStorageType() : type;
+        if (auto constTupleType = dyn_cast_or_null<mlir_ts::ConstTupleType>(storageType))
+        {
+            return constTupleType.getFields().empty();
+        }
+
+        auto tupleType = dyn_cast_or_null<mlir_ts::TupleType>(storageType);
+        return tupleType && tupleType.getFields().empty();
+    }
+
 
     ValueOrLogicalResult mlirGen(CallExpression callExpression, const GenContext &genContext);
     // mlirGen(CallExpression) after its `new Array(n).fill(v)` hint (#1980)
@@ -21522,6 +21567,11 @@ class MLIRGenImpl
     mlir_ts::TupleType getMemberTableHeaderType();
     std::string constructorNameOf(StringRef fullName);
     static std::string ownClassName(StringRef wholeName);
+    // `new.target` in a function that is no constructor
+    bool isNewTargetOfFunction(Expression expression);
+    void markNewTargets(FunctionLikeDeclarationBase function);
+    // an enum itself, named: an object of its members (none for any other value)
+    mlir::Value enumAsObject(mlir::Location location, mlir::Value value);
     Expression objectOfConstructor(Expression expression, const GenContext &genContext);
     ValueOrLogicalResult mlirGenActualClassText(mlir::Location location, Expression object, int field, const GenContext &genContext);
 
@@ -23507,6 +23557,8 @@ class MLIRGenImpl
         arrayInfo.destructured = arrayInfo.destructured || genContext.arrayLiteralAsTuple ||
                                  pattern == SyntaxKind::ArrayBindingPattern || pattern == SyntaxKind::ArrayLiteralExpression;
 
+        convertersAsFunctions(arrayElements, arrayInfo.arrayElementType, genContext);
+
         size_t index = 0;
         for (auto &item : arrayElements)
         {
@@ -24802,6 +24854,142 @@ class MLIRGenImpl
         return mlir::success();
     }
 
+    void emitFunctionValueAsMethodError(mlir::Location location, mlir::Type functionType)
+    {
+        emitError(location) << TSLANG_CODE(20888) << "a function value of type '" << to_print(functionType)
+                            << "' can't be stored as a method: write a method that calls it where the object is made, or "
+                               "declare the member as a function field ('name: (...) => ...')";
+    }
+
+    // `go(z)` of a `z = { next: v => ... }` for a `go(o: { next(v: number): void })`: an object made for it, whose methods call
+    // the functions z holds (functionValuesAsMethods). No value when z holds none where a method is wanted
+    std::optional<ValueOrLogicalResult> objectOfFunctionValues(mlir::Location location, mlir::Value value, mlir_ts::ObjectType type,
+                                                               const GenContext &genContext)
+    {
+        auto wanted = dyn_cast<mlir_ts::TupleType>(type.getStorageType());
+        auto valueObject = dyn_cast<mlir_ts::ObjectType>(value.getType());
+        auto given = dyn_cast<mlir_ts::TupleType>(valueObject ? valueObject.getStorageType() : value.getType());
+        if (!wanted || !given)
+        {
+            return std::nullopt;
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        auto holdsFunction = false;
+        auto sourceName = stows(".functions_of_" + std::to_string(functionObjectsCount));
+        NodeArray<ObjectLiteralElementLike> properties;
+        for (auto &field : wanted.getFields())
+        {
+            auto name = dyn_cast_or_null<mlir::StringAttr>(field.id);
+            if (!name || name.getValue().starts_with("."))
+            {
+                return std::nullopt;
+            }
+
+            auto index = given.getIndex(field.id);
+            if (index < 0)
+            {
+                if (isa<mlir_ts::OptionalType>(field.type))
+                {
+                    continue;
+                }
+
+                return std::nullopt;
+            }
+
+            auto methodType = dyn_cast<mlir_ts::FunctionType>(field.type);
+            holdsFunction |= methodType && methodType.getNumInputs() > 0 && isa<mlir_ts::OpaqueType>(methodType.getInput(0))
+                && isa<mlir_ts::HybridFunctionType>(given.getFieldInfo(index).type);
+            auto text = stows(name.getValue().str());
+            properties.push_back(nf.createPropertyAssignment(nf.createIdentifier(text),
+                nf.createPropertyAccessExpression(nf.createIdentifier(sourceName), nf.createIdentifier(text))));
+        }
+
+        if (!holdsFunction)
+        {
+            return std::nullopt;
+        }
+
+        functionObjectsCount++;
+        SymbolTableScopeT varScope(symbolTable);
+        GenContext literalGenContext(genContext);
+        literalGenContext.clearReceiverTypes();
+        literalGenContext.insertIntoParentScope = false;
+        literalGenContext.allocateVarsInContextThis = false;
+        if (!registerVariable(location, StringRef(convertWideToUTF8(sourceName)).copy(stringAllocator), false, VariableType::Const,
+                [&](mlir::Location, const GenContext &) -> TypeValueInitType { return {value.getType(), value, TypeProvided::Yes}; },
+                literalGenContext, false, true))
+        {
+            return ValueOrLogicalResult(mlir::failure());
+        }
+
+        literalGenContext.receiverType = type;
+        MLIRLocationGuard vgLoc(overwriteLoc);
+        overwriteLoc = location;
+        auto literal = mlirGen(nf.createObjectLiteralExpression(properties, false).as<Expression>(), literalGenContext);
+        if (literal.failed_or_no_value())
+        {
+            return ValueOrLogicalResult(mlir::failure());
+        }
+
+        return cast(location, type, V(literal), genContext);
+    }
+
+    int functionObjectsCount = 0;
+
+    // `w.next`, a method read off an object: the method, not bound to it (any other value as it is)
+    mlir::Value methodOfBoundRead(mlir::Location location, mlir::Value value, mlir::Type newObjectType, const GenContext &genContext)
+    {
+        auto boundLoad = value.getDefiningOp<mlir_ts::LoadOp>();
+        auto boundRefType = boundLoad ? dyn_cast<mlir_ts::BoundRefType>(boundLoad.getReference().getType()) : mlir_ts::BoundRefType();
+        auto methodRef = boundRefType ? boundLoad.getReference().getDefiningOp<mlir_ts::PropertyRefOp>() : mlir_ts::PropertyRefOp();
+        auto methodType = boundRefType ? dyn_cast<mlir_ts::FunctionType>(boundRefType.getElementType()) : mlir_ts::FunctionType();
+        if (!methodRef || !methodType)
+        {
+            return value;
+        }
+
+        // (it reads `this` as its own object is laid out)
+        SmallVector<mlir_ts::FieldInfo> ownFields, newFields;
+        auto sourceType = methodRef.getObjectRef().getType();
+        if (auto refType = dyn_cast<mlir_ts::RefType>(sourceType))
+        {
+            sourceType = refType.getElementType();
+        }
+
+        if (!genContext.allowPartialResolve && !genContext.dummyRun && isa<mlir_ts::ObjectType, mlir_ts::TupleType>(sourceType)
+            && mlir::succeeded(mth.getFields(sourceType, ownFields)) && mlir::succeeded(mth.getFields(newObjectType, newFields)))
+        {
+            auto sameLayout = ownFields.size() <= newFields.size()
+                && llvm::all_of(llvm::zip_first(ownFields, newFields), [&](auto fields) {
+                       auto &[ownField, newField] = fields;
+                       return ownField.id == newField.id
+                           && (ownField.type == newField.type
+                               || (isa<mlir_ts::FunctionType>(ownField.type) && isa<mlir_ts::FunctionType>(newField.type)));
+                   });
+            if (!sameLayout)
+            {
+                emitWarning(location) << TSLANG_CODE(20889) << "a method of another object reads its 'this' as that object is laid out: '"
+                                      << to_print(newObjectType) << "' has other members, or in another order";
+            }
+        }
+
+        auto unboundRef = builder.create<mlir_ts::PropertyRefOp>(location, mlir_ts::RefType::get(methodType), methodRef.getObjectRef(),
+                                                                 methodRef.getPosition());
+        mlir::Value method = builder.create<mlir_ts::LoadOp>(location, methodType, unboundRef);
+        if (boundLoad->use_empty())
+        {
+            boundLoad->erase();
+        }
+
+        if (methodRef->use_empty())
+        {
+            methodRef->erase();
+        }
+
+        return method;
+    }
+
     // A field of a spread object. An optional one over a field the literal has already (`{ ...defaults, ...options }`)
     // is the earlier one's value where it has none: the object was made without it, which adds nothing in JavaScript, and
     // TypeScript types it so. The default was lost (#1552). One given as `undefined` can't be told from one not given
@@ -24843,6 +25031,62 @@ class MLIRGenImpl
         EXIT_IF_FAILED_OR_NO_VALUE(result)
 
         return addObjectFieldInfo(location, oli, fieldId, V(result), receiverElementType, genContext);
+    }
+
+    // `...o` of an object of plain fields that may be undefined: a tuple of its fields. Where it is undefined a field is too,
+    // when the literal has an earlier one of its name - which stays, as in JavaScript - and else its type's default. The fields
+    // were read from the object that is not there: a null pointer (#2203). No value for any other
+    std::optional<ValueOrLogicalResult> spreadFieldsOfOptional(mlir::Location location, ObjectLiteralInfo &oli, mlir::Value value,
+                                                               const GenContext &genContext)
+    {
+        auto optType = dyn_cast<mlir_ts::OptionalType>(value.getType());
+        auto elementType = optType ? optType.getElementType() : mlir::Type();
+        auto objectType = dyn_cast_or_null<mlir_ts::ObjectType>(elementType);
+        auto tupleType = dyn_cast_or_null<mlir_ts::TupleType>(objectType ? objectType.getStorageType() : elementType);
+        if (!tupleType || tupleType.getFields().empty() || llvm::any_of(tupleType.getFields(), [&](auto &field) {
+                auto name = dyn_cast_or_null<mlir::StringAttr>(field.id);
+                return !name || name.getValue().starts_with(".") || name.getValue().starts_with("get_")
+                    || name.getValue().starts_with("set_") || isLiteralMethodType(field.type);
+            }))
+        {
+            return std::nullopt;
+        }
+
+        SmallVector<mlir_ts::FieldInfo> fields;
+        for (auto &field : tupleType.getFields())
+        {
+            auto hasEarlier = !isa<mlir_ts::OptionalType>(field.type) && !!earlierFieldValue(location, oli, field.id);
+            fields.push_back({field.id, hasEarlier ? getOptionalType(field.type) : field.type, false, mlir_ts::AccessLevel::Public});
+        }
+
+        auto resultType = getTupleType(fields);
+        auto hasValue = builder.create<mlir_ts::HasValueOp>(location, getBooleanType(), value);
+        return conditionalValue(location, hasValue,
+            [&]() -> ValueOrLogicalResult {
+                mlir::Value object = builder.create<mlir_ts::ValueOp>(location, elementType, value);
+                SmallVector<mlir::Value> values;
+                for (auto &field : fields)
+                {
+                    MLIRPropertyAccessCodeLogic cl(compileOptions, builder, location, object, field.id);
+                    auto fieldValue = mlirGenPropertyAccessExpressionLogic(location, object, false, cl, genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(fieldValue)
+                    CAST_A(asField, location, field.type, V(fieldValue), genContext);
+                    values.push_back(asField);
+                }
+
+                return V(builder.create<mlir_ts::CreateTupleOp>(location, resultType, values));
+            },
+            [&](mlir::Type) -> ValueOrLogicalResult {
+                SmallVector<mlir::Value> values;
+                for (auto &field : fields)
+                {
+                    values.push_back(isa<mlir_ts::OptionalType>(field.type)
+                        ? mlir::Value(builder.create<mlir_ts::OptionalUndefOp>(location, field.type))
+                        : mlir::Value(builder.create<mlir_ts::DefaultOp>(location, field.type)));
+                }
+
+                return V(builder.create<mlir_ts::CreateTupleOp>(location, resultType, values));
+            });
     }
 
     // `...(t ? { tags: t } : {})`, `...(t && { tags: t })`: the fields of the member the union holds, told by its tag; a
@@ -25246,6 +25490,13 @@ class MLIRGenImpl
                     itemValue = builder.create<mlir_ts::UndefOp>(location, receiverElementType);
                 }
 
+                // `{ next: w.next }` for a `next(v: number): void`: the method itself, called with the new object for its `this`
+                if (auto slotType = dyn_cast_or_null<mlir_ts::FunctionType>(receiverElementType);
+                    slotType && slotType.getNumInputs() > 0 && isa<mlir_ts::OpaqueType>(slotType.getInput(0)))
+                {
+                    itemValue = methodOfBoundRead(location, itemValue, oli.receiverType, genContext);
+                }
+
                 // ...of a class value (a Map's values() of `new (a: number) => Base`, GitHub #1144 item 5): no class,
                 // its parts all null. Not a class, undefined is refused as one (castToClassValue): the generator's
                 // last result was, and the generator with it ("Class member 'iterValue' can't be found").
@@ -25371,7 +25622,12 @@ class MLIRGenImpl
                 // `...opt` of a `v?: T` field: spread T's fields - with their defaults when it has no value, as for
                 // a plain T field before `?` made it optional (`{...undefined}` adds no field, which a fixed
                 // literal type cannot express)
-                if (auto optType = dyn_cast<mlir_ts::OptionalType>(tupleValue.getType()))
+                if (auto fieldsOrNone = spreadFieldsOfOptional(location, oli, tupleValue, genContext))
+                {
+                    EXIT_IF_FAILED_OR_NO_VALUE((*fieldsOrNone))
+                    tupleValue = V(*fieldsOrNone);
+                }
+                else if (auto optType = dyn_cast<mlir_ts::OptionalType>(tupleValue.getType()))
                 {
                     auto hasValue = builder.create<mlir_ts::HasValueOp>(location, getBooleanType(), tupleValue);
                     auto ifOp = builder.create<mlir_ts::IfOp>(location, optType.getElementType(), hasValue, true);

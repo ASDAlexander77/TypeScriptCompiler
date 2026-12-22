@@ -4060,6 +4060,22 @@ namespace mlirgen
             {
                 auto methodSignature = typeItem.as<MethodSignature>();
 
+                // `done?(): void`: a function or undefined, as an interface's is - an object without one was refused (#2209)
+                if (methodSignature->questionToken && methodSignature->typeParameters.size() == 0)
+                {
+                    auto functionType = getFunctionType(methodSignature.as<SignatureDeclarationBase>(), genContext);
+                    if (!functionType)
+                    {
+                        return mlir::failure();
+                    }
+
+                    auto optionalType = getUnionType(loc(methodSignature), functionType, getUndefinedType());
+                    auto fieldName = TupleFieldName(methodSignature->name, genContext);
+                    declareOptionalField(fieldName, optionalType);
+                    types.push_back({fieldName, optionalType, false, mlir_ts::AccessLevel::Public});
+                    continue;
+                }
+
                 auto type = getType(typeItem, genContext);
                 if (!type)
                 {
@@ -4544,7 +4560,13 @@ namespace mlirgen
             if (auto classType = dyn_cast_or_null<mlir_ts::ClassType>(constructSignature.getResult(0));
                 classType && !mth.isGenericType(classType))
             {
-                return mlir_ts::ClassValueType::get(classType);
+                // (`new (n: number) => Shape` of an abstract class: a function that makes one, as of an interface - the class
+                // given takes the arguments the type names, not those of `Shape`'s constructor, #2208)
+                auto classInfo = getClassInfoByFullName(classType.getName().getValue());
+                if (!classInfo || !classInfo->isAbstract || hasModifier(signature, SyntaxKind::AbstractKeyword))
+                {
+                    return mlir_ts::ClassValueType::get(classType);
+                }
             }
         }
 

@@ -716,6 +716,13 @@ namespace mlirgen
                                                  detectAccessLevel(classType, genContext), genContext);
                     }
 
+                    // `C.name` of a class value: the name of the class it holds, read from its table as an object's is (#2215)
+                    if (name == "name" && classInfo->getHasVirtualTable() && !classInfo->isCppVTable && !classInfo->isValue)
+                    {
+                        return builder.create<mlir_ts::ActualClassTextOp>(location, getStringType(), objectValue,
+                                                                          builder.getI32IntegerAttr(MEMBERS_HEADER_NAME));
+                    }
+
                     emitError(location) << TSLANG_CODE(20102) << "'" << name << "' through a value of '" << to_print(classValueType)
                                         << "': only a static member can be reached through a class value";
                     return mlir::Value();

@@ -241,6 +241,18 @@ namespace mlirgen
         }
         else if (kind == SyntaxKind::MetaProperty)
         {
+            // `new.target`: in a constructor the class being made, `this.constructor`; in a function called without
+            // `new` - there is no other call of one - undefined (#2217)
+            if (auto object = objectOfConstructor(expressionAST, genContext))
+            {
+                return mlirGenActualClassValue(loc(expressionAST), object, genContext);
+            }
+
+            if (isNewTargetOfFunction(expressionAST))
+            {
+                return V(builder.create<mlir_ts::UndefOp>(loc(expressionAST), getUndefinedType()));
+            }
+
             emitError(loc(expressionAST)) << TSLANG_CODE(20458) << "'new.target' and 'import.meta' are not supported";
             return ValueOrLogicalResult(mlir::failure());
         }
@@ -3783,6 +3795,36 @@ namespace mlirgen
             auto target = V(targetResult);
             if (!dictionaryClassInfoOf(target.getType(), genContext))
             {
+                // `Object.assign(new V(), { y: 9 })`: into the object made, named here (#2216)
+                if (arguments.size() > 1 && isa<mlir_ts::ClassType, mlir_ts::ObjectType>(target.getType()))
+                {
+                    SymbolTableScopeT varScope(symbolTable);
+                    GenContext targetGenContext(genContext);
+                    targetGenContext.insertIntoParentScope = false;
+                    targetGenContext.allocateVarsInContextThis = false;
+                    if (!registerVariable(location, ".assign_target", false, VariableType::Const,
+                            [&](mlir::Location, const GenContext &) -> TypeValueInitType { return {target.getType(), target, TypeProvided::Yes}; },
+                            targetGenContext, false, true))
+                    {
+                        return mlir::failure();
+                    }
+
+                    auto targetName = nf.createIdentifier(S(".assign_target"));
+                    targetName->pos = arguments.front()->pos;
+                    targetName->_end = arguments.front()->_end;
+                    NodeArray<Expression> namedArguments;
+                    namedArguments.push_back(targetName);
+                    for (auto argument : llvm::drop_begin(arguments))
+                    {
+                        namedArguments.push_back(argument);
+                    }
+
+                    if (auto assigned = mlirGenObjectAssignFields(location, namedArguments, target.getType(), genContext))
+                    {
+                        return assigned.value();
+                    }
+                }
+
                 emitError(location) << TSLANG_CODE(20474) << "'Object.assign' into a value of type '" << to_print(target.getType())
                                     << "' is not supported: its keys are fixed when it is made; give it a dictionary";
                 return mlir::failure();
@@ -4336,6 +4378,318 @@ namespace mlirgen
         return undefined;
     }
 
+    // `{ next(v) { ... } }` for `{ next(v: number, w: string): void }`: a method that takes what it is called with, the rest
+    // unused. Of fewer parameters it was another type, and the literal copied for it
+    void MLIRGenImpl::takeAllParametersOfMethod(ObjectLiteralElementLike property, mlir_ts::TupleType receiverTuple,
+                                                const GenContext &genContext)
+    {
+        FunctionLikeDeclarationBase function;
+        PropertyName name;
+        if (property == SyntaxKind::MethodDeclaration)
+        {
+            function = property.as<FunctionLikeDeclarationBase>();
+            name = property.as<MethodDeclaration>()->name;
+        }
+        else if (property == SyntaxKind::PropertyAssignment)
+        {
+            auto initializer = property.as<PropertyAssignment>()->initializer;
+            if (initializer == SyntaxKind::ArrowFunction || initializer == SyntaxKind::FunctionExpression)
+            {
+                function = initializer.as<FunctionLikeDeclarationBase>();
+                name = property.as<PropertyAssignment>()->name;
+            }
+        }
+
+        if (!function || !function->body || name == SyntaxKind::ComputedPropertyName || function->typeParameters.size() > 0
+            || (function->parameters.size() > 0 && !!function->parameters.back()->dotDotDotToken))
+        {
+            return;
+        }
+
+        auto fieldIndex = receiverTuple.getIndex(TupleFieldName(name, genContext));
+        auto slotType = fieldIndex < 0 ? mlir_ts::FunctionType()
+                                       : dyn_cast<mlir_ts::FunctionType>(receiverTuple.getFieldInfo(fieldIndex).type);
+        if (!slotType || slotType.isVarArg() || slotType.getNumInputs() <= function->parameters.size() + 1
+            || !isa<mlir_ts::OpaqueType>(slotType.getInput(0)))
+        {
+            return;
+        }
+
+        auto saysArguments = false;
+        FilterVisitorSkipOwnThisAST<Identifier> argumentsReads(SyntaxKind::Identifier, [&](auto identifier) {
+            saysArguments |= MLIRHelper::getName(identifier) == "arguments";
+        });
+        argumentsReads.visit(function->body);
+        if (saysArguments)
+        {
+            return;
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        for (auto index = (unsigned)function->parameters.size(); index < slotType.getNumInputs() - 1; index++)
+        {
+            auto parameterName = nf.createIdentifier(stows(".unused" + std::to_string(index)));
+            auto parameter = nf.createParameterDeclaration(undefined, undefined, parameterName);
+            parameterName->pos = parameter->pos = function->pos;
+            parameterName->_end = parameter->_end = function->_end;
+            parameterName->parent = parameter;
+            parameter->parent = function;
+            function->parameters.push_back(parameter);
+        }
+    }
+
+    // `{ next, done() { ... } }` for `{ next(v: number): void; done?(): void }`, `{ f(x) { ... } }` for `{ f: (x: number) => void }`:
+    // a field that holds a function, given a method that says no `this` - an arrow, which is what such a field holds
+    void MLIRGenImpl::methodAsFunctionField(ObjectLiteralElementLike &property, mlir_ts::TupleType receiverTuple,
+                                            const GenContext &genContext)
+    {
+        auto method = property.as<MethodDeclaration>();
+        if (method->name == SyntaxKind::ComputedPropertyName || method->asteriskToken || method->typeParameters.size() > 0 || !method->body
+            || compileOptions.memoryModel == MemoryModelOwn)
+        {
+            return;
+        }
+
+        auto fieldIndex = receiverTuple.getIndex(TupleFieldName(method->name, genContext));
+        auto fieldType = fieldIndex < 0 ? mlir::Type() : mth.stripOptionalType(receiverTuple.getFieldInfo(fieldIndex).type);
+        if (!isa_and_nonnull<mlir_ts::HybridFunctionType>(fieldType))
+        {
+            return;
+        }
+
+        auto saysObject = false;
+        FilterVisitorSkipOwnThisAST<Node> thisReads(SyntaxKind::ThisKeyword, [&](auto) { saysObject = true; });
+        thisReads.visit(method->body);
+        FilterVisitorSkipOwnThisAST<Node> superReads(SyntaxKind::SuperKeyword, [&](auto) { saysObject = true; });
+        superReads.visit(method->body);
+        FilterVisitorSkipOwnThisAST<Identifier> argumentsReads(SyntaxKind::Identifier, [&](auto identifier) {
+            saysObject |= MLIRHelper::getName(identifier) == "arguments";
+        });
+        argumentsReads.visit(method->body);
+        if (saysObject)
+        {
+            return;
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        auto arrow = nf.createArrowFunction(method->modifiers, undefined, method->parameters, method->type,
+                                            nf.createToken(SyntaxKind::EqualsGreaterThanToken), method->body);
+        auto assignment = nf.createPropertyAssignment(method->name, arrow);
+        arrow->pos = method->pos;
+        arrow->_end = method->_end;
+        arrow->parent = assignment;
+        assignment->pos = method->pos;
+        assignment->_end = method->_end;
+        assignment->parent = method->parent;
+        property = assignment;
+    }
+
+    // `{ next }`, `{ next: o.f }` for `{ next(v: number): void }`: a method's slot holds a function called with the object
+    // for its `this`, and a function value is called with its captures - put there as it is, it read its arguments one off
+    // (#2209). A method that calls it: `next: (a) => next(a)`, of a value read once, when the object is made
+    mlir::LogicalResult MLIRGenImpl::functionValuesAsMethods(ObjectLiteralExpression objectLiteral, mlir::Type receiverType,
+                                                             const GenContext &genContext)
+    {
+        auto receiverTuple = dyn_cast_or_null<mlir_ts::TupleType>(MLIRTypeHelper::stripValueType(receiverType));
+        auto isHelper = isInHelperSource(loc(objectLiteral), genContext);
+        if (isHelper || (!receiverTuple && !literalsOfFunctionValues.contains(objectLiteral.operator->())))
+        {
+            return mlir::success();
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        auto index = 0;
+        for (auto &property : objectLiteral->properties)
+        {
+            auto madeKey = std::make_pair((void *)objectLiteral.operator->(), index++);
+            if (receiverTuple && !functionValueMethods.contains(madeKey))
+            {
+                takeAllParametersOfMethod(property, receiverTuple, genContext);
+            }
+
+            if (property == SyntaxKind::MethodDeclaration && receiverTuple && !functionValueMethods.contains(madeKey))
+            {
+                methodAsFunctionField(property, receiverTuple, genContext);
+                continue;
+            }
+
+            auto variableName = ".function_value_" + std::to_string(objectLiteral->pos.pos) + "_" + std::to_string(madeKey.second);
+            Expression value;
+            PropertyName name;
+            // (made before: the function was generated once already)
+            auto made = functionValueMethods.find(madeKey);
+            if (made != functionValueMethods.end())
+            {
+                value = made->second;
+            }
+            else if (property == SyntaxKind::ShorthandPropertyAssignment)
+            {
+                name = property.as<ShorthandPropertyAssignment>()->name.as<PropertyName>();
+                value = property.as<ShorthandPropertyAssignment>()->name.as<Expression>();
+            }
+            else if (property == SyntaxKind::PropertyAssignment)
+            {
+                name = property.as<PropertyAssignment>()->name;
+                value = property.as<PropertyAssignment>()->initializer;
+            }
+
+            if (!value || (name && !receiverTuple))
+            {
+                continue;
+            }
+
+            GenContext valueGenContext(genContext);
+            valueGenContext.clearReceiverTypes();
+            if (name)
+            {
+                auto function = stripParentheses(value);
+                if (name == SyntaxKind::ComputedPropertyName || function == SyntaxKind::ArrowFunction
+                    || function == SyntaxKind::FunctionExpression)
+                {
+                    continue;
+                }
+
+                auto fieldIndex = receiverTuple.getIndex(TupleFieldName(name, genContext));
+                auto slotType = fieldIndex < 0 ? mlir_ts::FunctionType()
+                    : dyn_cast<mlir_ts::FunctionType>(mth.stripOptionalType(receiverTuple.getFieldInfo(fieldIndex).type));
+                if (!slotType || slotType.getNumInputs() == 0 || slotType.isVarArg() || !isa<mlir_ts::OpaqueType>(slotType.getInput(0)))
+                {
+                    continue;
+                }
+
+                auto valueType = evaluate(value, valueGenContext);
+                if (!valueType || !mth.isAnyFunctionType(valueType) || mth.isGenericType(valueType))
+                {
+                    continue;
+                }
+
+                // (a method read off another object, `{ next: o.next }`, is one: its `this` is the object it is put in)
+                auto valueInputs = mth.getParamsFromFuncRef(valueType);
+                auto valueInputsCount = (unsigned)valueInputs.size();
+                if (isa<mlir_ts::BoundFunctionType>(valueType) && valueInputsCount > 0)
+                {
+                    valueInputsCount--;
+                }
+
+                auto firstObject = valueInputs.empty() ? mlir_ts::ObjectType() : dyn_cast<mlir_ts::ObjectType>(valueInputs.front());
+                if (!valueInputs.empty() && (isa<mlir_ts::OpaqueType>(valueInputs.front())
+                                             || (firstObject && isa<mlir_ts::ObjectStorageType>(firstObject.getStorageType()))))
+                {
+                    continue;
+                }
+
+                auto placed = [&](auto node) {
+                    node->pos = value->pos;
+                    node->_end = value->_end;
+                    return node;
+                };
+
+                auto given = slotType.getNumInputs() - 1;
+                auto count = mth.getVarArgFromFuncRef(valueType) ? given : std::min<unsigned>(given, valueInputsCount);
+                NodeArray<ParameterDeclaration> parameters;
+                NodeArray<Expression> callArguments;
+                for (auto parameterIndex = 0U; parameterIndex < given; parameterIndex++)
+                {
+                    auto parameterName = stows(".a" + std::to_string(parameterIndex));
+                    parameters.push_back(placed(nf.createParameterDeclaration(undefined, undefined, placed(nf.createIdentifier(parameterName)))));
+                    if (parameterIndex < count)
+                    {
+                        callArguments.push_back(placed(nf.createIdentifier(parameterName)));
+                    }
+                }
+
+                auto call = placed(nf.createCallExpression(placed(nf.createIdentifier(stows(variableName))), undefined, callArguments));
+                auto arrow = placed(nf.createArrowFunction(undefined, undefined, parameters, undefined,
+                                                           nf.createToken(SyntaxKind::EqualsGreaterThanToken), call));
+                auto assignment = nf.createPropertyAssignment(name, arrow);
+                assignment->pos = property->pos;
+                assignment->_end = property->_end;
+                assignment->parent = objectLiteral;
+                arrow->parent = assignment;
+                property = assignment;
+                functionValueMethods[madeKey] = value;
+                literalsOfFunctionValues.insert(objectLiteral.operator->());
+            }
+
+            auto result = mlirGen(value, valueGenContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(result)
+            auto functionValue = V(result);
+            valueGenContext.insertIntoParentScope = false;
+            valueGenContext.allocateVarsInContextThis = false;
+            if (!registerVariable(loc(value), StringRef(variableName).copy(stringAllocator), false, VariableType::Const,
+                    [&](mlir::Location, const GenContext &) -> TypeValueInitType { return {functionValue.getType(), functionValue, TypeProvided::Yes}; },
+                    valueGenContext, false, true))
+            {
+                return mlir::failure();
+            }
+        }
+
+        return mlir::success();
+    }
+
+    bool MLIRGenImpl::isConverterName(Expression expression, const GenContext &genContext)
+    {
+        return expression == SyntaxKind::Identifier
+            && llvm::is_contained({"String", "Number", "Boolean", "BigInt"}, MLIRHelper::getName(expression.as<Identifier>()))
+            && isa_and_nonnull<mlir_ts::ClassType>(evaluate(expression, genContext));
+    }
+
+    // `String` as a function: `(v) => String(v)`
+    Expression MLIRGenImpl::converterAsArrow(Expression argument, TypeNode parameterType)
+    {
+        NodeFactory nf(NodeFactoryFlags::None);
+        auto placed = [&](auto made) {
+            made->pos = argument->pos;
+            made->_end = argument->_end;
+            return made;
+        };
+
+        NodeArray<ParameterDeclaration> parameters;
+        parameters.push_back(placed(nf.createParameterDeclaration(undefined, undefined, placed(nf.createIdentifier(S(".converted"))),
+                                                                       undefined, parameterType)));
+        NodeArray<Expression> converted;
+        converted.push_back(placed(nf.createIdentifier(S(".converted"))));
+        auto call = placed(nf.createCallExpression(argument, undefined, converted));
+        return placed(nf.createArrowFunction(undefined, undefined, parameters, undefined,
+                                                 nf.createToken(SyntaxKind::EqualsGreaterThanToken), call)).template as<Expression>();
+    }
+
+    // `const f: (x: number) => string = String`, and `[String, (x: number) => "n" + x]`: a converter beside a function (#2214)
+    void MLIRGenImpl::convertersAsFunctions(NodeArray<Expression> &items, mlir::Type functionType, const GenContext &genContext)
+    {
+        auto typed = functionType && mth.isAnyFunctionType(mth.stripOptionalType(functionType));
+        TypeNode parameterType;
+        if (!typed)
+        {
+            for (auto &item : items)
+            {
+                auto function = stripParentheses(item);
+                if (function != SyntaxKind::ArrowFunction && function != SyntaxKind::FunctionExpression)
+                {
+                    continue;
+                }
+
+                auto parameters = function.as<FunctionLikeDeclarationBase>()->parameters;
+                parameterType = parameters.size() > 0 ? parameters.front()->type : TypeNode();
+                typed = !!parameterType;
+                break;
+            }
+        }
+
+        if (!typed)
+        {
+            return;
+        }
+
+        for (auto &item : items)
+        {
+            if (isConverterName(item, genContext))
+            {
+                item = converterAsArrow(item, parameterType);
+            }
+        }
+    }
+
     // `xs.map(String)`, `xs.map(Number)`, `xs.filter(Boolean)`: the library's class, which a call without `new` converts by,
     // given where a function is taken. It is no function here ("failed to legalize operation 'ts.ClassRef'"), so it is given
     // as `x => String(x)` (#1690). Only to the methods that take a callback of a value, and to a parameter typed as a function
@@ -4386,20 +4740,7 @@ namespace mlirgen
                 }
             }
 
-            NodeFactory nf(NodeFactoryFlags::None);
-            auto placed = [&](auto made) {
-                made->pos = argument->pos;
-                made->_end = argument->_end;
-                return made;
-            };
-
-            NodeArray<ParameterDeclaration> parameters;
-            parameters.push_back(placed(nf.createParameterDeclaration(undefined, undefined, placed(nf.createIdentifier(S(".converted"))))));
-            NodeArray<Expression> converted;
-            converted.push_back(placed(nf.createIdentifier(S(".converted"))));
-            auto call = placed(nf.createCallExpression(argument, undefined, converted));
-            argument = placed(nf.createArrowFunction(undefined, undefined, parameters, undefined,
-                                                     nf.createToken(SyntaxKind::EqualsGreaterThanToken), call)).template as<Expression>();
+            argument = converterAsArrow(argument, undefined);
         }
     }
 
@@ -4944,10 +5285,10 @@ namespace mlirgen
                     : className == "Date" || className == "RegExp" || className == "Map" || className == "Set" || className == "WeakMap"
                           || className == "WeakSet" || className == "WeakRef" || className == "ArrayBuffer" || className == "DataView"
                     ? className : StringRef("Object");
-                tag = mlirGenStringValue(location, known.str());
+                tag = mlirGenStringValue(location, known.str(), true);
             }
 
-            return concatStrings(location, {mlirGenStringValue(location, "[object "), tag, mlirGenStringValue(location, "]")});
+            return concatStrings(location, {mlirGenStringValue(location, "[object ", true), tag, mlirGenStringValue(location, "]", true)});
         }
 
         auto anyValue = cast(location, getAnyType(), value, genContext);
@@ -7640,7 +7981,9 @@ namespace mlirgen
                                                     SmallVector<mlir::Type> &receivers, const GenContext &genContext)
     {
         if (llvm::none_of(arguments, [](Expression argument) { return argument == SyntaxKind::ObjectLiteralExpression; })
-            || llvm::none_of(arguments, [](Expression argument) { return argument == SyntaxKind::Identifier; }))
+            || llvm::none_of(arguments, [](Expression argument) {
+                   return argument == SyntaxKind::Identifier || argument == SyntaxKind::ArrowFunction
+                       || argument == SyntaxKind::FunctionExpression; }))
         {
             return;
         }
@@ -7672,13 +8015,36 @@ namespace mlirgen
                 break;
             }
 
+            auto paramType = params[index + offset]->getType();
+            // a callback written there, by the types it gives its parameters: `(o: Record<string, number>, c) => ...` (#2210)
+            if ((argument == SyntaxKind::ArrowFunction || argument == SyntaxKind::FunctionExpression) && paramType
+                && mth.isAnyFunctionType(paramType))
+            {
+                auto inputs = mth.getParamsFromFuncRef(paramType);
+                for (auto [paramIndex, parameter] : enumerate(argument.as<FunctionLikeDeclarationBase>()->parameters))
+                {
+                    if (paramIndex >= inputs.size() || !parameter->type || parameter->dotDotDotToken
+                        || !isa_and_nonnull<mlir_ts::NamedGenericType>(inputs[paramIndex]))
+                    {
+                        continue;
+                    }
+
+                    auto writtenType = getType(parameter->type, genContext);
+                    if (writtenType && dictionaryClassInfoOf(writtenType, genContext))
+                    {
+                        inferType(loc(argument), inputs[paramIndex], writtenType, inferredTypes, genContext);
+                    }
+                }
+
+                continue;
+            }
+
             if (argument != SyntaxKind::Identifier)
             {
                 continue;
             }
 
             auto type = evaluate(argument, genContext);
-            auto paramType = params[index + offset]->getType();
             if (type && paramType && mth.isAnyFunctionType(type) && !mth.isGenericType(type) && mth.isAnyFunctionType(paramType))
             {
                 inferType(loc(argument), paramType, type, inferredTypes, genContext);
@@ -7701,7 +8067,8 @@ namespace mlirgen
             }
 
             auto type = inferredTypes.lookup(genericType.getName().getValue());
-            if (type && !mth.isGenericType(type) && isa<mlir_ts::ObjectType, mlir_ts::TupleType, mlir_ts::InterfaceType>(type))
+            if (type && !mth.isGenericType(type) && (isa<mlir_ts::ObjectType, mlir_ts::TupleType, mlir_ts::InterfaceType>(type)
+                                                     || dictionaryClassInfoOf(type, genContext)))
             {
                 receivers[index] = type;
             }
@@ -10890,6 +11257,9 @@ namespace mlirgen
             }
         }
 
+        // (of the function values named for the methods that call them, functionValuesAsMethods)
+        SymbolTableScopeT functionValuesScope(symbolTable);
+
         // (-mm=own too: there the variable is that object as well, so a holder that keeps it moves it, as a class object -
         // `k.keep(u); u.name` is a use after a move, where the copy it was before let own accept it)
         if (!oli.widenIntegers && !genContext.receiverType)
@@ -10904,6 +11274,13 @@ namespace mlirgen
         {
             oli.memberReceiverType = objectTypesAsTuples(mth.stripOptionalType(genContext.receiverFuncType));
         }
+
+        // (once with the type, the literal may be made again with none)
+        auto valuesNamed = false;
+        auto nameFunctionValues = [&]() {
+            valuesNamed = true;
+            return functionValuesAsMethods(objectLiteral, oli.receiverType, genContext);
+        };
 
         if (oli.receiverType)
         {
@@ -10946,6 +11323,8 @@ namespace mlirgen
 
             LLVM_DEBUG(llvm::dbgs() << "\n!! Recevier type: " << oli.receiverType << "\n";);
 
+            EXIT_IF_FAILED(nameFunctionValues())
+
             if ((isa<mlir_ts::TupleType>(oli.receiverType) || isa<mlir_ts::ConstTupleType>(oli.receiverType) || isa<mlir_ts::InterfaceType>(oli.receiverType))
                  && objectLiteral->properties.size() == 0)
             {
@@ -10987,6 +11366,11 @@ namespace mlirgen
                     }
                 }
             }
+        }
+
+        if (!valuesNamed)
+        {
+            EXIT_IF_FAILED(nameFunctionValues())
         }
 
         // an arrow given to a method's field (`{ describe: () => c.describe() }` for `{ describe(): string }`, #1962): a
@@ -11039,7 +11423,20 @@ namespace mlirgen
                 else
                 {
                     NodeArray<Statement> statements;
-                    statements.push_back(nf.createReturnStatement(arrow->body.as<Expression>()));
+                    // (`next: v => v + k` for a `next(v: number): void`: its value is dropped)
+                    auto slotResults = fieldFuncType.getResults();
+                    if (slotResults.empty() || isa<mlir_ts::VoidType>(slotResults.front()))
+                    {
+                        auto dropped = nf.createExpressionStatement(arrow->body.as<Expression>());
+                        dropped->pos = arrow->body->pos;
+                        dropped->_end = arrow->body->_end;
+                        statements.push_back(dropped);
+                    }
+                    else
+                    {
+                        statements.push_back(nf.createReturnStatement(arrow->body.as<Expression>()));
+                    }
+
                     body = nf.createBlock(statements, false);
                     body->pos = arrow->body->pos;
                     body->_end = arrow->body->_end;
@@ -11164,8 +11561,14 @@ namespace mlirgen
         // setFields/method-bodies pass below.
         llvm::SmallVector<mlir_ts::FieldInfo> receiverFields;
         auto laidOutAsReceiver = false;
+        // (the variables around it its methods use are a field of its own, after the type's: not laid out as the type for it,
+        // the literal was copied, and the copy's methods had lost them)
+        auto ofCompiler = [&](const mlir_ts::FieldInfo &fieldInfo) {
+            auto name = dyn_cast_or_null<mlir::StringAttr>(fieldInfo.id);
+            return name && name.getValue() == CAPTURED_NAME;
+        };
         if (oli.receiverType && mlir::succeeded(mth.getFields(oli.receiverType, receiverFields, true)) &&
-            receiverFields.size() == oli.fieldInfos.size())
+            receiverFields.size() + llvm::count_if(oli.fieldInfos, ofCompiler) == oli.fieldInfos.size())
         {
             llvm::SmallVector<mlir::Attribute> reorderedValues;
             llvm::SmallVector<mlir_ts::FieldInfo> reorderedFieldInfos;
@@ -11186,6 +11589,15 @@ namespace mlirgen
                 auto index = std::distance(oli.fieldInfos.begin(), foundIt);
                 reorderedFieldInfos.push_back(*foundIt);
                 reorderedValues.push_back(oli.values[index]);
+            }
+
+            for (auto [fieldInfo, value] : llvm::zip(oli.fieldInfos, oli.values))
+            {
+                if (ofCompiler(fieldInfo))
+                {
+                    reorderedFieldInfos.push_back(fieldInfo);
+                    reorderedValues.push_back(value);
+                }
             }
 
             if (allMatched)
