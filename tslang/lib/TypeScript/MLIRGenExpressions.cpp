@@ -7674,6 +7674,64 @@ namespace mlirgen
             }
         }
 
+        // -mm=own: `new Error("...", { cause: e })` of the library's errors is `new Error("...")` whose `cause` is given `e`: the
+        // constructor copied it out of the options it is lent, and an `any` that holds an object can't be copied - the
+        // program ended (#2113)
+        if (compileOptions.memoryModel == MemoryModelOwn && typeExpression == SyntaxKind::Identifier && newExpression->arguments.size() > 1
+            && newExpression->arguments.back() == SyntaxKind::ObjectLiteralExpression
+            && llvm::is_contained({"Error", "TypeError", "RangeError", "SyntaxError", "URIError", "ReferenceError", "EvalError", "AggregateError"},
+                                  MLIRHelper::getName(typeExpression.as<Identifier>())))
+        {
+            auto options = newExpression->arguments.back().as<ObjectLiteralExpression>();
+            Expression cause = undefined;
+            if (options->properties.size() == 1)
+            {
+                auto property = options->properties.front();
+                if (property == SyntaxKind::PropertyAssignment && property.as<PropertyAssignment>()->name == SyntaxKind::Identifier
+                    && MLIRHelper::getName(property.as<PropertyAssignment>()->name.as<Identifier>()) == "cause")
+                {
+                    cause = property.as<PropertyAssignment>()->initializer;
+                }
+                else if (property == SyntaxKind::ShorthandPropertyAssignment
+                         && MLIRHelper::getName(property.as<ShorthandPropertyAssignment>()->name.as<Identifier>()) == "cause")
+                {
+                    cause = property.as<ShorthandPropertyAssignment>()->name.as<Expression>();
+                }
+            }
+
+            auto errorType = cause ? evaluate(typeExpression, genContext) : mlir::Type();
+            auto errorClass = dyn_cast_or_null<mlir_ts::ClassType>(errorType);
+            if (errorClass && errorClass.getName().getValue() == MLIRHelper::getName(typeExpression.as<Identifier>()))
+            {
+                NodeFactory nf(NodeFactoryFlags::None);
+                NodeArray<Expression> arguments;
+                for (size_t index = 0; index + 1 < newExpression->arguments.size(); index++)
+                {
+                    arguments.push_back(newExpression->arguments[index]);
+                }
+
+                auto withoutOptions = nf.createNewExpression(typeExpression, newExpression->typeArguments, arguments);
+                withoutOptions->pos = newExpression->pos;
+                withoutOptions->_end = newExpression->_end;
+                withoutOptions->parent = newExpression->parent;
+                auto made = mlirGen(withoutOptions.as<NewExpression>(), genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(made)
+
+                SymbolTableScopeT varScope(symbolTable);
+                auto errorDecl = std::make_shared<VariableDeclarationDOM>(EXPR_TEMPVAR_NAME, V(made).getType(), location);
+                errorDecl->setIgnoreCapturing();
+                DECLARE(errorDecl, V(made));
+                auto assignment = nf.createBinaryExpression(
+                    nf.createPropertyAccessExpression(nf.createIdentifier(S(EXPR_TEMPVAR_NAME)), nf.createIdentifier(S("cause"))),
+                    nf.createToken(SyntaxKind::EqualsToken), cause);
+                assignment->pos = newExpression->pos;
+                assignment->_end = newExpression->_end;
+                auto given = mlirGen(assignment.as<Expression>(), genContext);
+                EXIT_IF_FAILED(given)
+                return made;
+            }
+        }
+
         // `new Set("banana")`: a string is iterable by its characters, so it is `new Set([..."banana"])`, a Set<string>;
         // the string was cast to an array, which nothing makes ("cast from type string to array type", #1780)
         if (typeExpression == SyntaxKind::Identifier && MLIRHelper::getName(typeExpression.as<Identifier>()) == "Set"
