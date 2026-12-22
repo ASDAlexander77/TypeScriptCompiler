@@ -6537,6 +6537,15 @@ namespace mlirgen
             return mlirGenInspectString(location, V(result), true, genContext);
         }
 
+        // `.inspect_argument(x)`: ...as it prints an argument of its own, a string without quotes
+        if (callExpr == SyntaxKind::Identifier && callExpression->arguments.size() == 1
+            && MLIRHelper::getName(callExpr.as<Identifier>()) == ".inspect_argument")
+        {
+            auto result = mlirGen(callExpression->arguments.front(), genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(result)
+            return mlirGenInspectString(location, V(result), false, genContext);
+        }
+
         // `.inspect_own(x)`: x of a type that holds itself, with its fields inline (callInspectOwnHelper)
         if (callExpr == SyntaxKind::Identifier && callExpression->arguments.size() == 1
             && MLIRHelper::getName(callExpr.as<Identifier>()) == ".inspect_own")
@@ -7788,6 +7797,11 @@ namespace mlirgen
                 return mlirGenAnyCall(location, funcResult, callExpression, genContext);
             }
 
+            if (auto byKey = mlirGenCallByLiteralKey(location, callExpression, funcType, genContext))
+            {
+                return *byKey;
+            }
+
             emitError(location) << TSLANG_CODE(20483) << "not a function to call: a value of type '" << to_print(funcType) << "'";
             return mlir::failure();
         }
@@ -7999,6 +8013,86 @@ namespace mlirgen
 
         return mlirGenCallExpression(location, funcResult, callExpression->typeArguments, operands,
                                      callGenContext ? *callGenContext : genContext);
+    }
+
+    // `h[k](x)` where the methods the literals of `k` name take different parameters (#2279): a call of each, chosen by the key.
+    // None where `h` or `k` is not a name (read once for every test), or `k` is not of literals
+    std::optional<ValueOrLogicalResult> MLIRGenImpl::mlirGenCallByLiteralKey(mlir::Location location, CallExpression callExpression,
+                                                                            mlir::Type funcType, const GenContext &genContext)
+    {
+        auto functionUnion = dyn_cast<mlir_ts::UnionType>(funcType);
+        if (!functionUnion || !llvm::all_of(functionUnion.getTypes(), [&](mlir::Type member) { return mth.isAnyFunctionType(member); })
+            || callExpression->expression != SyntaxKind::ElementAccessExpression)
+        {
+            return std::nullopt;
+        }
+
+        auto access = callExpression->expression.as<ElementAccessExpression>();
+        if (access->expression != SyntaxKind::Identifier && access->expression != SyntaxKind::ThisKeyword
+            || access->argumentExpression != SyntaxKind::Identifier)
+        {
+            return std::nullopt;
+        }
+
+        auto keyUnion = dyn_cast_or_null<mlir_ts::UnionType>(evaluate(access->argumentExpression, genContext));
+        SmallVector<StringRef> keys;
+        for (auto member : keyUnion ? keyUnion.getTypes() : ArrayRef<mlir::Type>())
+        {
+            auto literalType = dyn_cast<mlir_ts::LiteralType>(member);
+            auto text = literalType ? dyn_cast<mlir::StringAttr>(literalType.getValue()) : mlir::StringAttr();
+            if (!text)
+            {
+                return std::nullopt;
+            }
+
+            keys.push_back(text.getValue());
+        }
+
+        if (keys.size() < 2)
+        {
+            return std::nullopt;
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        auto callOf = [&](StringRef key) -> Expression {
+            auto member = nf.createElementAccessExpression(access->expression, nf.createStringLiteral(stows(key.str())));
+            auto call = nf.createCallExpression(member, callExpression->typeArguments, callExpression->arguments);
+            call->pos = callExpression->pos;
+            call->_end = callExpression->_end;
+            return call;
+        };
+        Expression chosen = callOf(keys.back());
+        for (auto key : llvm::reverse(ArrayRef<StringRef>(keys).drop_back()))
+        {
+            auto same = nf.createBinaryExpression(access->argumentExpression, nf.createToken(SyntaxKind::EqualsEqualsEqualsToken),
+                                                  nf.createStringLiteral(stows(key.str())));
+            chosen = nf.createConditionalExpression(same, nf.createToken(SyntaxKind::QuestionToken), callOf(key),
+                                                    nf.createToken(SyntaxKind::ColonToken), chosen);
+        }
+
+        chosen->pos = callExpression->pos;
+        chosen->_end = callExpression->_end;
+        return mlirGen(chosen, genContext);
+    }
+
+    // What the `valueOf` of an object literal gives (`{ n: 1, valueOf() { return this.n; } }`), where JavaScript asks for a
+    // primitive. None of any other value, nor of an object with a [Symbol.toPrimitive], which is asked instead
+    std::optional<ValueOrLogicalResult> MLIRGenImpl::mlirGenObjectValueOf(mlir::Location location, mlir::Value value, const GenContext &genContext)
+    {
+        auto type = value.getType();
+        auto objectType = dyn_cast<mlir_ts::ObjectType>(type);
+        if (!isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(objectType ? objectType.getStorageType() : type))
+        {
+            return std::nullopt;
+        }
+
+        auto valueOfType = mth.getFieldTypeByFieldName(type, MLIRHelper::TupleFieldName("valueOf", builder.getContext()));
+        if (!valueOfType || !mth.isAnyFunctionType(valueOfType) || evaluateProperty(location, value, SYMBOL_TO_PRIMITIVE, genContext))
+        {
+            return std::nullopt;
+        }
+
+        return mlirGenCallThisMethod(location, value, "valueOf", undefined, undefined, genContext);
     }
 
     // An object literal with a function member whose parameters are not all typed (`{ write: value => s = value }`):

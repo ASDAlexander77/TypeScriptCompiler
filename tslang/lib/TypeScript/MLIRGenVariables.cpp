@@ -1097,6 +1097,24 @@ namespace mlirgen
                         return restArray.failed_or_no_value() ? mlir::Value() : V(restArray);
                     }
 
+                    // `const [head, ...tail] = "hello"`: of its characters, as `[...text]` gives them (#2278)
+                    if (isDotDotDot && isa<mlir_ts::StringType>(mth.stripLiteralType(type)))
+                    {
+                        auto text = cast(location, getStringType(), init, genContext);
+                        if (text.failed_or_no_value())
+                        {
+                            return mlir::Value();
+                        }
+
+                        auto chars = callInspectHelper(location, "utf8_chars", UTF8_CHARS_HELPER_SOURCE, {V(text)}, genContext);
+                        if (chars.failed_or_no_value())
+                        {
+                            return mlir::Value();
+                        }
+
+                        return V(mlirGenArrayRestCopy(location, mlir::cast<mlir_ts::ArrayType>(V(chars).getType()), V(chars), index, genContext));
+                    }
+
                     if (isDotDotDot)
                     {
                         emitError(location) << TSLANG_CODE(20748) << "Array Binding Pattern: spread is not implemented for type: " << to_print(type);
@@ -1927,6 +1945,43 @@ namespace mlirgen
                     destTupleFields.push_back(fieldInfo);
                 }
             }
+        }
+
+        // an accessor is read, as a spread reads it (#2272: the rest kept it, `b: [Getter]`)
+        auto accessorKey = [&](const mlir_ts::FieldInfo &field) -> StringRef {
+            auto name = dyn_cast_or_null<mlir::StringAttr>(field.id);
+            auto isAccessor = name && name.getValue().size() > 4
+                && (name.getValue().starts_with("get_") || name.getValue().starts_with("set_"))
+                && isa<mlir_ts::FunctionType, mlir_ts::HybridFunctionType, mlir_ts::BoundFunctionType>(field.type);
+            return isAccessor ? name.getValue().substr(4) : StringRef();
+        };
+        if (isa<mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::ObjectType>(init.getType())
+            && llvm::any_of(tupleFields, [&](auto &field) { return !accessorKey(field).empty(); }))
+        {
+            llvm::SmallVector<mlir_ts::FieldInfo> restFields;
+            SmallVector<mlir::Value> restValues;
+            for (auto &field : destTupleFields)
+            {
+                auto fieldName = dyn_cast_or_null<mlir::StringAttr>(field.id);
+                auto key = accessorKey(field);
+                if (!fieldName || (!key.empty() && fieldName.getValue().starts_with("set_")) || fieldName.getValue() == CAPTURED_NAME)
+                {
+                    continue;
+                }
+
+                auto id = key.empty() ? field.id : MLIRHelper::TupleFieldName(key, builder.getContext());
+                if (llvm::is_contained(names, id))
+                {
+                    continue;
+                }
+
+                auto fieldValue = mlirGenPropertyAccessExpression(location, init, id, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(fieldValue)
+                restFields.push_back({id, V(fieldValue).getType(), false, mlir_ts::AccessLevel::Public});
+                restValues.push_back(V(fieldValue));
+            }
+
+            return V(builder.create<mlir_ts::CreateTupleOp>(location, getTupleType(restFields), restValues));
         }
 
         // create object
