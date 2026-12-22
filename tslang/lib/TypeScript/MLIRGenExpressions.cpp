@@ -276,6 +276,55 @@ namespace mlirgen
         return ValueOrLogicalResult(mlir::failure());
     }
 
+    static bool hasUntypedParameter(Node node);
+
+    // An untyped arrow or function expression given to a union with one function type in it (`Fn | [Fn, string]`) takes its
+    // parameters' types from that one, as TypeScript does (#2283)
+    void MLIRGenImpl::setFunctionOfUnionReceiver(Node function, GenContext &genContext)
+    {
+        if (!hasUntypedParameter(function))
+        {
+            return;
+        }
+
+        if (auto functionType = functionTypeOfUnion(genContext.receiverFuncType ? genContext.receiverFuncType : genContext.receiverType))
+        {
+            genContext.receiverFuncType = functionType;
+            genContext.receiverType = functionType;
+            // (the variable is the union, its function another symbol)
+            genContext.receiverName = StringRef();
+            genContext.isGlobalVarReceiver = false;
+        }
+    }
+
+    // the one function type of a union, null where it has none or several
+    mlir::Type MLIRGenImpl::functionTypeOfUnion(mlir::Type type)
+    {
+        auto unionType = dyn_cast_or_null<mlir_ts::UnionType>(type ? mth.stripOptionalType(type) : type);
+        if (!unionType)
+        {
+            return mlir::Type();
+        }
+
+        mlir::Type functionType;
+        for (auto member : unionType.getTypes())
+        {
+            if (!mth.isAnyFunctionType(member))
+            {
+                continue;
+            }
+
+            if (functionType || mth.isGenericType(member))
+            {
+                return mlir::Type();
+            }
+
+            functionType = member;
+        }
+
+        return functionType;
+    }
+
     ValueOrLogicalResult MLIRGenImpl::mlirGen(FunctionExpression functionExpressionAST, const GenContext &genContext)
     {
         auto location = loc(functionExpressionAST);
@@ -291,6 +340,7 @@ namespace mlirgen
             auto funcGenContext = GenContext(genContext);
             funcGenContext.clearScopeVars();
             funcGenContext.thisType = nullptr;
+            setFunctionOfUnionReceiver(functionExpressionAST, funcGenContext);
 
             auto [result, funcOpRet, funcNameRet, isGenericRet] =
                 mlirGenFunctionLikeDeclaration(functionExpressionAST, funcGenContext);
@@ -345,6 +395,7 @@ namespace mlirgen
             // provide name for it
             auto allowFuncGenContext = GenContext(genContext);
             allowFuncGenContext.clearScopeVars();
+            setFunctionOfUnionReceiver(arrowFunctionAST, allowFuncGenContext);
             // if we set it to value we will not capture 'this' references
             // - except where `this` is the class itself (a static method, a static field's initializer): there is
             // no `this` to capture, and the arrow's `this` is the class as the code around it has it ("can't

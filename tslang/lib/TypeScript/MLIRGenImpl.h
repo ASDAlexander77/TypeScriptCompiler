@@ -5713,6 +5713,12 @@ class MLIRGenImpl
                 isNamedByReceiver = false;
             }
 
+            // ...and a variable of a union or of a `Fn | undefined`, which holds the function and a tag (#2283)
+            if (isNamedByReceiver && type && isa<mlir_ts::UnionType, mlir_ts::OptionalType>(type))
+            {
+                isNamedByReceiver = false;
+            }
+
             // ...as is any function type the function is adapted to: one with other parameters, or with a rest parameter
             // (`const f: (...a: number[]) => number = (a, b) => a + b`, #1683)
             if (isNamedByReceiver && type && mth.isAnyFunctionType(type))
@@ -7404,6 +7410,10 @@ class MLIRGenImpl
         const FunctionPrototypeDOM::TypePtr &funcProto, const GenContext &genContext);
 
     mlir::LogicalResult mlirGen(FunctionDeclaration functionDeclarationAST, const GenContext &genContext);
+
+    void setFunctionOfUnionReceiver(Node function, GenContext &genContext);
+
+    mlir::Type functionTypeOfUnion(mlir::Type type);
 
     ValueOrLogicalResult mlirGen(FunctionExpression functionExpressionAST, const GenContext &genContext);
 
@@ -23497,7 +23507,8 @@ class MLIRGenImpl
         // (`[x => x]`), as a field's is (TSLANG 106); left generic, the array stored the address of a
         // function never made ('llvm.mlir.addressof' op must reference a global)
         if (item != SyntaxKind::SpreadElement && isGenericFunctionReference(itemValue)
-            && !(recevierContext.receiverElementType && mth.isAnyFunctionType(recevierContext.receiverElementType)))
+            && !(recevierContext.receiverElementType && (mth.isAnyFunctionType(recevierContext.receiverElementType)
+                                                         || functionTypeOfUnion(recevierContext.receiverElementType))))
         {
             auto instantiated = instantiateGenericFunctionWithAny(location, itemValue, genContext);
             EXIT_IF_FAILED_OR_NO_VALUE(instantiated)
@@ -23517,7 +23528,10 @@ class MLIRGenImpl
             }
 
             if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(type);
-                arrayType && genContext.inspectArguments && !isa<mlir_ts::StringType>(arrayType.getElementType()))
+                arrayType && genContext.inspectArguments && !isa<mlir_ts::StringType>(arrayType.getElementType())
+                // (-mm=own reads no `any` by key: its text, as before)
+                && !(compileOptions.memoryModel == MemoryModelOwn
+                     && isa<mlir_ts::AnyType, mlir_ts::UnknownType>(arrayType.getElementType())))
             {
                 // (-mm=own: a copy, the text of an `any` holding a string is that string, only lent)
                 auto inspected = callInspectHelper(location, "inspect_each",

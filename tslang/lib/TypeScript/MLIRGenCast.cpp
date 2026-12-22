@@ -3360,6 +3360,16 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             }
         }
 
+        // ...and one given to a union with one function type in it is that one (`new N(n => n * 2)` of `(v: Fn | string)`, #2283)
+        if (isa<mlir_ts::UnionType>(type) && mth.isAnyFunctionType(valueType) && isGenericFunctionReference(value))
+        {
+            if (auto functionType = functionTypeOfUnion(type))
+            {
+                CAST_A(function, location, functionType, value, genContext);
+                return cast(location, type, function, genContext, disableStrictNullCheck);
+            }
+        }
+
         // a generic function given as `any` (`g(r => r)` with `g(a: any)`): nothing gives its untyped
         // parameters types, so they are `any` (TSLANG 106); boxed generic, the box held the address of a
         // function never made ('llvm.mlir.addressof' op must reference a global)
