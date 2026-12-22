@@ -2126,7 +2126,10 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             return callAnyStringHelper(location, value, true, nested, genContext);
         }
 
-        if (mth.isAnyFunctionType(type))
+        // (functions of different types, `[named, arrow]`: a union with no tag, whose pointer was read as a text, #2168)
+        auto functionsUnion = dyn_cast<mlir_ts::UnionType>(type);
+        if (mth.isAnyFunctionType(type)
+            || (functionsUnion && llvm::all_of(functionsUnion.getTypes(), [&](mlir::Type member) { return mth.isAnyFunctionType(member); })))
         {
             std::string name;
             if (auto symbolRefOp = value.getDefiningOp<mlir_ts::SymbolRefOp>())
@@ -2139,6 +2142,11 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             {
                 name.clear();
             }
+
+            // (`Math.max` is "max", a generic's name is without its type arguments)
+            name = StringRef(name).take_until([](char c) { return c == '<'; }).rsplit('.').second.empty()
+                ? StringRef(name).take_until([](char c) { return c == '<'; }).str()
+                : StringRef(name).take_until([](char c) { return c == '<'; }).rsplit('.').second.str();
 
             return V(builder.create<mlir_ts::ConstantOp>(location, stringType,
                 getStringAttr(name.empty() ? "[Function (anonymous)]" : "[Function: " + name + "]")));
