@@ -195,8 +195,9 @@ Still an error, naming the variable or the class:
 - **`00cpp_class_values`:** @cpp classes implemented here, made through a value and called through their
   C++ slots (one by hand, as C++ would), in an array, compared; under gc, rc, none and own.
 - **`00class_captures`:** classes that read the locals of their function: methods, fields, accessors, constructors,
-  subclasses, a local that is written, one class per turn of a loop; under gc, rc, none and own.
-- **`class_value_constructor_error`**, **`class_local_capture_error`**, **`class_field_capture_error`** and
+  subclasses; under gc, rc, none and own. **`00class_captures_written`:** a local that is written, one class per turn
+  of a loop, a class in a class's member; under gc, rc and none.
+- **`class_value_constructor_error`**, **`class_local_capture_error`**, **`class_field_capture_error`**, **`class_capture_*_error`** and
   **`cpp_class_value_error`:** the errors.
 
 ## 6. Mixins
