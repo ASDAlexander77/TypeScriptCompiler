@@ -1430,7 +1430,11 @@ namespace mlirgen
 
     mlir::LogicalResult MLIRGenImpl::closeDestructuredIterator(mlir::Location location, mlir::Value iterator, const GenContext &genContext)
     {
-        auto returnType = evaluateProperty(location, iterator, "return", genContext);
+        // (a generator under -mm=own has a method of its own for it, #2106)
+        std::string closeName = compileOptions.memoryModel == MemoryModelOwn
+                && evaluateProperty(location, iterator, GENERATOR_CLOSE_NAME, genContext)
+            ? GENERATOR_CLOSE_NAME : "return";
+        auto returnType = evaluateProperty(location, iterator, closeName, genContext);
         if (!returnType || lastIteratorDone.getParentBlock() != builder.getInsertionBlock())
         {
             return mlir::success();
@@ -1465,7 +1469,7 @@ namespace mlirgen
             returnArgs.push_back(nf.createPropertyAccessExpression(nf.createIdentifier(S(".closed_result")), nf.createIdentifier(S("value"))));
         }
 
-        auto returnAccess = nf.createPropertyAccessExpression(nf.createIdentifier(S(".closed_it")), nf.createIdentifier(S("return")));
+        auto returnAccess = nf.createPropertyAccessExpression(nf.createIdentifier(S(".closed_it")), nf.createIdentifier(stows(closeName)));
         auto close = nf.createExpressionStatement(
             isa<mlir_ts::OptionalType>(returnType)
                 ? (Expression)nf.createCallChain(returnAccess, nf.createToken(SyntaxKind::QuestionDotToken), undefined, returnArgs)
@@ -5239,6 +5243,12 @@ namespace mlirgen
             }
 
             recursiveAliasOfBody[type] = alias;
+            if (recursiveBoxAliases.contains(fullName))
+            {
+                (void)mlir_ts::RecursiveAliasType::get(builder.getContext(), builder.getStringAttr(fullName + RECURSIVE_ALIAS_BOX_SUFFIX))
+                    .setBody(type);
+            }
+
             if (recursiveDictionaryAliases.contains(fullName))
             {
                 GenContext dictionaryGenContext{};

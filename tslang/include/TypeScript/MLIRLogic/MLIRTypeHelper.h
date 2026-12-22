@@ -2285,6 +2285,16 @@ class MLIRTypeHelper
         {
             return true;
         }
+
+        if (auto body = boxedAliasBody(destType))
+        {
+            return canCastFromTo(location, srcType, body);
+        }
+
+        if (auto body = boxedAliasBody(srcType))
+        {
+            return canCastFromTo(location, body, destType);
+        }
         
         if (canWideTypeWithoutDataLoss(srcType, destType))
         {
@@ -2782,6 +2792,14 @@ class MLIRTypeHelper
         return canWideTypeWithoutDataLoss(srcElementType, dstElementType);
     }
 
+    // the alias a tuple's element holds in a box (recursiveAliasTupleElement), none for any other type
+    static mlir::Type boxedAliasBody(mlir::Type type)
+    {
+        auto arrayType = dyn_cast_or_null<mlir_ts::ArrayType>(type);
+        auto alias = arrayType ? dyn_cast<mlir_ts::RecursiveAliasType>(arrayType.getStoredElement()) : mlir_ts::RecursiveAliasType();
+        return alias && alias.getName().getValue().ends_with(RECURSIVE_ALIAS_BOX_SUFFIX) ? alias.getBody() : mlir::Type();
+    }
+
     bool canWideTypeWithoutDataLoss(mlir::Type srcType, mlir::Type dstType)
     {
         if (!srcType || !dstType)
@@ -2792,6 +2810,16 @@ class MLIRTypeHelper
         if (srcType == dstType)
         {
             return true;
+        }
+
+        if (auto body = boxedAliasBody(dstType))
+        {
+            return canWideTypeWithoutDataLoss(srcType, body);
+        }
+
+        if (auto body = boxedAliasBody(srcType))
+        {
+            return canWideTypeWithoutDataLoss(body, dstType);
         }
 
         if (isa<mlir::IntegerType>(srcType) || isa<mlir::IndexType>(srcType))

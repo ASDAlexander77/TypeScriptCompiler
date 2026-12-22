@@ -7512,10 +7512,14 @@ class MLIRGenImpl
         FunctionLikeDeclarationBase functionLikeDeclarationBaseAST, mlir::Location location,
         const GenContext *genContext = nullptr);
 
+    void addGeneratorCloseMethod(NodeFactory &nf, FunctionLikeDeclarationBase functionLikeDeclarationBaseAST,
+                                 NodeArray<ObjectLiteralElementLike> &generatorObjectProperties);
+
     void addGeneratorFinishMethods(NodeFactory &nf, FunctionLikeDeclarationBase functionLikeDeclarationBaseAST,
                                    NodeArray<ObjectLiteralElementLike> &generatorObjectProperties);
     void addGeneratorResumeMethods(NodeFactory &nf, FunctionLikeDeclarationBase functionLikeDeclarationBaseAST,
-                                   TypeNode yieldType, NodeArray<ObjectLiteralElementLike> &generatorObjectProperties);
+                                   TypeNode yieldType, NodeArray<ObjectLiteralElementLike> &generatorObjectProperties,
+                                   bool optionalReturnValue = false);
 
     mlir::LogicalResult mlirGenGeneratorResumeChecks(mlir::Location location, const GenContext &genContext);
 
@@ -11372,10 +11376,10 @@ class MLIRGenImpl
         // A loop left before its iterator is done - by `break` or `return` - closes it: its `return()` is called, and a
         // generator runs its `finally` blocks (#1875). `{ let .b = ..., .c = .b.next(); try { for (; !.c.done; ...) ... }
         // finally { if (!.c.done) .b.return(.c.value); } }`. Only where the body can leave so and the iterator has a
-        // `return`; not in a body that awaits, or yields in a generator with no return() of its own, nor under -mm=own, whose return() is limited.
+        // `return`; not in a body that awaits, or yields in a generator with no return() of its own.
         auto leavesEarly = false;
         auto suspends = false;
-        if (compileOptions.memoryModel != MemoryModelOwn && !forOfStatementAST->awaitModifier)
+        if (!forOfStatementAST->awaitModifier)
         {
             // (the body itself, `for (const x of it) return x;`: the visitors below look only inside of it)
             auto bodyKind = (SyntaxKind)forOfStatementAST->statement;
@@ -11409,8 +11413,13 @@ class MLIRGenImpl
             awaits.visit(forOfStatementAST->statement);
         }
 
-        auto returnType = leavesEarly && !suspends && declarations.size() == 2
-            ? evaluateProperty(location, exprValue, "return", genContext) : mlir::Type();
+        // (under -mm=own `.b` may be declared already, a borrow)
+        auto closes = leavesEarly && !suspends && (declarations.size() == 2 || compileOptions.memoryModel == MemoryModelOwn);
+        // (a generator under -mm=own has a method of its own for it: its return() would keep the value the loop lends, #2106)
+        auto closeName = closes && compileOptions.memoryModel == MemoryModelOwn
+                && evaluateProperty(location, exprValue, GENERATOR_CLOSE_NAME, genContext)
+            ? GENERATOR_CLOSE_NAME : "return";
+        auto returnType = closes ? evaluateProperty(location, exprValue, closeName, genContext) : mlir::Type();
         if (returnType)
         {
             NodeArray<Statement> outer;
@@ -11436,7 +11445,7 @@ class MLIRGenImpl
             }
             // (an optional `return?(): ...`, an Iterator's: called where it is there, `_b.return?.()`; a plain call of it calls
             // what is there, #2023)
-            auto returnAccess = nf.createPropertyAccessExpression(_b, nf.createIdentifier(S("return")));
+            auto returnAccess = nf.createPropertyAccessExpression(_b, nf.createIdentifier(stows(std::string(closeName))));
             auto close = nf.createExpressionStatement(
                 isa<mlir_ts::OptionalType>(returnType)
                     ? (Expression)nf.createCallChain(returnAccess, nf.createToken(SyntaxKind::QuestionDotToken), undefined, returnArgs)
@@ -23162,6 +23171,12 @@ class MLIRGenImpl
         void setReceiverTo(GenContext &noReceiverGenContext)
         {
             noReceiverGenContext.receiverType = (receiverElementType) ? receiverElementType : mlir::Type();
+            // (an element held in a box is made as what the box holds, then cast to the box, #2223)
+            if (auto body = MLIRTypeHelper::boxedAliasBody(receiverElementType))
+            {
+                noReceiverGenContext.receiverType = body;
+            }
+
             // an arrow given to an array of functions takes its result type as given to a variable of the type
             // (`(() => D)[] = [() => new Sq()]`, #1954: "return type 'Sq' is not 'D'")
             if (receiverElementType
@@ -31209,6 +31224,8 @@ class MLIRGenImpl
 
     mlir::Type recursiveAliasDictionary(TypeNode valueType, const GenContext &genContext);
 
+    mlir::Type recursiveAliasTupleElement(TypeNode elementType, bool onlyOne, const GenContext &genContext);
+
     mlir::Type getValueRefType(mlir::Type elementType);
 
     mlir_ts::NamedGenericType getNamedGenericType(StringRef name);
@@ -34438,6 +34455,8 @@ class MLIRGenImpl
     llvm::StringSet<> recursiveTypeAliases;
     // ...and as the values of a dictionary inside themselves (recursiveAliasDictionary)
     llvm::StringSet<> recursiveDictionaryAliases;
+    // ...and as elements of a tuple inside themselves (recursiveAliasTupleElement)
+    llvm::StringSet<> recursiveBoxAliases;
     // ...and the aliases that are arrays of themselves, while they are expanded: their elements (getArrayOfRecursiveElement)
     llvm::StringMap<mlir_ts::RecursiveAliasType> arrayAliasElements;
     llvm::DenseMap<mlir::Type, mlir::Type> recursiveAliasOfBody;

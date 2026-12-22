@@ -1,6 +1,7 @@
 #include "TypeScript/Config.h"
 #include "TypeScript/TypeScriptDialect.h"
 #include "TypeScript/TypeScriptOps.h"
+#include "TypeScript/Defines.h"
 
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/IR/DialectImplementation.h"
@@ -106,7 +107,31 @@ LogicalResult RecursiveAliasType::setBody(::mlir::Type body)
     auto aliasOf = [&](::mlir::Type member) {
         auto arrayType = dyn_cast<ArrayType>(member);
         auto alias = arrayType ? dyn_cast<RecursiveAliasType>(arrayType.getStoredElement()) : RecursiveAliasType();
-        return alias && alias.getBody() == elementType ? alias : RecursiveAliasType();
+        if (!alias || alias.getBody() != elementType)
+        {
+            return RecursiveAliasType();
+        }
+
+        // (the box a tuple holds it in: the alias itself)
+        auto name = alias.getName().getValue();
+        return name.consume_back(RECURSIVE_ALIAS_BOX_SUFFIX)
+            ? RecursiveAliasType::get(alias.getContext(), StringAttr::get(alias.getContext(), name)) : alias;
+    };
+
+    // `type Ast = number | [string, Ast[]]`: the elements of its tuple (#2223)
+    auto aliasOfTuple = [&](::mlir::Type member) {
+        if (auto tupleType = dyn_cast<TupleType>(member))
+        {
+            for (auto &field : tupleType.getFields())
+            {
+                if (auto alias = aliasOf(field.type))
+                {
+                    return alias;
+                }
+            }
+        }
+
+        return RecursiveAliasType();
     };
 
     // `type Fn = (xs: Fn[]) => number`: its parameters and what it returns
@@ -142,9 +167,18 @@ LogicalResult RecursiveAliasType::setBody(::mlir::Type body)
             {
                 return alias;
             }
+
+            if (auto alias = aliasOfTuple(member))
+            {
+                return alias;
+            }
         }
     }
     else if (auto alias = aliasOf(elementType))
+    {
+        return alias;
+    }
+    else if (auto alias = aliasOfTuple(elementType))
     {
         return alias;
     }

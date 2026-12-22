@@ -721,6 +721,10 @@
 // 1 throwing GENERATOR_THROWN_NAME at its yield, 2 returning there (its finally blocks run)
 #define GENERATOR_MODE_NAME ".mode"
 #define GENERATOR_THROWN_NAME ".thrown"
+// a generator's hidden method that finishes it, for a loop left early (-mm=own)
+#define GENERATOR_CLOSE_NAME "__close"
+// the box a tuple holds the alias it is in by (`type Ast = number | [string, Ast, Ast]`)
+#define RECURSIVE_ALIAS_BOX_SUFFIX "[box]"
 #define OBJECT_DICTIONARY_CLASS_NAME "ObjectDictionary"
 // in the name of a class expression whose name another class has: what follows the name written (renameClassExpressionsOfOneName)
 #define CLASS_EXPRESSION_COPY_MARK "$ce"
