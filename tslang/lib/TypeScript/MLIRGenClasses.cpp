@@ -557,10 +557,18 @@ namespace mlirgen
         // a discovery pass types the fields whose initializers read the others now that those are laid
         // out (`fn = () => this.prop`), for the constructor it makes to read them (`this.fn()`); again
         // once the members are declared, which an initializer may read too (an abstract property's)
-        if (genContext.allowPartialResolve && mlir::failed(mlirGenClassRetypeFields(newClassPtr, classGenContext, false)))
+        // (and the real pass of a generic class's instance the discovery pass did not make: an arrow field reading `this`
+        // was an `any` there, its calls made through an adapter, #2130. One reading a member stays so.)
+        if ((genContext.allowPartialResolve || isGenericClass)
+            && mlir::failed(mlirGenClassRetypeFields(newClassPtr, classGenContext, false)))
         {
             setProcessingState(newClassPtr, ProcessingStages::ErrorInStorageClass, genContext);
             return {mlir::failure(), ""};
+        }
+
+        if (!genContext.allowPartialResolve)
+        {
+            newClassPtr->fieldsTypedAfterMembers.clear();
         }
 
         setProcessingState(newClassPtr, ProcessingStages::ProcessedStorageClass, genContext);
@@ -3616,7 +3624,7 @@ namespace mlirgen
                 return mlir::success();
             }
 
-            if (init && !isAccessor && genContext.allowPartialResolve)
+            if (init && !isAccessor && (genContext.allowPartialResolve || genContext.specialization))
             {
                 newClassPtr->fieldsTypedAfterMembers.push_back(propertyDeclaration);
                 fieldInfos.push_back({fieldId, getAnyType(), false, accessLevel});

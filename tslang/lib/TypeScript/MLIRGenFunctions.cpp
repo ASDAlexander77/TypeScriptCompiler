@@ -1105,6 +1105,8 @@ namespace mlirgen
         // it, and names this one - so that the other finds this one, and this one is done on the next try. A
         // function's entry is the one it is registered with; a method's is taken out by mlirGenClassMethodMember,
         // which registers the method as what it is (GENERATOR_SELF_METHOD_ORDER marks it).
+        // An instance of a generic method has no such entry: nothing would take it out, and every later call of the method,
+        // of other types too, was a call of that instance (#2120). It is found by the types given, as any instance.
         if (detectReturnType
             && (functionLikeDeclarationBaseAST->internalFlags & InternalFlags::GeneratorWrapper) == InternalFlags::GeneratorWrapper
             && functionLikeDeclarationBaseAST->type && funcType && funcType.getNumResults() > 0
@@ -1117,7 +1119,7 @@ namespace mlirgen
                 auto classInfo = getClassInfoByFullName(classType.getName().getValue());
                 auto methodName = MLIRHelper::getName(functionLikeDeclarationBaseAST->name);
                 auto isStatic = hasModifier(functionLikeDeclarationBaseAST, SyntaxKind::StaticKeyword);
-                if (classInfo && !methodName.empty() && classInfo->getMethodIndexExact(methodName, isStatic) < 0)
+                if (classInfo && !methodName.empty() && !isGenericInstance && classInfo->getMethodIndexExact(methodName, isStatic) < 0)
                 {
                     classInfo->methods.push_back({methodName, funcType, fullName.str(), isStatic, false, false, -1,
                                                   GENERATOR_SELF_METHOD_ORDER, mlir_ts::AccessLevel::Public, std::string()});
@@ -1139,7 +1141,7 @@ namespace mlirgen
             auto classInfo = classType ? getClassInfoByFullName(classType.getName().getValue()) : ClassInfo::TypePtr();
             auto methodName = MLIRHelper::getName(functionLikeDeclarationBaseAST->name);
             auto isStatic = hasModifier(functionLikeDeclarationBaseAST, SyntaxKind::StaticKeyword);
-            if (classInfo && !methodName.empty() && classInfo->getMethodIndexExact(methodName, isStatic) < 0)
+            if (classInfo && !methodName.empty() && !isGenericInstance && classInfo->getMethodIndexExact(methodName, isStatic) < 0)
             {
                 classInfo->methods.push_back({methodName, funcType, fullName.str(), isStatic, false, false, -1,
                                               GENERATOR_SELF_METHOD_ORDER, mlir_ts::AccessLevel::Public, std::string()});

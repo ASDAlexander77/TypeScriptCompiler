@@ -2269,12 +2269,32 @@ namespace mlirgen
             return mlir::failure();
         }
 
+        // `a + 1` of an `any`: joined or added by what it holds, as two `any`s are - it was read as a number, "a" + 1 gave
+        // NaN (#2117)
+        auto besideNumber = false;
+        if (opCode == SyntaxKind::PlusToken && leftExpressionValue && rightExpressionValue)
+        {
+            auto isNumber = [&](mlir::Type type) { return mth.isNumericType(mth.stripLiteralType(type)); };
+            if (isa<mlir_ts::AnyType>(leftExpressionValue.getType()) && isNumber(rightExpressionValue.getType()))
+            {
+                CAST_A(rightAny, location, getAnyType(), rightExpressionValue, genContext);
+                rightExpressionValue = rightAny;
+                besideNumber = true;
+            }
+            else if (isa<mlir_ts::AnyType>(rightExpressionValue.getType()) && isNumber(leftExpressionValue.getType()))
+            {
+                CAST_A(leftAny, location, getAnyType(), leftExpressionValue, genContext);
+                leftExpressionValue = leftAny;
+                besideNumber = true;
+            }
+        }
+
         // `a + b` of two `any`s: a string or a number - or a bigint - known at run time (mlirGenAnyPlusAny)
         if (opCode == SyntaxKind::PlusToken && leftExpressionValue && rightExpressionValue &&
             isa<mlir_ts::AnyType>(leftExpressionValue.getType())
             && isa<mlir_ts::AnyType>(rightExpressionValue.getType()))
         {
-            auto resultAny = mlirGenAnyPlusAny(location, leftExpressionValue, rightExpressionValue, genContext);
+            auto resultAny = mlirGenAnyPlusAny(location, leftExpressionValue, rightExpressionValue, genContext, besideNumber);
             EXIT_IF_FAILED_OR_NO_VALUE(resultAny)
             if (saveResult)
             {
@@ -7886,7 +7906,8 @@ namespace mlirgen
                     lengthType = mth.stripLiteralType(lengthType);
                 }
 
-                if (lengthType && isa<mlir_ts::NumberType, mlir::IntegerType, mlir::FloatType>(lengthType))
+                // (`new Array(b.length)`: a length is an index, #2129)
+                if (lengthType && isa<mlir_ts::NumberType, mlir::IntegerType, mlir::FloatType, mlir::IndexType>(lengthType))
                 {
                     auto array = NewArray(location, receiverArray, newExpression->arguments, genContext);
                     // (the array `fill` is called on: its value under -mm=own, #2028)

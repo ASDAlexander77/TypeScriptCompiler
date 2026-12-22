@@ -2513,6 +2513,18 @@ namespace mlirgen
             return getConditionalType(checkType, extendsType, trueType, falseType);
         }
 
+        // (`string | D | undefined` is held as an optional of the union: each of its members and undefined, #2118)
+        if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(checkType))
+        {
+            if (auto valueUnion = dyn_cast<mlir_ts::UnionType>(optionalType.getElementType());
+                valueUnion && conditionalTypeNode->checkType == SyntaxKind::TypeReference)
+            {
+                SmallVector<mlir::Type> members(valueUnion.getTypes().begin(), valueUnion.getTypes().end());
+                members.push_back(getUndefinedType());
+                checkType = mlir_ts::UnionType::get(builder.getContext(), members);
+            }
+        }
+
         if (auto unionType = dyn_cast<mlir_ts::UnionType>(checkType))
         {
             // we need to have original type to infer types from union
@@ -2544,7 +2556,8 @@ namespace mlirgen
                 }
             }            
 
-            return getUnionType(results);
+            // (a union of none is never: it was the empty tuple, `[]`)
+            return results.empty() ? mlir::Type(getNeverType()) : getUnionType(results);
         }
 
         return processConditionalForType(conditionalTypeNode, checkType, extendsType, mlir::Type(), condTypeGenContext);
