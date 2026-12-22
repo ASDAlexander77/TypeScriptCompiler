@@ -1754,6 +1754,9 @@ class MLIRGenImpl
         // for generic methods/types
         clearState(blockAST->statements);
 
+        // (for settleCapturesOfBlockFunctions)
+        MLIRValueGuard<const NodeArray<Statement> *> blockStatementsGuard(statementsOfBlock);
+        statementsOfBlock = &blockAST->statements;
 
         // NPU calls one after another (npuLaunch, npuRun, npuMatMul whose arguments are names and numbers): a group,
         // which the runtime runs as one graph (NpuRuntime.c's npuGroupRun)
@@ -5436,6 +5439,8 @@ class MLIRGenImpl
     ValueOrLogicalResult processDeclarationObjectBindingPatternSubPath(
         mlir::Location location, BindingElement objectBindingElement, mlir::Type type, mlir::Value init, const GenContext &genContext);
 
+    ValueOrLogicalResult mlirGenRestOfDictionary(mlir::Location location, ObjectBindingPattern objectBindingPattern,
+                                                 mlir::Value dictionary, const GenContext &genContext);
     ValueOrLogicalResult processDeclarationObjectBindingPatternSubPathSpread(
         mlir::Location location, ObjectBindingPattern objectBindingPattern, mlir::Type type, mlir::Value init, const GenContext &genContext);
 
@@ -12163,7 +12168,7 @@ class MLIRGenImpl
         llvm::SmallDenseSet<uint32_t> ids;
         for (auto member : unionType.getTypes())
         {
-            auto id = TypeOfOpHelper::layoutIdOf(TypeOfOpHelper::typeOfBaseType(member));
+            auto id = mth.isAnyFunctionType(member) ? 0 : TypeOfOpHelper::layoutIdOf(TypeOfOpHelper::typeOfBaseType(member));
             if (!id && oneClass && isa<mlir_ts::ClassType>(member))
             {
                 oneClass = false;
@@ -13682,6 +13687,13 @@ class MLIRGenImpl
         {
             auto read = classKeyRead->second;
             classKeyReads.erase(classKeyRead);
+            if (read.mayMiss)
+            {
+                emitError(location) << TSLANG_CODE(20113) << "Element access with a non-constant index is not supported on this type; "
+                                       "an object's fields can't be written by a key that may be any string: use a Record<string, T>";
+                return mlir::failure();
+            }
+
             auto written = mlirGenClassKeyWrite(location, read.object, read.keyString, read.names, rightExpressionValue, genContext);
             if (leftDefiningOp->getNumResults() == 1 && leftDefiningOp->use_empty())
             {
@@ -20233,6 +20245,9 @@ class MLIRGenImpl
     // - and those the closures in each assign
     SmallVector<std::shared_ptr<llvm::StringSet<>>> closureAssignedNamesStack;
 
+    // the values of a binding pattern's computed keys, by the key's place in the source (mlirGenRestOfDictionary)
+    llvm::DenseMap<int, mlir::Value> computedBindingKeys;
+
     // a narrowed name's value (addSafeCastStatement's SafeCastOp) -> the variable it narrows, as the name was registered
     llvm::DenseMap<mlir::Value, std::pair<mlir::Value, VariableDeclarationDOM::TypePtr>> narrowedOrigins;
 
@@ -20779,6 +20794,9 @@ class MLIRGenImpl
     void ensureAnyCallAdapter(mlir::Location location, mlir::Type funcType, const GenContext &genContext);
 
     // a TypeError unless the `any` value holds a function (a cast from `any` to a function type)
+    std::optional<ValueOrLogicalResult> castAnyToFunction(mlir::Location location, mlir::Type type, mlir::Value value,
+                                                          const GenContext &genContext);
+    mlir::Value anyInvokeFunction(mlir::Location location, const GenContext &genContext);
     mlir::LogicalResult mlirGenAnyCheckFunction(mlir::Location location, mlir::Value value, const GenContext &genContext);
 
     // the text of a statement that throws a TypeError with `message` (a string without the default library)
@@ -20947,7 +20965,7 @@ class MLIRGenImpl
     std::optional<ValueOrLogicalResult> mlirGenObjectKeyRead(mlir::Location location, mlir::Value object, mlir::Value key,
                                                              const GenContext &genContext);
     ValueOrLogicalResult mlirGenClassKeyRead(mlir::Location location, mlir::Value object, mlir::Value key,
-                                             ArrayRef<std::string> names, const GenContext &genContext);
+                                             ArrayRef<std::string> names, const GenContext &genContext, bool mayMiss = false);
     ValueOrLogicalResult mlirGenClassKeyWrite(mlir::Location location, mlir::Value object, mlir::Value keyString,
                                               ArrayRef<std::string> names, mlir::Value value, const GenContext &genContext);
     struct ClassKeyRead
@@ -20955,6 +20973,8 @@ class MLIRGenImpl
         mlir::Value object;
         mlir::Value keyString;
         SmallVector<std::string> names;
+        // the key is any string: it may be none of the names (read only)
+        bool mayMiss = false;
     };
     // the reads mlirGenClassKeyRead made, which a write to turns into stores
     llvm::DenseMap<mlir::Value, ClassKeyRead> classKeyReads;
@@ -32282,6 +32302,11 @@ class MLIRGenImpl
     // declared further on): discovered again where they are next made (discoverFunctionReturnTypeAndCapturedVars)
     // a class's static block being generated: a global constructor, out of the function the class is declared in
     int classStaticBlockDepth = 0;
+
+    // the statements of the block being generated, and whether the captures of its functions are being settled
+    const NodeArray<Statement> *statementsOfBlock = nullptr;
+    bool settlingCaptures = false;
+    void settleCapturesOfBlockFunctions(FunctionDeclaration functionDeclarationAST, const GenContext &genContext);
 
     llvm::StringSet<> functionsWithUnresolvedReturn;
     // dry runs run again in a row with the type the last found (discoverFunctionReturnTypeAndCapturedVars)

@@ -2115,9 +2115,15 @@ namespace mlirgen
                 // of theirs - whose captures it has to capture too. Discovered once, it captured nothing: "'ts.Capture' op
                 // using value defined outside the region", #2049)
                 auto nestedInFunction = genContext.funcOp && genContext.funcOp != genContext.rootStatementsFuncOp;
-                if (passResult->hasUnresolvedReturn && (!hasExplicitReturnType || nestedInFunction))
+                // (nor when the call is not in a `return`: `let v = term();`, #2104)
+                if ((passResult->hasUnresolvedReturn && (!hasExplicitReturnType || nestedInFunction))
+                    || (passResult->hasUnresolvedCall && nestedInFunction))
                 {
-                    functionsWithUnresolvedReturn.insert(name);
+                    if (!functionsWithUnresolvedReturn.insert(name).second)
+                    {
+                        // (found again, still to be found once more: a call of it reads what it is now)
+                        functionsWithUnresolvedReturnRediscovered.insert(name);
+                    }
                 }
                 else if (functionsWithUnresolvedReturn.erase(name))
                 {
@@ -2307,8 +2313,78 @@ namespace mlirgen
         }
 
         mlir::OpBuilder::InsertionGuard guard(builder);
+        settleCapturesOfBlockFunctions(functionDeclarationAST, funcGenContext);
         auto res = mlirGenFunctionLikeDeclaration(functionDeclarationAST, funcGenContext);
         return std::get<0>(res);
+    }
+
+    // Functions of one block that call each other in a circle (a parser's `expr`, `term`, `factor`, `expr` again): each
+    // captures what the ones it calls capture, and the first is discovered when the others are not known. Before the
+    // first of them is generated they are all discovered again, until none captures more than it did (#2104).
+    void MLIRGenImpl::settleCapturesOfBlockFunctions(FunctionDeclaration functionDeclarationAST, const GenContext &genContext)
+    {
+        if (settlingCaptures || !statementsOfBlock || !genContext.funcOp || genContext.funcOp == genContext.rootStatementsFuncOp
+            || genContext.dummyRun || !functionDeclarationAST->body
+            || !functionsWithUnresolvedReturn.contains(std::get<0>(getNameOfFunction(functionDeclarationAST, genContext))))
+        {
+            return;
+        }
+
+        SmallVector<std::pair<FunctionDeclaration, std::string>> functions;
+        for (auto statement : *statementsOfBlock)
+        {
+            if (statement != SyntaxKind::FunctionDeclaration)
+            {
+                continue;
+            }
+
+            auto function = statement.as<FunctionDeclaration>();
+            auto fullName = std::get<0>(getNameOfFunction(function, genContext));
+            if (function->body && !function->asteriskToken && !hasModifier(function, SyntaxKind::AsyncKeyword)
+                && functionsWithUnresolvedReturn.contains(fullName))
+            {
+                functions.push_back({function, fullName});
+            }
+        }
+
+        if (functions.size() < 2)
+        {
+            return;
+        }
+
+        MLIRValueGuard<bool> settlingGuard(settlingCaptures);
+        settlingCaptures = true;
+        auto captured = [&]() {
+            size_t count = 0;
+            for (auto &[function, fullName] : functions)
+            {
+                if (auto found = getCaptureVarsMap().find(fullName); found != getCaptureVarsMap().end())
+                {
+                    count += found->getValue().size();
+                }
+            }
+
+            return count;
+        };
+
+        // (each round takes what a function captures one call further)
+        for (size_t round = 0; round <= functions.size(); round++)
+        {
+            auto before = captured();
+            for (auto &[function, fullName] : functions)
+            {
+                auto [funcOp, funcProto, result, isGeneric] = mlirGenFunctionPrototype(function, genContext);
+                if (mlir::succeeded(result) && funcOp && !isGeneric)
+                {
+                    registerFunctionOp(funcProto, funcOp);
+                }
+            }
+
+            if (round > 0 && captured() == before)
+            {
+                break;
+            }
+        }
     }
 
     // return(value: T) and throw(e) of a generator typed Generator<T, ...>, as JavaScript's: a generator paused at a
@@ -4880,6 +4956,13 @@ namespace mlirgen
                                            mlir::Value thisValue, bool addGenericAttrFlag,
                                            const GenContext &genContext)
     {
+        // (one to be discovered again may capture more than is known of it, and so may the function that calls it, #2104)
+        if (genContext.passResult && functionsWithUnresolvedReturn.contains(name)
+            && (!genContext.funcOp || mlir_ts::FuncOp(genContext.funcOp).getName() != name))
+        {
+            genContext.passResult->hasUnresolvedCall = true;
+        }
+
         // check if required capture of vars
         auto captureVars = getCaptureVarsMap().find(name);
         if (captureVars != getCaptureVarsMap().end())

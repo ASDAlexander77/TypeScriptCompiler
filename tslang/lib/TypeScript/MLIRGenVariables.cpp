@@ -1296,6 +1296,12 @@ namespace mlirgen
         {
             if (element == SyntaxKind::OmittedExpression)
             {
+                // (a hole takes its value too: `const [x, , z] = iterable` gave z the second one, #2097)
+                if (isIterator && mlir::failed(callIteratorNext(location, init, nullptr, genContext).result))
+                {
+                    return mlir::failure();
+                }
+
                 continue;
             }
 
@@ -1409,6 +1415,8 @@ namespace mlirgen
             auto keyResult = mlirGen(keyExpression, genContext);
             EXIT_IF_FAILED_OR_NO_VALUE(keyResult)
             auto keyValue = V(keyResult);
+            // (for the pattern's `...rest`, which leaves the key out: processDeclarationObjectBindingPatternSubPathSpread)
+            computedBindingKeys[objectBindingElement->propertyName->pos] = keyValue;
             MLIRCodeLogic mcl(builder, compileOptions);
             auto constant = mcl.ExtractAttr(keyValue);
             if (!constant)
@@ -1437,6 +1445,13 @@ namespace mlirgen
         else
         {
             fieldName = getFieldNameFromBindingElement(objectBindingElement);
+        }
+
+        // (`m.groups!` of a RegExp's match stays a dictionary that may be undefined, #2099)
+        if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(init.getType());
+            optionalType && dictionaryClassInfoOf(optionalType.getElementType(), genContext))
+        {
+            init = builder.create<mlir_ts::ValueOp>(location, optionalType.getElementType(), init);
         }
 
         // a dictionary's entries are no fields: `const { a } = dict` reads `dict["a"]`
@@ -1634,11 +1649,100 @@ namespace mlirgen
         return subInit; 
     }
 
+    // `const { [id]: x, b, ...rest } = dict`: a copy of the dictionary without the keys the pattern names (its class's own
+    // fields were taken for the rest: "Property 'index' is private", #2098). A function made here from source, one for
+    // each number of keys.
+    ValueOrLogicalResult MLIRGenImpl::mlirGenRestOfDictionary(mlir::Location location, ObjectBindingPattern objectBindingPattern,
+                                                              mlir::Value dictionary, const GenContext &genContext)
+    {
+        SmallVector<mlir::Value, 4> operands{dictionary};
+        for (auto objectBindingElement : objectBindingPattern->elements)
+        {
+            if (objectBindingElement->dotDotDotToken)
+            {
+                continue;
+            }
+
+            mlir::Value key;
+            if (objectBindingElement->propertyName == SyntaxKind::ComputedPropertyName)
+            {
+                key = computedBindingKeys.lookup(objectBindingElement->propertyName->pos);
+            }
+            else if (auto fieldName = getFieldNameFromBindingElement(objectBindingElement))
+            {
+                auto nameAttr = dyn_cast<mlir::StringAttr>(fieldName);
+                auto indexAttr = dyn_cast<mlir::IntegerAttr>(fieldName);
+                if (nameAttr || indexAttr)
+                {
+                    key = builder.create<mlir_ts::ConstantOp>(
+                        location, getStringType(),
+                        nameAttr ? nameAttr : builder.getStringAttr(std::to_string(indexAttr.getValue().getSExtValue())));
+                }
+            }
+
+            if (!key)
+            {
+                emitError(location) << TSLANG_CODE(20886) << "the rest of a dictionary can't be taken: a key of the pattern is not known";
+                return mlir::failure();
+            }
+
+            CAST(key, location, getStringType(), key, genContext);
+            operands.push_back(key);
+        }
+
+        auto count = std::to_string(operands.size() - 1);
+        // ("_" in front of "__", as the scanner puts it)
+        auto restName = ".dictionary_rest" + count;
+        auto rest = resolveIdentifier(location, restName, genContext);
+        if (!rest)
+        {
+            std::string dictionaryOfT = std::string(OBJECT_DICTIONARY_CLASS_NAME) + "<T>";
+            std::string src = "function __dictionary_rest" + count + "<T>(source: " + dictionaryOfT;
+            for (size_t index = 1; index < operands.size(); index++)
+            {
+                src += ", k" + std::to_string(index) + ": string";
+            }
+
+            src += ") {\nconst rest = new " + dictionaryOfT + "();\nfor (const k in source) {\n";
+            for (size_t index = 1; index < operands.size(); index++)
+            {
+                src += "if (k == k" + std::to_string(index) + ") continue;\n";
+            }
+
+            src += "rest[k] = source[k];\n}\nreturn rest;\n}\n";
+            MLIRLocationGuard vgLoc(overwriteLoc);
+            overwriteLoc = location;
+            if (mlir::failed(parsePartialStatements(stows(src))))
+            {
+                return mlir::failure();
+            }
+
+            rest = resolveIdentifier(location, restName, genContext);
+            if (!rest)
+            {
+                return mlir::failure();
+            }
+        }
+
+        return mlirGenCallExpression(location, rest, {}, operands, genContext);
+    }
+
     ValueOrLogicalResult MLIRGenImpl::processDeclarationObjectBindingPatternSubPathSpread(
         mlir::Location location, ObjectBindingPattern objectBindingPattern, mlir::Type type, mlir::Value init, const GenContext &genContext)
     {
         mlir::Value subInit;
         mlir::Type subInitType;
+
+        if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(init.getType());
+            optionalType && dictionaryClassInfoOf(optionalType.getElementType(), genContext))
+        {
+            init = builder.create<mlir_ts::ValueOp>(location, optionalType.getElementType(), init);
+        }
+
+        if (dictionaryClassInfoOf(init.getType(), genContext))
+        {
+            return mlirGenRestOfDictionary(location, objectBindingPattern, init, genContext);
+        }
 
         // the rest of an array is an object of its other indices and `length`; nothing here makes one
         // (it was cast to an empty tuple, with an "invalid cast" warning)
@@ -1790,6 +1894,14 @@ namespace mlirgen
                 if (std::find_if(names.begin(), names.end(), [&] (auto& item) { return item == fieldInfo.id; }) == names.end())
                 {
                     // filter;
+                    // (an interface's `a?: string` is stored so its absence is kept: read as a string, an absent one was a
+                    // null field of the rest, a key of it, #2105)
+                    if (isa<mlir_ts::InterfaceType>(init.getType()) && fieldInfo.isConditional
+                        && !isa<mlir_ts::OptionalType, mlir_ts::AnyType>(fieldInfo.type))
+                    {
+                        fieldInfo.type = mlir_ts::OptionalType::get(fieldInfo.type);
+                    }
+
                     destTupleFields.push_back(fieldInfo);
                 }
             }
@@ -2919,11 +3031,18 @@ namespace mlirgen
             {
                 NodeFactory voidFactory(NodeFactoryFlags::None);
                 resultType = voidFactory.createToken(SyntaxKind::VoidKeyword);
+                // (an async one's: a promise of nothing)
+                if (hasModifier(function, SyntaxKind::AsyncKeyword))
+                {
+                    NodeArray<TypeNode> typeArguments;
+                    typeArguments.push_back(resultType);
+                    resultType = voidFactory.createTypeReferenceNode(voidFactory.createIdentifier(S("Promise")), typeArguments);
+                }
             }
         }
 
         if (!resultType || (function->typeParameters && function->typeParameters.size() > 0)
-            || hasModifier(function, SyntaxKind::AsyncKeyword) || function->asteriskToken)
+            || function->asteriskToken)
         {
             return mlir::Type();
         }

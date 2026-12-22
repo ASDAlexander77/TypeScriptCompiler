@@ -6499,6 +6499,11 @@ namespace mlirgen
                 mlirGen(argument, genContext);
             }
 
+            if (genContext.passResult && callExpr == SyntaxKind::Identifier)
+            {
+                genContext.passResult->hasUnresolvedCall = true;
+            }
+
             // we need to return success to continue code traversing
             return V(builder.create<mlir_ts::UndefOp>(location, builder.getNoneType()));
         }

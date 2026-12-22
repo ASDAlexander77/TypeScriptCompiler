@@ -59,6 +59,8 @@ struct PassResult
     bool hasBareReturn = false;
     // a `return e` whose value could not be made in this (partial) run: what the other returns give is not the type
     bool hasUnresolvedReturn = false;
+    // a function called by name anywhere in the body is not known yet: what it captures is to be captured too (#2104)
+    bool hasUnresolvedCall = false;
     // a generator's next(): its {value, done} is Iterator<T>'s, so a finished one's undefined value is not in T
     bool iteratorResult = false;
     llvm::StringMap<ts::VariableDeclarationDOM::TypePtr> outerVariables;

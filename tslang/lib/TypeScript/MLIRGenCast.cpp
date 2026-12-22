@@ -5742,8 +5742,8 @@ namespace mlirgen
                 return castPrimitiveTypeFromAny(location, type, value, genContext);
             }
 
-            // a function (user ruling 11-18): what is not one is a TypeError, not a call of garbage. The box
-            // says only "function", so a function of another type still passes. Checked apart from the cast:
+            // a function (user ruling 11-18): what is not one is a TypeError, not a call of garbage. One of another type is
+            // called through its adapter (castAnyToFunction). Checked apart from the cast:
             // `typeof` narrows to an Opaque, and a closure read out as one lost what it captured. Not under
             // -mm=own, where the check's argument is a second reference to the box
             if (isa<mlir_ts::FunctionType, mlir_ts::HybridFunctionType, mlir_ts::BoundFunctionType>(type)
@@ -5752,6 +5752,11 @@ namespace mlirgen
                 if (mlir::failed(mlirGenAnyCheckFunction(location, value, genContext)))
                 {
                     return mlir::failure();
+                }
+
+                if (auto casted = castAnyToFunction(location, type, value, genContext))
+                {
+                    return *casted;
                 }
 
                 return V(builder.create<mlir_ts::CastOp>(location, type, value));
@@ -10341,10 +10346,11 @@ namespace mlirgen
         NodeArray<Expression> elements;
         for (auto argument : callExpression->arguments)
         {
+            // (the array the arguments are passed in takes its elements: `f(...args)` of an `args: any[]`)
             if (argument == SyntaxKind::SpreadElement)
             {
-                emitError(loc(argument)) << TSLANG_CODE(20381) << "a spread argument in a call of a value of type 'any' is not supported";
-                return mlir::failure();
+                elements.push_back(argument);
+                continue;
             }
 
             elements.push_back(nf.createAsExpression(argument, nf.createToken(SyntaxKind::AnyKeyword)));
@@ -10357,32 +10363,10 @@ namespace mlirgen
         auto argumentsResult = mlirGen(argumentsArray.as<Expression>(), genContext);
         EXIT_IF_FAILED_OR_NO_VALUE(argumentsResult)
 
-        // info, we add "_" extra as scanner append "_" in front of "__";
-        auto funcName = ".any_invoke";
-        auto funcRef = resolveIdentifier(location, funcName, genContext);
+        auto funcRef = anyInvokeFunction(location, genContext);
         if (!funcRef)
         {
-            // `b`: `box` before `typeof` narrowed it
-            std::string src = "function __any_invoke<T>(box: any, args: any[]): T {\n"
-                              "const b = box;\n"
-                              "if (typeof box != \"function\") " + throwTypeErrorSource("the value of type any called is not a function") + "\n"
-                              "const call = __any_call_adapter(b);\n"
-                              "if (call == null) " + throwTypeErrorSource("the function in the value of type any called has no adapter: its type can't be called through any") + "\n"
-                              "return <T>(<(box: any, args: any[]) => any>call)(b, args);\n"
-                              "}\n";
-
-            MLIRLocationGuard vgLoc(overwriteLoc);
-            overwriteLoc = location;
-            if (mlir::failed(parsePartialStatements(stows(src))))
-            {
-                return mlir::failure();
-            }
-
-            funcRef = resolveIdentifier(location, funcName, genContext);
-            if (!funcRef)
-            {
-                return mlir::failure();
-            }
+            return mlir::failure();
         }
 
         GenContext invokeGenContext(genContext);
@@ -10401,6 +10385,125 @@ namespace mlirgen
         markAnyAdapterCalls("___any_invoke<");
 
         return result;
+    }
+
+    mlir::Value MLIRGenImpl::anyInvokeFunction(mlir::Location location, const GenContext &genContext)
+    {
+        // info, we add "_" extra as scanner append "_" in front of "__";
+        auto funcName = ".any_invoke";
+        auto funcRef = resolveIdentifier(location, funcName, genContext);
+        if (!funcRef)
+        {
+            // `b`: `box` before `typeof` narrowed it
+            std::string src = "function __any_invoke<T>(box: any, args: any[]): T {\n"
+                              "const b = box;\n"
+                              "if (typeof box != \"function\") " + throwTypeErrorSource("the value of type any called is not a function") + "\n"
+                              "const call = __any_call_adapter(b);\n"
+                              "if (call == null) " + throwTypeErrorSource("the function in the value of type any called has no adapter: its type can't be called through any") + "\n"
+                              "return <T>(<(box: any, args: any[]) => any>call)(b, args);\n"
+                              "}\n";
+
+            MLIRLocationGuard vgLoc(overwriteLoc);
+            overwriteLoc = location;
+            if (mlir::failed(parsePartialStatements(stows(src))))
+            {
+                return mlir::Value();
+            }
+
+            funcRef = resolveIdentifier(location, funcName, genContext);
+        }
+
+        return funcRef;
+    }
+
+    // `f as any` given where a function of another type is wanted (an array of `(...a: any[]) => void`, #2101): a function
+    // of that type that calls the one in the box through its adapter, each argument cast to what it takes. Unboxed as it
+    // was, it read its arguments out of the wrong places. One of the type itself is unboxed (the same function), and so is
+    // one with no adapter, as before. None where the type is one no such function can be made for.
+    std::optional<ValueOrLogicalResult> MLIRGenImpl::castAnyToFunction(mlir::Location location, mlir::Type type, mlir::Value value,
+                                                                       const GenContext &genContext)
+    {
+        // (an adapter's own cast is to the type of the function in the box)
+        if (isInHelperSource(location, genContext) || mth.isGenericType(type) || !isa<mlir_ts::HybridFunctionType, mlir_ts::FunctionType>(type))
+        {
+            return std::nullopt;
+        }
+
+        auto inputs = mth.getParamsFromFuncRef(type);
+        auto results = mth.getReturnsFromFuncRef(type);
+        auto isVarArg = mth.getVarArgFromFuncRef(type);
+        if ((!inputs.empty() && mth.isThisParamType(inputs.front()))
+            || (isVarArg && (inputs.empty() || !isa<mlir_ts::ArrayType>(inputs.back())))
+            || llvm::any_of(inputs, [&](mlir::Type input) { return !input || isa<mlir_ts::UnionType>(mth.stripOptionalType(input)); })
+            || (!results.empty() && isa_and_nonnull<mlir_ts::UnionType, mlir_ts::NeverType>(mth.stripOptionalType(results.front()))))
+        {
+            return std::nullopt;
+        }
+
+        if (!anyInvokeFunction(location, genContext))
+        {
+            return ValueOrLogicalResult(mlir::failure());
+        }
+
+        auto isVoid = results.empty() || isa<mlir_ts::VoidType>(results.front());
+        auto helperName = "any_as_function_" + std::to_string(inputs.size()) + (isVarArg ? "_r" : "") + (isVoid ? "_v" : "");
+        std::string typeParams = "R";
+        std::string params;
+        std::string taken;
+        for (size_t index = 0; index < inputs.size(); index++)
+        {
+            auto number = std::to_string(index);
+            auto isRest = isVarArg && index + 1 == inputs.size();
+            typeParams += ", P" + number;
+            params += (index ? ", " : "") + std::string(isRest ? "...__p" : "__p") + number + ": P" + number + (isRest ? "[]" : "");
+            taken += isRest ? "for (const __e of __p" + number + ") __args.push(<any>__e);\n" : "__args.push(<any>__p" + number + ");\n";
+        }
+
+        auto source = "function __" + helperName + "<" + typeParams + ">(__f: any): (" + params + ") => " + (isVoid ? "void" : "R") + " {\n"
+                      "return (" + params + "): " + (isVoid ? "void" : "R") + " => {\n"
+                      "const __args: any[] = [];\n" + taken +
+                      (isVoid ? "__any_invoke<any>(__f, __args);\n" : "return <R>__any_invoke<any>(__f, __args);\n") + "};\n}\n";
+        auto helper = ensureSourceHelper(location, helperName, source, genContext);
+        if (!helper)
+        {
+            return ValueOrLogicalResult(mlir::failure());
+        }
+
+        auto adapter = builder.create<mlir_ts::AnyCallAdapterOp>(location, getOpaqueType(), value);
+        auto noAdapter = mlirGenBinaryValues(location, SyntaxKind::EqualsEqualsToken, adapter,
+                                             builder.create<mlir_ts::NullOp>(location, getNullType()), genContext);
+        if (noAdapter.failed_or_no_value())
+        {
+            return ValueOrLogicalResult(mlir::failure());
+        }
+
+        auto isOfType = builder.create<mlir_ts::IsTupleOfLayoutOp>(location, getBooleanType(), value, mlir::TypeAttr::get(type));
+        auto asItIs = builder.create<mlir_ts::ArithmeticBinaryOp>(location, getBooleanType(), builder.getI32IntegerAttr((int)SyntaxKind::BarToken),
+                                                                  V(noAdapter), isOfType);
+        return conditionalValue(location, asItIs,
+            [&]() -> ValueOrLogicalResult { return V(builder.create<mlir_ts::CastOp>(location, type, value)); },
+            [&](mlir::Type) -> ValueOrLogicalResult {
+                NodeFactory nf(NodeFactoryFlags::None);
+                GenContext helperGenContext(genContext);
+                NodeArray<TypeNode> typeArguments;
+                auto addTypeArgument = [&](const std::string &alias, mlir::Type argument) {
+                    helperGenContext.typeAliasMap.insert_or_assign(alias, argument);
+                    typeArguments.push_back(nf.createTypeReferenceNode(nf.createIdentifier(stows(alias)).as<Node>()));
+                };
+                addTypeArgument(".ANY_FUNCTION_R", isVoid ? mlir::Type(getAnyType()) : results.front());
+                for (auto [index, input] : enumerate(inputs))
+                {
+                    auto isRest = isVarArg && index + 1 == inputs.size();
+                    addTypeArgument(".ANY_FUNCTION_P" + std::to_string(index),
+                                    isRest ? mlir::cast<mlir_ts::ArrayType>(input).getElementType() : input);
+                }
+
+                SmallVector<mlir::Value, 4> operands{value};
+                auto made = mlirGenCallExpression(location, helper, typeArguments, operands, helperGenContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(made)
+                markAnyAdapterCalls("___any_invoke<");
+                return cast(location, type, V(made), genContext);
+            });
     }
 
     // a number key, boxed as a number or as an integer (a literal given as `any`: "s32"), by its `typeof` in
@@ -11121,8 +11224,12 @@ namespace mlirgen
                   "const a = <T>box;\n" +
                   fixedKeys("0", "an element of an array can't be deleted through a value of type any") +
                   "if (op == " + keysOp + ") { const r: string[] = []; for (let i = 0; i < a.length; i++) r.push(\"\" + i); return <any>r; }\n"
-                  "if (" + anyKeyIsNumberSource + ") {\n"
-                  "const i = <number>key;\n"
+                  // (an index as text, as Object.keys and for...in give it: `a["1"]`, #2100)
+                  "let i = -1;\n"
+                  "let isIndex = false;\n"
+                  "if (" + anyKeyIsNumberSource + ") { i = <number>key; isIndex = true; }\n"
+                  "else if (kt == \"string\") { const s = <string>key; const n = +s; if (\"\" + n == s) { i = n; isIndex = true; } }\n"
+                  "if (isIndex) {\n"
                   "const inside = i >= 0 && i < a.length && i % 1 == 0;\n"
                   "if (op == " + set + ") {\n" + write +
                   "}\n"

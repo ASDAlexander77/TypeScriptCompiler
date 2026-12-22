@@ -836,7 +836,26 @@ namespace mlirgen
                                                                           mlir::Value key, const GenContext &genContext)
     {
         SmallVector<std::string> names;
-        if (key.getDefiningOp<mlir_ts::ConstantOp>() || !classKeyNames(object, key.getType(), names, genContext))
+        if (key.getDefiningOp<mlir_ts::ConstantOp>())
+        {
+            return std::nullopt;
+        }
+
+        // `({ "&": "&amp;", "<": "&lt;" })[c]` of any string (#2096): the field it names, or undefined
+        if (isa<mlir_ts::StringType, mlir_ts::CharType>(key.getType()))
+        {
+            SmallVector<std::string> methods;
+            anyKeysOfType(object.getType(), names, methods);
+            if (names.empty() || !methods.empty()
+                || llvm::any_of(names, [&](auto &name) { return !objectFieldType(object, name, genContext); }))
+            {
+                return std::nullopt;
+            }
+
+            return mlirGenClassKeyRead(location, object, key, names, genContext, /*mayMiss=*/true);
+        }
+
+        if (!classKeyNames(object, key.getType(), names, genContext))
         {
             return std::nullopt;
         }
@@ -848,7 +867,7 @@ namespace mlirgen
     // reads it (a method bound to the object, its override through the vtable), the result the union of their
     // types. The read is remembered (classKeyReads): a write to it is the same switch of stores.
     ValueOrLogicalResult MLIRGenImpl::mlirGenClassKeyRead(mlir::Location location, mlir::Value object, mlir::Value key,
-                                                          ArrayRef<std::string> names, const GenContext &genContext)
+                                                          ArrayRef<std::string> names, const GenContext &genContext, bool mayMiss)
     {
         // under own a method read off its object takes the object with it (a bound method moves it)
         if (compileOptions.memoryModel == MemoryModelOwn)
@@ -875,6 +894,10 @@ namespace mlirgen
 
         // (fields of one type give it as it is: merged, a `"a" | "b"` was a string)
         auto resultType = llvm::all_equal(types) ? types.front() : mth.getUnionTypeWithMerge(location, types);
+        if (mayMiss && !isa<mlir_ts::OptionalType, mlir_ts::AnyType>(resultType))
+        {
+            resultType = mlir_ts::OptionalType::get(mth.stripLiteralType(resultType));
+        }
 
         CAST_A(keyString, location, getStringType(), key, genContext);
 
@@ -890,7 +913,12 @@ namespace mlirgen
         };
 
         std::function<ValueOrLogicalResult(size_t)> readFrom = [&](size_t index) -> ValueOrLogicalResult {
-            if (index + 1 == names.size())
+            if (index == names.size())
+            {
+                return cast(location, resultType, V(builder.create<mlir_ts::UndefOp>(location, getUndefinedType())), genContext);
+            }
+
+            if (!mayMiss && index + 1 == names.size())
             {
                 return readOf(names[index]);
             }
@@ -919,7 +947,7 @@ namespace mlirgen
         if (auto definingOp = V(result).getDefiningOp())
         {
             definingOp->setAttr(CLASS_KEY_READ_ATTR_NAME, builder.getUnitAttr());
-            classKeyReads[V(result)] = {object, keyString, SmallVector<std::string>(names.begin(), names.end())};
+            classKeyReads[V(result)] = {object, keyString, SmallVector<std::string>(names.begin(), names.end()), mayMiss};
         }
 
         return result;
