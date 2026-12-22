@@ -2,6 +2,17 @@
 // it came out of is not used again.
 type T = [number, string];
 
+class Mover {
+    at: [number, number] = [0, 0];
+    constructor(at?: [number, number]) {
+        if (at) this.at = at;
+    }
+    step() {
+        this.at[0] = this.at[0] + 1;
+        this.at[1]++;
+    }
+}
+
 class Keeper {
     constructor(public f: T) {}
     first(t: T) { t[0] += 1; return t[0]; }
@@ -81,6 +92,28 @@ function main() {
     const keeper = new Keeper([1, "a"]);
     keeper.f[0] += 1;
     assert(keeper.f[0] == 2 && keeper.first([4, "b"]) == 5);
+
+    // an object in an array: its tuple is its own
+    const movers: Mover[] = [new Mover(), new Mover([5, 6])];
+    movers[0].step();
+    movers[1].at[1] = 9;
+    for (const m of movers) m.at[0] += 10;
+    assert(movers[0].at[0] == 11 && movers[0].at[1] == 1 && movers[1].at[0] == 15 && movers[1].at[1] == 9);
+
+    const rows: Mover[][] = [[new Mover()]];
+    rows[0][0].step();
+    assert(rows[0][0].at[0] == 1);
+
+    // what a const holds, given away and not used again; read before, or read in another element
+    const given = build(1);
+    assert(given[0] == 0);
+    const taken: T[] = [given];
+    taken[0][0] = 4;
+    assert(taken[0][0] == 4);
+
+    const seen = build(2);
+    const read = () => seen[0];
+    assert(read() == 1 && seen[1] == "01");
 
     print("done.");
 }

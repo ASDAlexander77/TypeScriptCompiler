@@ -3421,7 +3421,7 @@ endforeach()
 foreach(lost_mm gc rc none own)
     add_test(NAME test-compile-tuple-write-lost-error-${lost_mm}
              COMMAND test-runner -mm=${lost_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/tuple_write_lost_error.ts")
-    set_tests_properties(test-compile-tuple-write-lost-error-${lost_mm} PROPERTIES PASS_REGULAR_EXPRESSION "_error.ts:7:5: error: this write would be lost.*_error.ts:9:5: error: this write would be lost.*_error.ts:11:5: error: this write would be lost.*_error.ts:14:5: error: this write would be lost.*_error.ts:17:5: error: this write would be lost.*_error.ts:19:5: error: this write would be lost.*_error.ts:21:5: error: this write would be lost"
+    set_tests_properties(test-compile-tuple-write-lost-error-${lost_mm} PROPERTIES PASS_REGULAR_EXPRESSION "_error.ts:7:5: error: this write would be lost.*_error.ts:9:5: error: this write would be lost.*_error.ts:11:5: error: this write would be lost.*_error.ts:14:5: error: this write would be lost.*_error.ts:17:5: error: this write would be lost.*_error.ts:19:5: error: this write would be lost.*_error.ts:21:5: error: this write would be lost.*_error.ts:25:5: error: this write would be lost.*_error.ts:27:5: error: this write would be lost.*_error.ts:29:5: error: this write would be lost.*_error.ts:31:5: error: this write would be lost.*_error.ts:33:5: error: this write would be lost"
                                                                                    FAIL_REGULAR_EXPRESSION "Stack dump|Exception Code")
 endforeach()
 foreach(kept_mm gc rc none)

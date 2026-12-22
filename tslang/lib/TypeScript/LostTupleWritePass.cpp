@@ -53,6 +53,7 @@ class LostTupleWritePass : public mlir::PassWrapper<LostTupleWritePass, mlir::Op
     {
         mlir::Value value;
         Path path;
+        mlir::Operation *by;
     };
 
     llvm::DenseMap<const void *, llvm::SmallVector<StoreInto, 2>> stores;
@@ -180,29 +181,40 @@ class LostTupleWritePass : public mlir::PassWrapper<LostTupleWritePass, mlir::Op
 
         module.walk([&](mlir::Operation *op) {
             llvm::TypeSwitch<mlir::Operation *>(op)
-                .Case<mlir_ts::StoreOp>([&](auto storeOp) { addStore(storeOp.getReference(), storeOp.getValue()); })
+                .Case<mlir_ts::StoreOp>([&](auto storeOp) { addStore(storeOp, storeOp.getReference(), storeOp.getValue()); })
                 .Case<mlir_ts::VariableOp>([&](auto variableOp) {
                     if (variableOp.getInitializer())
                     {
-                        stores[op].push_back({variableOp.getInitializer(), {}});
+                        stores[op].push_back({variableOp.getInitializer(), {}, op});
                     }
                 })
                 .Case<mlir_ts::CreateArrayOp>([&](auto createArrayOp) {
                     for (auto item : createArrayOp.getItems())
                     {
-                        stores[elementsOf(createArrayOp.getType())].push_back({item, {}});
+                        stores[elementsOf(createArrayOp.getType())].push_back({item, {}, op});
                     }
                 })
                 .Case<mlir_ts::ArrayPushOp, mlir_ts::ArrayUnshiftOp>([&](auto pushOp) {
                     for (auto item : pushOp.getItems())
                     {
-                        stores[elementsOf(refElement(pushOp.getOp().getType()))].push_back({item, {}});
+                        stores[elementsOf(refElement(pushOp.getOp().getType()))].push_back({item, {}, op});
+                    }
+                })
+                .Case<mlir_ts::CaptureOp>([&](auto captureOp) {
+                    // (one captured by value is the closure's copy; one by reference is the variable's: placeOf)
+                    for (auto [position, captured] : llvm::enumerate(op->getOperands()))
+                    {
+                        if (!refElement(captured.getType()))
+                        {
+                            stores[stripped(op->getResult(0).getType()).getAsOpaquePointer()].push_back(
+                                {captured, {static_cast<int64_t>(position)}, op});
+                        }
                     }
                 })
                 .Case<mlir_ts::GlobalResultOp>([&](auto resultOp) {
                     if (auto globalOp = op->getParentOfType<mlir_ts::GlobalOp>(); globalOp && op->getNumOperands() == 1)
                     {
-                        stores[globalOp.getOperation()].push_back({op->getOperand(0), {}});
+                        stores[globalOp.getOperation()].push_back({op->getOperand(0), {}, op});
                     }
                 })
                 .Case<mlir_ts::SymbolRefOp>([&](auto symbolRefOp) {
@@ -337,24 +349,25 @@ class LostTupleWritePass : public mlir::PassWrapper<LostTupleWritePass, mlir::Op
         return mlir::isa<mlir_ts::CallIndirectOp>(op) ? op->getOperands().drop_front() : op->getOperands();
     }
 
-    void addStore(mlir::Value reference, mlir::Value value)
+    void addStore(mlir::Operation *op, mlir::Value reference, mlir::Value value)
     {
         if (auto place = placeOf(reference))
         {
-            stores[place.key].push_back({value, place.path});
+            stores[place.key].push_back({value, place.path, op});
         }
     }
 
+    // (the array's type, not its element's: that one is the place of the fields of the objects it holds)
     static const void *elementsOf(mlir::Type arrayType)
     {
         if (auto array = mlir::dyn_cast_or_null<mlir_ts::ArrayType>(arrayType))
         {
-            return array.getElementType().getAsOpaquePointer();
+            return mlir_ts::ArrayType::get(array.getElementType()).getAsOpaquePointer();
         }
 
         if (auto constArray = mlir::dyn_cast_or_null<mlir_ts::ConstArrayType>(arrayType))
         {
-            return constArray.getElementType().getAsOpaquePointer();
+            return mlir_ts::ArrayType::get(constArray.getElementType()).getAsOpaquePointer();
         }
 
         return nullptr;
@@ -473,7 +486,7 @@ class LostTupleWritePass : public mlir::PassWrapper<LostTupleWritePass, mlir::Op
         auto into = found->second;
         return llvm::any_of(into, [&](const StoreInto &store) {
             return store.path.size() <= path.size() && llvm::equal(store.path, path.take_front(store.path.size()))
-                && isCopy(store.value, path.drop_front(store.path.size()));
+                && isCopy(store.value, path.drop_front(store.path.size()), store.by);
         });
     }
 
@@ -489,7 +502,7 @@ class LostTupleWritePass : public mlir::PassWrapper<LostTupleWritePass, mlir::Op
 
         auto isGiven = [&](mlir::Operation *call, int64_t number) {
             auto arguments = argumentsOf(call);
-            return number >= 0 && number < static_cast<int64_t>(arguments.size()) && isCopy(arguments[number], path);
+            return number >= 0 && number < static_cast<int64_t>(arguments.size()) && isCopy(arguments[number], path, call);
         };
 
         int64_t number = argument.getArgNumber();
@@ -531,8 +544,60 @@ class LostTupleWritePass : public mlir::PassWrapper<LostTupleWritePass, mlir::Op
         return !called;
     }
 
-    // is the value's tuple at `path` a copy of one that is used elsewhere
-    bool isCopy(mlir::Value value, llvm::ArrayRef<int64_t> path)
+    // Is the value's tuple at `path` used after the operation that took it? What a `const` holds is no variable's, but the
+    // value itself: `const v = [1, 2]; a.push(v); a[0][0] = 5; v[0]`.
+    static bool isValueUsedAfter(mlir::Value value, llvm::ArrayRef<int64_t> path, mlir::Operation *by)
+    {
+        if (!mlir::isa<mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::OptionalType, mlir_ts::UnionType>(value.getType()))
+        {
+            return false;
+        }
+
+        llvm::SmallVector<mlir::Operation *> uses;
+        auto taken = 0;
+        for (auto &use : value.getUses())
+        {
+            auto *user = use.getOwner();
+            if (user == by)
+            {
+                taken++;
+                continue;
+            }
+
+            // (a safe cast's second operand only names the value the first came out of)
+            if (mlir::isa<mlir_ts::RetainOp, mlir_ts::ReleaseOp, mlir_ts::DebugVariableOp, mlir_ts::HasValueOp>(user)
+                || (mlir::isa<mlir_ts::SafeCastOp>(user) && use.getOperandNumber() == 1)
+                || (user->use_empty() && mlir::isMemoryEffectFree(user)))
+            {
+                continue;
+            }
+
+            // (another element of it is another value)
+            if (auto extractOp = mlir::dyn_cast<mlir_ts::ExtractPropertyOp>(user))
+            {
+                auto position = extractOp.getPosition();
+                auto common = std::min(position.size(), path.size());
+                if (!llvm::equal(position.take_front(common), path.take_front(common)))
+                {
+                    continue;
+                }
+            }
+
+            uses.push_back(user);
+        }
+
+        // (one operation may put it in two places, `[v, v]`, and so does one that runs again)
+        if (taken > 1)
+        {
+            return true;
+        }
+
+        uses.push_back(by);
+        return runsAfter(by, {}, uses, value.getDefiningOp()->getBlock());
+    }
+
+    // is the value's tuple at `path`, taken by an operation, a copy of one that is used elsewhere
+    bool isCopy(mlir::Value value, llvm::ArrayRef<int64_t> path, mlir::Operation *by)
     {
         if (!valuesAsked.insert({value.getAsOpaquePointer(), path.vec()}).second)
         {
@@ -541,6 +606,12 @@ class LostTupleWritePass : public mlir::PassWrapper<LostTupleWritePass, mlir::Op
 
         auto *op = value.getDefiningOp();
         if (!op)
+        {
+            return true;
+        }
+
+        if (!mlir::isa<mlir_ts::UndefOp, mlir_ts::NullOp, mlir_ts::DefaultOp, mlir_ts::OptionalUndefOp>(op)
+            && isValueUsedAfter(value, path, by))
         {
             return true;
         }
@@ -556,15 +627,15 @@ class LostTupleWritePass : public mlir::PassWrapper<LostTupleWritePass, mlir::Op
                 [](auto) { return false; })
             .Case<mlir_ts::CreateTupleOp>([&](auto createTupleOp) {
                 return !path.empty() && path.front() < static_cast<int64_t>(createTupleOp.getItems().size())
-                    && isCopy(createTupleOp.getItems()[path.front()], path.drop_front());
+                    && isCopy(createTupleOp.getItems()[path.front()], path.drop_front(), op);
             })
             .Case<mlir_ts::ExtractPropertyOp>([&](auto extractOp) {
                 Path longer(extractOp.getPosition().begin(), extractOp.getPosition().end());
                 longer.append(path.begin(), path.end());
-                return isCopy(extractOp.getObject(), longer);
+                return isCopy(extractOp.getObject(), longer, op);
             })
             .Case<mlir_ts::DeconstructTupleOp>([&](auto deconstructOp) {
-                return isCopy(op->getOperand(0), with(mlir::cast<mlir::OpResult>(value).getResultNumber(), path));
+                return isCopy(op->getOperand(0), with(mlir::cast<mlir::OpResult>(value).getResultNumber(), path), op);
             })
             .Case<mlir_ts::LoadOp>([&](auto loadOp) {
                 auto place = placeOf(loadOp.getReference());
@@ -581,13 +652,13 @@ class LostTupleWritePass : public mlir::PassWrapper<LostTupleWritePass, mlir::Op
                   mlir_ts::GetValueFromUnionOp>([&](auto) {
                 auto from = op->getOperand(0);
                 // (a box holds its tuple: what is read out of it is a copy)
-                return mlir::isa<mlir_ts::AnyType, mlir_ts::OpaqueType, mlir_ts::UnknownType>(from.getType()) || isCopy(from, path);
+                return mlir::isa<mlir_ts::AnyType, mlir_ts::OpaqueType, mlir_ts::UnknownType>(from.getType()) || isCopy(from, path, op);
             })
             .Case<mlir_ts::IfOp>([&](auto ifOp) {
                 auto number = mlir::cast<mlir::OpResult>(value).getResultNumber();
                 return llvm::any_of(op->getRegions(), [&](mlir::Region &region) {
                     return !region.empty() && region.front().getTerminator()->getNumOperands() > number
-                        && isCopy(region.front().getTerminator()->getOperand(number), path);
+                        && isCopy(region.front().getTerminator()->getOperand(number), path, region.front().getTerminator());
                 });
             })
             .Case<mlir_ts::CallOp, mlir_ts::CallIndirectOp>([&](auto) {
@@ -600,7 +671,7 @@ class LostTupleWritePass : public mlir::PassWrapper<LostTupleWritePass, mlir::Op
                 return callees.empty() || llvm::any_of(callees, [&](mlir_ts::FuncOp funcOp) {
                     auto returnsCopy = funcOp.getBody().empty();
                     funcOp.walk([&](mlir_ts::ReturnValOp returnOp) {
-                        returnsCopy = returnsCopy || isCopy(returnOp.getOperand(), path);
+                        returnsCopy = returnsCopy || isCopy(returnOp.getOperand(), path, returnOp);
                     });
                     return returnsCopy;
                 });
@@ -700,7 +771,7 @@ class LostTupleWritePass : public mlir::PassWrapper<LostTupleWritePass, mlir::Op
 
     // may one of these run after the operation, before the place of these references is given another tuple
     static bool runsAfter(mlir::Operation *after, llvm::ArrayRef<mlir::Value> references,
-                          llvm::ArrayRef<mlir::Operation *> asked)
+                          llvm::ArrayRef<mlir::Operation *> asked, mlir::Block *home = nullptr)
     {
         auto isGivenAnother = [&](mlir::Operation *op) {
             auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(op);
@@ -730,9 +801,11 @@ class LostTupleWritePass : public mlir::PassWrapper<LostTupleWritePass, mlir::Op
             });
         };
 
-        auto *home = references.size() == 1 && !references.front().getDefiningOp<mlir_ts::AddressOfOp>()
-                         ? references.front().getDefiningOp()->getBlock()
-                         : nullptr;
+        if (references.size() == 1 && !references.front().getDefiningOp<mlir_ts::AddressOfOp>())
+        {
+            home = references.front().getDefiningOp()->getBlock();
+        }
+
         for (auto *at = after; at && !mlir::isa<mlir_ts::FuncOp>(at); at = at->getParentOp())
         {
             // in the block, what follows
