@@ -1,0 +1,26 @@
+[a,undefined][undefined,b]
+a1b-
+afalse1btrue3
+Vk; Q
+yx
+12
+3a3u
+down1
+undefined 4 undefined
+undefined undefined 8 3
+[ 3, 0 ] [ undefined, undefined ]
+undefined {} { b: [Function: b], s: [Function: s] }
+null [ null ]
+-5n -6n -5n bigint -6n -6n -2n
+{ '1': 'a', '2': 'b', x: 3 } [ { '1': 'a', '2': 'b', x: 3 } ]
+{ '1': 'z' }
+a,b none S none
+3 4 b a
+open a
+open b
+body
+close b
+close a
+open c
+close c
+done.

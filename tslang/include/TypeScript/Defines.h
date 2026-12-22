@@ -184,6 +184,8 @@
 // bound to (under rc its receivers count it, see BOUND_OBJECT_TYPE_ATTR_NAME). Set where the
 // closure is built and the difference is known.
 #define OWNS_CAPTURE_ATTR_NAME "__owns_capture"
+// on a closure a `const` names: it may be read again after it is given as another type
+#define NAMED_CLOSURE_ATTR_NAME "__named_closure"
 
 // On such a closure, under -mm=own: a dictionary from each captured variable's name to where the
 // closure's body first uses it, which is where an error about the capture points.

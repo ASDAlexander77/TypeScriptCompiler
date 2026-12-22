@@ -468,6 +468,13 @@ namespace mlirgen
                 if (mlir::failed(variableDeclarationInfo.processConstRef(location, builder, genContext)))
                     return mlir::Type();
 
+                // the closure is read by its name from here on (fewerParametersThunk)
+                if (auto boundOp = variableDeclarationInfo.initial
+                        ? variableDeclarationInfo.initial.getDefiningOp<mlir_ts::CreateBoundFunctionOp>() : mlir_ts::CreateBoundFunctionOp())
+                {
+                    boundOp->setAttr(NAMED_CLOSURE_ATTR_NAME, builder.getUnitAttr());
+                }
+
                 // finding what a function captures (passResult), a captured name reads the outer function's value
                 // itself: a const of it folded to that value would be taken for an outer variable of its own name
                 // (`() => { const b = a; use(b); }` captured a `b` the outer function has none of: "can't resolve
@@ -1295,6 +1302,13 @@ namespace mlirgen
                             return element == SyntaxKind::BindingElement
                                 && !!element.template as<BindingElement>()->dotDotDotToken; }))
             {
+                if (canIterateAny(location, genContext))
+                {
+                    auto first = mlirGenFirstOfAny(location, init, arrayBindingPattern->elements.size(), genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(first)
+                    init = V(first);
+                }
+
                 // `const [d, n] = cur` of an `any`: the elements of the array it holds, read by index (#2211)
                 // (one past its end is undefined, as `cur[n]` reads it)
                 arrayLikeLengthValue = builder.create<mlir_ts::ConstantOp>(

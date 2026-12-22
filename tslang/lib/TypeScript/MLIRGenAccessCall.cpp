@@ -2427,6 +2427,22 @@ namespace mlirgen
         }
         else if (isa<mlir_ts::StringType>(arrayType))
         {
+            // `"abc"["length"]` is `"abc".length`: its first character was read (#2390). `"abc"["1"]` is a character
+            if (auto keyOp = argumentExpression.getDefiningOp<mlir_ts::ConstantOp>())
+            {
+                if (auto nameAttr = dyn_cast<mlir::StringAttr>(keyOp.getValue()))
+                {
+                    uint32_t index = 0;
+                    if (nameAttr.getValue().getAsInteger(10, index))
+                    {
+                        return mlirGenPropertyAccessExpression(location, expression, nameAttr, isConditionalAccess, genContext);
+                    }
+
+                    argumentExpression = builder.create<mlir_ts::ConstantOp>(location, builder.getI32Type(),
+                                                                             builder.getI32IntegerAttr((int32_t)index));
+                }
+            }
+
             elementType = getCharType();
         }
         else if (auto tupleType = dyn_cast<mlir_ts::TupleType>(arrayType))
@@ -13685,6 +13701,13 @@ function __gpu_sort_T(__a: T[]) {
 
     mlir::LogicalResult MLIRGenImpl::processOperandSpreadElement(mlir::Location location, mlir::Value source, OperandsProcessingInfo &operandsProcessingInfo, const GenContext &genContext)
     {
+        // one that may be missing, where it is not (`if (last) f(...last)` of a `last: A | undefined`, #2383)
+        if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(source.getType());
+            optionalType && isa<mlir_ts::TupleType, mlir_ts::ArrayType>(optionalType.getElementType()))
+        {
+            source = builder.create<mlir_ts::ValueOp>(location, optionalType.getElementType(), source);
+        }
+
         auto count = operandsProcessingInfo.restCount();
 
         // an array spread as the last argument into a generic rest parameter (`a.concat(...parts)` of

@@ -1002,8 +1002,23 @@ namespace mlirgen
             auto name = dyn_cast_or_null<mlir::StringAttr>(field.first);
             return name && isSymbolFieldName(name.getValue());
         };
+        // ...and those keyed by an array index first, in their order: `{ b: 1, 2: "x", 1: "y" }` is `{ '1': 'y', '2': 'x', b: 1 }`
+        auto indexOf = [](const std::pair<mlir::Attribute, mlir::Value> &field) -> std::optional<uint32_t> {
+            if (auto integerAttr = dyn_cast_or_null<mlir::IntegerAttr>(field.first))
+            {
+                auto index = integerAttr.getValue();
+                return !index.isNegative() && index.getActiveBits() <= 32 ? std::optional<uint32_t>((uint32_t)index.getZExtValue()) : std::nullopt;
+            }
+
+            uint32_t index = 0;
+            auto name = dyn_cast_or_null<mlir::StringAttr>(field.first);
+            return name && !name.getValue().getAsInteger(10, index) && std::to_string(index) == name.getValue().str()
+                ? std::optional<uint32_t>(index) : std::nullopt;
+        };
         SmallVector<std::pair<mlir::Attribute, mlir::Value>> orderedFields;
-        llvm::copy_if(fieldValues, std::back_inserter(orderedFields), [&](auto &field) { return !isSymbolField(field); });
+        llvm::copy_if(fieldValues, std::back_inserter(orderedFields), [&](auto &field) { return (bool)indexOf(field); });
+        llvm::stable_sort(orderedFields, [&](auto &left, auto &right) { return *indexOf(left) < *indexOf(right); });
+        llvm::copy_if(fieldValues, std::back_inserter(orderedFields), [&](auto &field) { return !isSymbolField(field) && !indexOf(field); });
         llvm::copy_if(fieldValues, std::back_inserter(orderedFields), isSymbolField);
 
         SmallVector<mlir::Value> strs;
@@ -1056,11 +1071,18 @@ namespace mlirgen
             auto fieldKey = isSymbolField(field) ? fieldName.substr(0, fieldName.rfind(")@") + 1) : inspectedKey(fieldName);
             auto start = std::string("\x02") + (fieldId ? fieldKey + ": " : "");
             auto optionalType = dyn_cast<mlir_ts::OptionalType>(fieldValue.getType());
-            if (optionalType && isDeclaredOptionalField(fieldId, optionalType) && !mth.isAnyFunctionType(optionalType.getElementType()))
+            auto isOptionalFunction = optionalType && mth.isAnyFunctionType(optionalType.getElementType());
+            if (optionalType && (isOptionalFunction || isDeclaredOptionalField(fieldId, optionalType)))
             {
                 auto hasValue = builder.create<mlir_ts::HasValueOp>(location, getBooleanType(), fieldValue);
                 auto present = conditionalValue(location, hasValue,
                     [&]() -> ValueOrLogicalResult {
+                        // (`b?: () => number` that is not there was printed as a method, `{ b: [Function: b] }`)
+                        if (isOptionalFunction)
+                        {
+                            return text(start + (fieldName.empty() ? "[Function (anonymous)]" : "[Function: " + fieldName + "]"));
+                        }
+
                         auto presentValue = builder.create<mlir_ts::ValueOp>(location, optionalType.getElementType(), fieldValue);
                         auto inspected = mlirGenInspectMarked(location, presentValue, true, genContext);
                         EXIT_IF_FAILED_OR_NO_VALUE(inspected)
@@ -1283,14 +1305,37 @@ namespace mlirgen
                                  {value, boolValue(inspect), boolValue(nested)}, genContext);
     }
 
-    ValueOrLogicalResult MLIRGenImpl::mlirGenMatchAsArray(mlir::Location location, mlir::Value value, const GenContext &genContext)
+    ValueOrLogicalResult MLIRGenImpl::mlirGenMatchAsArray(mlir::Location location, mlir::Value value, const GenContext &genContext, bool textsOnly)
     {
+        // a group that took no part in the match is undefined (USER RULING, #2125)
+        if (!textsOnly)
+        {
+            if (isMatchObject(value.getType()))
+            {
+                return callInspectHelper(location, "match_as_groups",
+                    "function __match_as_groups<TMatch>(__m: TMatch): (string | undefined)[] {\n"
+                    "    const __r: (string | undefined)[] = [];\n"
+                    "    for (let __i = 0; __i < __m.length; __i++) __r.push(__m.get(__i));\n"
+                    "    return __r;\n"
+                    "}\n", {value}, genContext);
+            }
+
+            return callInspectHelper(location, "match_or_null_as_groups",
+                "function __match_or_null_as_groups<TMatch>(__m: TMatch): (string | undefined)[] | null {\n"
+                "    if (__m === null) return null;\n"
+                "    const __r: (string | undefined)[] = [];\n"
+                "    for (let __i = 0; __i < __m.length; __i++) __r.push(__m.get(__i));\n"
+                "    return __r;\n"
+                "}\n", {value}, genContext);
+        }
+
+        // ...and "" in a `string[]`, which holds no undefined
         if (isMatchObject(value.getType()))
         {
             return callInspectHelper(location, "match_as_array",
                 "function __match_as_array<TMatch>(__m: TMatch): string[] {\n"
                 "    const __r: string[] = [];\n"
-                "    for (let __i = 0; __i < __m.length; __i++) __r.push(__m.get(__i));\n"
+                "    for (let __i = 0; __i < __m.length; __i++) __r.push(__m.get(__i) ?? \"\");\n"
                 "    return __r;\n"
                 "}\n", {value}, genContext);
         }
@@ -1299,7 +1344,7 @@ namespace mlirgen
             "function __match_or_null_as_array<TMatch>(__m: TMatch): string[] | null {\n"
             "    if (__m === null) return null;\n"
             "    const __r: string[] = [];\n"
-            "    for (let __i = 0; __i < __m.length; __i++) __r.push(__m.get(__i));\n"
+            "    for (let __i = 0; __i < __m.length; __i++) __r.push(__m.get(__i) ?? \"\");\n"
             "    return __r;\n"
             "}\n", {value}, genContext);
     }
@@ -2458,20 +2503,21 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 SmallVector<std::pair<mlir::Attribute, mlir::Value>> fieldValues;
                 for (auto &field : storageFields)
                 {
-                    auto name = dyn_cast_or_null<mlir::StringAttr>(field.id);
-                    if (!name)
+                    // (a number too, `{ 1: "a" }`: it was left out, #2385)
+                    if (!isa_and_nonnull<mlir::StringAttr, mlir::IntegerAttr, mlir::FloatAttr>(field.id))
                     {
                         continue;
                     }
 
                     // a method is printed by its name only (fieldsToString): not read (bound) for nothing
-                    if (mth.isAnyFunctionType(field.type))
+                    // (one that may be missing is read, to know whether it is there)
+                    if (mth.isAnyFunctionType(field.type) && !isa<mlir_ts::OptionalType>(field.type))
                     {
                         fieldValues.push_back({field.id, builder.create<mlir_ts::UndefOp>(location, field.type)});
                         continue;
                     }
 
-                    auto fieldValue = mlirGenPropertyAccessExpression(location, value, name.getValue(), genContext);
+                    auto fieldValue = mlirGenPropertyAccessExpression(location, value, field.id, genContext);
                     EXIT_IF_FAILED_OR_NO_VALUE(fieldValue)
                     fieldValues.push_back({field.id, V(fieldValue)});
                 }
@@ -2492,10 +2538,29 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         }
 
         // (functions of different types, `[named, arrow]`: a union with no tag, whose pointer was read as a text, #2168)
+        // (...and `(() => number) | null`, #2168's too)
         auto functionsUnion = dyn_cast<mlir_ts::UnionType>(type);
+        auto isFunctionOrNull = [&](mlir::Type member) { return mth.isAnyFunctionType(member) || isa<mlir_ts::NullType>(member); };
         if (mth.isAnyFunctionType(type)
-            || (functionsUnion && llvm::all_of(functionsUnion.getTypes(), [&](mlir::Type member) { return mth.isAnyFunctionType(member); })))
+            || (functionsUnion && llvm::all_of(functionsUnion.getTypes(), isFunctionOrNull)))
         {
+            // one that may be missing - a field `cb?: () => void`, what a Map gives - was printed as a function
+            if (!value.getDefiningOp<mlir_ts::SymbolRefOp>() && !genContext.allowPartialResolve && !printsPresentFunction)
+            {
+                auto orNull = functionsUnion
+                    && llvm::any_of(functionsUnion.getTypes(), [](mlir::Type member) { return isa<mlir_ts::NullType>(member); });
+                CAST_A(isThere, location, getBooleanType(), value, genContext);
+                return conditionalValue(location, isThere,
+                    [&]() -> ValueOrLogicalResult {
+                        MLIRValueGuard<bool> presentGuard(printsPresentFunction);
+                        printsPresentFunction = true;
+                        return mlirGenInspectMarked(location, value, nested, genContext);
+                    },
+                    [&](mlir::Type) -> ValueOrLogicalResult {
+                        return V(builder.create<mlir_ts::ConstantOp>(location, stringType, getStringAttr(orNull ? "null" : "undefined")));
+                    });
+            }
+
             std::string name;
             if (auto symbolRefOp = value.getDefiningOp<mlir_ts::SymbolRefOp>())
             {
@@ -2634,13 +2699,12 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             SmallVector<std::pair<mlir::Attribute, mlir::Value>> fieldValues;
             for (auto &field : fields)
             {
-                auto name = mlir::dyn_cast_or_null<mlir::StringAttr>(field.id);
-                if (!name)
+                if (!isa_and_nonnull<mlir::StringAttr, mlir::IntegerAttr, mlir::FloatAttr>(field.id))
                 {
                     continue;
                 }
 
-                auto fieldValue = mlirGenPropertyAccessExpression(location, value, name.getValue(), genContext);
+                auto fieldValue = mlirGenPropertyAccessExpression(location, value, field.id, genContext);
                 EXIT_IF_FAILED_OR_NO_VALUE(fieldValue)
                 fieldValues.push_back({field.id, V(fieldValue)});
             }
@@ -3088,9 +3152,40 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 || (unionType && llvm::any_of(unionType.getTypes(), [](mlir::Type member) { return isa<mlir_ts::ArrayType>(member); })
                     && llvm::none_of(unionType.getTypes(), [](mlir::Type member) { return isMatchObject(member); })))
             {
-                auto arrayValue = mlirGenMatchAsArray(location, value, genContext);
+                auto arrayValue = mlirGenMatchAsArray(location, value, genContext, true);
                 EXIT_IF_FAILED_OR_NO_VALUE(arrayValue)
                 return cast(location, type, V(arrayValue), genContext, disableStrictNullCheck);
+            }
+        }
+
+        // one dictionary given as another whose values are held differently
+        if (auto toClassType = dyn_cast<mlir_ts::ClassType>(type); toClassType && isa<mlir_ts::ClassType>(valueType))
+        {
+            auto toValueType = dictionaryValueTypeOf(toClassType, genContext);
+            auto fromValueType = toValueType ? dictionaryValueTypeOf(valueType, genContext) : mlir::Type();
+            if (fromValueType && !isa<mlir_ts::AnyType, mlir_ts::UnknownType>(toValueType)
+                && !isa<mlir_ts::AnyType, mlir_ts::UnknownType>(fromValueType)
+                && isHeldDifferently(location, toValueType, fromValueType))
+            {
+                return castDictionaryHeldDifferently(location, toClassType, value, genContext);
+            }
+        }
+
+        // `const parts: string[] = m.slice(1)`: TypeScript types a match's elements as strings, and one that took no part
+        // in the match is undefined (#2125). A new array, with "" for it: a `string[]` holds no undefined
+        if (auto fromArrayType = dyn_cast<mlir_ts::ArrayType>(valueType))
+        {
+            auto toArrayType = dyn_cast<mlir_ts::ArrayType>(type);
+            auto optionalType = dyn_cast<mlir_ts::OptionalType>(fromArrayType.getElementType());
+            if (toArrayType && isa<mlir_ts::StringType>(toArrayType.getElementType())
+                && optionalType && isa<mlir_ts::StringType>(optionalType.getElementType()))
+            {
+                return callInspectHelper(location, "optional_texts_as_texts",
+                    "function __optional_texts_as_texts<TTexts>(__a: TTexts): string[] {\n"
+                    "    const __r: string[] = [];\n"
+                    "    for (let __i = 0; __i < __a.length; __i++) __r.push(__a[__i] ?? \"\");\n"
+                    "    return __r;\n"
+                    "}\n", {value}, genContext);
             }
         }
 
@@ -7628,6 +7723,14 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         });
     }
 
+    // A `(s: string) => ...` given where the caller has a `string | undefined`: a match's groups, which TypeScript types as
+    // strings (`m.slice(1).map((s: string) => s.length)`, #2125). The adapter gives "" for one that is undefined
+    static bool textOfOptionalText(mlir::Type srcInput, mlir::Type destInput)
+    {
+        auto optionalType = dyn_cast<mlir_ts::OptionalType>(destInput);
+        return isa<mlir_ts::StringType>(srcInput) && optionalType && isa<mlir_ts::StringType>(optionalType.getElementType());
+    }
+
     // Whether a function with the parameters `srcInputs` (those a caller gives) and the results `srcResults` can be
     // given as one with `destInputs` and `destResults` through an adapter that calls it - and needs one: fewer
     // parameters ignore the rest of the arguments, as JavaScript does; more are left out when each extra one is
@@ -7682,7 +7785,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 && !(isa<mlir_ts::NumberType>(srcInput) && isa<mlir::IntegerType>(destInput))
                 && !(isa<mlir_ts::AnyType>(destInput) && !isa<mlir_ts::AnyType>(srcInput))
                 && !boxesInput && !objectNumbersWiden(srcInput, destInput) && !enumOfNumbers(srcInput, destInput)
-                && !shapesOfSameFields(srcInput, destInput))
+                && !shapesOfSameFields(srcInput, destInput) && !textOfOptionalText(srcInput, destInput))
             {
                 return false;
             }
@@ -7984,7 +8087,15 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
 
             if (argument.getType() != paramType)
             {
-                auto castResult = cast(location, paramType, argument, genContext);
+                auto castResult = textOfOptionalText(paramType, argument.getType())
+                    ? conditionalValue(location, builder.create<mlir_ts::HasValueOp>(location, getBooleanType(), argument),
+                        [&]() -> ValueOrLogicalResult {
+                            return V(builder.create<mlir_ts::ValueOp>(location, paramType, argument));
+                        },
+                        [&](mlir::Type) -> ValueOrLogicalResult {
+                            return V(builder.create<mlir_ts::ConstantOp>(location, paramType, builder.getStringAttr("")));
+                        })
+                    : cast(location, paramType, argument, genContext);
                 if (castResult.failed_or_no_value())
                 {
                     return mlir::failure();
@@ -8322,6 +8433,26 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
 
         if (boundOp)
         {
+            // while only a type is asked for (evaluate), a closure of the function being made stays as it is: the adapter goes
+            // with the scratch module, and the closure was left bound to a function no module had (`await Promise.all(
+            // xs.map(run))` of a local `run` that captures)
+            auto *insertionBlock = builder.getInsertionBlock();
+            auto *insertionOp = insertionBlock ? insertionBlock->getParentOp() : nullptr;
+            auto makingFuncOp = insertionOp && !isa<mlir_ts::FuncOp>(insertionOp)
+                ? insertionOp->getParentOfType<mlir_ts::FuncOp>() : dyn_cast_or_null<mlir_ts::FuncOp>(insertionOp);
+            auto onlyEvaluated = makingFuncOp && makingFuncOp == tempFuncOp
+                && boundOp->getParentOfType<mlir_ts::FuncOp>() != makingFuncOp;
+            // ...and so does one with a name, `const run = () => ...`, which may be called or given as another type after this
+            // (`xs.map(run); g(run)`: g was given the function made for map). Under -mm=own its captures have one owner
+            auto isNamed = boundOp->hasAttr(NAMED_CLOSURE_ATTR_NAME) && compileOptions.memoryModel != MemoryModelOwn;
+            if (onlyEvaluated || isNamed)
+            {
+                auto thunkRef = builder.create<mlir_ts::SymbolRefOp>(
+                    location, thunkType, mlir::FlatSymbolRefAttr::get(builder.getContext(), thunkName));
+                return builder.create<mlir_ts::CreateBoundFunctionOp>(
+                    location, mlir_ts::BoundFunctionType::get(builder.getContext(), thunkType), boundOp.getThisVal(), thunkRef);
+            }
+
             // the closure itself is bound to it, keeping what owns its captures (its retain and release)
             mlir::OpBuilder::InsertionGuard guard(builder);
             builder.setInsertionPoint(boundOp);
@@ -8971,6 +9102,17 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                                                 << to_print(type) << ": a " << typeArg.getKey() << " of " << to_print(isBox(destArg) ? destArg : srcArg)
                                                 << " is kept boxed, one of " << to_print(isBox(destArg) ? srcArg : destArg)
                                                 << " is not: give the variable the type of what it holds";
+                            return mlir::failure();
+                        }
+
+                        // `m as Map<string, number>` of a `Map<string, number | undefined>`: the same (a Record is
+                        // converted, castDictionaryHeldDifferently)
+                        if (isHeldDifferently(location, destArg, srcArg))
+                        {
+                            emitError(location) << TSLANG_CODE(20371) << "type " << to_print(valueType) << " is not assignable to type "
+                                                << to_print(type) << ": a " << typeArg.getKey() << " of " << to_print(srcArg)
+                                                << " is not kept as one of " << to_print(destArg)
+                                                << " is: give the variable the type of what it holds";
                             return mlir::failure();
                         }
                     }
@@ -10833,6 +10975,89 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         return objectValue;
     }
 
+    // Whether a T of `type` and one of `otherType` are held differently in an object of a generic class: a `string |
+    // undefined` beside its flag, a `string | number` beside its tag, a number and an integer. Such an object can't be
+    // read as the other. (Not for `any`, whose own message says more)
+    bool MLIRGenImpl::isHeldDifferently(mlir::Location location, mlir::Type type, mlir::Type otherType)
+    {
+        if (!type || !otherType || type == otherType || mth.isGenericType(type) || mth.isGenericType(otherType))
+        {
+            return false;
+        }
+
+        // what a value is held as; none where that is one pointer, whatever it points to
+        std::function<mlir::Type(mlir::Type)> heldAs = [&](mlir::Type valueType) -> mlir::Type {
+            valueType = mth.stripLiteralType(valueType);
+            if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(valueType))
+            {
+                auto held = heldAs(optionalType.getElementType());
+                return mlir_ts::OptionalType::get(held ? held : mlir::Type(getOpaqueType()));
+            }
+
+            if (auto unionType = dyn_cast<mlir_ts::UnionType>(valueType))
+            {
+                mlir::Type baseType;
+                return mth.isUnionTypeNeedsTag(location, unionType, baseType) || !baseType ? valueType : heldAs(baseType);
+            }
+
+            return isa<mlir_ts::NumberType, mlir_ts::BooleanType, mlir::IntegerType, mlir::FloatType, mlir::IndexType>(valueType)
+                ? valueType : mlir::Type();
+        };
+
+        return heldAs(type) != heldAs(otherType);
+    }
+
+    // `Object.fromEntries(pairs)` of `[string, string | undefined][]` given as a `Record<string, string>`, or the other way: a
+    // new dictionary, as an array of them is a new array. Its entries were read as they are not held: a wrong value, or a
+    // crash. An entry that is undefined is left out where the result's value type has none, and reads as undefined there
+    ValueOrLogicalResult MLIRGenImpl::castDictionaryHeldDifferently(mlir::Location location, mlir_ts::ClassType classType,
+                                                                    mlir::Value value, const GenContext &genContext)
+    {
+        auto elementType = dictionaryValueTypeOf(classType, genContext);
+        NodeFactory nf(NodeFactoryFlags::None);
+
+        // (under -mm=own a string entry is the source's: the new dictionary gets one of its own)
+        auto copiesString = compileOptions.memoryModel == MemoryModelOwn && isa<mlir_ts::StringType>(mth.stripLiteralType(elementType));
+        removeGenericFunctionMap(".dictionary_converted");
+        auto src = stows(std::string("function __dictionary_converted<T, TSource>(source: TSource) {\n"
+                         "const result = new TYPE_DICT_RESULT_ALIAS();\n"
+                         "for (const key in source) { const entry = source[key]; ")
+                         + (isa<mlir_ts::OptionalType>(elementType) ? "result[key] = entry;"
+                            : copiesString ? "if (entry !== undefined) result[key] = <T>(\"\" + entry);"
+                                           : "if (entry !== undefined) result[key] = <T>entry;")
+                         + " }\nreturn result;\n}\n");
+        MLIRLocationGuard vgLoc(overwriteLoc);
+        overwriteLoc = location;
+        if (mlir::failed(parsePartialStatements(src)))
+        {
+            return mlir::failure();
+        }
+
+        auto funcResult = resolveIdentifier(location, ".dictionary_converted", genContext);
+        if (!funcResult)
+        {
+            return mlir::failure();
+        }
+
+        GenContext funcCallGenContext(genContext);
+        funcCallGenContext.typeAliasMap.insert_or_assign(".TYPE_ALIAS_T", elementType);
+        funcCallGenContext.typeAliasMap.insert_or_assign(".TYPE_ALIAS_SOURCE", value.getType());
+        funcCallGenContext.typeAliasMap.insert_or_assign("TYPE_DICT_RESULT_ALIAS", classType);
+        SmallVector<mlir::Value, 4> operands{value};
+        auto made = mlirGenCallExpression(location, funcResult,
+                                          {nf.createTypeReferenceNode(nf.createIdentifier(S(".TYPE_ALIAS_T")).as<Node>()),
+                                           nf.createTypeReferenceNode(nf.createIdentifier(S(".TYPE_ALIAS_SOURCE")).as<Node>())},
+                                          operands, funcCallGenContext);
+        EXIT_IF_FAILED_OR_NO_VALUE(made)
+        mlir::Value madeValue = V(made);
+        if (madeValue.getType() != classType)
+        {
+            madeValue = builder.create<mlir_ts::CastOp>(location, classType, madeValue);
+        }
+
+        return madeValue;
+    }
+
     // Whether the box `value` holds an object of the class: every class's box says "class", and `instanceof` tells them
     // apart. False for a class's box holding no object. Made of a generated function, as castPrimitiveTypeFromAny's.
     std::optional<ValueOrLogicalResult> MLIRGenImpl::castAnyToRetypedDictionary(mlir::Location location, mlir_ts::ClassType classType,
@@ -10994,9 +11219,32 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             {
                 same = callHelper(copyResult);
             }
-            else if (auto unboxed = castPrimitiveTypeFromAny(location, classType, value, genContext))
+            else
             {
-                same = V(unboxed);
+                // ...or one of values that may be undefined given where they may not, or the other way: a `string | undefined` and
+                // a string are not held alike (a match's `groups`, #2391)
+                auto optionalType = dyn_cast<mlir_ts::OptionalType>(elementType);
+                auto bareType = mth.stripLiteralType(optionalType ? optionalType.getElementType() : elementType);
+                // (not under -mm=own, where the new one and the one lent have no one owner: it throws there)
+                auto otherType = compileOptions.memoryModel != MemoryModelOwn
+                        && isa<mlir_ts::StringType, mlir_ts::NumberType, mlir_ts::BooleanType>(bareType)
+                    ? dyn_cast_or_null<mlir_ts::ClassType>(getObjectDictionaryType(
+                          location, optionalType ? bareType : mlir::Type(mlir_ts::OptionalType::get(bareType)), genContext))
+                    : mlir_ts::ClassType();
+                auto unboxedAsIs = [&]() { return castPrimitiveTypeFromAny(location, classType, value, genContext); };
+                auto holdsOther = otherType ? anyHoldsInstanceOf(location, otherType, value, genContext) : ValueOrLogicalResult(mlir::Value());
+                auto unboxed = !holdsOther || !V(holdsOther) ? unboxedAsIs()
+                    : conditionalValue(location, V(holdsOther),
+                          [&]() -> ValueOrLogicalResult {
+                              auto other = castPrimitiveTypeFromAny(location, otherType, value, genContext);
+                              EXIT_IF_FAILED_OR_NO_VALUE(other)
+                              return castDictionaryHeldDifferently(location, classType, V(other), genContext);
+                          },
+                          [&](mlir::Type) -> ValueOrLogicalResult { return unboxedAsIs(); });
+                if (unboxed)
+                {
+                    same = V(unboxed);
+                }
             }
 
             if (!same)

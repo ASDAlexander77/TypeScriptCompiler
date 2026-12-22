@@ -6796,8 +6796,9 @@ LogicalResult NegativeOpBin(mlir_ts::ArithmeticUnaryOp &unaryOp, mlir::Value ope
         }
         else
         {
-            // lhs = clh.createI32ConstantOf(-1);
-            lhs = clh.createIConstantOf(type.getIntOrFloatBitWidth(), -1);
+            // all ones of the operand's width: a bigint's were the low 32 only (`~a` of 5n was 4294967290n, #2384)
+            lhs = builder.create<arith::ConstantOp>(unaryOp.getLoc(), type,
+                                                    builder.getIntegerAttr(type, APInt::getAllOnes(type.getIntOrFloatBitWidth())));
         }
 
         builder.replaceOpWithNewOp<LLVM::XOrOp>(unaryOp, type, oper, lhs);

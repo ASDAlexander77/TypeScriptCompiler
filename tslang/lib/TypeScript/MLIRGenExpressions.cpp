@@ -1236,6 +1236,14 @@ namespace mlirgen
         EXIT_IF_FAILED_OR_NO_VALUE(result)
         auto expressionValue = V(result);
 
+        // a `const` of a bigint, whose type is its value's: a bigint, `-a`, `~a` (#2384)
+        if (auto literalType = dyn_cast<mlir_ts::LiteralType>(expressionValue.getType());
+            literalType && isa<mlir_ts::BigIntType>(literalType.getElementType())
+            && (opCode == SyntaxKind::MinusToken || opCode == SyntaxKind::TildeToken))
+        {
+            CAST(expressionValue, location, literalType.getElementType(), expressionValue, genContext);
+        }
+
         // special case "-" for literal value
         if (opCode == SyntaxKind::PlusToken || opCode == SyntaxKind::MinusToken || opCode == SyntaxKind::TildeToken || opCode == SyntaxKind::ExclamationToken)
         {
@@ -1270,7 +1278,7 @@ namespace mlirgen
                 // int does, but still needs truncating to i32 the same way mlir_ts::NumberType
                 // already does below; only a value that's already int/index can skip the cast.
                 auto numberValue = expressionValue;
-                if (!expressionValue.getType().isIntOrIndex())
+                if (!expressionValue.getType().isIntOrIndex() && !isa<mlir_ts::BigIntType>(expressionValue.getType()))
                 {
                     CAST(numberValue, location, builder.getI32Type(), expressionValue, genContext);
                 }
@@ -1304,7 +1312,9 @@ namespace mlirgen
                     }
                     CAST(numberValue, location, getNumberType(), text, genContext);
                 }
-                else if (expressionValue.getType() != getNumberType() && !expressionValue.getType().isIntOrIndexOrFloat())
+                // (`-x` of a bigint is a bigint: it was read as a number, #2384)
+                else if (expressionValue.getType() != getNumberType() && !expressionValue.getType().isIntOrIndexOrFloat()
+                         && !(opCode == SyntaxKind::MinusToken && isa<mlir_ts::BigIntType>(expressionValue.getType())))
                 {
                     CAST(numberValue, location, getNumberType(), expressionValue, genContext);
                 }
@@ -1457,6 +1467,10 @@ namespace mlirgen
 
         // only the branch that runs is generated when the condition is known, see mlirGenSkippedBranch
         auto staticCondition = getStaticBoolean(condValue);
+        if (!staticCondition.has_value() && isFalseByTypeOf(condExpression, genContext))
+        {
+            staticCondition = false;
+        }
 
         if (condValue.getType() != getBooleanType())
         {
@@ -4862,12 +4876,49 @@ namespace mlirgen
             && isa_and_nonnull<mlir_ts::ClassType>(evaluate(expression, genContext));
     }
 
+    // whether the parentheses closed at `closeIndex` of a regular expression's text are a group that is captured
+    static bool isCapturing(StringRef text, size_t closeIndex)
+    {
+        SmallVector<size_t> opened;
+        auto inClass = false;
+        for (size_t index = 0; index < closeIndex; index++)
+        {
+            if (text[index] == '\\')
+            {
+                index++;
+            }
+            else if (text[index] == '[')
+            {
+                inClass = true;
+            }
+            else if (text[index] == ']')
+            {
+                inClass = false;
+            }
+            else if (text[index] == '(' && !inClass)
+            {
+                opened.push_back(index);
+            }
+            else if (text[index] == ')' && !inClass && !opened.empty())
+            {
+                opened.pop_back();
+            }
+        }
+
+        auto rest = opened.empty() ? StringRef() : text.substr(opened.back() + 1);
+        return !opened.empty()
+            && (!rest.starts_with("?") || (rest.starts_with("?<") && !rest.starts_with("?<=") && !rest.starts_with("?<!")));
+    }
+
     // A replacer's groups, offset and string come as texts from the library's `__replaceWith`: `(m, l: string, off: number) => ...`
     // was refused, and an untyped offset was a string (`off + 1` of 2 gave "21"). One with a number among its parameters is
     // given as `(m, ...r) => (replacer)(m, r[0], +r[1])` (#2261). Where the offset is, a regular expression or a text written
     // there says; else only the parameters' types do
-    Expression MLIRGenImpl::replacerOfTexts(Expression pattern, Expression replacer, const GenContext &genContext)
+    // A group that may take no part in a match is undefined then (#2372): a parameter with no type written that is given one, or
+    // one said to take undefined, gets it, from the library's `__replaceWithGroups` (`takesGroups`)
+    Expression MLIRGenImpl::replacerOfTexts(Expression pattern, Expression replacer, bool &takesGroups, const GenContext &genContext)
     {
+        takesGroups = false;
         auto given = stripParentheses(replacer);
         if (given != SyntaxKind::ArrowFunction && given != SyntaxKind::FunctionExpression)
         {
@@ -4875,6 +4926,7 @@ namespace mlirgen
         }
 
         auto offsetIndex = -1;
+        SmallVector<bool> mayBeMissing;
         auto patternGiven = stripParentheses(pattern);
         if (patternGiven == SyntaxKind::StringLiteral)
         {
@@ -4885,6 +4937,12 @@ namespace mlirgen
             auto text = convertWideToUTF8(patternGiven.as<RegularExpressionLiteral>()->text);
             auto groups = 0;
             auto inClass = false;
+            // the parentheses open there: the groups before each, and whether it has an alternative
+            struct OpenedParentheses { size_t groupsBefore; bool hasAlternative; bool isNegative; };
+            SmallVector<OpenedParentheses> opened{{0, false, false}};
+            auto groupsOf = [&](const OpenedParentheses &parentheses) {
+                std::fill(mayBeMissing.begin() + parentheses.groupsBefore, mayBeMissing.end(), true);
+            };
             for (size_t index = 0; index < text.size(); index++)
             {
                 if (text[index] == '\\')
@@ -4902,8 +4960,40 @@ namespace mlirgen
                 else if (text[index] == '(' && !inClass)
                 {
                     auto rest = StringRef(text).substr(index + 1);
-                    groups += !rest.starts_with("?") || (rest.starts_with("?<") && !rest.starts_with("?<=") && !rest.starts_with("?<!"));
+                    opened.push_back({mayBeMissing.size(), false, rest.starts_with("?!") || rest.starts_with("?<!")});
+                    if (!rest.starts_with("?") || (rest.starts_with("?<") && !rest.starts_with("?<=") && !rest.starts_with("?<!")))
+                    {
+                        groups++;
+                        mayBeMissing.push_back(false);
+                    }
                 }
+                else if (text[index] == '|' && !inClass)
+                {
+                    opened.back().hasAlternative = true;
+                }
+                else if (text[index] == ')' && !inClass && opened.size() > 1)
+                {
+                    // `(...)?`, `(...)*`, `(...){0,2}`
+                    auto closed = opened.pop_back_val();
+                    auto after = StringRef(text).substr(index + 1);
+                    auto mayBeNone = after.starts_with("?") || after.starts_with("*") || after.starts_with("{0");
+                    // (an alternative leaves out the groups in it, not the one it is in)
+                    if (closed.hasAlternative && !mayBeNone && !closed.isNegative)
+                    {
+                        auto isGroup = closed.groupsBefore < mayBeMissing.size() && isCapturing(text, index);
+                        closed.groupsBefore += isGroup;
+                        groupsOf(closed);
+                    }
+                    else if (mayBeNone || closed.isNegative)
+                    {
+                        groupsOf(closed);
+                    }
+                }
+            }
+
+            if (opened.front().hasAlternative)
+            {
+                groupsOf(opened.front());
             }
 
             offsetIndex = groups + 1;
@@ -4912,12 +5002,38 @@ namespace mlirgen
         NodeFactory nf(NodeFactoryFlags::None);
         auto parameters = given.as<FunctionLikeDeclarationBase>()->parameters;
         auto takesNumber = false;
+        // (a RegExp kept in a variable has groups known to nobody here: only what is written says)
+        auto isRegExp = [&]() {
+            auto patternType = patternGiven == SyntaxKind::StringLiteral ? mlir::Type() : evaluate(pattern, genContext);
+            auto classType = dyn_cast_or_null<mlir_ts::ClassType>(patternType);
+            return classType && classType.getName().getValue() == "RegExp";
+        };
+        auto takesUndefined = [&](size_t index, ParameterDeclaration parameter) {
+            if (index == 0 || (int)index == offsetIndex)
+            {
+                return false;
+            }
+
+            if (!parameter->type)
+            {
+                return !parameter->initializer && index - 1 < mayBeMissing.size() && mayBeMissing[index - 1];
+            }
+
+            return !!parameter->questionToken
+                || (parameter->type == SyntaxKind::UnionType
+                    && llvm::any_of(parameter->type.as<UnionTypeNode>()->types, [](auto member) { return member == SyntaxKind::UndefinedKeyword; }));
+        };
         for (auto [index, parameter] : llvm::enumerate(parameters))
         {
             if (parameter->dotDotDotToken || parameter->name != SyntaxKind::Identifier)
             {
+                // `(m, ...groups) => ...`: the groups as they are
+                takesGroups = parameter->dotDotDotToken && !parameter->type && llvm::is_contained(mayBeMissing, true)
+                    && llvm::none_of(parameters, [](auto other) { return !!other->type; }) && isRegExp();
                 return replacer;
             }
+
+            takesGroups |= takesUndefined(index, parameter);
 
             if (index > 0 && ((parameter->type && parameter->type == SyntaxKind::NumberKeyword) || (!parameter->type && (int)index == offsetIndex)))
             {
@@ -4925,7 +5041,8 @@ namespace mlirgen
             }
         }
 
-        if (!takesNumber)
+        takesGroups = takesGroups && isRegExp();
+        if (!takesNumber && !takesGroups)
         {
             return replacer;
         }
@@ -4935,12 +5052,20 @@ namespace mlirgen
             made->_end = replacer->_end;
             return made;
         };
+        auto textOrUndefined = [&]() {
+            NodeArray<TypeNode> members;
+            members.push_back(placed(nf.createToken(SyntaxKind::StringKeyword)).template as<TypeNode>());
+            members.push_back(placed(nf.createToken(SyntaxKind::UndefinedKeyword)).template as<TypeNode>());
+            return placed(nf.createUnionTypeNode(members)).template as<TypeNode>();
+        };
         NodeArray<Expression> arguments;
         for (auto [index, parameter] : llvm::enumerate(parameters))
         {
+            auto givenUndefined = takesGroups && takesUndefined(index, parameter);
             if (!parameter->type)
             {
-                parameter->type = placed(nf.createToken((int)index == offsetIndex ? SyntaxKind::NumberKeyword : SyntaxKind::StringKeyword)).template as<TypeNode>();
+                parameter->type = givenUndefined ? textOrUndefined()
+                    : placed(nf.createToken((int)index == offsetIndex ? SyntaxKind::NumberKeyword : SyntaxKind::StringKeyword)).template as<TypeNode>();
             }
 
             if (index == 0)
@@ -4951,6 +5076,12 @@ namespace mlirgen
 
             Expression text = placed(nf.createElementAccessExpression(placed(nf.createIdentifier(S(".groups"))),
                                                                       placed(nf.createNumericLiteral(stows(std::to_string(index - 1))))));
+            if (takesGroups && !givenUndefined)
+            {
+                text = placed(nf.createParenthesizedExpression(placed(nf.createBinaryExpression(
+                    text, nf.createToken(SyntaxKind::QuestionQuestionToken), placed(nf.createStringLiteral(S("")))))));
+            }
+
             if (parameter->type == SyntaxKind::NumberKeyword)
             {
                 text = placed(nf.createPrefixUnaryExpression(nf.createToken(SyntaxKind::PlusToken), text));
@@ -4965,7 +5096,9 @@ namespace mlirgen
                                                                          undefined, stringType())));
         wrapperParameters.push_back(placed(nf.createParameterDeclaration(undefined, nf.createToken(SyntaxKind::DotDotDotToken),
                                                                          placed(nf.createIdentifier(S(".groups"))), undefined,
-                                                                         placed(nf.createArrayTypeNode(stringType())))));
+                                                                         placed(nf.createArrayTypeNode(takesGroups
+                                                                             ? placed(nf.createParenthesizedType(textOrUndefined())).template as<TypeNode>()
+                                                                             : stringType())))));
         auto call = placed(nf.createCallExpression(placed(nf.createParenthesizedExpression(given)), undefined, arguments));
         return placed(nf.createArrowFunction(undefined, undefined, wrapperParameters, undefined,
                                              nf.createToken(SyntaxKind::EqualsGreaterThanToken), call)).template as<Expression>();
@@ -7173,8 +7306,10 @@ namespace mlirgen
                 NodeArray<Expression> arguments;
                 arguments.push_back(callExpression->arguments[0]);
                 arguments.push_back(nf.createToken(name == "replaceAll" ? SyntaxKind::TrueKeyword : SyntaxKind::FalseKeyword).as<Expression>());
-                arguments.push_back(replacerOfTexts(callExpression->arguments[0], callExpression->arguments[1], genContext));
-                auto replaceWith = nf.createPropertyAccessExpression(access->expression, nf.createIdentifier(S("__replaceWith")));
+                auto takesGroups = false;
+                arguments.push_back(replacerOfTexts(callExpression->arguments[0], callExpression->arguments[1], takesGroups, genContext));
+                auto replaceWith = nf.createPropertyAccessExpression(
+                    access->expression, nf.createIdentifier(takesGroups ? S("__replaceWithGroups") : S("__replaceWith")));
                 replaceWith->pos = access->pos;
                 replaceWith->_end = access->_end;
                 auto call = nf.createCallExpression(replaceWith, undefined, arguments);
@@ -7651,6 +7786,23 @@ namespace mlirgen
 
                     lengthOnly = true;
                 }
+            }
+
+            // `Array.from(a)` of an `any`: `[...a]`, of whatever it holds (#2389)
+            if (!lengthOnly && isa_and_nonnull<mlir_ts::AnyType>(sourceType) && canIterateAny(location, genContext))
+            {
+                NodeFactory nf(NodeFactoryFlags::None);
+                NodeArray<Expression> spreadItems;
+                spreadItems.push_back(nf.createSpreadElement(source));
+                auto arrayLiteral = nf.createArrayLiteralExpression(spreadItems, false);
+                arrayLiteral->pos = source->pos;
+                arrayLiteral->_end = source->_end;
+                if (callExpression->arguments.size() == 1 && callExpression->typeArguments.size() == 0)
+                {
+                    return mlirGen(arrayLiteral.as<Expression>(), genContext);
+                }
+
+                source = arrayLiteral;
             }
 
             if (lengthOnly || callExpression->arguments.size() == 2)
@@ -9492,11 +9644,14 @@ namespace mlirgen
                 auto classType = argumentType ? dyn_cast<mlir_ts::ClassType>(argumentType) : mlir_ts::ClassType();
                 auto name = classType ? classType.getName().getValue() : StringRef();
                 // (and an object literal with a `[Symbol.iterator]`, or an iterator: `new Set(map.keys())`, #2250)
-                auto isIterableObject = argumentType && isa<mlir_ts::ObjectType>(argumentType) && isIterable();
+                // (or a generator, `new Map(pairs())`, #2388)
+                auto isIterableObject = argumentType && isa<mlir_ts::ObjectType, mlir_ts::InterfaceType>(argumentType) && isIterable();
                 return isIterableObject || (classType && !name.starts_with("Set<") && !name.starts_with("Map<") && isIterable());
             };
             if (!isTypedArray && argumentType
-                && ((newClassName == "Set" && isa<mlir_ts::StringType>(mth.stripLiteralType(argumentType))) || ofIterableClass()))
+                && ((newClassName == "Set" && (isa<mlir_ts::StringType>(mth.stripLiteralType(argumentType))
+                                               || (isa<mlir_ts::AnyType>(argumentType) && canIterateAny(location, genContext))))
+                    || ofIterableClass()))
             {
                 NodeFactory nf(NodeFactoryFlags::None);
                 NodeArray<Expression> spreadItems;
@@ -10461,10 +10616,16 @@ namespace mlirgen
             link = object;
         }
 
+        // a call's `?.()` gives undefined of a function that is not there: what is after it (`f.b?.()[0]`, `f.b?.().n`) is
+        // made on what the call gives, only where that is there (it was read of a missing one: 0, or a crash)
+        if (link != expressionAST && link == SyntaxKind::CallExpression)
+        {
+            object = link.as<Expression>();
+        }
+
         // a `?.` link tests its object itself (mlirGenPropertyAccessExpressionLogic, the element access);
-        // a call's `?.()` is not tested anywhere, which this does not change; and a chain being made on
-        // its object already is a chain as before
-        if (link == expressionAST || link == SyntaxKind::CallExpression || optionalChainObjects.count(optionalChainKey(object)))
+        // and a chain being made on its object already is a chain as before
+        if (link == expressionAST || optionalChainObjects.count(optionalChainKey(object)))
         {
             return undefined;
         }
@@ -10497,7 +10658,39 @@ namespace mlirgen
             return mlirGen(chainAST, genContext);
         }
 
-        CAST_A(condValue, location, getBooleanType(), objectValue, genContext);
+        // (a 0, an "" or a false is there: `n?.toFixed(2).length` of 0 was undefined)
+        std::function<bool(mlir::Type)> mayBeFalsy = [&](mlir::Type type) {
+            type = mth.stripLiteralType(type);
+            if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(type))
+            {
+                return mayBeFalsy(optionalType.getElementType());
+            }
+
+            if (auto unionType = dyn_cast<mlir_ts::UnionType>(type))
+            {
+                return llvm::any_of(unionType.getTypes(), mayBeFalsy);
+            }
+
+            return isa<mlir_ts::NumberType, mlir_ts::StringType, mlir_ts::BooleanType, mlir_ts::BigIntType, mlir_ts::EnumType,
+                       mlir::IntegerType, mlir::FloatType, mlir::IndexType>(type);
+        };
+
+        mlir::Value condValue;
+        if (mayBeFalsy(objectValue.getType()))
+        {
+            auto isNullish = mlirGenIsNullish(location, objectValue, genContext);
+            if (!isNullish)
+            {
+                return mlir::failure();
+            }
+
+            condValue = builder.create<mlir_ts::ArithmeticUnaryOp>(location, getBooleanType(),
+                builder.getI32IntegerAttr((int)SyntaxKind::ExclamationToken), isNullish);
+        }
+        else
+        {
+            CAST(condValue, location, getBooleanType(), objectValue, genContext);
+        }
 
         // the result's type is the chain's, known once it is made
         auto ifOp = builder.create<mlir_ts::IfOp>(location, builder.getNoneType(), condValue, true);
