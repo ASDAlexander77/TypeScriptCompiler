@@ -58,4 +58,6 @@ function main() {
     // #2281
     const xs = [1, 2];
     console.log(...xs, ...["s"]);
+
+    console.log("done.");
 }

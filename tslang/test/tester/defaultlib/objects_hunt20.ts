@@ -71,5 +71,5 @@ function main() {
     }
 
     // #2273
-    rejected();
+    rejected().then(() => console.log("done."));
 }
