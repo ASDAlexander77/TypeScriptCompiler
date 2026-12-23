@@ -1,5 +1,9 @@
 # What's new
 
+- A tuple returned by a function of another module may be written: alpha164 refused it as a copy that is used elsewhere
+  unless that module was compiled in (#2410).
+- Under `-mm=own` a call's result that borrows may be kept in a local of a loop's own local (#2411), and an object that
+  borrows what its constructor was given may write its own fields, and those of what it borrows (#2412).
 - `tslang.exe`, `tsbindgen.exe` and `TypeScriptRuntime.dll` show their name and version in Windows (Properties, Details),
   which signing them needs: [code signing policy](code-signing.md).
 - A file with many object and array literals compiles in time that grows with its size: every literal had the whole file

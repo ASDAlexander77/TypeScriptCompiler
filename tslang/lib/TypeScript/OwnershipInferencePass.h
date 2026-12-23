@@ -90,8 +90,8 @@ struct BorrowingConstructorsAnalysis
     llvm::DenseMap<std::tuple<mlir::Operation *, const void *, unsigned>, int32_t> fields;
 };
 
-// A borrowing record given to a call whose callees' drops are not known (walkRecord, mayWriteThroughArgument): does the
-// callee write a field through that parameter, or hand it on to a call that may? The answer reads the callee's body -
+// A borrowing record given to a call whose callees' drops are not known (walkRecord, placesWrittenThroughArgument): which
+// fields does the callee write through that parameter, or hand it on to a call that may? The answer reads the callee's body -
 // and its callees' - which the other threads' inference passes are changing: asked from there, it followed the order the
 // threads ran in (own_counted_callback_cast_field_drops: `viaAny`'s parameter seen before or after `viaAny`'s own
 // pass, the `Walker` it is given decided borrowing in some runs and owning in others) and read IR being written. A
@@ -103,18 +103,22 @@ struct ParamWritesAnalysis
 
     explicit ParamWritesAnalysis(mlir::Operation *module);
 
-    // (a callee and position the module's calls did not give: taken to write)
-    bool writes(mlir::Operation *callee, unsigned index) const
+    // [position, slot type] of each field written, as callDropFields has them; none when it may write any
+    using Places = llvm::SmallVector<std::pair<int64_t, mlir::Type>>;
+
+    // (a callee and position the module's calls did not give: taken to write any)
+    std::optional<Places> writes(mlir::Operation *callee, unsigned index) const
     {
         auto found = answers.find({callee, index});
-        return found == answers.end() || found->second;
+        return found == answers.end() ? std::nullopt : found->second;
     }
 
-    llvm::DenseMap<std::pair<mlir::Operation *, unsigned>, bool> answers;
+    llvm::DenseMap<std::pair<mlir::Operation *, unsigned>, std::optional<Places>> answers;
 
   private:
-    static bool writesThrough(mlir_ts::FuncOp callee, unsigned index, int depth);
-    static bool writesThroughArgument(mlir::Operation *call, mlir::Value argument, int depth);
+    // is any field written, for all that is known; else the ones that are, added to `places`
+    static bool writesAny(mlir_ts::FuncOp callee, unsigned index, int depth, Places &places);
+    static bool writesAnyThroughArgument(mlir::Operation *call, mlir::Value argument, int depth, Places &places);
 };
 
 // Ownership inference for -mm=own, phases 0 and 1. See
@@ -1093,14 +1097,16 @@ class OwnershipInferencePass
     // itself is `kept` when it is stored anywhere but a local, given to a callee that keeps it, or
     // captured; returned, it is in `returns`. A call given it hands back its own block, unless that
     // is a borrowing record that holds it, whose uses are then this one's as well.
-    // (`borrowedFields`: a borrowing object's, TSLANG 228 - only a write of one of those keeps it; its other fields,
-    // its vtable among them, are its own)
+    // (`borrowing`: a borrowing object, TSLANG 228 - only a write of a field it borrows keeps it, here or in a callee; its
+    // other fields, its vtable among them, are its own)
     void walkRecord(llvm::ArrayRef<mlir::Value> starts, llvm::ArrayRef<mlir::Operation *> kills, RecordWalk &walk,
-                    const llvm::SmallVectorImpl<int32_t> *borrowedFields = nullptr);
+                    const BorrowingObject *borrowing = nullptr);
+
+    // The fields the callee of `call`, its callees' drops unknown, writes through the parameter `argument` is given to; none
+    // when it may write any
+    std::optional<ParamWritesAnalysis::Places> placesWrittenThroughArgument(mlir::Operation *call, mlir::Value argument);
 
     // The name the record goes by: the local that holds it, or a folded `const`'s.
-    // Does the callee of `call`, its callees' drops unknown, write a field through the parameter `argument` is given to?
-    bool mayWriteThroughArgument(mlir::Operation *call, mlir::Value argument);
     llvm::StringRef recordName(mlir::Value value);
 
     // What a borrowed field holds, for an error: `'ray'`, `'this.pos'`, `'livec'`, ...
@@ -1303,6 +1309,9 @@ class OwnershipInferencePass
     // has to be its own - every root of the chain, or the argument: a new value, or a local nothing assigns or captures
     // that was given one - and neither is made of the other (TSLANG 216).
     bool argumentOwnsApart(mlir::Operation *call, int32_t index, const Chain &chain);
+
+    // The borrowing object (TSLANG 228) that `value`, given to `at`, is or is read from; else null
+    BorrowingObject *borrowingObjectIn(mlir::Value value, mlir::Operation *at);
     bool storedFromSource(mlir::Value read, mlir::Value source, mlir::Operation *at);
     bool dropsChain(mlir::Operation *drop, const Chain &chain, mlir::Operation *read, mlir::Value borrowed = {});
 
