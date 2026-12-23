@@ -35,15 +35,13 @@ struct CompileOptions
         return static_cast<int>(targetInfo.pointerBits);
     }
 
-    // The bytes every heap block reserves in front of its payload (Defines.h, HEAP_BLOCK_IMMORTAL):
-    // one index-sized word, the count - but 8 on wasm32, so that a payload is 8-aligned there. A
-    // 64-bit atomic (Atomics on a BigInt64Array) traps on an address that is not, and the count, an
-    // i32, is the first half. A cross-module contract: modules and the default library built with
-    // a compiler that disagrees on it cannot be linked together.
-    int heapBlockHeaderBytes() const
-    {
-        return isWasm && sizeBits() == 32 ? 8 : sizeBits() / 8;
-    }
+    // The bytes every heap block reserves in front of its payload, on every target: a 32-bit length (a
+    // string's; unused in other blocks), then the 32-bit count (Defines.h, HEAP_BLOCK_IMMORTAL) right in
+    // front of the payload. Eight, so that a payload is 8-aligned on a 32-bit target too: a 64-bit atomic
+    // (Atomics on a BigInt64Array) traps on an address that is not on wasm32. A cross-module contract:
+    // modules and the default library built with a compiler that disagrees on it cannot be linked together.
+    static constexpr int heapBlockHeaderBytes = 8;
+    static constexpr int heapBlockCountBytes = 4;
     bool isWasm;
     bool isWindows;
     // Bionic has its own assert entry points (__assert/__assert2), not glibc's __assert_fail
@@ -91,6 +89,9 @@ struct CompileOptions
     // --sanitize=address: the program is instrumented with AddressSanitizer and linked with its runtime
     // (transform.cpp, exe.cpp); Linux executables only
     bool sanitizeAddress = false;
+    // --check-string-length: each read of a string's stored length compares it with the text's, and stops the program
+    // when they differ (LLVMCodeHelperBase::getStringLength)
+    bool checkStringLength = false;
     // JSX (.tsx), as tsc's "jsx", "jsxFactory" and "jsxFragmentFactory": empty = the default (react; the
     // default library's h; Fragment). A file's @jsx / @jsxFrag / @jsxRuntime comment wins (MLIRGenJsx.cpp).
     std::string jsxMode;

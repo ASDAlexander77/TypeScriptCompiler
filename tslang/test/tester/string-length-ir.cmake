@@ -1,4 +1,4 @@
-# A string's length found once (StringLengthPass): in the optimized IR of 00string_length_ir.ts, under each memory model
+# A string's length read from in front of its text (#2424): in the optimized IR of 00string_length_ir.ts, under each memory model
 # in MODELS, each `function:count` of LENGTHS holds that many calls of strlen, and no function calls charCodeAt - a read
 # of a character whose string's length is known is a check and a load. REQUIRES_DEFAULT_LIB=ON compiles with the default
 # library, for the models it is built for (as array-loop-vectorize-ir.cmake), and reports SKIPPED with none; the program is run
@@ -58,6 +58,11 @@ foreach(mm ${MODELS})
         if(NOT status EQUAL 0 OR NOT output MATCHES "done\\.")
             message(FATAL_ERROR "-mm=${mm}: the program: exit ${status}\n${output}\n${errors}")
         endif()
+    endif()
+
+    # a string's block has one header of eight bytes: 32 bits of length, then the 32-bit count (a literal's: immortal)
+    if(NOT ir MATCHES "c\"\\\\[0-9A-F][0-9A-F]\\\\00\\\\00\\\\00\\\\FF\\\\FF\\\\FF\\\\FF[^\\\\]")
+        message(FATAL_ERROR "-mm=${mm}: no string literal with a header of a 32-bit length and a 32-bit count")
     endif()
 
     foreach(entry ${LENGTHS})

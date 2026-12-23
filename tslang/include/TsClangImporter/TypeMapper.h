@@ -31,6 +31,7 @@ class TypeMapper
         Parameter,
         Result,
         Field,
+        CallbackParameter, // of a function given to C, which calls it
         Alias // the right-hand side of a typedef
     };
 

@@ -228,14 +228,6 @@ class CastLogicHelper
         }
 
         auto isResString = isa<mlir_ts::StringType>(resType);
-        if (isResString && isa<mlir_ts::OpaqueType, mlir_ts::RefType>(inType) && compileOptions.aliasTags &&
-            isa<LLVM::LLVMPointerType>(inLLVMType) && op->getParentOfType<mlir::FunctionOpInterface>())
-        {
-            // a buffer read as a string: another string than one made of it before, as it may have been filled again
-            // (StringLengthPass)
-            return rewriter.create<LLVM::LaunderInvariantGroupOp>(loc, inLLVMType, in);
-        }
-
         if (inLLVMType.isInteger(1) && isResString)
         {
             return castBoolToString(in);

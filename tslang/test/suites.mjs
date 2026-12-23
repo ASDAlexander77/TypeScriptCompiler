@@ -105,12 +105,19 @@ export const skipReason = (skips, suite, file, source, leg) =>
     return suite.marker?.(source, leg) ?? null;
 };
 
+// A program that prints without end must not end the run with it (a string has a largest length): of a
+// long output its first and last megabytes are kept - a compiler's errors are read from the start, a
+// test's "done." from the end.
+const KEPT_HEAD = 1 << 20, KEPT_TAIL = 16 << 20;
+const keepEnds = (text) => text.length < 2 * KEPT_TAIL + KEPT_HEAD ? text
+    : text.slice(0, KEPT_HEAD) + "\n...\n" + text.slice(-KEPT_TAIL);
+
 export const runProcess = (command, args, { env, timeout, cwd, input } = {}) => new Promise((resolve) =>
 {
     const child = spawn(command, args, { env: { ...process.env, ...env }, cwd, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"] });
     let stdout = "", stderr = "", timedOut = false;
-    child.stdout.on("data", (d) => (stdout += d));
-    child.stderr.on("data", (d) => (stderr += d));
+    child.stdout.on("data", (d) => { stdout = keepEnds(stdout + d); });
+    child.stderr.on("data", (d) => { stderr = keepEnds(stderr + d); });
     if (input !== undefined) { child.stdin.on("error", () => { }); child.stdin.end(input); }
     const timer = timeout ? setTimeout(() => { timedOut = true; child.kill(); }, timeout * 1000) : null;
     child.on("error", (e) => { stderr += String(e); });

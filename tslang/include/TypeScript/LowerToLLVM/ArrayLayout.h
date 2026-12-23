@@ -62,11 +62,7 @@ class ArrayLayout : public LLVMCodeHelperBase
                     // the slot is the header's one reference, and nothing above lowering knows
                     // the header exists to take it: born at zero, the owner's release would
                     // underflow the count to immortal and leak it
-                    auto llvmIndexType = typeConverter->convertType(th.getIndexType());
-                    rewriter.create<LLVM::StoreOp>(
-                        loc,
-                        rewriter.create<LLVM::ConstantOp>(loc, llvmIndexType, rewriter.getIntegerAttr(llvmIndexType, 1)),
-                        getBlockPtrFromPayloadPtr(loc, fresh, llvmIndexType));
+                    storeCount(loc, fresh, 1);
                 }
 
                 rewriter.create<LLVM::StoreOp>(loc, fresh, slot);
@@ -291,11 +287,7 @@ class ArrayLayout : public LLVMCodeHelperBase
             // the array did before the switch: a string made over the block
             // (`<string><Opaque>Ref(buffer[0])`, the default library's convertNumber) takes a
             // reference of its own, and the block is freed by whichever of the two lets go last
-            TypeHelper th(rewriter);
-            auto llvmIndexType = typeConverter->convertType(th.getIndexType());
-            rewriter.create<LLVM::StoreOp>(
-                loc, rewriter.create<LLVM::ConstantOp>(loc, llvmIndexType, rewriter.getIntegerAttr(llvmIndexType, 1)),
-                getBlockPtrFromPayloadPtr(loc, data, llvmIndexType));
+            storeCount(loc, data, 1);
         }
 
         auto header = MemoryAlloc(headerType());

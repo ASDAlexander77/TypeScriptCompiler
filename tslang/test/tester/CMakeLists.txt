@@ -9873,6 +9873,12 @@ endforeach()
 # A full weak count on a tombstone stays: no WeakRef overflow makes it immortal (alive to deref()),
 # none takes it down under a WeakRef left to it. Read as LLVM IR, 64-bit and wasm32; run under gc and
 # own (rc has no WeakRef).
+# more owners, or WeakRefs, of one object than its 32-bit header word counts (32,767): it is never freed, and stays usable
+foreach(many own_many_weakrefs own_many_owners)
+    add_test(NAME test-jit-${many}
+             COMMAND tslang --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count "${PROJECT_SOURCE_DIR}/test/tester/own/${many}.ts")
+    set_tests_properties(test-jit-${many} PROPERTIES PASS_REGULAR_EXPRESSION "done\\.")
+endforeach()
 add_test(NAME test-own-weak-count-shape
          COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
                  "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/own/own_weak_count_saturates.ts"
@@ -12460,29 +12466,42 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
     endforeach()
 endif()
 
-# Speed of strings, numbers and the collector: a string's length found once (StringLengthPass), a number's text without
+# Speed of strings, numbers and the collector: a string's length read, not found (#2424), a number's text without
 # the C library, collections only in some megabytes of new memory
 add_test(NAME test-string-length-ir
          COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
                  "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00string_length_ir.ts"
                  "-DMODELS=gc,rc,none,own"
-                 "-DLENGTHS=readParam:1,readBuilt:3"
+                 "-DLENGTHS=readParam:0,readBuilt:0"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/string-length-ir.cmake")
+# main(argc, argv) with debug information, whose texts a helper makes strings: the call of it had no debug location,
+# which LLVM's verifier refuses (Linux and WebAssembly; Windows took it)
+foreach(triple x86_64-unknown-linux-gnu wasm32-unknown-unknown)
+    add_test(NAME test-compile-main-argc-argv-di-${triple}
+             COMMAND $<TARGET_FILE:tslang> --emit=obj --di --opt_level=0 --no-default-lib --mtriple=${triple}
+                     "${PROJECT_SOURCE_DIR}/test/tester/tests/00main_argc_argv.ts" -o "${CMAKE_CURRENT_BINARY_DIR}/main-argc-argv-${triple}.o")
+endforeach()
 add_test(NAME test-string-length-defaultlib-ir
          COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
                  "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00string_length_ir_dl.ts"
                  "-DMODELS=gc,rc,none,own"
-                 "-DLENGTHS=readCodes:1"
+                 "-DLENGTHS=readCodes:0"
                  -DREQUIRES_DEFAULT_LIB=ON
                  "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build,${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/string-length-ir.cmake")
 set_tests_properties(test-string-length-defaultlib-ir PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
 foreach(mm gc rc none own)
-    foreach(name 00string_length_once 00string_length_changes 00number_text)
+    foreach(name 00string_length_once 00string_length_changes 00string_stored_length 00c_text_pointer 00cpp_text_parameter 00number_text)
         tslang_add_test(NAME test-jit-${name}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${name}.ts")
         tslang_add_test(NAME test-compile-${name}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${name}.ts")
     endforeach()
 endforeach()
+# a function with a `string` parameter given to C, and a `string` variable C writes a pointer into; not the `Ref<char>` ones
+add_test(NAME test-compile-c-text-warning
+         COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=none
+                 "${PROJECT_SOURCE_DIR}/test/tester/tests/c_text_warning.ts" -o "${CMAKE_CURRENT_BINARY_DIR}/c-text-warning.obj")
+set_tests_properties(test-compile-c-text-warning PROPERTIES PASS_REGULAR_EXPRESSION "ts:10:10: warning: C would call.*ts:14:5: warning: the C function may put"
+                                                            FAIL_REGULAR_EXPRESSION "ts:11:|ts:17:|Stack dump|Assertion failed")
 # compiled only: under the JIT the collector is the runtime DLL's, set up by jitEnableGCThreads
 tslang_add_test(NAME test-compile-00gc_few_collections COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00gc_few_collections.ts")
 

@@ -4708,6 +4708,10 @@ namespace mlirgen
         // the scope-exit releases of the module's top-level code (each function's own were settled at its end)
         releaseCapturedSlotsAsCells(theModule);
 
+        // a pointer cast to a string for a C function alone is given as it is
+        passPointersToC(theModule);
+        warnOfTextFromC(theModule);
+
         // the slots of virtual calls made before their class had a vtable
         assignPendingVirtualIndexes();
 

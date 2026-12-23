@@ -36,6 +36,8 @@ declare function dist(p: Reference<Point> | null): f64;
 
 A pointer parameter or struct field is nullable (`| null`), as C lets it be null; a C++ reference (`const Point &`) and a result aren't.
 
+C's text is a `string` where the program gives it (a `const char *` parameter) or the call copies it (a result), and a `Ref<char>` elsewhere: a buffer (`char *`), a struct's field, what a `char **` points to, a callback's parameter. A `string` can be given to a `Ref<char>` as it is; `<string>p` makes a string of a pointer, a copy.
+
 A C function taking a callback is declared `@cdecl`: its function-typed parameters are then C function pointers, given a function or an arrow that captures nothing (a closure or a bound method is a compile error):
 
 ```typescript

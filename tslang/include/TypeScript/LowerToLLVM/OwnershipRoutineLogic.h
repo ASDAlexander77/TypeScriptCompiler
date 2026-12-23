@@ -649,10 +649,10 @@ class OwnershipRoutineLogic
             LLVMCodeHelperBase ch(op, rewriter, typeConverter, compileOptions);
             auto loc = op->getLoc();
 
-            auto llvmIndexType = tch.convertType(th.getIndexType());
-            auto blockPtr = ch.getBlockPtrFromPayloadPtr(loc, payloadPtr, llvmIndexType);
+            auto wordType = th.getI32Type();
+            auto blockPtr = ch.getCountPtr(loc, payloadPtr);
             rewriter.create<LLVM::StoreOp>(
-                loc, rewriter.create<LLVM::ConstantOp>(loc, llvmIndexType, rewriter.getIntegerAttr(llvmIndexType, HEAP_BLOCK_IMMORTAL)),
+                loc, rewriter.create<LLVM::ConstantOp>(loc, wordType, rewriter.getIntegerAttr(wordType, HEAP_BLOCK_IMMORTAL)),
                 blockPtr);
         });
     }
@@ -674,10 +674,10 @@ class OwnershipRoutineLogic
             auto *markBlock = rewriter.createBlock(continuationBlock);
 
             rewriter.setInsertionPointToEnd(markBlock);
-            auto llvmIndexType = tch.convertType(th.getIndexType());
-            auto blockPtr = ch.getBlockPtrFromPayloadPtr(loc, payloadPtr, llvmIndexType);
+            auto wordType = th.getI32Type();
+            auto blockPtr = ch.getCountPtr(loc, payloadPtr);
             rewriter.create<LLVM::StoreOp>(
-                loc, rewriter.create<LLVM::ConstantOp>(loc, llvmIndexType, rewriter.getIntegerAttr(llvmIndexType, HEAP_BLOCK_IMMORTAL)),
+                loc, rewriter.create<LLVM::ConstantOp>(loc, wordType, rewriter.getIntegerAttr(wordType, HEAP_BLOCK_IMMORTAL)),
                 blockPtr);
             rewriter.create<LLVM::BrOp>(loc, ValueRange{}, continuationBlock);
 
@@ -725,13 +725,13 @@ class OwnershipRoutineLogic
             return;
         }
 
-        auto llvmIndexType = tch.convertType(th.getIndexType());
-        auto blockPtr = ch.getBlockPtrFromPayloadPtr(loc, objectPtr, llvmIndexType);
-        auto word = emitCountLoad(loc, llvmIndexType, blockPtr);
+        auto wordType = th.getI32Type();
+        auto blockPtr = ch.getCountPtr(loc, objectPtr);
+        auto word = emitCountLoad(loc, wordType, blockPtr);
         auto isImmortal = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, word,
-                                                        emitConstantIndex(loc, llvmIndexType, HEAP_BLOCK_IMMORTAL));
-        auto extra = rewriter.create<LLVM::AndOp>(loc, llvmIndexType, word, emitConstantIndex(loc, llvmIndexType, extraOwnersMask()));
-        auto hasExtra = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::ne, extra, emitConstantIndex(loc, llvmIndexType, 0));
+                                                        emitConstantIndex(loc, wordType, HEAP_BLOCK_IMMORTAL));
+        auto extra = rewriter.create<LLVM::AndOp>(loc, wordType, word, emitConstantIndex(loc, wordType, extraOwnersMask()));
+        auto hasExtra = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::ne, extra, emitConstantIndex(loc, wordType, 0));
 
         auto *currentBlock = rewriter.getInsertionBlock();
         auto *continuationBlock = rewriter.splitBlock(currentBlock, rewriter.getInsertionPoint());
@@ -1061,30 +1061,30 @@ class OwnershipRoutineLogic
 
     llvm::APInt deadBit()
     {
-        auto bits = compileOptions.sizeBits();
+        constexpr unsigned bits = HEAP_BLOCK_WORD_BITS;
         return llvm::APInt::getOneBitSet(bits, bits - 2);
     }
 
     // the weak count: the bits below the extra owners (Defines.h, OWN_EXTRA_OWNERS_SHIFT)
     llvm::APInt weakCountMask()
     {
-        auto bits = compileOptions.sizeBits();
+        constexpr unsigned bits = HEAP_BLOCK_WORD_BITS;
         return llvm::APInt::getLowBitsSet(bits, OWN_EXTRA_OWNERS_SHIFT(bits));
     }
 
   public:
     // the extra owners a block has under own beyond its first (--own-fallback=count): the bits
-    // between the weak count and the dead bit, 31-61 of a 64-bit word and 15-29 of a 32-bit one
+    // between the weak count and the dead bit, 15-29
     llvm::APInt extraOwnersMask()
     {
-        auto bits = compileOptions.sizeBits();
+        constexpr unsigned bits = HEAP_BLOCK_WORD_BITS;
         return llvm::APInt::getBitsSet(bits, OWN_EXTRA_OWNERS_SHIFT(bits), bits - 2);
     }
 
     // one extra owner
     llvm::APInt extraOwnerOne()
     {
-        auto bits = compileOptions.sizeBits();
+        constexpr unsigned bits = HEAP_BLOCK_WORD_BITS;
         return llvm::APInt::getOneBitSet(bits, OWN_EXTRA_OWNERS_SHIFT(bits));
     }
 
@@ -1098,11 +1098,11 @@ class OwnershipRoutineLogic
         LLVMCodeHelperBase ch(op, rewriter, typeConverter, compileOptions);
         auto loc = op->getLoc();
 
-        auto llvmIndexType = tch.convertType(th.getIndexType());
-        auto blockPtr = ch.getBlockPtrFromPayloadPtr(loc, target, llvmIndexType);
-        mlir::Value word = rewriter.create<LLVM::LoadOp>(loc, llvmIndexType, blockPtr);
+        auto wordType = th.getI32Type();
+        auto blockPtr = ch.getCountPtr(loc, target);
+        mlir::Value word = rewriter.create<LLVM::LoadOp>(loc, wordType, blockPtr);
         auto mortal = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::ne, word,
-                                                    emitConstantIndex(loc, llvmIndexType, HEAP_BLOCK_IMMORTAL));
+                                                    emitConstantIndex(loc, wordType, HEAP_BLOCK_IMMORTAL));
 
         auto *currentBlock = rewriter.getInsertionBlock();
         auto *continuationBlock = rewriter.splitBlock(currentBlock, rewriter.getInsertionPoint());
@@ -1127,15 +1127,15 @@ class OwnershipRoutineLogic
         TypeConverterHelper tch(typeConverter);
         TypeHelper th(rewriter);
         auto loc = op->getLoc();
-        auto llvmIndexType = tch.convertType(th.getIndexType());
+        auto wordType = th.getI32Type();
         emitIfMortalWord(target, [&](mlir::Value word, mlir::Value blockPtr) {
-            auto mask = emitConstantIndex(loc, llvmIndexType, weakCountMask());
-            auto count = rewriter.create<LLVM::AndOp>(loc, llvmIndexType, word, mask);
+            auto mask = emitConstantIndex(loc, wordType, weakCountMask());
+            auto count = rewriter.create<LLVM::AndOp>(loc, wordType, word, mask);
             auto full = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, count, mask);
-            auto dead = emitHasDeadBit(loc, llvmIndexType, word);
-            auto added = rewriter.create<LLVM::AddOp>(loc, llvmIndexType, word, emitConstantIndex(loc, llvmIndexType, 1));
+            auto dead = emitHasDeadBit(loc, wordType, word);
+            auto added = rewriter.create<LLVM::AddOp>(loc, wordType, word, emitConstantIndex(loc, wordType, 1));
             auto overflown = rewriter.create<LLVM::SelectOp>(
-                loc, dead, word, emitConstantIndex(loc, llvmIndexType, HEAP_BLOCK_IMMORTAL));
+                loc, dead, word, emitConstantIndex(loc, wordType, HEAP_BLOCK_IMMORTAL));
             auto newWord = rewriter.create<LLVM::SelectOp>(loc, full, overflown, added);
             rewriter.create<LLVM::StoreOp>(loc, newWord, blockPtr);
         });
@@ -1149,29 +1149,29 @@ class OwnershipRoutineLogic
         TypeConverterHelper tch(typeConverter);
         TypeHelper th(rewriter);
         auto loc = op->getLoc();
-        auto llvmIndexType = tch.convertType(th.getIndexType());
+        auto wordType = th.getI32Type();
         emitIfMortalWord(target, [&](mlir::Value word, mlir::Value blockPtr) {
-            auto mask = emitConstantIndex(loc, llvmIndexType, weakCountMask());
-            auto count = rewriter.create<LLVM::AndOp>(loc, llvmIndexType, word, mask);
+            auto mask = emitConstantIndex(loc, wordType, weakCountMask());
+            auto count = rewriter.create<LLVM::AndOp>(loc, wordType, word, mask);
             auto full = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, count, mask);
-            auto stuck = rewriter.create<LLVM::AndOp>(loc, full.getType(), full, emitHasDeadBit(loc, llvmIndexType, word));
-            auto subtracted = rewriter.create<LLVM::SubOp>(loc, llvmIndexType, word, emitConstantIndex(loc, llvmIndexType, 1));
+            auto stuck = rewriter.create<LLVM::AndOp>(loc, full.getType(), full, emitHasDeadBit(loc, wordType, word));
+            auto subtracted = rewriter.create<LLVM::SubOp>(loc, wordType, word, emitConstantIndex(loc, wordType, 1));
             auto newWord = rewriter.create<LLVM::SelectOp>(loc, stuck, word, subtracted);
             rewriter.create<LLVM::StoreOp>(loc, newWord, blockPtr);
             // (a tombstone of a shared block keeps its shared bit: emitFreeOrBury)
             auto lastToTombstone = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq,
-                                                                 emitWithoutSharedBit(loc, llvmIndexType, newWord),
-                                                                 emitConstantIndex(loc, llvmIndexType, deadBit()));
+                                                                 emitWithoutSharedBit(loc, wordType, newWord),
+                                                                 emitConstantIndex(loc, wordType, deadBit()));
             emitIfTrueBlock(lastToTombstone, [&]() { emitFreeBlock(target); });
         });
     }
 
     // has `word` (mortal) the dead bit: a tombstone kept for WeakRefs
-    mlir::Value emitHasDeadBit(mlir::Location loc, mlir::Type llvmIndexType, mlir::Value word)
+    mlir::Value emitHasDeadBit(mlir::Location loc, mlir::Type wordType, mlir::Value word)
     {
-        auto deadMask = emitConstantIndex(loc, llvmIndexType, deadBit());
-        auto deadPart = rewriter.create<LLVM::AndOp>(loc, llvmIndexType, word, deadMask);
-        return rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::ne, deadPart, emitConstantIndex(loc, llvmIndexType, 0));
+        auto deadMask = emitConstantIndex(loc, wordType, deadBit());
+        auto deadPart = rewriter.create<LLVM::AndOp>(loc, wordType, word, deadMask);
+        return rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::ne, deadPart, emitConstantIndex(loc, wordType, 0));
     }
 
     // `then` when `condition` holds
@@ -1202,11 +1202,11 @@ class OwnershipRoutineLogic
         LLVMCodeHelperBase ch(op, rewriter, typeConverter, compileOptions);
         auto loc = op->getLoc();
 
-        auto llvmIndexType = tch.convertType(th.getIndexType());
-        auto blockPtr = ch.getBlockPtrFromPayloadPtr(loc, instance, llvmIndexType);
-        mlir::Value word = rewriter.create<LLVM::LoadOp>(loc, llvmIndexType, blockPtr);
-        auto count = rewriter.create<LLVM::AndOp>(loc, llvmIndexType, word, emitConstantIndex(loc, llvmIndexType, weakCountMask()));
-        auto weaklyReferred = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::ne, count, emitConstantIndex(loc, llvmIndexType, 0));
+        auto wordType = th.getI32Type();
+        auto blockPtr = ch.getCountPtr(loc, instance);
+        mlir::Value word = rewriter.create<LLVM::LoadOp>(loc, wordType, blockPtr);
+        auto count = rewriter.create<LLVM::AndOp>(loc, wordType, word, emitConstantIndex(loc, wordType, weakCountMask()));
+        auto weaklyReferred = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::ne, count, emitConstantIndex(loc, wordType, 0));
 
         auto *currentBlock = rewriter.getInsertionBlock();
         auto *continuationBlock = rewriter.splitBlock(currentBlock, rewriter.getInsertionPoint());
@@ -1214,7 +1214,7 @@ class OwnershipRoutineLogic
         auto *freeBlock = rewriter.createBlock(continuationBlock);
 
         rewriter.setInsertionPointToEnd(buryBlock);
-        auto dead = rewriter.create<LLVM::OrOp>(loc, llvmIndexType, word, emitConstantIndex(loc, llvmIndexType, deadBit()));
+        auto dead = rewriter.create<LLVM::OrOp>(loc, wordType, word, emitConstantIndex(loc, wordType, deadBit()));
         rewriter.create<LLVM::StoreOp>(loc, dead, blockPtr);
         rewriter.create<LLVM::BrOp>(loc, ValueRange{}, continuationBlock);
 
@@ -1262,13 +1262,13 @@ class OwnershipRoutineLogic
         LLVMCodeHelperBase ch(op, rewriter, typeConverter, compileOptions);
         auto loc = op->getLoc();
 
-        auto llvmIndexType = tch.convertType(th.getIndexType());
-        auto blockPtr = ch.getBlockPtrFromPayloadPtr(loc, target, llvmIndexType);
-        mlir::Value word = rewriter.create<LLVM::LoadOp>(loc, llvmIndexType, blockPtr);
+        auto wordType = th.getI32Type();
+        auto blockPtr = ch.getCountPtr(loc, target);
+        mlir::Value word = rewriter.create<LLVM::LoadOp>(loc, wordType, blockPtr);
         auto isImmortal = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, word,
-                                                        emitConstantIndex(loc, llvmIndexType, HEAP_BLOCK_IMMORTAL));
-        auto deadBits = rewriter.create<LLVM::AndOp>(loc, llvmIndexType, word, emitConstantIndex(loc, llvmIndexType, deadBit()));
-        auto notDead = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, deadBits, emitConstantIndex(loc, llvmIndexType, 0));
+                                                        emitConstantIndex(loc, wordType, HEAP_BLOCK_IMMORTAL));
+        auto deadBits = rewriter.create<LLVM::AndOp>(loc, wordType, word, emitConstantIndex(loc, wordType, deadBit()));
+        auto notDead = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, deadBits, emitConstantIndex(loc, wordType, 0));
         return rewriter.create<LLVM::OrOp>(loc, isImmortal, notDead);
     }
 
@@ -1348,9 +1348,9 @@ class OwnershipRoutineLogic
             TypeConverterHelper tch(typeConverter);
             LLVMCodeHelperBase ch(op, rewriter, typeConverter, compileOptions);
 
-            auto llvmIndexType = tch.convertType(th.getIndexType());
-            auto blockPtr = ch.getBlockPtrFromPayloadPtr(loc, entryBlock->getArgument(0), llvmIndexType);
-            auto count = emitCountLoad(loc, llvmIndexType, blockPtr);
+            auto wordType = th.getI32Type();
+            auto blockPtr = ch.getCountPtr(loc, entryBlock->getArgument(0));
+            auto count = emitCountLoad(loc, wordType, blockPtr);
 
             auto *sharedBlock = rewriter.createBlock(&helper.getBody(), helper.getBody().end());
             auto *plainBlock = rewriter.createBlock(&helper.getBody(), helper.getBody().end());
@@ -1358,17 +1358,17 @@ class OwnershipRoutineLogic
             auto *falseBlock = rewriter.createBlock(&helper.getBody(), helper.getBody().end());
 
             rewriter.setInsertionPointToEnd(entryBlock);
-            emitBranchOnHeaderWord(loc, llvmIndexType, count, atomicAlways, plainBlock, sharedBlock, falseBlock);
+            emitBranchOnHeaderWord(loc, wordType, count, atomicAlways, plainBlock, sharedBlock, falseBlock);
 
             auto one = [&]() {
-                return rewriter.create<LLVM::ConstantOp>(loc, llvmIndexType, rewriter.getIntegerAttr(llvmIndexType, 1));
+                return rewriter.create<LLVM::ConstantOp>(loc, wordType, rewriter.getIntegerAttr(wordType, 1));
             };
 
             // shared: the count without the bit was 1 before this thread's subtract
             rewriter.setInsertionPointToStart(sharedBlock);
             auto oldWord = rewriter.create<LLVM::AtomicRMWOp>(loc, LLVM::AtomicBinOp::sub, blockPtr, one(),
                                                               LLVM::AtomicOrdering::release);
-            auto oldCount = emitWithoutSharedBit(loc, llvmIndexType, oldWord);
+            auto oldCount = emitWithoutSharedBit(loc, wordType, oldWord);
             auto wasLastShared = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, oldCount, one());
             rewriter.create<LLVM::CondBrOp>(loc, wasLastShared, lastBlock, falseBlock);
 
@@ -1385,9 +1385,9 @@ class OwnershipRoutineLogic
             }
             else
             {
-                auto newCount = rewriter.create<LLVM::SubOp>(loc, llvmIndexType, count, one());
+                auto newCount = rewriter.create<LLVM::SubOp>(loc, wordType, count, one());
                 rewriter.create<LLVM::StoreOp>(loc, newCount, blockPtr);
-                auto zero = rewriter.create<LLVM::ConstantOp>(loc, llvmIndexType, rewriter.getIntegerAttr(llvmIndexType, 0));
+                auto zero = rewriter.create<LLVM::ConstantOp>(loc, wordType, rewriter.getIntegerAttr(wordType, 0));
                 auto wasLast = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, newCount, zero);
                 rewriter.create<LLVM::ReturnOp>(loc, ValueRange{wasLast});
             }
@@ -1437,7 +1437,7 @@ class OwnershipRoutineLogic
             TypeConverterHelper tch(typeConverter);
             LLVMCodeHelperBase ch(op, rewriter, typeConverter, compileOptions);
 
-            auto llvmIndexType = tch.convertType(th.getIndexType());
+            auto wordType = th.getI32Type();
             auto payload = entryBlock->getArgument(0);
 
             auto nullPtr = rewriter.create<LLVM::ZeroOp>(loc, th.getPtrType());
@@ -1452,12 +1452,12 @@ class OwnershipRoutineLogic
             rewriter.create<LLVM::CondBrOp>(loc, isNotNull, loadBlock, returnBlock);
 
             rewriter.setInsertionPointToStart(loadBlock);
-            auto blockPtr = ch.getBlockPtrFromPayloadPtr(loc, payload, llvmIndexType);
-            auto count = emitCountLoad(loc, llvmIndexType, blockPtr);
-            emitBranchOnHeaderWord(loc, llvmIndexType, count, atomicAlways, plainBlock, sharedBlock, returnBlock);
+            auto blockPtr = ch.getCountPtr(loc, payload);
+            auto count = emitCountLoad(loc, wordType, blockPtr);
+            emitBranchOnHeaderWord(loc, wordType, count, atomicAlways, plainBlock, sharedBlock, returnBlock);
 
             auto one = [&]() {
-                return rewriter.create<LLVM::ConstantOp>(loc, llvmIndexType, rewriter.getIntegerAttr(llvmIndexType, 1));
+                return rewriter.create<LLVM::ConstantOp>(loc, wordType, rewriter.getIntegerAttr(wordType, 1));
             };
 
             rewriter.setInsertionPointToStart(sharedBlock);
@@ -1468,7 +1468,7 @@ class OwnershipRoutineLogic
             rewriter.setInsertionPointToStart(plainBlock);
             if (!atomicAlways)
             {
-                rewriter.create<LLVM::StoreOp>(loc, rewriter.create<LLVM::AddOp>(loc, llvmIndexType, count, one()),
+                rewriter.create<LLVM::StoreOp>(loc, rewriter.create<LLVM::AddOp>(loc, wordType, count, one()),
                                                blockPtr);
             }
             rewriter.create<LLVM::BrOp>(loc, ValueRange{}, returnBlock);
@@ -1517,25 +1517,25 @@ class OwnershipRoutineLogic
             TypeConverterHelper tch(typeConverter);
             LLVMCodeHelperBase ch(op, rewriter, typeConverter, compileOptions);
 
-            auto llvmIndexType = tch.convertType(th.getIndexType());
+            auto wordType = th.getI32Type();
             auto payload = entryBlock->getArgument(0);
             auto &body = helper.getBody();
 
             auto *loadBlock = rewriter.createBlock(&body, body.end());
             auto *topBitBlock = rewriter.createBlock(&body, body.end());
             auto *plainBlock = rewriter.createBlock(&body, body.end());
-            auto *sharedLoopBlock = rewriter.createBlock(&body, body.end(), {llvmIndexType}, {loc});
+            auto *sharedLoopBlock = rewriter.createBlock(&body, body.end(), {wordType}, {loc});
             auto *casBlock = rewriter.createBlock(&body, body.end());
             auto *returnBlock = rewriter.createBlock(&body, body.end());
 
-            auto immortal = [&]() { return emitConstantIndex(loc, llvmIndexType, HEAP_BLOCK_IMMORTAL); };
+            auto immortal = [&]() { return emitConstantIndex(loc, wordType, HEAP_BLOCK_IMMORTAL); };
             // the word with one more owner, or immortal when the field is full
             auto incremented = [&](mlir::Value word) -> mlir::Value {
-                auto mask = emitConstantIndex(loc, llvmIndexType, extraOwnersMask());
-                auto extra = rewriter.create<LLVM::AndOp>(loc, llvmIndexType, word, mask);
+                auto mask = emitConstantIndex(loc, wordType, extraOwnersMask());
+                auto extra = rewriter.create<LLVM::AndOp>(loc, wordType, word, mask);
                 auto full = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, extra, mask);
-                auto added = rewriter.create<LLVM::AddOp>(loc, llvmIndexType, word,
-                                                          emitConstantIndex(loc, llvmIndexType, extraOwnerOne()));
+                auto added = rewriter.create<LLVM::AddOp>(loc, wordType, word,
+                                                          emitConstantIndex(loc, wordType, extraOwnerOne()));
                 return rewriter.create<LLVM::SelectOp>(loc, full, immortal(), added);
             };
 
@@ -1546,10 +1546,10 @@ class OwnershipRoutineLogic
 
             // neither immortal nor shared is a word that is not negative
             rewriter.setInsertionPointToEnd(loadBlock);
-            auto blockPtr = ch.getBlockPtrFromPayloadPtr(loc, payload, llvmIndexType);
-            mlir::Value word = emitCountLoad(loc, llvmIndexType, blockPtr);
+            auto blockPtr = ch.getCountPtr(loc, payload);
+            mlir::Value word = emitCountLoad(loc, wordType, blockPtr);
             auto isPlain = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::sge, word,
-                                                         emitConstantIndex(loc, llvmIndexType, 0));
+                                                         emitConstantIndex(loc, wordType, 0));
             rewriter.create<LLVM::CondBrOp>(loc, isPlain, plainBlock, topBitBlock);
 
             rewriter.setInsertionPointToEnd(topBitBlock);
@@ -1617,7 +1617,7 @@ class OwnershipRoutineLogic
         auto loc = op->getLoc();
 
         auto boolType = th.getLLVMBoolType();
-        auto llvmIndexType = tch.convertType(th.getIndexType());
+        auto wordType = th.getI32Type();
 
         auto *currentBlock = rewriter.getInsertionBlock();
         auto *mergeBlock = rewriter.splitBlock(currentBlock, rewriter.getInsertionPoint());
@@ -1630,10 +1630,10 @@ class OwnershipRoutineLogic
         rewriter.create<LLVM::BrOp>(loc, ValueRange{slowIsLast}, mergeBlock);
 
         rewriter.setInsertionPointToEnd(currentBlock);
-        auto blockPtr = ch.getBlockPtrFromPayloadPtr(loc, payloadPtr, llvmIndexType);
-        auto word = rewriter.create<LLVM::LoadOp>(loc, llvmIndexType, blockPtr);
+        auto blockPtr = ch.getCountPtr(loc, payloadPtr);
+        auto word = rewriter.create<LLVM::LoadOp>(loc, wordType, blockPtr);
         auto isOneOwner = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, word,
-                                                        emitConstantIndex(loc, llvmIndexType, 0));
+                                                        emitConstantIndex(loc, wordType, 0));
         auto yes = rewriter.create<LLVM::ConstantOp>(loc, boolType, rewriter.getIntegerAttr(boolType, 1));
         rewriter.create<LLVM::CondBrOp>(loc, isOneOwner, mergeBlock, ValueRange{yes}, notOneOwnerBlock, ValueRange{});
 
@@ -1641,7 +1641,7 @@ class OwnershipRoutineLogic
         // so that only the counted, weakly referred and shared words call the helper
         rewriter.setInsertionPointToEnd(notOneOwnerBlock);
         auto isImmortal = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, word,
-                                                        emitConstantIndex(loc, llvmIndexType, HEAP_BLOCK_IMMORTAL));
+                                                        emitConstantIndex(loc, wordType, HEAP_BLOCK_IMMORTAL));
         auto no = rewriter.create<LLVM::ConstantOp>(loc, boolType, rewriter.getIntegerAttr(boolType, 0));
         rewriter.create<LLVM::CondBrOp>(loc, isImmortal, mergeBlock, ValueRange{no}, slowBlock, ValueRange{});
 
@@ -1681,38 +1681,38 @@ class OwnershipRoutineLogic
             TypeConverterHelper tch(typeConverter);
             LLVMCodeHelperBase ch(op, rewriter, typeConverter, compileOptions);
 
-            auto llvmIndexType = tch.convertType(th.getIndexType());
+            auto wordType = th.getI32Type();
             auto &body = helper.getBody();
 
             auto *topBitBlock = rewriter.createBlock(&body, body.end());
             auto *plainBlock = rewriter.createBlock(&body, body.end());
             auto *decrementBlock = rewriter.createBlock(&body, body.end());
             auto *sharedBlock = rewriter.createBlock(&body, body.end());
-            auto *sharedLoopBlock = rewriter.createBlock(&body, body.end(), {llvmIndexType}, {loc});
+            auto *sharedLoopBlock = rewriter.createBlock(&body, body.end(), {wordType}, {loc});
             auto *casBlock = rewriter.createBlock(&body, body.end());
             auto *sharedLastBlock = rewriter.createBlock(&body, body.end());
             auto *trueBlock = rewriter.createBlock(&body, body.end());
             auto *falseBlock = rewriter.createBlock(&body, body.end());
 
-            auto immortal = [&]() { return emitConstantIndex(loc, llvmIndexType, HEAP_BLOCK_IMMORTAL); };
+            auto immortal = [&]() { return emitConstantIndex(loc, wordType, HEAP_BLOCK_IMMORTAL); };
             auto extraOf = [&](mlir::Value word) -> mlir::Value {
-                return rewriter.create<LLVM::AndOp>(loc, llvmIndexType, word,
-                                                    emitConstantIndex(loc, llvmIndexType, extraOwnersMask()));
+                return rewriter.create<LLVM::AndOp>(loc, wordType, word,
+                                                    emitConstantIndex(loc, wordType, extraOwnersMask()));
             };
             auto isZero = [&](mlir::Value value) -> mlir::Value {
                 return rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, value,
-                                                     emitConstantIndex(loc, llvmIndexType, 0));
+                                                     emitConstantIndex(loc, wordType, 0));
             };
             auto decremented = [&](mlir::Value word) -> mlir::Value {
-                return rewriter.create<LLVM::SubOp>(loc, llvmIndexType, word,
-                                                    emitConstantIndex(loc, llvmIndexType, extraOwnerOne()));
+                return rewriter.create<LLVM::SubOp>(loc, wordType, word,
+                                                    emitConstantIndex(loc, wordType, extraOwnerOne()));
             };
 
             rewriter.setInsertionPointToEnd(entryBlock);
-            auto blockPtr = ch.getBlockPtrFromPayloadPtr(loc, entryBlock->getArgument(0), llvmIndexType);
-            mlir::Value word = emitCountLoad(loc, llvmIndexType, blockPtr);
+            auto blockPtr = ch.getCountPtr(loc, entryBlock->getArgument(0));
+            mlir::Value word = emitCountLoad(loc, wordType, blockPtr);
             auto isPlain = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::sge, word,
-                                                         emitConstantIndex(loc, llvmIndexType, 0));
+                                                         emitConstantIndex(loc, wordType, 0));
             rewriter.create<LLVM::CondBrOp>(loc, isPlain, plainBlock, topBitBlock);
 
             rewriter.setInsertionPointToEnd(topBitBlock);
@@ -1728,7 +1728,7 @@ class OwnershipRoutineLogic
             rewriter.create<LLVM::BrOp>(loc, ValueRange{}, falseBlock);
 
             rewriter.setInsertionPointToEnd(sharedBlock);
-            auto atomicWord = rewriter.create<LLVM::LoadOp>(loc, llvmIndexType, blockPtr, compileOptions.sizeBits() / 8,
+            auto atomicWord = rewriter.create<LLVM::LoadOp>(loc, wordType, blockPtr, HEAP_BLOCK_WORD_BITS / 8,
                                                             /*isVolatile=*/false,
                                                             /*isNonTemporal=*/false, /*isInvariant=*/false,
                                                             /*isInvariantGroup=*/false, LLVM::AtomicOrdering::monotonic);
@@ -1784,19 +1784,19 @@ class OwnershipRoutineLogic
     // release that follows it on a block this thread holds, which is most of what reference
     // counting costs in a hot loop (the ray tracer: 4.5% over the counts before blocks could be
     // shared, 7% with an atomic load here).
-    mlir::Value emitCountLoad(mlir::Location loc, mlir::Type llvmIndexType, mlir::Value blockPtr)
+    mlir::Value emitCountLoad(mlir::Location loc, mlir::Type wordType, mlir::Value blockPtr)
     {
-        return rewriter.create<LLVM::LoadOp>(loc, llvmIndexType, blockPtr);
+        return rewriter.create<LLVM::LoadOp>(loc, wordType, blockPtr);
     }
 
     // The shared bit of a block's header word: the top bit (Defines.h, beside HEAP_BLOCK_IMMORTAL).
     // A count never grows into it, and HEAP_BLOCK_IMMORTAL (all ones) has it set too - which is why
     // every helper tests for immortal first.
-    mlir::Value emitSharedBitConstant(mlir::Location loc, mlir::Type llvmIndexType)
+    mlir::Value emitSharedBitConstant(mlir::Location loc, mlir::Type wordType)
     {
-        auto bits = compileOptions.sizeBits();
+        constexpr unsigned bits = HEAP_BLOCK_WORD_BITS;
         return rewriter.create<LLVM::ConstantOp>(
-            loc, llvmIndexType, rewriter.getIntegerAttr(llvmIndexType, llvm::APInt::getOneBitSet(bits, bits - 1)));
+            loc, wordType, rewriter.getIntegerAttr(wordType, llvm::APInt::getOneBitSet(bits, bits - 1)));
     }
 
     // Ends the current block with the three-way branch of the count helpers on a header word:
@@ -1805,11 +1805,11 @@ class OwnershipRoutineLogic
     // HEAP_BLOCK_IMMORTAL has set as well, so one signed test - the word is not negative - is all
     // the common case pays, as it paid one test for immortal before blocks could be shared. Under
     // --atomic-rc every mortal block is treated as shared.
-    void emitBranchOnHeaderWord(mlir::Location loc, mlir::Type llvmIndexType, mlir::Value word, bool atomicAlways,
+    void emitBranchOnHeaderWord(mlir::Location loc, mlir::Type wordType, mlir::Value word, bool atomicAlways,
                                 mlir::Block *plainBlock, mlir::Block *sharedBlock, mlir::Block *immortalBlock)
     {
         auto immortal = rewriter.create<LLVM::ConstantOp>(
-            loc, llvmIndexType, rewriter.getIntegerAttr(llvmIndexType, HEAP_BLOCK_IMMORTAL));
+            loc, wordType, rewriter.getIntegerAttr(wordType, HEAP_BLOCK_IMMORTAL));
         auto isMortal = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::ne, word, immortal);
         if (atomicAlways)
         {
@@ -1817,7 +1817,7 @@ class OwnershipRoutineLogic
             return;
         }
 
-        auto zero = rewriter.create<LLVM::ConstantOp>(loc, llvmIndexType, rewriter.getIntegerAttr(llvmIndexType, 0));
+        auto zero = rewriter.create<LLVM::ConstantOp>(loc, wordType, rewriter.getIntegerAttr(wordType, 0));
         auto isPlain = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::sge, word, zero);
 
         auto *currentBlock = rewriter.getInsertionBlock();
@@ -1829,12 +1829,12 @@ class OwnershipRoutineLogic
     }
 
     // The count a header word holds, without the shared bit.
-    mlir::Value emitWithoutSharedBit(mlir::Location loc, mlir::Type llvmIndexType, mlir::Value word)
+    mlir::Value emitWithoutSharedBit(mlir::Location loc, mlir::Type wordType, mlir::Value word)
     {
-        auto bits = compileOptions.sizeBits();
+        constexpr unsigned bits = HEAP_BLOCK_WORD_BITS;
         auto mask = rewriter.create<LLVM::ConstantOp>(
-            loc, llvmIndexType, rewriter.getIntegerAttr(llvmIndexType, llvm::APInt::getLowBitsSet(bits, bits - 1)));
-        return rewriter.create<LLVM::AndOp>(loc, llvmIndexType, word, mask);
+            loc, wordType, rewriter.getIntegerAttr(wordType, llvm::APInt::getLowBitsSet(bits, bits - 1)));
+        return rewriter.create<LLVM::AndOp>(loc, wordType, word, mask);
     }
 
     // Is this block mortal - that is, not HEAP_BLOCK_IMMORTAL? Inline rather than a helper: it
@@ -1847,11 +1847,11 @@ class OwnershipRoutineLogic
         LLVMCodeHelperBase ch(op, rewriter, typeConverter, compileOptions);
         auto loc = op->getLoc();
 
-        auto llvmIndexType = tch.convertType(th.getIndexType());
-        auto blockPtr = ch.getBlockPtrFromPayloadPtr(loc, payloadPtr, llvmIndexType);
-        auto header = rewriter.create<LLVM::LoadOp>(loc, llvmIndexType, blockPtr);
+        auto wordType = th.getI32Type();
+        auto blockPtr = ch.getCountPtr(loc, payloadPtr);
+        auto header = rewriter.create<LLVM::LoadOp>(loc, wordType, blockPtr);
         auto immortal = rewriter.create<LLVM::ConstantOp>(
-            loc, llvmIndexType, rewriter.getIntegerAttr(llvmIndexType, HEAP_BLOCK_IMMORTAL));
+            loc, wordType, rewriter.getIntegerAttr(wordType, HEAP_BLOCK_IMMORTAL));
         return rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::ne, header, immortal);
     }
 
@@ -2312,7 +2312,7 @@ class OwnershipRoutineLogic
         auto recordPtr = tdl.getRecordPtrFromTag(tagValue);
         auto releasePtrSlot =
             rewriter.create<LLVM::GEPOp>(loc, th.getPtrType(),
-                                         TypeDescriptorLogic::getRecordType(rewriter, rewriter.getIntegerType(compileOptions.heapBlockHeaderBytes() * 8)),
+                                         TypeDescriptorLogic::getRecordType(rewriter),
                                          recordPtr, ArrayRef<LLVM::GEPArg>{0, TYPE_DESCR_RELEASE});
         auto releaseFn = rewriter.create<LLVM::LoadOp>(loc, th.getPtrType(), releasePtrSlot);
 
@@ -2451,7 +2451,7 @@ class OwnershipRoutineLogic
 
         auto recordPtr = tdl.getRecordPtrFromTag(tagValue);
         auto retainPtrSlot =
-            rewriter.create<LLVM::GEPOp>(loc, ptrTy, TypeDescriptorLogic::getRecordType(rewriter, rewriter.getIntegerType(compileOptions.heapBlockHeaderBytes() * 8)),
+            rewriter.create<LLVM::GEPOp>(loc, ptrTy, TypeDescriptorLogic::getRecordType(rewriter),
                                          recordPtr, ArrayRef<LLVM::GEPArg>{0, TYPE_DESCR_RETAIN});
         auto retainFn = rewriter.create<LLVM::LoadOp>(loc, ptrTy, retainPtrSlot);
         auto plainRetain = rewriter.create<LLVM::AddressOfOp>(loc, ptrTy, PLAIN_BLOCK_RETAIN_ROUTINE);
@@ -2493,7 +2493,7 @@ class OwnershipRoutineLogic
         LLVMCodeHelperBase ch(op, rewriter, typeConverter, compileOptions);
 
         auto loc = op->getLoc();
-        auto llvmIndexType = tch.convertType(th.getIndexType());
+        auto wordType = th.getI32Type();
 
         emitIfNonNull(payloadPtr, [&]() {
             if (compileOptions.atomicRefCounts())
@@ -2502,15 +2502,15 @@ class OwnershipRoutineLogic
                 return;
             }
 
-            auto blockPtr = ch.getBlockPtrFromPayloadPtr(loc, payloadPtr, llvmIndexType);
-            auto count = emitCountLoad(loc, llvmIndexType, blockPtr);
-            auto one = rewriter.create<LLVM::ConstantOp>(loc, llvmIndexType, rewriter.getIntegerAttr(llvmIndexType, 1));
+            auto blockPtr = ch.getCountPtr(loc, payloadPtr);
+            auto count = emitCountLoad(loc, wordType, blockPtr);
+            auto one = rewriter.create<LLVM::ConstantOp>(loc, wordType, rewriter.getIntegerAttr(wordType, 1));
             // a shared or an immortal word is negative, and so is not greater than one
             auto notLast = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::sgt, count, one);
             emitIfElse(
                 notLast,
                 [&]() {
-                    rewriter.create<LLVM::StoreOp>(loc, rewriter.create<LLVM::SubOp>(loc, llvmIndexType, count, one),
+                    rewriter.create<LLVM::StoreOp>(loc, rewriter.create<LLVM::SubOp>(loc, wordType, count, one),
                                                    blockPtr);
                 },
                 [&]() { releaseViaDescriptor(tagValue, copyToSlot(payloadPtr)); });
@@ -3038,7 +3038,7 @@ class OwnershipRoutineLogic
         auto recordPtr = tdl.getRecordPtrFromTag(tagValue);
         auto retainPtrSlot =
             rewriter.create<LLVM::GEPOp>(loc, th.getPtrType(),
-                                         TypeDescriptorLogic::getRecordType(rewriter, rewriter.getIntegerType(compileOptions.heapBlockHeaderBytes() * 8)),
+                                         TypeDescriptorLogic::getRecordType(rewriter),
                                          recordPtr, ArrayRef<LLVM::GEPArg>{0, TYPE_DESCR_RETAIN});
         auto retainFn = rewriter.create<LLVM::LoadOp>(loc, th.getPtrType(), retainPtrSlot);
 
@@ -3392,10 +3392,10 @@ class OwnershipRoutineLogic
             LLVMCodeHelperBase ch(op, rewriter, typeConverter, compileOptions);
             auto loc = op->getLoc();
 
-            auto llvmIndexType = tch.convertType(th.getIndexType());
-            auto blockPtr = ch.getBlockPtrFromPayloadPtr(loc, payloadPtr, llvmIndexType);
-            auto word = emitCountLoad(loc, llvmIndexType, blockPtr);
-            auto zero = rewriter.create<LLVM::ConstantOp>(loc, llvmIndexType, rewriter.getIntegerAttr(llvmIndexType, 0));
+            auto wordType = th.getI32Type();
+            auto blockPtr = ch.getCountPtr(loc, payloadPtr);
+            auto word = emitCountLoad(loc, wordType, blockPtr);
+            auto zero = rewriter.create<LLVM::ConstantOp>(loc, wordType, rewriter.getIntegerAttr(wordType, 0));
             auto isUnmarked = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::sge, word, zero);
 
             auto *currentBlock = rewriter.getInsertionBlock();
@@ -3404,7 +3404,7 @@ class OwnershipRoutineLogic
 
             rewriter.setInsertionPointToEnd(markBlock);
             rewriter.create<LLVM::AtomicRMWOp>(loc, LLVM::AtomicBinOp::_or, blockPtr,
-                                               emitSharedBitConstant(loc, llvmIndexType),
+                                               emitSharedBitConstant(loc, wordType),
                                                LLVM::AtomicOrdering::monotonic);
             thenBody();
             rewriter.create<LLVM::BrOp>(loc, ValueRange{}, continuationBlock);
@@ -3441,7 +3441,7 @@ class OwnershipRoutineLogic
         auto recordPtr = tdl.getRecordPtrFromTag(tagValue);
         auto routinePtrSlot =
             rewriter.create<LLVM::GEPOp>(loc, th.getPtrType(),
-                                         TypeDescriptorLogic::getRecordType(rewriter, rewriter.getIntegerType(compileOptions.heapBlockHeaderBytes() * 8)),
+                                         TypeDescriptorLogic::getRecordType(rewriter),
                                          recordPtr, ArrayRef<LLVM::GEPArg>{0, descriptorSlot});
         auto routine = rewriter.create<LLVM::LoadOp>(loc, th.getPtrType(), routinePtrSlot);
 

@@ -326,9 +326,10 @@ const log = new MessageLog();          // pass <Opaque>log to C++
 - **Lifetime.** C++ keeps a raw pointer that the collector can't see. Hold the object in tslang,
   for example in a global, for as long as C++ may call it. Under `-mm=rc` and `-mm=own` its
   references aren't counted (see "Memory models"), so tslang never frees it: an object made with
-  `new` lives until the program ends, and so does what its fields hold. A `string` argument is C++'s buffer:
-  copy it to keep it past the call. (The other way, a `string` a C++ method returns to
-  TypeScript is copied by the call; declare the method to return `Opaque` for the pointer.)
+  `new` lives until the program ends, and so does what its fields hold. A `string` parameter is
+  a copy of C++'s text, made when the method is called: keep it as any string. Declare it `Ref<char>` for
+  the pointer, which costs no copy. (The other way, a `string` a C++ method returns to TypeScript is
+  copied by the call; declare the method to return `Opaque` for the pointer.)
 - **Not yet supported:**
   - returning a struct (an error);
   - exporting the class (an error: an importer would get the methods but not the vtable);

@@ -8015,6 +8015,13 @@ genContext);
             funcLikeDeclaration->internalFlags |= InternalFlags::InModuleBlock;
         }
 
+        // a body C++ calls (mlirGenClassCppVTableHiddenReturn): with C's text for its strings (copyTextGivenByCpp)
+        if (newClassPtr->isCppVTable && funcLikeDeclaration->body && classMethodMemberInfo.isVirtual
+            && !classMethodMemberInfo.isConstructor && !classMethodMemberInfo.isStatic)
+        {
+            bodiesCalledByCpp.insert(cppMemberKey(funcLikeDeclaration));
+        }
+
         auto [result, funcOp, funcName, isGeneric] =
             mlirGenFunctionLikeDeclaration(funcLikeDeclaration, funcGenContext);
         // the entry a generator method was known by while its own body was generated (mlirGenFunctionPrototype):

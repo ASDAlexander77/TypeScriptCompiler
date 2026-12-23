@@ -76,8 +76,9 @@ class ConvertLogic
 
         auto routine = getOrCreateNumberToStringRoutine();
 
-        auto buffer = ch.MemoryAlloc(bufferSizeValue, MemoryAllocSet::Atomic);
+        auto buffer = ch.StringAlloc(bufferSizeValue);
         rewriter.create<LLVM::CallOp>(loc, routine, ValueRange{buffer, doubleValue});
+        ch.setStringLength(loc, buffer, ch.measureText(loc, buffer));
         return buffer;
     }
 
@@ -455,9 +456,9 @@ class ConvertLogic
                 rewriter.create<LLVM::SelectOp>(loc, negative, rewriter.create<LLVM::SubOp>(loc, zero, value), value);
 
             auto routine = getOrCreateDecimalToStringRoutine();
-            auto buffer = ch.MemoryAlloc(clh.createIndexConstantOf(tch.convertType(th.getIndexType()), INTEGER_TO_STRING_BUFFER_SIZE),
-                                         MemoryAllocSet::Atomic);
+            auto buffer = ch.StringAlloc(clh.createIndexConstantOf(tch.convertType(th.getIndexType()), INTEGER_TO_STRING_BUFFER_SIZE));
             rewriter.create<LLVM::CallOp>(loc, routine, ValueRange{buffer, magnitude, clh.createI32ConstantOf(0), negative});
+            ch.setStringLength(loc, buffer, ch.measureText(loc, buffer));
             return buffer;
         }
 

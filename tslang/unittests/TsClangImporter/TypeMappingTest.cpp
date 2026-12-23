@@ -40,10 +40,13 @@ TEST(TypeMapping, FloatsAndBool)
                 HasSubstr("declare function f(a: f32, b: f64, c: boolean): boolean;"));
 }
 
-TEST(TypeMapping, CharPointersAreStrings)
+// text the program gives, or the call copies, is a string; C's own has no length in front of it (#2424)
+TEST(TypeMapping, CharPointersAreStringsOrCText)
 {
     EXPECT_THAT(text("const char *f(char *a, const char *b, char **c);\n"),
-                HasSubstr("declare function f(a: string | null, b: string | null, c: Reference<string | null> | null): string;"));
+                HasSubstr("declare function f(a: Ref<char> | null, b: string | null, c: Reference<Ref<char> | null> | null): string;"));
+    EXPECT_THAT(text("struct Named { const char *name; int n; };\nvoid f(struct Named *p);\n"),
+                HasSubstr("type Named = [name: Ref<char> | null, n: s32];"));
 }
 
 TEST(TypeMapping, PointerToScalarOrStructIsReference)
@@ -95,7 +98,7 @@ TEST(TypeMapping, FunctionPointerIsOpaqueWithItsSignature)
 {
     auto out = text("int apply(int (*fn)(int, const char *), int v);\ntypedef void (*callback_t)(void *);\n"
                     "void on(callback_t cb);\n");
-    EXPECT_THAT(out, HasSubstr("declare function apply(fn: Opaque | null /* (p0: s32, p1: string | null) => s32 */, v: s32): s32;"));
+    EXPECT_THAT(out, HasSubstr("declare function apply(fn: Opaque | null /* (p0: s32, p1: Ref<char> | null) => s32 */, v: s32): s32;"));
     EXPECT_THAT(out, HasSubstr("type callback_t = Opaque; // (p0: Opaque | null) => void"));
     EXPECT_THAT(out, HasSubstr("declare function on(cb: callback_t | null): void;"));
     EXPECT_THAT(out, HasSubstr("pass a function without captures, as `fn as Opaque`"));

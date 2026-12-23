@@ -848,7 +848,7 @@ TsType TypeMapper::map(clang::QualType type, Use use)
     // C lets a pointer argument or field be null (an optional out-parameter, a missing callback, a
     // desc's unused buffer); a C++ reference can't be. A result isn't marked, which would make every
     // call site check it.
-    if ((use == Use::Parameter || use == Use::Field) && !mapped.skipped() && type.getCanonicalType()->isPointerType())
+    if ((use == Use::Parameter || use == Use::CallbackParameter || use == Use::Field) && !mapped.skipped() && type.getCanonicalType()->isPointerType())
     {
         mapped.nullable = true;
     }
@@ -943,7 +943,7 @@ TsType TypeMapper::mapType(clang::QualType type, Use use)
 
     if (auto *record = canonical->getAsRecordDecl())
     {
-        if (use == Use::Parameter || use == Use::Result)
+        if (use == Use::Parameter || use == Use::CallbackParameter || use == Use::Result)
         {
             return TsType::skip(record->isUnion() ? "union passed by value" : "struct passed by value");
         }
@@ -1071,9 +1071,13 @@ TsType TypeMapper::mapPointer(clang::QualType pointee, Use use)
 {
     auto canonicalPointee = pointee.getCanonicalType().getUnqualifiedType();
 
+    // C's text has no length in front of it, as a string of the program has: it is a `Ref<char>`, to which a string
+    // converts by itself. A `const char *` parameter is a `string` (the program's text, only read), and so is a result:
+    // the call copies it
     if (isPlainChar(canonicalPointee))
     {
-        return TsType::builtin("string");
+        auto isString = use == Use::Result || (use == Use::Parameter && pointee.isConstQualified());
+        return TsType::builtin(isString ? "string" : "Ref<char>");
     }
 
     if (canonicalPointee->isVoidType())
@@ -1139,7 +1143,8 @@ std::string TypeMapper::signatureComment(const clang::FunctionProtoType *functio
     std::string text = "(";
     for (unsigned index = 0; index < function->getNumParams(); ++index)
     {
-        auto type = map(function->getParamType(index), Use::Parameter);
+        // C calls it with C's text (mapPointer)
+        auto type = map(function->getParamType(index), Use::CallbackParameter);
         text += (index ? ", p" : "p") + std::to_string(index) + ": " +
                 (type.skipped() ? "?" : renderType(type, nameFromKey));
     }

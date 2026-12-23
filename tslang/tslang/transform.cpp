@@ -68,7 +68,7 @@
 #include "TypeScript/Pass/ArrayNestAliasPass.h"
 #include "TypeScript/Pass/ArrayLoopIntBoundPass.h"
 #include "TypeScript/Pass/ArrayRangeCheckFormPass.h"
-#include "TypeScript/Pass/StringLengthPass.h"
+#include "TypeScript/Pass/CharCodeAtPass.h"
 #include "TypeScript/Pass/FastReductionsPass.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
 #include "llvm/Transforms/Utils/CallPromotionUtils.h"
@@ -1393,7 +1393,9 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
         // (the ray tracer's misses to the loop's next thing). SROA first: the values are in
         // allocas until then.
         auto refCounted = compileOptions.isRefCounted();
-        pb.registerPipelineStartEPCallback([refCounted](llvm::ModulePassManager &pm, llvm::OptimizationLevel level) {
+        auto blockHeaderBytes = static_cast<unsigned>(CompileOptions::heapBlockHeaderBytes);
+        auto aliasTags = compileOptions.aliasTags;
+        pb.registerPipelineStartEPCallback([refCounted, blockHeaderBytes, aliasTags](llvm::ModulePassManager &pm, llvm::OptimizationLevel level) {
             if (level != llvm::OptimizationLevel::O2 && level != llvm::OptimizationLevel::O3)
             {
                 return;
@@ -1410,6 +1412,7 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
             }
 
             llvm::FunctionPassManager fpm;
+            fpm.addPass(ts::CharCodeAtPass(blockHeaderBytes, aliasTags));
             fpm.addPass(llvm::SROAPass(llvm::SROAOptions::ModifyCFG));
             fpm.addPass(llvm::JumpThreadingPass());
             pm.addPass(llvm::createModuleToFunctionPassAdaptor(std::move(fpm)));
@@ -1423,7 +1426,6 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
                 return;
             }
 
-            fpm.addPass(ts::StringLengthPass());
             fpm.addPass(UnfoldSelectOverPhiPass());
             fpm.addPass(llvm::JumpThreadingPass());
         });

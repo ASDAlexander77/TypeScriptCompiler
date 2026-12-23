@@ -118,6 +118,8 @@ The user chose A.
 
 ### 1. The header word under own
 
+(Since 2026-12-23 the word is 32 bits on every target: the second column below is the only one.)
+
 Under own the word becomes three fields plus the existing markers. Exact widths are the builder's
 call; the proposal is:
 

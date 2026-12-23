@@ -7,6 +7,17 @@
 function main(argc: int, args: Ref<string>): int {
     assert(argc >= 1, "argc");
     assert(Deref(args[0]).length > 0, "argv[0]");
+
+    // C's text is made a string of the program's own on the way in: its length is right (#2424)
+    const name = Deref(args[0]);
+    const text: Ref<char> = <Ref<char>>name;
+    let count = 0;
+    while (Deref(text[count]) != <char>0) {
+        count++;
+    }
+
+    assert(name.length == count, "argv[0]'s length");
+    assert((name + "!").length == count + 1, "argv[0] in a string");
     print("done.");
     return 0;
 }

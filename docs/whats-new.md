@@ -1,8 +1,16 @@
 # What's new
 
+- A string holds its length, in front of its text (#2424): `s.length` is a read, and a parser that asks for it at every
+  character takes time with the text's length. A 300 KB text took a lexer 0.7-3.8 s and takes 0-6 ms. The text still
+  ends with a zero byte, so a `string` goes to a C function as before.
+  **What C gives is another type**: `Ref<char>` is a C string, a pointer to characters. `<string>p` of a pointer makes a
+  string, a copy of the text; `Ref(buffer[0])` for a C function to write into is `const p: Ref<char>`, and the C
+  function's parameter `Ref<char>`. A pointer cast to `string` only to give it to a C function is still the pointer; one
+  kept in a `string` first is a copy, and a warning says so (tslang(20897)). A callback C calls, and a variable C
+  writes a pointer into, take `Ref<char>` too (warnings 20898 and 20899); `tsbindgen` writes these types. Modules, and the default library, are to be
+  built again with this version: they can't be mixed with older ones.
 - A loop over a string (`for (let i = 0; i < s.length; i++) ... s.charCodeAt(i)`) takes time with the text's length, not
-  with its square: 100 passes over 100,000 characters took more than 5 s and take 1-40 ms (#2423). Text read a
-  character at a call - a parser's `peek()` - still finds the length at every call (#2424).
+  with its square: 100 passes over 100,000 characters took more than 5 s and take 1-40 ms (#2423).
 - A number is made text without `sprintf` and `strtod` when it is an integer or a short fraction: 500,000 of them in 9 ms,
   which took 700 ms. One that needs all its digits (`1 / 3`) takes a fifth of the time it took (#2422).
 - Under `-mm=gc` the collector runs once in 4 MB of new memory or more, not once in a few hundred kilobytes: a program

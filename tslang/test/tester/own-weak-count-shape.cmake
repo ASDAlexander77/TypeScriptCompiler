@@ -3,15 +3,14 @@
 # target immortal, but leaves a tombstone's word as it is (immortal would read as alive to deref(),
 # with the fields released), and a decrement leaves a tombstone whose count is full as it is (the
 # count stuck there may be short of the WeakRefs left: the tombstone leaks, never is freed under one).
-# A run cannot reach 2^31 (64-bit) or 2^15 (32-bit) WeakRefs, so FILE is read as LLVM IR, for the
-# host (64-bit) and for wasm32 (32-bit word): each routine that tests the weak count for full
+# FILE is read as LLVM IR, for the host and for wasm32 (the word is 32 bits on both): each routine that tests the weak count for full
 #   - and adds one: picks the word itself, not immortal (-1), when the dead bit is set;
 #   - and takes one: keeps the word when the count is full and the dead bit is set.
 cmake_minimum_required(VERSION 3.17.3)
 get_filename_component(outName "${FILE}" NAME_WE)
 
-function(check_width triple width mask dead)
-    set(llFile "${CMAKE_CURRENT_BINARY_DIR}/${outName}.weak-count-${width}.ll")
+function(check_target target triple width mask dead)
+    set(llFile "${CMAKE_CURRENT_BINARY_DIR}/${outName}.weak-count-${target}.ll")
     set(tripleArg)
     if(NOT triple STREQUAL "")
         set(tripleArg "--mtriple=${triple}")
@@ -58,5 +57,5 @@ function(check_width triple width mask dead)
     endif()
 endfunction()
 
-check_width("" 64 2147483647 4611686018427387904)
-check_width("wasm32-unknown-unknown" 32 32767 1073741824)
+check_target(host "" 32 32767 1073741824)
+check_target(wasm32 "wasm32-unknown-unknown" 32 32767 1073741824)

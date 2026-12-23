@@ -2754,6 +2754,189 @@ class MLIRGenImpl
         definingOp->setAttr(OWNED_RESULT_ATTR_NAME, builder.getUnitAttr());
     }
 
+    // C's text as a string of the program's own: measured and copied, as it has no length in front of it. A null one
+    // stays null.
+    mlir::Value copyOfCText(mlir::Location location, mlir::Value text)
+    {
+        auto copy = builder.create<mlir_ts::StringCopyOp>(location, text.getType(), text);
+        copy->setAttr(C_TEXT_ATTR_NAME, builder.getUnitAttr());
+        markFreshBlockOwned(location, copy);
+        return copy;
+    }
+
+    // A method C++ calls through a vtable gets C's text for a `string` parameter, with no length in front of it: the
+    // parameter is a copy, as a C function's result is. Made in front of the first use of each, the variable it is kept in.
+    void copyTextGivenByCpp(mlir::Block::BlockArgListType arguments)
+    {
+        for (auto argument : arguments)
+        {
+            if (!isa<mlir_ts::StringType>(argument.getType()))
+            {
+                continue;
+            }
+
+            for (auto &use : llvm::make_early_inc_range(argument.getUses()))
+            {
+                mlir::OpBuilder::InsertionGuard guard(builder);
+                builder.setInsertionPoint(use.getOwner());
+                use.set(copyOfCText(use.getOwner()->getLoc(), argument));
+            }
+        }
+    }
+
+    // `strcpy(<string>pointer, text)`: the C function takes the pointer itself, and may write through it, when nothing
+    // else reads the string: the copy the cast made (copyOfCText) goes. Done when the module is complete, as only then
+    // every use is known (`const s = <string>pointer; strcpy(s, text); return s`). There the C function is given the
+    // copy, which has room for the text it was made of and no more: a warning.
+    void passPointersToC(mlir::ModuleOp theModule)
+    {
+        SmallVector<mlir_ts::StringCopyOp> copies;
+        theModule.walk([&](mlir_ts::StringCopyOp copy) {
+            // (a C function's own result is no buffer to write into)
+            if (copy->hasAttr(C_TEXT_ATTR_NAME) && copy.getIn().getDefiningOp<mlir_ts::CastOp>())
+            {
+                copies.push_back(copy);
+            }
+        });
+
+        auto isGivenToC = [&](mlir::OpOperand &use) {
+            auto call = dyn_cast<mlir_ts::CallIndirectOp>(use.getOwner());
+            return call && use.getOperandNumber() > 0 &&
+                   isForeignCall(call->getOperand(0), llvm::to_vector(call->getDiscardableAttrs()));
+        };
+
+        for (auto copy : copies)
+        {
+            SmallVector<mlir::OpOperand *> uses;
+            SmallVector<mlir::Operation *> retains;
+            SmallVector<mlir_ts::VariableOp> variables;
+            for (auto &use : copy.getResult().getUses())
+            {
+                if (isa<mlir_ts::RetainOp>(use.getOwner()))
+                {
+                    retains.push_back(use.getOwner());
+                    continue;
+                }
+
+                if (auto variable = dyn_cast<mlir_ts::VariableOp>(use.getOwner()))
+                {
+                    variables.push_back(variable);
+                }
+
+                uses.push_back(&use);
+            }
+
+            if (!uses.empty() && llvm::all_of(uses, [&](auto *use) { return isGivenToC(*use); }))
+            {
+                for (auto *use : uses)
+                {
+                    use->set(copy.getIn());
+                }
+
+                for (auto *retain : retains)
+                {
+                    retain->erase();
+                }
+
+                copy->erase();
+                continue;
+            }
+
+            // the first thing done with it is giving it to C, by its value or as the variable's it was put in
+            auto usedFirstByC = [&](mlir::Value value) {
+                mlir::OpOperand *first = nullptr;
+                for (auto &use : value.getUses())
+                {
+                    if (isa<mlir_ts::RetainOp, mlir_ts::VariableOp>(use.getOwner()) || use.getOwner()->getBlock() != copy->getBlock())
+                    {
+                        continue;
+                    }
+
+                    if (!first || use.getOwner()->isBeforeInBlock(first->getOwner()))
+                    {
+                        first = &use;
+                    }
+                }
+
+                return first && isGivenToC(*first) ? first->getOwner() : nullptr;
+            };
+
+            auto *call = usedFirstByC(copy.getResult());
+            for (auto variable : variables)
+            {
+                mlir_ts::LoadOp firstLoad;
+                for (auto *user : variable->getUsers())
+                {
+                    if (auto load = dyn_cast<mlir_ts::LoadOp>(user);
+                        load && load->getBlock() == copy->getBlock() && (!firstLoad || load->isBeforeInBlock(firstLoad)))
+                    {
+                        firstLoad = load;
+                    }
+                }
+
+                if (!call && firstLoad)
+                {
+                    call = usedFirstByC(firstLoad.getResult());
+                }
+            }
+
+            if (call)
+            {
+                emitWarning(call->getLoc()) << TSLANG_CODE(20897)
+                                            << "the C function is given a copy of the pointer's text, with no room for more: to "
+                                               "write through the pointer, declare the variable and the parameter 'Ref<char>'";
+            }
+        }
+    }
+
+    // Text that C gives the program some other way than as a call's result has no length in front of it, and nothing here
+    // can copy it: what a callback is called with, and what a C function puts in a string variable whose address it was
+    // given. 'Ref<char>' is the type for it: a warning.
+    void warnOfTextFromC(mlir::ModuleOp theModule)
+    {
+        auto takesString = [&](mlir::Type type) {
+            auto callable = isa<mlir_ts::FunctionType, mlir_ts::HybridFunctionType, mlir_ts::BoundFunctionType>(type);
+            return callable && llvm::any_of(mth.getParamsFromFuncRef(type), [&](mlir::Type input) { return isa<mlir_ts::StringType>(input); });
+        };
+        auto warnOfCallback = [&](mlir::Location location) {
+            emitWarning(location) << TSLANG_CODE(20898)
+                                  << "C would call this function with its own text, which is no 'string' (it has no length): declare the "
+                                     "parameter 'Ref<char>', and make a string of it with '<string>'";
+        };
+
+        theModule.walk([&](mlir_ts::CastOp cast) {
+            if (isa<mlir_ts::OpaqueType>(cast.getRes().getType()) && takesString(cast.getIn().getType()))
+            {
+                warnOfCallback(cast.getLoc());
+            }
+        });
+
+        theModule.walk([&](mlir_ts::CallIndirectOp call) {
+            if (!isForeignCall(call->getOperand(0), llvm::to_vector(call->getDiscardableAttrs())))
+            {
+                return;
+            }
+
+            for (auto argument : llvm::drop_begin(call->getOperands()))
+            {
+                if (takesString(argument.getType()))
+                {
+                    warnOfCallback(call.getLoc());
+                }
+
+                auto cast = argument.getDefiningOp<mlir_ts::CastOp>();
+                auto reference = cast ? cast.getIn() : argument;
+                auto refType = dyn_cast<mlir_ts::RefType>(reference.getType());
+                if (refType && isa<mlir_ts::StringType>(refType.getElementType()) && reference.getDefiningOp<mlir_ts::VariableOp>())
+                {
+                    emitWarning(call.getLoc()) << TSLANG_CODE(20899)
+                                               << "the C function may put its own text in this variable, which is no 'string' (it has no length): "
+                                                  "declare the variable 'Ref<char>' and the parameter 'Ref<Ref<char>>'";
+                }
+            }
+        });
+    }
+
     // A store of a local's own value back into it: `value` is a plain read of `reference`, a local's slot, made
     // in this block with only reads after it, so the slot still holds what was read. An atomic or volatile
     // access is the program's to keep.
@@ -20432,9 +20615,7 @@ class MLIRGenImpl
                     // copied into a string of the program's own; `Opaque` is the raw pointer.
                     if (isa<mlir_ts::StringType>(callValue.getType()) && isForeignCall(funcRefValue, callAttrs))
                     {
-                        auto copy = builder.create<mlir_ts::StringCopyOp>(location, callValue.getType(), callValue);
-                        markFreshBlockOwned(location, copy);
-                        return V(copy);
+                        return V(copyOfCText(location, callValue));
                     }
 
                     return callValue;
@@ -20467,13 +20648,22 @@ class MLIRGenImpl
         // referenced the same .d.ts (a `/// <reference>` is loaded once), and the string a C function
         // returned was then taken as it was, not copied (TSLANG_ISSUES 21). Whether it is C is
         // whether this module's function has a body, below.
-        if (!declaredFunctions.count(name) || !rootDeclaredFunctions.contains(name))
+        if (!declaredFunctions.count(name))
         {
             return false;
         }
 
         auto funcOp = lookupModuleSymbol<mlir_ts::FuncOp>(name);
-        return funcOp && funcOp.getBody().empty();
+        if (!funcOp || !funcOp.getBody().empty())
+        {
+            return false;
+        }
+
+        // (in a namespace, one bound to a symbol by @linkname, as `tsbindgen --namespace` writes C's functions; a
+        // compiled module's or the default library's is imported, and TypeScript)
+        return rootDeclaredFunctions.contains(name) ||
+               (funcOp->hasAttr(DLL_NAME) && !funcOp->hasAttr(DLL_IMPORT) && !funcOp->hasAttr("import") &&
+                !isLocationInDefaultLib(funcOp.getLoc()));
     }
 
     // A C variadic function, declared `@varargs declare function f(n: s32)` (tsbindgen writes
@@ -34649,6 +34839,8 @@ class MLIRGenImpl
     std::map<std::string, std::pair<FunctionDeclaration, mlir::Operation *>> declaredFunctions;
     // those of them declared outside any namespace: C functions, unless a definition follows (isForeignCall)
     llvm::StringSet<> rootDeclaredFunctions;
+    // the methods with a body, by their nodes, that C++ calls through the vtable of a @cpp class (copyTextGivenByCpp)
+    llvm::DenseSet<const void *> bodiesCalledByCpp;
 
     // Object types are references (docs/superpowers/specs/2026-12-11-object-literal-references-design.md, #1205/#1206):
     // a type literal `{ x: number }` is `!ts.object<!ts.tuple<...>>`, a block every holder shares. Not under -mm=own

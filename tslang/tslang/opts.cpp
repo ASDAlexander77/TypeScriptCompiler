@@ -42,6 +42,7 @@ extern cl::opt<bool> noAliasTags;
 extern cl::opt<bool> noLoopSplitting;
 extern cl::opt<bool> enableOpt;
 extern cl::opt<std::string> sanitize;
+extern cl::opt<bool> checkStringLength;
 extern cl::opt<bool> jitCache;
 extern cl::opt<bool> dumpObjectFile;
 
@@ -107,9 +108,10 @@ CompileOptions prepareOptions()
     compileOptions.aliasTags = enableOpt.getValue() && !noAliasTags.getValue();
     compileOptions.loopSplitting = enableOpt.getValue() && !noLoopSplitting.getValue();
     compileOptions.sanitizeAddress = sanitize.getValue() == "address";
+    compileOptions.checkStringLength = checkStringLength.getValue();
     // Not for a program read from stdin, which has no folder to keep it in, nor for
     // --dump-object-file, which writes the object the JIT makes of the one module.
-    compileOptions.jitCache = compileOptions.isJit && jitCache.getValue() && inputFilename != "-" && !dumpObjectFile;
+    compileOptions.jitCache = compileOptions.isJit && jitCache.getValue() && inputFilename != "-" && !dumpObjectFile && !checkStringLength.getValue();
 
     if (!outputFilename.empty())
     {
