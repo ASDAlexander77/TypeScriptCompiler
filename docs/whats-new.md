@@ -1,5 +1,7 @@
 # What's new
 
+- `tslang.exe`, `tsbindgen.exe` and `TypeScriptRuntime.dll` show their name and version in Windows (Properties, Details),
+  which signing them needs: [code signing policy](code-signing.md).
 - A file with many object and array literals compiles in time that grows with its size: every literal had the whole file
   read again. 1,400 constant objects: 44 s -> 0.1 s (#2406).
 - `console.log` of an object is up to twice as fast (#2405).

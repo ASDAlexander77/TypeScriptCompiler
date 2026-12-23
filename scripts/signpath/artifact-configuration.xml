@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What SignPath signs of a release: the three programs create-release.yml's sign_windows gives it, each with tslang's
+     name and the release's tag as its version (tslang/cmake/version_details.cmake). SignPath reads its own copy: paste
+     this into the project's artifact configuration there. See docs/code-signing.md. -->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file-set product-name="tslang" product-version="${version}">
+      <include path="tslang.exe" />
+      <include path="tsbindgen.exe" />
+      <include path="TypeScriptRuntime.dll" />
+      <for-each>
+        <authenticode-sign />
+      </for-each>
+    </pe-file-set>
+  </zip-file>
+</artifact-configuration>

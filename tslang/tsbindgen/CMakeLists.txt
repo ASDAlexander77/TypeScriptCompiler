@@ -11,6 +11,7 @@ add_llvm_executable(tsbindgen
 
 llvm_update_compile_flags(tsbindgen)
 target_link_libraries(tsbindgen PRIVATE TsClangImporter)
+tslang_version_details(tsbindgen "C and C++ bindings for TypeScript")
 
 # The last place tsbindgen looks for clang's resource directory (stddef.h, stdint.h, ...): the
 # LLVM it was built with. A release package puts one next to tsbindgen instead.

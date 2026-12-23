@@ -194,4 +194,6 @@ endif()
 MESSAGE (STATUS "VERSION = " ${TSLANG_PACKAGE_VERSION})
 MESSAGE (STATUS "GIT COMMIT HASH = " ${TSLANG_GIT_COMMIT_HASH})
 
+tslang_version_details(tslang "TypeScript native compiler")
+
 mlir_check_all_link_libraries(tslang)

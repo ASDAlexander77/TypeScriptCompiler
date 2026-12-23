@@ -37,6 +37,8 @@ if (WIN32)
             "${TSLANG_GC_SHARED_PREFIX}/bin/gc.dll" "$<TARGET_FILE_DIR:TypeScriptRuntime>")
 endif()
 
+tslang_version_details(TypeScriptRuntime "Runtime of the tslang JIT")
+
 if(MSVC)
   # Export the runtime symbols under the names JIT-compiled code expects so the
   # MLIR ExecutionEngine resolves them via the JITDylib path (no init callback,
