@@ -26,7 +26,7 @@ and matrix products reach 35 TFLOPS, in the range of cuBLAS. See [GPU and NPU](#
 - [NPU graphs](#npu-graphs)
 - [Documentation](#documentation)
 - [Showcase: native_ts_graphics](#showcase-native_ts_graphics)
-- [Community](#community) · [License](#license) · [Contributing](#contributing)
+- [Community](#community) · [Code signing policy](#code-signing-policy) · [License](#license) · [Contributing](#contributing)
 
 ## Quick start
 
@@ -217,6 +217,7 @@ and 32 batched 128³ products in one graph in about 1 ms. See [NPU graphs](docs/
 | `.ts` files in a Visual Studio C++ project (build customization) | [docs/VisualStudio/CustomTool](docs/VisualStudio/CustomTool/README.md) |
 | Building the compiler from source | [docs/building.md](docs/building.md) |
 | The numbers of tslang's errors and warnings, `tslang(N)` | [docs/diagnostic-codes.md](docs/diagnostic-codes.md) |
+| Code signing policy of the Windows programs | [docs/code-signing.md](docs/code-signing.md) |
 | What's new and roadmap | [docs/whats-new.md](docs/whats-new.md) |
 | JavaScript built-in objects library | [Default Library repo](https://github.com/ASDAlexander77/TypeScriptCompilerDefaultLib/) |
 | How-to guides and more | [Wiki](https://github.com/ASDAlexander77/TypeScriptCompiler/wiki) |
@@ -234,6 +235,12 @@ graphs — compiled to native code with tslang. `.ts` files are a first-class CM
 
 - [GitHub Discussions](https://github.com/ASDAlexander77/TypeScriptCompiler/discussions) (preferred)
 - [![Join the chat at https://gitter.im/ASDAlexander77/TypeScriptCompiler](https://badges.gitter.im/Join%20Chat.svg)](https://gitter.im/ASDAlexander77/TypeScriptCompiler?utm_source=badge&utm_medium=badge&utm_campaign=pr-badge&utm_content=badge) (legacy)
+
+## Code signing policy
+
+The Windows programs are not signed yet; the project is being prepared for signing by
+[SignPath Foundation](https://signpath.org/). What is signed, by whom, and what tslang sends over the network (nothing
+you did not ask for): [Code signing policy](docs/code-signing.md).
 
 ## License
 

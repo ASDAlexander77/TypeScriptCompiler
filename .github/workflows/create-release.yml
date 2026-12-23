@@ -44,7 +44,8 @@ jobs:
   # labelled tslang-release besides self-hosted, Windows and X64 - the label says the machine has what this
   # job needs beyond the CI's (an Android NDK, ANDROID_NDK_HOME set for the runner service). Asked through
   # the API with RUNNER_STATUS_TOKEN (GITHUB_TOKEN cannot list runners); without it, or when the request
-  # fails, GitHub's runner. See cmake-test-release-win.yml for the CI's own choice.
+  # fails, GitHub's runner. See cmake-test-release-win.yml for the CI's own choice. A release that is signed is
+  # built on GitHub's runner: SignPath signs nothing else for an open source project (docs/code-signing.md).
   windows_runner:
     name: Pick the Windows runner
     runs-on: ubuntu-latest
@@ -56,9 +57,12 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
+          SIGNED: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
         run: |
           use=false
-          if [ -z "$GH_TOKEN" ]; then
+          if [ "$SIGNED" = true ]; then
+            echo "the release is signed: GitHub's runner"
+          elif [ -z "$GH_TOKEN" ]; then
             echo "no RUNNER_STATUS_TOKEN: GitHub's runner"
           else
             free=$(gh api "repos/$GITHUB_REPOSITORY/actions/runners" --jq '[.runners[] | select(.status == "online" and .busy == false and ([.labels[].name] | (index("self-hosted") and index("Windows") and index("X64") and index("tslang-release"))))] | length' 2>&1) || free="error: $free"
@@ -445,6 +449,85 @@ jobs:
           path: ${{ env.ASSET_NAME }}-windows-x64.zip
           retention-days: 1          
   
+  # The Windows package with the project's own programs signed by SignPath Foundation (docs/code-signing.md). Only
+  # with the variable SIGNPATH_ORGANIZATION_ID set; without it the package is released as it was built. It waits for
+  # an approval by hand in SignPath, and needs no more than the build: every job before a signing has to have run on
+  # GitHub's machines, which the tests' need not. The tests run on the package as built: signing adds a signature to
+  # three files and changes nothing else.
+  sign_windows:
+    name: Sign Windows programs
+    needs: build_on_windows
+    if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+    runs-on: windows-latest
+    timeout-minutes: 330
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Download Release Asset from Store
+        uses: actions/download-artifact@v4
+        with:
+          name: tslang-windows-asset
+
+      - name: Take the project's own programs out of the package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path unsigned | Out-Null
+          $zip = [IO.Compression.ZipFile]::OpenRead("$pwd\$env:ASSET_NAME-windows-x64.zip")
+          foreach ($name in 'tslang.exe', 'tsbindgen.exe', 'TypeScriptRuntime.dll') {
+            $entry = $zip.GetEntry($name)
+            if (!$entry) { "::error::$name is not in the package"; exit 1 }
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, "$pwd\unsigned\$name", $true)
+          }
+          $zip.Dispose()
+
+      - name: Upload the unsigned programs
+        id: unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: tslang-windows-unsigned
+          path: unsigned
+          retention-days: 1
+
+      # v3.3, by its commit: the action is given the token
+      - name: Sign (waits for the approval in SignPath)
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 18000
+          output-artifact-directory: signed
+          parameters: |
+            version: ${{ toJSON(github.ref_name) }}
+
+      - name: Check the signatures and put the programs back
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = [IO.Compression.ZipFile]::Open("$pwd\$env:ASSET_NAME-windows-x64.zip", 'Update')
+          foreach ($name in 'tslang.exe', 'tsbindgen.exe', 'TypeScriptRuntime.dll') {
+            $signature = Get-AuthenticodeSignature "signed\$name"
+            "$name $($signature.Status) $($signature.SignerCertificate.Subject)"
+            if ($signature.Status -ne 'Valid') { "::error::$name is not signed: $($signature.StatusMessage)"; exit 1 }
+            $zip.GetEntry($name).Delete()
+            [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, "$pwd\signed\$name", $name) | Out-Null
+          }
+          $zip.Dispose()
+          $version = & .\signed\tslang.exe --version | Out-String
+          if ($LASTEXITCODE -or !$version.Contains($env:GITHUB_REF_NAME)) { "::error::the signed tslang does not run: $version"; exit 1 }
+
+      - name: Archive Zip of signed Windows Asset
+        uses: actions/upload-artifact@v4
+        with:
+          name: tslang-windows-signed-asset
+          path: ${{ env.ASSET_NAME }}-windows-x64.zip
+          retention-days: 1
+
   # The Linux packages' wasm-ld, built without libxml2 - see build-wasm-ld.yml
   build_wasm_ld:
     name: wasm-ld
@@ -964,20 +1047,24 @@ jobs:
         with:
           tag_name: ${{ github.ref }}
           release_name: Release ${{ github.ref }}
+          body: |
+            [Code signing policy](https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/docs/code-signing.md). The Windows programs of this release are ${{ vars.SIGNPATH_ORGANIZATION_ID != '' && 'signed. Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).' || 'not signed.' }}
           draft: true
           prerelease: true
     outputs:
       upload_url: ${{ steps.create_release.outputs.upload_url }}
 
   deploy_windows_asset:
-    needs: create_release
+    needs: [create_release, sign_windows]
+    # sign_windows is skipped when releases are not signed
+    if: ${{ !cancelled() && needs.create_release.result == 'success' && (needs.sign_windows.result == 'success' || needs.sign_windows.result == 'skipped') }}
     name: Upload Release (Windows)
     runs-on: windows-latest
     steps:
       - name: Download Release Asset from Store
         uses: actions/download-artifact@v4
         with:
-          name: tslang-windows-asset
+          name: ${{ needs.sign_windows.result == 'success' && 'tslang-windows-signed-asset' || 'tslang-windows-asset' }}
 
       - name: Upload Release Asset (Windows)
         id: upload-release-asset 
