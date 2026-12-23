@@ -1185,8 +1185,7 @@ namespace own_inference
         }
     }
 
-    bool OwnershipInferencePass::readsBorrowingLocal(mlir::Value value, mlir_ts::VariableOp self,
-                                                     const llvm::DenseSet<mlir::Operation *> &candidateSet)
+    mlir_ts::VariableOp OwnershipInferencePass::localReadBy(mlir::Value value)
     {
         // through views, and through a call whose result borrows its one argument (`nn(c)`)
         auto root = rootOf(value);
@@ -1209,12 +1208,73 @@ namespace own_inference
 
         auto loadOp = root.getDefiningOp<mlir_ts::LoadOp>();
         auto slot = loadOp ? loadOp.getReference().getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
-        if (!slot || slot == self || !isOwningVariable(slot) || slot.getCaptured().value_or(false))
+        return slot && isOwningVariable(slot) && !slot.getCaptured().value_or(false) ? slot : mlir_ts::VariableOp();
+    }
+
+    bool OwnershipInferencePass::readsBorrowingLocal(mlir::Value value, mlir_ts::VariableOp self,
+                                                     const llvm::DenseSet<mlir::Operation *> &candidateSet)
+    {
+        auto slot = localReadBy(value);
+        if (!slot || slot == self)
         {
             return false;
         }
 
-        return run.localBorrowingLets.contains(slot) || candidateSet.contains(slot) || borrowsOnly(slot);
+        return run.localBorrowingLets.contains(slot) || candidateSet.contains(slot) || borrowsOnly(slot) || borrowsOnce(slot);
+    }
+
+    bool OwnershipInferencePass::copiesBorrow()
+    {
+        return !fn.localLetCandidates.empty() && getFunction()->walk([&](mlir_ts::VariableOp varOp) {
+            auto slot = varOp.getInitializer() ? localReadBy(varOp.getInitializer()) : mlir_ts::VariableOp();
+            return slot && slot != varOp && borrowsOnce(slot) ? mlir::WalkResult::interrupt() : mlir::WalkResult::advance();
+        }).wasInterrupted();
+    }
+
+    bool OwnershipInferencePass::borrowsOnce(mlir_ts::VariableOp varOp)
+    {
+        // (a counted one holds a reference of its own: an owner, which a copy moves from or counts as before)
+        auto initializer = varOp.getInitializer();
+        if (copiesCounted || !initializer || !isOwningVariable(varOp) || varOp.getCaptured().value_or(false) ||
+            fn.countedValues.contains(varOp.getResult()) ||
+            llvm::any_of(varOp.getResult().getUsers(), [&](mlir::Operation *user) { return isAssignmentOf(user, varOp); }))
+        {
+            return false;
+        }
+
+        // (each way into a merge, `const y = c ? h.a : h.b`)
+        llvm::SmallVector<mlir::Value> values{rootOf(initializer)};
+        llvm::DenseSet<mlir::Value> seen;
+        while (!values.empty())
+        {
+            auto value = values.pop_back_val();
+            if (!seen.insert(value).second)
+            {
+                continue;
+            }
+
+            if (fn.countedValues.contains(countedUnitOf(value)))
+            {
+                return false;
+            }
+
+            // (`p ? p.next : null`)
+            if (letBorrows(value) || borrowingCall(value) || (value != rootOf(initializer) && isConstantData(value)))
+            {
+                continue;
+            }
+
+            auto argument = mlir::dyn_cast<mlir::BlockArgument>(value);
+            llvm::SmallVector<mlir::Value> merged;
+            if (!argument || !mergedInto(argument, merged) || merged.empty())
+            {
+                return false;
+            }
+
+            llvm::transform(merged, std::back_inserter(values), [](mlir::Value incoming) { return rootOf(incoming); });
+        }
+
+        return true;
     }
 
     mlir_ts::VariableOp OwnershipInferencePass::localBorrowerOf(mlir::Operation *acquisition, mlir::Operation *&from)

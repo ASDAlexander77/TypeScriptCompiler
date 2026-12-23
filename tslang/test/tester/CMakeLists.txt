@@ -3438,6 +3438,15 @@ foreach(lent_test 00own_lent_result_in_local_of_local 00own_borrowing_object_own
         tslang_add_test(NAME test-compile-${lent_test}-${lent_mm} COMMAND test-runner -mm=${lent_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${lent_test}.ts")
     endforeach()
 endforeach()
+# -mm=own: a second name for a local that borrows (#2414), with and without --own-fallback=count; what a method called
+# through a local holding a lent result replaces (#2415). Refused shapes: own_err_second_name_*
+foreach(name_mm gc rc none own)
+    tslang_add_test(NAME test-jit-00own_second_name_of_borrow-${name_mm} COMMAND test-runner -jit -mm=${name_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00own_second_name_of_borrow.ts")
+    tslang_add_test(NAME test-compile-00own_second_name_of_borrow-${name_mm} COMMAND test-runner -mm=${name_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00own_second_name_of_borrow.ts")
+endforeach()
+add_test(NAME test-own-fallback-00own_second_name_of_borrow
+         COMMAND tslang --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count "${PROJECT_SOURCE_DIR}/test/tester/tests/00own_second_name_of_borrow.ts")
+set_tests_properties(test-own-fallback-00own_second_name_of_borrow PROPERTIES PASS_REGULAR_EXPRESSION "done[.]" FAIL_REGULAR_EXPRESSION "error:|assertion failed")
 # a number read out of an `any`, of every kind of value it may hold; the loop that does it makes no block (#2403)
 foreach(any_mm gc rc none)
     tslang_add_test(NAME test-jit-00-any-to-number-every-kind-${any_mm} COMMAND test-runner -jit -mm=${any_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_to_number_every_kind.ts")
@@ -10827,7 +10836,10 @@ set(own_error_cases
     "own_err_borrowing_object_param_stored|:26:5: error: a value that borrows 'meshes[[][]]' cannot be stored, returned or captured"
     # #2411: a call's result lent out of a local, kept in another
     "own_err_lent_result_in_local_freed|:23:19: error: 'x' borrows [^\r\n]* but is used here after it may be released or overwritten"
-    "own_err_lent_result_in_local_stored|:2[12]:1[39]: error: [^\r\n]* cannot be stored, returned or captured")
+    "own_err_lent_result_in_local_stored|:2[12]:1[39]: error: [^\r\n]* cannot be stored, returned or captured"
+    # #2414: a second name for a local that borrows, kept
+    "own_err_second_name_stored|:15:11: error: 'y' borrows 'os[[][]].m' and cannot be stored, returned or captured"
+    "own_err_second_name_returned|:14:11: error: 'y' borrows 'os[[][]].m' and cannot be stored, returned or captured")
 foreach(own_error_case ${own_error_cases})
     string(FIND "${own_error_case}" "|" own_error_sep)
     string(SUBSTRING "${own_error_case}" 0 ${own_error_sep} own_error_name)
