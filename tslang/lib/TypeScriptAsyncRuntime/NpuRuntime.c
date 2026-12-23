@@ -3609,7 +3609,7 @@ typedef struct NpuArray
     int freed;             // npuFree'd: the memory goes when nothing has it pinned
     volatile long pins;    // the views calls not run yet have
     size_t bytes;
-    int64_t word;          // a heap block's word, before the header: immortal (Defines.h, HEAP_BLOCK_IMMORTAL), so
+    int64_t word;          // a heap block's header, before the array's: immortal (Defines.h, HEAP_BLOCK_IMMORTAL), so
                            // that -mm=rc's and own's retains and releases of the view leave it alone
     TsArray view;
 } NpuArray;
@@ -5488,15 +5488,18 @@ TSLANG_NPU_EXPORT void __tslang_npu_array_free(void *handle)
     npuLeave();
 }
 
-// -mm=rc and own: the handle is a counted block, its count in the word in front, one when made (the stubs that make
+// -mm=rc and own: the handle is a counted block, its 32-bit count right in front, one when made (the stubs that make
 // one say their result is owned), and its last release comes here (OwnershipRoutineLogic, NpuArrayType)
+// CompileOptions::heapBlockHeaderBytes
+#define HEAP_BLOCK_HEADER_BYTES 8
+
 TSLANG_NPU_EXPORT void *__tslang_npu_array_counted_alloc(size_t bytes)
 {
-    char *block = calloc(1, sizeof(intptr_t) + bytes);
+    char *block = calloc(1, HEAP_BLOCK_HEADER_BYTES + bytes);
     if (!block)
         return NULL;
-    *(intptr_t *)block = 1;
-    return block + sizeof(intptr_t);
+    ((int32_t *)(block + HEAP_BLOCK_HEADER_BYTES))[-1] = 1;
+    return block + HEAP_BLOCK_HEADER_BYTES;
 }
 
 TSLANG_NPU_EXPORT void __tslang_npu_array_release(void *given)
@@ -5509,7 +5512,7 @@ TSLANG_NPU_EXPORT void __tslang_npu_array_release(void *given)
     handle->array->link = NULL; // the record goes at the next sweep
     npuLeave();
     handle->magic = 0;
-    free((char *)handle - sizeof(intptr_t));
+    free((char *)handle - HEAP_BLOCK_HEADER_BYTES);
 }
 
 // the call npuCall holds: kept for its group's end, or run

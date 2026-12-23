@@ -843,12 +843,15 @@
 #define ANY_TYPE 1
 #define ANY_DATA 2
 
-// Every heap block reserves one index-sized word in front of its payload (see
-// LLVMCodeHelperBase::getHeapBlockHeaderSize). Static blocks - string literals - carry the
-// same word, set to this marker, so that a payload pointer is one shape whether it names
-// heap or static storage and a release can tell the two apart before calling free.
+// Every heap block reserves eight bytes in front of its payload (CompileOptions::heapBlockHeaderBytes):
 //
-// All bits set, so the marker is the same value whatever the word size or endianness, and it
+//   | 4 bytes: a string's length (unused in other blocks) | 4 bytes: the header word | payload... |
+//
+// The word is 32 bits on every target. Static blocks - string literals - carry the same header, the
+// word set to this marker, so that a payload pointer is one shape whether it names heap or static
+// storage and a release can tell the two apart before calling free.
+//
+// All bits set, so the marker is the same value whatever the endianness, and it
 // is not a value a real count reaches. It is deliberately not zero: a zeroed word is what a
 // fresh heap block reads.
 //
@@ -858,17 +861,18 @@
 // because it is the side that changes a global's layout and so cannot be retrofitted without an
 // ABI break. See docs/reference-counting-evaluation.md sections 9.5 and 9.24.
 #define HEAP_BLOCK_IMMORTAL -1
+#define HEAP_BLOCK_WORD_BITS 32
 
 // The top bit of a counted block's header word says the block is shared: other threads may hold
 // references to it, so its count changes are atomic (OwnershipRoutineLogic::emitIncRef and
 // emitDecRef). The rest of the word is the count, which never grows into the bit. A block's bit
 // is set once, by the thread that holds it before any other can reach it, and never cleared.
 // HEAP_BLOCK_IMMORTAL has the bit set too, so an immortal test always comes first. It is the
-// word's top bit, so the value depends on the word size: 1 << (bits - 1).
+// word's top bit: 1 << (HEAP_BLOCK_WORD_BITS - 1).
 
 // Under -mm=own a class object's header word holds no count of its own (one owner frees it), so it
 // holds the number of WeakRef<T>s to the object instead (own spec 84): the low half of the bits below
-// the dead bit, 1 << (bits - 2) (the table below). An object freed while WeakRefs remain releases its fields and keeps its block
+// the dead bit (the table below). An object freed while WeakRefs remain releases its fields and keeps its block
 // as a tombstone, its word the count with the dead bit set; WeakRef.deref() gives undefined for it,
 // and the last WeakRef to go frees the block (the word is then the dead bit alone). Immortal still
 // means every bit set, tested first. OwnershipRoutineLogic::emitWeakIncRef, emitWeakDecRef,
@@ -876,13 +880,13 @@
 //
 // The word under own, whole (own rc fallback design, section 1):
 //
-//   | 64-bit word | 32-bit word | meaning                                                      |
-//   | all set     | all set     | HEAP_BLOCK_IMMORTAL, tested first                            |
-//   | 63          | 31          | shared bit (atomic changes, set by the share routine)        |
-//   | 62          | 30          | dead bit: a tombstone kept for WeakRefs                      |
-//   | 31-61       | 15-29       | extra owners: owners beyond the first, kept by               |
-//   |             |             | --own-fallback=count (a `__own_counted` retain adds one)     |
-//   | 0-30        | 0-14        | weak count                                                   |
+//   | bits    | meaning                                                      |
+//   | all set | HEAP_BLOCK_IMMORTAL, tested first                            |
+//   | 31      | shared bit (atomic changes, set by the share routine)        |
+//   | 30      | dead bit: a tombstone kept for WeakRefs                      |
+//   | 15-29   | extra owners: owners beyond the first, kept by               |
+//   |         | --own-fallback=count (a `__own_counted` retain adds one)     |
+//   | 0-14    | weak count                                                   |
 //
 // So 0 is one owner and no WeakRef - every block but a counted or weakly referred one - and a
 // release under own tests `word == 0` first and frees; any other word takes the slow path: immortal
@@ -958,14 +962,14 @@
 // Object.preventExtensions, seal, freeze of an `any`: a dictionary closed as far as `value` (1, 2, 3); any other value
 // as it was
 #define ANY_KEYS_OP_CLOSE 6
-// The length of the name, right in front of the block header: a tag is read as a string (below), and a string's length
-// is there (LLVMCodeHelperBase::StringAlloc)
+// The two halves of a heap block's header (CompileOptions::heapBlockHeaderBytes), 32 bits each. First the length of
+// the name: a tag is read as a string (below), and a string's length is there
 #define TYPE_DESCR_TEXT_LENGTH 7
-// The block header, last so that it sits immediately in front of the name bytes. A tag is a
+// Then the header word, last so that it sits immediately in front of the name bytes. A tag is a
 // `typeof` result, and `typeof x` can be assigned to a `string` and released like any other
 // string - so a tag has to look like a payload with an immortal block header, exactly as a
 // string literal does, on top of being a name preceded by a descriptor. Both reads work off
-// the same pointer: `tag - sizeof(header)` is the marker, `tag - sizeof(record)` the record.
+// the same pointer: the word in front of `tag` is the marker, `tag - sizeof(record)` the record.
 #define TYPE_DESCR_BLOCK_HEADER 8
 
 // Coarse category of the described type. These correspond one-to-one with the names

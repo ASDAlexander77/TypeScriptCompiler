@@ -26,16 +26,21 @@ Conversions:
 
 ## Layout
 
-    base        base+8 (wasm32: base+8)   payload = base+16
-    [length]    [count word]              characters ... 0
+    base                 base+4                payload = base+8
+    [length, 32 bits]    [count, 32 bits]      characters ... 0
 
 - The count word stays right in front of the payload, so retain, release, share, `any`, WeakRef and
   descriptors read a string's block as they read every other one.
-- Only a string's block has the length word, so other objects do not grow. Its base is payload-16:
-  a string is allocated, reallocated and freed by routines of its own, never by `MemoryFree`.
-- The payload is 16-aligned. gc accepts a pointer into a block (`ALL_INTERIOR_POINTERS`).
+- Every heap block has the same header of 8 bytes, on every target (USER RULING 2026-12-23: 32 bits
+  are enough for both, "Pack them first"). In a block that is no string the length half is unused, so
+  a string is allocated, reallocated and freed as any block is. The first version had two words of 64
+  bits in front of a string: a million short strings under `-mm=none` took half as much memory again.
+- The count is 32 bits in every block, as code that frees a block often does not know what is in it.
+  Under own its two halves (extra owners, WeakRefs) go to 32,767 each; past that the block is never
+  freed (Defines.h, `HEAP_BLOCK_IMMORTAL`). It was so on 32-bit targets before.
+- gc accepts a pointer into a block (`ALL_INTERIOR_POINTERS`).
 - A literal is a static block of the same shape: length, immortal count, characters.
-- The length is index-sized. On wasm32 it is the first 4 of its 8 bytes.
+- A text is shorter than 4 GB.
 
 ## Rules
 
@@ -57,7 +62,7 @@ Conversions:
 
 ## Order of work
 
-1. Helpers: `StringAlloc`, `StringRealloc`, `StringFree`, `StringLength`, `StringSetLength`,
+1. Helpers: `StringAlloc`, `StringLength`, `StringSetLength`,
    `StringFromC` in `LLVMCodeHelperBase`; the literal's block.
 2. Every maker, then the readers (`length`, concatenation, comparison), then the free paths.
 3. Casts from pointers; the warning.

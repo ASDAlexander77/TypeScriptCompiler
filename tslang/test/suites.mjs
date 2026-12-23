@@ -109,8 +109,10 @@ export const runProcess = (command, args, { env, timeout, cwd, input } = {}) => 
 {
     const child = spawn(command, args, { env: { ...process.env, ...env }, cwd, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"] });
     let stdout = "", stderr = "", timedOut = false;
-    child.stdout.on("data", (d) => (stdout += d));
-    child.stderr.on("data", (d) => (stderr += d));
+    // a program that prints without end must not end the run with it: a string has a largest length
+    const most = 16 << 20;
+    child.stdout.on("data", (d) => { if (stdout.length < most) stdout += d; });
+    child.stderr.on("data", (d) => { if (stderr.length < most) stderr += d; });
     if (input !== undefined) { child.stdin.on("error", () => { }); child.stdin.end(input); }
     const timer = timeout ? setTimeout(() => { timedOut = true; child.kill(); }, timeout * 1000) : null;
     child.on("error", (e) => { stderr += String(e); });

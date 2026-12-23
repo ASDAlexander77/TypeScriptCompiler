@@ -1393,9 +1393,9 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
         // (the ray tracer's misses to the loop's next thing). SROA first: the values are in
         // allocas until then.
         auto refCounted = compileOptions.isRefCounted();
-        auto stringPrefixBytes = static_cast<unsigned>(compileOptions.stringPrefixBytes());
+        auto blockHeaderBytes = static_cast<unsigned>(CompileOptions::heapBlockHeaderBytes);
         auto aliasTags = compileOptions.aliasTags;
-        pb.registerPipelineStartEPCallback([refCounted, stringPrefixBytes, aliasTags](llvm::ModulePassManager &pm, llvm::OptimizationLevel level) {
+        pb.registerPipelineStartEPCallback([refCounted, blockHeaderBytes, aliasTags](llvm::ModulePassManager &pm, llvm::OptimizationLevel level) {
             if (level != llvm::OptimizationLevel::O2 && level != llvm::OptimizationLevel::O3)
             {
                 return;
@@ -1412,7 +1412,7 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
             }
 
             llvm::FunctionPassManager fpm;
-            fpm.addPass(ts::CharCodeAtPass(stringPrefixBytes, aliasTags));
+            fpm.addPass(ts::CharCodeAtPass(blockHeaderBytes, aliasTags));
             fpm.addPass(llvm::SROAPass(llvm::SROAOptions::ModifyCFG));
             fpm.addPass(llvm::JumpThreadingPass());
             pm.addPass(llvm::createModuleToFunctionPassAdaptor(std::move(fpm)));

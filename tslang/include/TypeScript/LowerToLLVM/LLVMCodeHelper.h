@@ -371,8 +371,7 @@ class LLVMCodeHelper : public LLVMCodeHelperBase
         varName << "td_" << MLIRHelper::hashOfType(type) << variant.str() << "_" << name;
 
         TypeConverterHelper tch(typeConverter);
-        auto blockWordType = getHeapBlockWordType();
-        auto recordType = TypeDescriptorLogic::getRecordType(rewriter, blockWordType);
+        auto recordType = TypeDescriptorLogic::getRecordType(rewriter);
         auto nameArrayType = th.getArrayType(th.getI8Type(), name.length() + 1);
         auto descriptorType = LLVM::LLVMStructType::getLiteral(rewriter.getContext(), {recordType, nameArrayType}, false);
 
@@ -426,13 +425,13 @@ class LLVMCodeHelper : public LLVMCodeHelperBase
             setStructValue(loc, recordValue, keysValue, TYPE_DESCR_KEYS);
             setStructValue(loc, recordValue,
                            rewriter.create<LLVM::ConstantOp>(
-                               loc, blockWordType, rewriter.getIntegerAttr(blockWordType, static_cast<int64_t>(StringRef(name).take_until([](char c) { return c == '\0'; }).size()))),
+                               loc, i32Ty, rewriter.getI32IntegerAttr(static_cast<int32_t>(StringRef(name).take_until([](char c) { return c == '\0'; }).size()))),
                            TYPE_DESCR_TEXT_LENGTH);
             // a tag doubles as a string payload, so what precedes the name has to read as an
             // immortal block header - see TYPE_DESCR_BLOCK_HEADER
             setStructValue(loc, recordValue,
                            rewriter.create<LLVM::ConstantOp>(
-                               loc, blockWordType, rewriter.getIntegerAttr(blockWordType, HEAP_BLOCK_IMMORTAL)),
+                               loc, i32Ty, rewriter.getI32IntegerAttr(HEAP_BLOCK_IMMORTAL)),
                            TYPE_DESCR_BLOCK_HEADER);
 
             mlir::Value descriptorValue = rewriter.create<LLVM::UndefOp>(loc, descriptorType);

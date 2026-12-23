@@ -1774,8 +1774,8 @@ typedef struct
     void *share;
     void *call;
     void *keys;
-    intptr_t textLength;
-    intptr_t header;
+    int32_t textLength;
+    int32_t word;
 } GpuTypeRecord;
 
 typedef struct

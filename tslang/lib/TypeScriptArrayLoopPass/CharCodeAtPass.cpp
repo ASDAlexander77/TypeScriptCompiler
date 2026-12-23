@@ -50,15 +50,17 @@ PreservedAnalyses ts::CharCodeAtPass::run(Function &F, FunctionAnalysisManager &
         IRBuilder<> builder(code);
         auto *text = code->getArgOperand(0);
         auto *lengthType = F.getDataLayout().getIndexType(text->getType());
-        auto *lengthPtr = builder.CreateGEP(builder.getInt8Ty(), text, ConstantInt::getSigned(lengthType, -static_cast<int64_t>(prefixBytes)));
-        auto *length = builder.CreateLoad(lengthType, lengthPtr);
+        auto *lengthPtr = builder.CreateGEP(builder.getInt8Ty(), text, ConstantInt::getSigned(lengthType, -static_cast<int64_t>(headerBytes)));
+        auto *stored = builder.CreateLoad(builder.getInt32Ty(), lengthPtr);
         if (aliasTags)
         {
             // the tag of the length's other reads and writes (LowerToLLVM/AliasTags.h)
             MDBuilder tags(F.getContext());
             auto *type = tags.createTBAAScalarTypeNode("string length", tags.createTBAARoot("tslang"));
-            length->setMetadata(LLVMContext::MD_tbaa, tags.createTBAAStructTagNode(type, type, 0));
+            stored->setMetadata(LLVMContext::MD_tbaa, tags.createTBAAStructTagNode(type, type, 0));
         }
+
+        auto *length = builder.CreateZExtOrTrunc(stored, lengthType);
 
         // the index is within the text: a negative one is a large unsigned one. Read at 0 otherwise - there is always
         // the terminator - so there is no branch to take

@@ -28,7 +28,7 @@ exception. These cost time in real ports because nothing reports them:
   with `declare function` and defined nowhere in the program, or of a `@cpp` class's method, is
   copied into a string of the program's own (null stays null). Kept as C's `char*`, it was a
   buffer C may reuse (`strerror`, a C++ helper's one `std::string`) or the middle of another
-  string (`strstr`), and under `-mm=rc` the reference count was kept in the 8 bytes before the
+  string (`strstr`), and under `-mm=rc` the reference count was kept in the 4 bytes before the
   pointer: memory that isn't the program's. Declare the result `Opaque` to get the pointer
   itself - for pointer arithmetic, or for a string the caller has to free (`strdup`), which a
   copy would leak. A function in a namespace is C's when it is bound to a symbol by `@linkname`

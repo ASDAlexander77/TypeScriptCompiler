@@ -190,6 +190,8 @@ lose: a caller that does not know it only ends more borrows.
 - A release tests the block's header word: 0 means one owner, and the block is freed; all bits set
   means immortal, and nothing happens; anything else is one owner fewer. This test is in every own
   build, with or without `--own-fallback=count`.
+- The word is 32 bits. An object with more than 32,767 counted owners beyond its first, or as many
+  WeakRefs, at one time is never freed: a leak, not an error.
 - A counted reference (decisions 5 and 8, `Shared<T>`) adds one to the word. A block that crossed a
   share point (`Shared.share`, `Thread.spawn` of a closure, a worker's message, a store into an
   `@atomic` class) changes its word atomically.

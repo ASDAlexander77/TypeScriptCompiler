@@ -115,7 +115,8 @@ executable. Only those sums change: a product summed keeps its order, and nothin
 
 ## Building a string
 
-A string's length is in front of its text, so `s.length` is a read (#2424). An append still can't write into a
+A string's length is in front of its text, so `s.length` is a read (#2424). It shares the 8 bytes every heap
+block has in front of it with the reference count, 32 bits each, so a string takes no more memory for it. An append still can't write into a
 string something else may hold, so `s += x` used to allocate the whole result, copy both parts and let the
 old string go: a string built a piece at a time took time quadratic in its length (a million one-character
 appends: 20 s under `-mm=rc`, 128 s under `-mm=none`).

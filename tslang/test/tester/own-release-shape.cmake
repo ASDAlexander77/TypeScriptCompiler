@@ -2,7 +2,7 @@
 # 0 is one owner and no WeakRef, the common case, freed at once; any other word (immortal, extra
 # owners kept by --own-fallback=count, WeakRefs) takes the slow path. Read in the release routine
 # of class `Node` (the routine that addresses a `%Node` field) of FILE, compiled to LLVM IR under
-# -mm=own without the flag: its first `icmp` on an i64 compares the word with 0.
+# -mm=own without the flag: its first `icmp` on an i32 compares the word with 0.
 cmake_minimum_required(VERSION 3.17.3)
 get_filename_component(outName "${FILE}" NAME_WE)
 set(llFile "${CMAKE_CURRENT_BINARY_DIR}/${outName}.release-shape.ll")
@@ -26,8 +26,8 @@ foreach(routine IN LISTS routines)
         continue()
     endif()
     set(found TRUE)
-    string(REGEX MATCH "icmp [a-z]+ i64 [^\n]*" firstCompare "${routine}")
-    if(NOT firstCompare MATCHES "^icmp eq i64 %[0-9a-z.]+, 0$")
+    string(REGEX MATCH "icmp [a-z]+ i32 [^\n]*" firstCompare "${routine}")
+    if(NOT firstCompare MATCHES "^icmp eq i32 %[0-9a-z.]+, 0$")
         message(FATAL_ERROR "the release of Node first compares its header word with `${firstCompare}`, not `eq ..., 0`:\n${routine}")
     endif()
 endforeach()

@@ -60,6 +60,11 @@ foreach(mm ${MODELS})
         endif()
     endif()
 
+    # a string's block has one header of eight bytes: 32 bits of length, then the 32-bit count (a literal's: immortal)
+    if(NOT ir MATCHES "c\"\\\\[0-9A-F][0-9A-F]\\\\00\\\\00\\\\00\\\\FF\\\\FF\\\\FF\\\\FF[^\\\\]")
+        message(FATAL_ERROR "-mm=${mm}: no string literal with a header of a 32-bit length and a 32-bit count")
+    endif()
+
     foreach(entry ${LENGTHS})
         string(REPLACE ":" ";" entry "${entry}")
         list(GET entry 0 name)

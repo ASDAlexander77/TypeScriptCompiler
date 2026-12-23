@@ -35,21 +35,13 @@ struct CompileOptions
         return static_cast<int>(targetInfo.pointerBits);
     }
 
-    // The bytes every heap block reserves in front of its payload (Defines.h, HEAP_BLOCK_IMMORTAL):
-    // one index-sized word, the count - but 8 on wasm32, so that a payload is 8-aligned there. A
-    // 64-bit atomic (Atomics on a BigInt64Array) traps on an address that is not, and the count, an
-    // i32, is the first half. A cross-module contract: modules and the default library built with
-    // a compiler that disagrees on it cannot be linked together.
-    int heapBlockHeaderBytes() const
-    {
-        return isWasm && sizeBits() == 32 ? 8 : sizeBits() / 8;
-    }
-    // From a string's text back to the start of its block: the length, then the block header
-    // (LLVMCodeHelperBase::StringAlloc). The same cross-module contract
-    int stringPrefixBytes() const
-    {
-        return 2 * heapBlockHeaderBytes();
-    }
+    // The bytes every heap block reserves in front of its payload, on every target: a 32-bit length (a
+    // string's; unused in other blocks), then the 32-bit count (Defines.h, HEAP_BLOCK_IMMORTAL) right in
+    // front of the payload. Eight, so that a payload is 8-aligned on a 32-bit target too: a 64-bit atomic
+    // (Atomics on a BigInt64Array) traps on an address that is not on wasm32. A cross-module contract:
+    // modules and the default library built with a compiler that disagrees on it cannot be linked together.
+    static constexpr int heapBlockHeaderBytes = 8;
+    static constexpr int heapBlockCountBytes = 4;
     bool isWasm;
     bool isWindows;
     // Bionic has its own assert entry points (__assert/__assert2), not glibc's __assert_fail

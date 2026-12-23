@@ -255,7 +255,7 @@ class PrintOpLowering : public TsLlvmPattern<mlir_ts::PrintOp>
 
             rewriter.create<LLVM::CallOp>(loc, putsFuncOp, valueAsPtr);
 
-            ch.StringFree(valueAsPtr);
+            ch.MemoryFree(valueAsPtr);
         }
         else if (size > 1)
         {
@@ -1885,7 +1885,7 @@ class StringAppendOpLowering : public TsLlvmPattern<mlir_ts::StringAppendOp>
                     TypeRange{i8PtrTy, llvmIndexType, llvmIndexType}, full,
                     [&](OpBuilder &, Location) -> ValueRange {
                         auto size = maxOf(rewriter.create<LLVM::MulOp>(loc, llvmIndexType, ValueRange{capacity, constant(2)}), needed);
-                        mlir::Value grown = ch.StringRealloc(text, size);
+                        mlir::Value grown = ch.MemoryRealloc(text, size);
                         grownValues = {grown, length, size};
                         return ValueRange(grownValues);
                     },
@@ -1974,14 +1974,11 @@ class StringAppendResetOpLowering : public TsLlvmPattern<mlir_ts::StringAppendRe
                 // (realloc gives nothing back); the header word (an rc count) goes with the text
                 mlir::Value text = rewriter.create<LLVM::LoadOp>(loc, th.getPtrType(), slot);
                 mlir::Value shrunk = ch.StringAlloc(used);
-                auto headerBytes = clh.createIndexConstantOf(llvmIndexType, -static_cast<int64_t>(ch.getHeapBlockHeaderSize()));
-                auto oldBlock = rewriter.create<LLVM::GEPOp>(loc, th.getPtrType(), th.getI8Type(), text, ValueRange{headerBytes});
-                auto newBlock = rewriter.create<LLVM::GEPOp>(loc, th.getPtrType(), th.getI8Type(), shrunk, ValueRange{headerBytes});
-                mlir::Value word = rewriter.create<LLVM::LoadOp>(loc, llvmIndexType, oldBlock);
-                rewriter.create<LLVM::StoreOp>(loc, word, newBlock);
+                mlir::Value word = rewriter.create<LLVM::LoadOp>(loc, th.getI32Type(), ch.getCountPtr(loc, text));
+                rewriter.create<LLVM::StoreOp>(loc, word, ch.getCountPtr(loc, shrunk));
                 ch.MemoryCopy(shrunk, used, text, used);
                 ch.setStringLength(loc, shrunk, length);
-                ch.StringFree(text);
+                ch.MemoryFree(text);
                 rewriter.create<LLVM::StoreOp>(loc, shrunk, slot);
                 return ValueRange{};
             },
@@ -2230,14 +2227,12 @@ class SharedCountOpLowering : public TsLlvmPattern<mlir_ts::SharedCountOp>
             return success();
         }
 
-        auto llvmIndexType = tch.convertType(th.getIndexType());
-        auto blockPtr = ch.getBlockPtrFromPayloadPtr(loc, transformed.getShared(), llvmIndexType);
-        auto word = rewriter.create<LLVM::LoadOp>(loc, llvmIndexType, blockPtr);
+        auto wordType = th.getI32Type();
+        auto word = rewriter.create<LLVM::LoadOp>(loc, wordType, ch.getCountPtr(loc, transformed.getShared()));
         // the count without the shared bit (Defines.h, beside HEAP_BLOCK_IMMORTAL)
-        auto bits = tsLlvmContext->compileOptions.sizeBits();
         auto mask = rewriter.create<LLVM::ConstantOp>(
-            loc, llvmIndexType, rewriter.getIntegerAttr(llvmIndexType, llvm::APInt::getLowBitsSet(bits, bits - 1)));
-        auto count = rewriter.create<LLVM::AndOp>(loc, llvmIndexType, word, mask);
+            loc, wordType, rewriter.getIntegerAttr(wordType, llvm::APInt::getLowBitsSet(HEAP_BLOCK_WORD_BITS, HEAP_BLOCK_WORD_BITS - 1)));
+        auto count = rewriter.create<LLVM::AndOp>(loc, wordType, word, mask);
         rewriter.replaceOpWithNewOp<LLVM::SIToFPOp>(op, numberType, count);
         return success();
     }
@@ -5885,10 +5880,7 @@ struct NewOpLowering : public TsLlvmPattern<mlir_ts::NewOp>
             // retain ownership inference erased, and under gc or none there is no count.
             if (tsLlvmContext->compileOptions.isRefCounted() && newOp->hasAttr(OWNED_RESULT_ATTR_NAME))
             {
-                auto llvmIndexType = tch.convertType(th.getIndexType());
-                auto blockPtr = ch.getBlockPtrFromPayloadPtr(loc, value, llvmIndexType);
-                auto one = rewriter.create<LLVM::ConstantOp>(loc, llvmIndexType, rewriter.getIntegerAttr(llvmIndexType, 1));
-                rewriter.create<LLVM::StoreOp>(loc, one, blockPtr);
+                ch.storeCount(loc, value, 1);
             }
         }
 
@@ -6582,9 +6574,7 @@ struct ArraySpliceOpLowering : public TsLlvmPattern<mlir_ts::ArraySpliceOp>
             // read a freed array (array_class_splice.ts, -mm=rc --di: heap corruption on Linux)
             if (tsLlvmContext->compileOptions.isRefCounted() && spliceOp->hasAttr(OWNED_RESULT_ATTR_NAME))
             {
-                auto blockPtr = ch.getBlockPtrFromPayloadPtr(loc, removedArray, llvmIndexType);
-                auto one = rewriter.create<LLVM::ConstantOp>(loc, llvmIndexType, rewriter.getIntegerAttr(llvmIndexType, 1));
-                rewriter.create<LLVM::StoreOp>(loc, one, blockPtr);
+                ch.storeCount(loc, removedArray, 1);
             }
         }
 
@@ -6765,8 +6755,7 @@ struct DeleteOpLowering : public TsLlvmPattern<mlir_ts::DeleteOp>
 
         LLVMCodeHelper ch(deleteOp, rewriter, getTypeConverter(), tsLlvmContext->compileOptions);
 
-        auto isString = isa<mlir_ts::StringType>(deleteOp.getReference().getType());
-        if (mlir::failed(isString ? ch.StringFree(transformed.getReference()) : ch.MemoryFree(transformed.getReference())))
+        if (mlir::failed(ch.MemoryFree(transformed.getReference())))
         {
             return mlir::failure();
         }
@@ -11972,7 +11961,7 @@ static void makeStringsOfMainArguments(mlir::ModuleOp m, CompileOptions &compile
     auto ptrType = LLVM::LLVMPointerType::get(m.getContext());
     auto i8Type = builder.getI8Type();
     auto sizeType = builder.getIntegerType(compileOptions.sizeBits());
-    auto countType = builder.getIntegerType(compileOptions.heapBlockHeaderBytes() * 8);
+    auto i32Type = builder.getI32Type();
 
     auto functionNamed = [&](StringRef name, mlir::Type result, ArrayRef<mlir::Type> inputs) {
         auto function = dyn_cast_or_null<LLVM::LLVMFuncOp>(m.lookupSymbol(name));
@@ -12041,12 +12030,13 @@ static void makeStringsOfMainArguments(mlir::ModuleOp m, CompileOptions &compile
 
     builder.setInsertionPointToStart(make);
     auto length = call(strlenOp, text);
-    auto block = call(mallocOp, add(length, size(compileOptions.stringPrefixBytes() + 1)));
-    builder.create<LLVM::StoreOp>(loc, length, block);
-    builder.create<LLVM::StoreOp>(loc,
-                                  builder.create<LLVM::ConstantOp>(loc, countType, builder.getIntegerAttr(countType, HEAP_BLOCK_IMMORTAL)),
-                                  at(i8Type, block, size(compileOptions.heapBlockHeaderBytes())));
-    auto payload = at(i8Type, block, size(compileOptions.stringPrefixBytes()));
+    auto block = call(mallocOp, add(length, size(CompileOptions::heapBlockHeaderBytes + 1)));
+    mlir::Value storedLength = sizeType == i32Type ? length : builder.create<LLVM::TruncOp>(loc, i32Type, length).getResult();
+    builder.create<LLVM::StoreOp>(loc, storedLength, block);
+    auto payload = at(i8Type, block, size(CompileOptions::heapBlockHeaderBytes));
+    builder.create<LLVM::StoreOp>(
+        loc, builder.create<LLVM::ConstantOp>(loc, i32Type, builder.getI32IntegerAttr(HEAP_BLOCK_IMMORTAL)),
+        at(i8Type, payload, size(-CompileOptions::heapBlockCountBytes)));
     builder.create<LLVM::MemcpyOp>(loc, payload, text, add(length, size(1)), /*isVolatile=*/false);
     builder.create<LLVM::StoreOp>(loc, payload, at(ptrType, table, index));
     builder.create<LLVM::BrOp>(loc, mlir::ValueRange{add(index, size(1))}, making);
@@ -12056,7 +12046,8 @@ static void makeStringsOfMainArguments(mlir::ModuleOp m, CompileOptions &compile
     builder.create<LLVM::ReturnOp>(loc, mlir::ValueRange{table});
 
     builder.setInsertionPointToStart(&funcOp.getBody().front());
-    auto strings = builder.create<LLVM::CallOp>(loc, helper, mlir::ValueRange{funcOp.getArgument(1)});
+    // (a call without a debug location in a function that has debug information is refused by LLVM's verifier)
+    auto strings = builder.create<LLVM::CallOp>(funcOp.getLoc(), helper, mlir::ValueRange{funcOp.getArgument(1)});
     funcOp.getArgument(1).replaceAllUsesExcept(strings.getResult(), strings);
 }
 

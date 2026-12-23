@@ -9873,6 +9873,12 @@ endforeach()
 # A full weak count on a tombstone stays: no WeakRef overflow makes it immortal (alive to deref()),
 # none takes it down under a WeakRef left to it. Read as LLVM IR, 64-bit and wasm32; run under gc and
 # own (rc has no WeakRef).
+# more owners, or WeakRefs, of one object than its 32-bit header word counts (32,767): it is never freed, and stays usable
+foreach(many own_many_weakrefs own_many_owners)
+    add_test(NAME test-jit-${many}
+             COMMAND tslang --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count "${PROJECT_SOURCE_DIR}/test/tester/own/${many}.ts")
+    set_tests_properties(test-jit-${many} PROPERTIES PASS_REGULAR_EXPRESSION "done\\.")
+endforeach()
 add_test(NAME test-own-weak-count-shape
          COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
                  "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/own/own_weak_count_saturates.ts"
@@ -12468,6 +12474,13 @@ add_test(NAME test-string-length-ir
                  "-DMODELS=gc,rc,none,own"
                  "-DLENGTHS=readParam:0,readBuilt:0"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/string-length-ir.cmake")
+# main(argc, argv) with debug information, whose texts a helper makes strings: the call of it had no debug location,
+# which LLVM's verifier refuses (Linux and WebAssembly; Windows took it)
+foreach(triple x86_64-unknown-linux-gnu wasm32-unknown-unknown)
+    add_test(NAME test-compile-main-argc-argv-di-${triple}
+             COMMAND $<TARGET_FILE:tslang> --emit=obj --di --opt_level=0 --no-default-lib --mtriple=${triple}
+                     "${PROJECT_SOURCE_DIR}/test/tester/tests/00main_argc_argv.ts" -o "${CMAKE_CURRENT_BINARY_DIR}/main-argc-argv-${triple}.o")
+endforeach()
 add_test(NAME test-string-length-defaultlib-ir
          COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
                  "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00string_length_ir_dl.ts"
