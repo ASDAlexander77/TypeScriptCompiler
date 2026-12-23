@@ -2093,6 +2093,8 @@ class OwnershipInferencePass
         // computed once a block is asked about and dropped at each run (analyze): the repairs between runs add and
         // remove ops. A search per pair was most of the time of a function with hundreds of counted reads (#1384).
         llvm::DenseMap<mlir::Block *, unsigned> blockIndex;
+        // (each block's successors, by index: reading them out of the ops was most of a search)
+        std::vector<llvm::SmallVector<unsigned, 2>> successorsOf;
         // (keyed by the block and the block a kill is in, null for none: a block with a kill is entered, not passed)
         llvm::DenseMap<std::pair<mlir::Block *, mlir::Block *>, llvm::BitVector> reachableFrom;
         // The `let`s the dry run refused for being assigned or for keeping what they borrow: the only

@@ -1256,6 +1256,7 @@ namespace own_inference
         fn.overwriteChecks.clear();
         fn.blockIndex.clear();
         fn.reachableFrom.clear();
+        fn.successorsOf.clear();
         auto f = getFunction();
         mlir::DominanceInfo dominanceInfo(f);
         dominance = &dominanceInfo;
