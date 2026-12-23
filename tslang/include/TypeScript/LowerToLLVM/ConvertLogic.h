@@ -83,13 +83,112 @@ class ConvertLogic
 
     // the longest text is 25 characters: "-0.00000" and 17 digits, or "-d.dddddddddddddddde-308"
     static constexpr int NUMBER_TO_STRING_BUFFER_SIZE = 32;
+    // a sign, the 20 digits of 2^64 - 1 and the terminator
+    static constexpr int INTEGER_TO_STRING_BUFFER_SIZE = 24;
+
+    // `void __ts_decimal_to_string(ptr out, i64 magnitude, i32 decimals, i1 negative)`, internal to the
+    // module: the unsigned `magnitude` with its last `decimals` digits after the point (12345 with 2 is
+    // "123.45", 5 with 3 "0.005"). At most 25 bytes, for up to 21 decimals. The CRT's printf took most of the
+    // time of a conversion.
+    LLVM::LLVMFuncOp getOrCreateDecimalToStringRoutine()
+    {
+        constexpr auto name = "__ts_decimal_to_string";
+        auto parentModule = op->getParentOfType<ModuleOp>();
+        if (auto existing = LLVMGlobalsIndex::lookupOwnSymbolAs<LLVM::LLVMFuncOp>(compileOptions, parentModule, name))
+        {
+            return existing;
+        }
+
+        auto ptrTy = th.getPtrType();
+        auto i1Ty = rewriter.getI1Type();
+        auto i8Ty = th.getI8Type();
+        auto i32Ty = rewriter.getI32Type();
+        auto i64Ty = rewriter.getI64Type();
+        auto noLoc = mlir::UnknownLoc::get(rewriter.getContext());
+
+        OpBuilder::InsertionGuard insertGuard(rewriter);
+        rewriter.setInsertionPointToStart(parentModule.getBody());
+
+        auto funcOp = LLVMGlobalsIndex::createSymbol<LLVM::LLVMFuncOp>(
+            compileOptions, rewriter, noLoc, name, th.getFunctionType(th.getVoidType(), {ptrTy, i64Ty, i32Ty, i1Ty}),
+            LLVM::Linkage::Internal);
+
+        auto *entry = funcOp.addEntryBlock(rewriter);
+        auto &body = funcOp.getBody();
+        auto out = entry->getArgument(0);
+        auto decimals = entry->getArgument(2);
+        auto *loopBlock = rewriter.createBlock(&body, body.end(), {i32Ty, i64Ty, i32Ty}, {noLoc, noLoc, noLoc});
+        auto *pointBlock = rewriter.createBlock(&body, body.end());
+        auto *nextBlock = rewriter.createBlock(&body, body.end(), {i32Ty}, {noLoc});
+        auto *doneBlock = rewriter.createBlock(&body, body.end());
+
+        auto i32Const = [&](int32_t v) { return clh.createI32ConstantOf(v); };
+        auto i64Const = [&](int64_t v) -> mlir::Value {
+            return rewriter.create<LLVM::ConstantOp>(noLoc, i64Ty, rewriter.getI64IntegerAttr(v));
+        };
+        auto character = [&](char c) -> mlir::Value {
+            return rewriter.create<LLVM::ConstantOp>(noLoc, i8Ty, rewriter.getI8IntegerAttr(c));
+        };
+        auto at = [&](mlir::Value base, mlir::Value index) -> mlir::Value {
+            return rewriter.create<LLVM::GEPOp>(noLoc, ptrTy, i8Ty, base, ArrayRef<LLVM::GEPArg>{index});
+        };
+        auto before = [&](mlir::Value position) -> mlir::Value {
+            return rewriter.create<LLVM::SubOp>(noLoc, position, i32Const(1));
+        };
+
+        // the text is made from its end, in a buffer of the routine's
+        rewriter.setInsertionPointToEnd(entry);
+        auto scratch = rewriter.create<LLVM::AllocaOp>(noLoc, ptrTy, i8Ty, i32Const(NUMBER_TO_STRING_BUFFER_SIZE));
+        auto last = i32Const(NUMBER_TO_STRING_BUFFER_SIZE - 1);
+        rewriter.create<LLVM::StoreOp>(noLoc, character(0), at(scratch, last));
+        rewriter.create<LLVM::BrOp>(noLoc, ValueRange{last, entry->getArgument(1), i32Const(0)}, loopBlock);
+
+        // loop(position, rest, written): one digit
+        rewriter.setInsertionPointToEnd(loopBlock);
+        auto rest = loopBlock->getArgument(1);
+        mlir::Value quotient = rewriter.create<LLVM::UDivOp>(noLoc, rest, i64Const(10));
+        mlir::Value digit = rewriter.create<LLVM::SubOp>(noLoc, rest, rewriter.create<LLVM::MulOp>(noLoc, quotient, i64Const(10)));
+        mlir::Value digitText = rewriter.create<LLVM::AddOp>(noLoc, rewriter.create<LLVM::TruncOp>(noLoc, i8Ty, digit), character('0'));
+        auto digitPosition = before(loopBlock->getArgument(0));
+        rewriter.create<LLVM::StoreOp>(noLoc, digitText, at(scratch, digitPosition));
+        mlir::Value written = rewriter.create<LLVM::AddOp>(noLoc, loopBlock->getArgument(2), i32Const(1));
+        auto atPoint = rewriter.create<LLVM::ICmpOp>(noLoc, LLVM::ICmpPredicate::eq, written, decimals);
+        rewriter.create<LLVM::CondBrOp>(noLoc, atPoint, pointBlock, ValueRange{}, nextBlock, ValueRange{digitPosition});
+
+        rewriter.setInsertionPointToEnd(pointBlock);
+        auto pointPosition = before(digitPosition);
+        rewriter.create<LLVM::StoreOp>(noLoc, character('.'), at(scratch, pointPosition));
+        rewriter.create<LLVM::BrOp>(noLoc, ValueRange{pointPosition}, nextBlock);
+
+        // (a digit is written before the point as well)
+        rewriter.setInsertionPointToEnd(nextBlock);
+        auto start = nextBlock->getArgument(0);
+        auto more = rewriter.create<LLVM::OrOp>(
+            noLoc, rewriter.create<LLVM::ICmpOp>(noLoc, LLVM::ICmpPredicate::ne, quotient, i64Const(0)),
+            rewriter.create<LLVM::ICmpOp>(noLoc, LLVM::ICmpPredicate::sle, written, decimals));
+        rewriter.create<LLVM::CondBrOp>(noLoc, more, loopBlock, ValueRange{start, quotient, written}, doneBlock, ValueRange{});
+
+        rewriter.setInsertionPointToEnd(doneBlock);
+        auto signPosition = before(start);
+        rewriter.create<LLVM::StoreOp>(noLoc, character('-'), at(scratch, signPosition));
+        mlir::Value from = rewriter.create<LLVM::SelectOp>(noLoc, entry->getArgument(3), signPosition, start);
+        mlir::Value size = rewriter.create<LLVM::SubOp>(noLoc, i32Const(NUMBER_TO_STRING_BUFFER_SIZE), from);
+        rewriter.create<LLVM::MemcpyOp>(noLoc, out, at(scratch, from), size, /*isVolatile=*/false);
+        rewriter.create<LLVM::ReturnOp>(noLoc, ValueRange{});
+
+        funcOp->walk([&](mlir::Operation *nested) { nested->setLoc(noLoc); });
+
+        return funcOp;
+    }
 
     // `void __ts_number_to_string(ptr out, f64 v)`, internal to the module (a public one in every
     // module collides when the modules link together), writing at most
-    // NUMBER_TO_STRING_BUFFER_SIZE bytes. Digits: for p = 0..16, `%.*e` with p decimals until
-    // strtod reads the same double back, which gives the shortest correctly rounded digit string
-    // (a shorter one ending in 0 would have matched first, so it has no trailing zeros). The
-    // digits and the exponent are then laid out as JS does, by snprintf with `%.*s` pieces.
+    // NUMBER_TO_STRING_BUFFER_SIZE bytes. Most numbers have 15 digits or fewer: those are found by
+    // arithmetic and written by __ts_decimal_to_string. The others' digits: for p = 0..16, `%.*e`
+    // with p decimals until strtod reads the same double back, which gives the shortest correctly
+    // rounded digit string (a shorter one ending in 0 would have matched first, so it has no
+    // trailing zeros). The digits and the exponent are then laid out as JS does, by snprintf with
+    // `%.*s` pieces.
     LLVM::LLVMFuncOp getOrCreateNumberToStringRoutine()
     {
         constexpr auto name = "__ts_number_to_string";
@@ -110,6 +209,7 @@ class ConvertLogic
         auto printFunc = ch.getOrInsertFunction(compileOptions.isWindows ? "sprintf_s" : "snprintf",
                                                 th.getFunctionType(i32Ty, {ptrTy, llvmIndexType, ptrTy}, true));
         auto strtodType = th.getFunctionType(f64Ty, {ptrTy, ptrTy});
+        auto decimalRoutine = getOrCreateDecimalToStringRoutine();
 
         OpBuilder::InsertionGuard insertGuard(rewriter);
         rewriter.setInsertionPointToStart(parentModule.getBody());
@@ -200,7 +300,7 @@ class ConvertLogic
         print("0", {});
 
         // an integer below 2^53 is its own shortest digits (its neighbours are whole numbers too), written plainly
-        // as JS does up to 1e21: one `%lld`, not the search below - which took up to 17 rounds of formatting and
+        // as JS does up to 1e21: not the search below - which took up to 17 rounds of formatting and
         // reading back, 5 us a conversion (`"a" + k` of a `k: number` ran 20 times slower than of an s32, TSLANG 218)
         auto *maybeIntegerBlock = newBlock();
         auto *integerBlock = newBlock();
@@ -217,12 +317,61 @@ class ConvertLogic
         rewriter.create<LLVM::CondBrOp>(noLoc, fcmp(LLVM::FCmpPredicate::oeq, wholeBack, value), integerBlock,
                                         notIntegerBlock);
 
-        rewriter.setInsertionPointToEnd(integerBlock);
-        print("%lld", {whole});
+        auto printDecimal = [&](mlir::Value digitsValue, mlir::Value decimalsValue) {
+            rewriter.create<LLVM::CallOp>(noLoc, decimalRoutine, ValueRange{out, digitsValue, decimalsValue, isNegative});
+            rewriter.create<LLVM::ReturnOp>(noLoc, ValueRange{});
+        };
 
+        rewriter.setInsertionPointToEnd(integerBlock);
+        printDecimal(rewriter.create<LLVM::FPToSIOp>(noLoc, i64Ty, magnitude), i32Const(0));
+
+        auto *fractionLoopBlock = newBlock({i32Ty, f64Ty});
+        auto *fractionTryBlock = newBlock();
+        auto *fractionBlock = newBlock();
+        auto *nextFractionBlock = newBlock();
+        auto *probeBlock = newBlock();
         rewriter.setInsertionPointToEnd(notIntegerBlock);
         mlir::Value sign = rewriter.create<LLVM::SelectOp>(noLoc, isNegative, text("-"), text(""));
-        rewriter.create<LLVM::BrOp>(noLoc, ValueRange{i32Const(0)}, loopBlock);
+        auto tenTo15 = clh.createF64ConstantOf(1e15);
+        auto inPlainRange = rewriter.create<LLVM::AndOp>(
+            noLoc, fcmp(LLVM::FCmpPredicate::oge, magnitude, clh.createF64ConstantOf(1e-6)),
+            fcmp(LLVM::FCmpPredicate::olt, magnitude, tenTo15));
+        rewriter.create<LLVM::CondBrOp>(noLoc, inPlainRange, fractionLoopBlock,
+                                        ValueRange{i32Const(1), clh.createF64ConstantOf(10.0)}, probeBlock, ValueRange{});
+
+        // fraction(d, 10^d): a number of at most 15 digits, d of them after the point, is m / 10^d for a whole m below
+        // 10^15. Both are exact doubles (d <= 21) and a division rounds as reading the text does, so the text reads
+        // back as this number when the division gives it; a double has at most one such text, but for zeros at its end,
+        // which the smallest d has none of. (The product is off by less than 0.23, so adding a half finds m.)
+        rewriter.setInsertionPointToEnd(fractionLoopBlock);
+        mlir::Value fractionDigits = fractionLoopBlock->getArgument(0);
+        mlir::Value power = fractionLoopBlock->getArgument(1);
+        mlir::Value scaled = rewriter.create<LLVM::FMulOp>(noLoc, magnitude, power);
+        rewriter.create<LLVM::CondBrOp>(noLoc, fcmp(LLVM::FCmpPredicate::olt, scaled, tenTo15), fractionTryBlock, ValueRange{},
+                                        loopBlock, ValueRange{i32Const(15)});
+
+        rewriter.setInsertionPointToEnd(fractionTryBlock);
+        mlir::Value candidate = rewriter.create<LLVM::FPToSIOp>(
+            noLoc, i64Ty, rewriter.create<LLVM::FAddOp>(noLoc, scaled, clh.createF64ConstantOf(0.5)));
+        mlir::Value divided = rewriter.create<LLVM::FDivOp>(noLoc, rewriter.create<LLVM::SIToFPOp>(noLoc, f64Ty, candidate), power);
+        rewriter.create<LLVM::CondBrOp>(noLoc, fcmp(LLVM::FCmpPredicate::oeq, divided, magnitude), fractionBlock, nextFractionBlock);
+
+        rewriter.setInsertionPointToEnd(fractionBlock);
+        printDecimal(candidate, fractionDigits);
+
+        rewriter.setInsertionPointToEnd(nextFractionBlock);
+        rewriter.create<LLVM::BrOp>(
+            noLoc,
+            ValueRange{rewriter.create<LLVM::AddOp>(noLoc, fractionDigits, i32Const(1)),
+                       rewriter.create<LLVM::FMulOp>(noLoc, power, clh.createF64ConstantOf(10.0))},
+            fractionLoopBlock);
+
+        // very large or small: 15 digits that do not read back leave 16 and 17 to try; those that do may be fewer
+        rewriter.setInsertionPointToEnd(probeBlock);
+        printTo(scientific, "%.*e", {i32Const(14), magnitude});
+        auto has15Digits = fcmp(LLVM::FCmpPredicate::oeq, strtod(scientific), magnitude);
+        mlir::Value firstDecimals = rewriter.create<LLVM::SelectOp>(noLoc, has15Digits, i32Const(0), i32Const(15));
+        rewriter.create<LLVM::BrOp>(noLoc, ValueRange{firstDecimals}, loopBlock);
 
         // loop(p): `d.ddd...e+NN` with p decimals; 17 digits (p = 16) always read back
         rewriter.setInsertionPointToEnd(loopBlock);
@@ -288,6 +437,29 @@ class ConvertLogic
     mlir::Value sprintfOfInt(mlir::Value valueIn, int width, bool isSigned)
     {
         mlir::Value value = valueIn;
+
+        if (width <= 64)
+        {
+            auto i64Ty = rewriter.getI64Type();
+            if (width < 64)
+            {
+                value = isSigned ? rewriter.create<LLVM::SExtOp>(loc, i64Ty, value).getResult()
+                                 : rewriter.create<LLVM::ZExtOp>(loc, i64Ty, value).getResult();
+            }
+
+            mlir::Value zero = rewriter.create<LLVM::ConstantOp>(loc, i64Ty, rewriter.getI64IntegerAttr(0));
+            mlir::Value negative = isSigned
+                                       ? rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::slt, value, zero).getResult()
+                                       : rewriter.create<LLVM::ConstantOp>(loc, rewriter.getI1Type(), rewriter.getBoolAttr(false)).getResult();
+            mlir::Value magnitude =
+                rewriter.create<LLVM::SelectOp>(loc, negative, rewriter.create<LLVM::SubOp>(loc, zero, value), value);
+
+            auto routine = getOrCreateDecimalToStringRoutine();
+            auto buffer = ch.MemoryAlloc(clh.createIndexConstantOf(tch.convertType(th.getIndexType()), INTEGER_TO_STRING_BUFFER_SIZE),
+                                         MemoryAllocSet::Atomic);
+            rewriter.create<LLVM::CallOp>(loc, routine, ValueRange{buffer, magnitude, clh.createI32ConstantOf(0), negative});
+            return buffer;
+        }
 
         std::string frm = "%";
 

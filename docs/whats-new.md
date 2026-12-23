@@ -1,5 +1,12 @@
 # What's new
 
+- A loop over a string (`for (let i = 0; i < s.length; i++) ... s.charCodeAt(i)`) takes time with the text's length, not
+  with its square: 100 passes over 100,000 characters took more than 5 s and take 1-40 ms (#2423). Text read a
+  character at a call - a parser's `peek()` - still finds the length at every call (#2424).
+- A number is made text without `sprintf` and `strtod` when it is an integer or a short fraction: 500,000 of them in 9 ms,
+  which took 700 ms. One that needs all its digits (`1 / 3`) takes a fifth of the time it took (#2422).
+- Under `-mm=gc` the collector runs once in 4 MB of new memory or more, not once in a few hundred kilobytes: a program
+  that makes many short-lived objects is 3-6 times as fast, for about 5 MB more memory (#2421).
 - Under `-mm=own` a local declared in a `try`, `catch` or `finally` may borrow as one declared outside (#2416), and a
   conditional may mix a call's lent result with any other value: `cond ? t.l : t.get()` (#2417). With
   `--own-fallback=count` such a conditional no longer crashes (#2419).

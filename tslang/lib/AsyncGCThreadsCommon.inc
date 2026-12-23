@@ -172,6 +172,17 @@ extern "C" void __tslang_gc_enter()
 // exported under this name in TypeScriptRuntime.def for the JIT to resolve.
 extern "C" void GC_enable_threads()
 {
+    // A collection costs a fixed part whatever it finds - stopping the threads, walking the roots and the modules, waking
+    // the markers - and a small heap had one for every few hundred KB allocated: a program making short-lived objects
+    // spent up to 95% of its time there. 4 MB between two of them takes that away (more gains nothing), for a heap at
+    // most some 5 MB larger; a program that allocates less than that is as it was. (GC_INITIAL_HEAP_SIZE and the other
+    // variables of the collector still work.)
+    constexpr size_t bytesBetweenCollections = 4 * 1024 * 1024;
+    if (GC_get_min_bytes_allocd() < bytesBetweenCollections)
+    {
+        GC_set_min_bytes_allocd(bytesBetweenCollections);
+    }
+
     GC_allow_register_threads();
 
     auto &hooks = typescript::asyncgc::threadHooks();
