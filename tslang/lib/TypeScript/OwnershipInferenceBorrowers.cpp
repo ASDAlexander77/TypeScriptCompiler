@@ -837,8 +837,14 @@ namespace own_inference
             fn.localLetCandidates.insert(varOp);
         }
 
+        // (no name to look for: no walk of the function)
+        if (name.empty() || name == "this value")
+        {
+            return;
+        }
+
         getFunction()->walk([&](mlir_ts::VariableOp varOp) {
-            if (!name.empty() && name != "this value" && varName(varOp) == name)
+            if (varName(varOp) == name)
             {
                 fn.localLetCandidates.insert(varOp);
             }

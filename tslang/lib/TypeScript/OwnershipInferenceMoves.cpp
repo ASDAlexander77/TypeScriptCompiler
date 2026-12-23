@@ -1925,6 +1925,19 @@ namespace own_inference
                 {
                     fn.blockIndex.try_emplace(&block, fn.blockIndex.size());
                 }
+
+                fn.successorsOf.assign(fn.blockIndex.size(), {});
+                for (auto &block : body)
+                {
+                    auto &successors = fn.successorsOf[fn.blockIndex.lookup(&block)];
+                    for (auto *successor : block.getSuccessors())
+                    {
+                        if (auto index = fn.blockIndex.find(successor); index != fn.blockIndex.end())
+                        {
+                            successors.push_back(index->second);
+                        }
+                    }
+                }
             }
 
             // (each answer read at once: a later search may move the map's entries)
@@ -1933,20 +1946,23 @@ namespace own_inference
                 if (inserted)
                 {
                     found->second.resize(fn.blockIndex.size());
-                    llvm::SmallVector<mlir::Block *> pending(start->getSuccessors().begin(), start->getSuccessors().end());
+                    auto &reached = found->second;
+                    auto killIndex = killBlock ? fn.blockIndex.find(killBlock) : fn.blockIndex.end();
+                    auto stopsAt = killIndex == fn.blockIndex.end() ? fn.blockIndex.size() : killIndex->second;
+                    llvm::SmallVector<unsigned> pending;
+                    pending.append(fn.successorsOf[fn.blockIndex.lookup(start)]);
                     while (!pending.empty())
                     {
-                        auto *block = pending.pop_back_val();
-                        auto index = fn.blockIndex.find(block);
-                        if (index == fn.blockIndex.end() || found->second.test(index->second))
+                        auto index = pending.pop_back_val();
+                        if (reached.test(index))
                         {
                             continue;
                         }
 
-                        found->second.set(index->second);
-                        if (block != killBlock)
+                        reached.set(index);
+                        if (index != stopsAt)
                         {
-                            pending.append(block->getSuccessors().begin(), block->getSuccessors().end());
+                            pending.append(fn.successorsOf[index]);
                         }
                     }
                 }

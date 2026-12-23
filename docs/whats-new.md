@@ -1,5 +1,9 @@
 # What's new
 
+- A file with many object and array literals compiles in time that grows with its size: every literal had the whole file
+  read again. 1,400 constant objects: 44 s -> 0.1 s (#2406).
+- `console.log` of an object is up to twice as fast (#2405).
+- A `var` in a nested function may have the name of a `let`, `const` or class around the function (#2407).
 - Under `-mm=rc` a program with a generator, a function that only throws, an abstract member of a class, or a class
   imported from another module gives back the result of every call through a function value, an interface or an
   override. One such function kept them all: `JSON.stringify` of an interface value lost about 1.7 KB a call (#2402).

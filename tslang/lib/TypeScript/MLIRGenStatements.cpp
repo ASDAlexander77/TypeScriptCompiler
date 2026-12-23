@@ -998,52 +998,47 @@ namespace mlirgen
             }
         };
 
-        FilterVisitorSkipFuncsAST<VariableStatement> varStatements(SyntaxKind::VariableStatement, [&](auto variableStatement) {
-            if ((variableStatement->internalFlags & InternalFlags::HoistedLexical) != InternalFlags::HoistedLexical)
-            {
-                checkList(variableStatement->declarationList);
-            }
-        });
         auto initializerOf = [&](Node node) {
             if (node == SyntaxKind::VariableDeclarationList)
             {
                 checkList(node.as<VariableDeclarationList>());
             }
         };
-        FilterVisitorSkipFuncsAST<ForStatement> forStatements(SyntaxKind::ForStatement, [&](auto forStatement) {
-            initializerOf(forStatement->initializer);
-        });
-        FilterVisitorSkipFuncsAST<ForInStatement> forInStatements(SyntaxKind::ForInStatement, [&](auto forInStatement) {
-            initializerOf(forInStatement->initializer);
-        });
-        FilterVisitorSkipFuncsAST<ForOfStatement> forOfStatements(SyntaxKind::ForOfStatement, [&](auto forOfStatement) {
-            initializerOf(forOfStatement->initializer);
-        });
+        auto check = [&](Node node) {
+            switch ((SyntaxKind)node)
+            {
+            case SyntaxKind::VariableStatement:
+                if ((node->internalFlags & InternalFlags::HoistedLexical) != InternalFlags::HoistedLexical)
+                {
+                    checkList(node.as<VariableStatement>()->declarationList);
+                }
+                break;
+            case SyntaxKind::ForStatement:
+                initializerOf(node.as<ForStatement>()->initializer);
+                break;
+            case SyntaxKind::ForInStatement:
+                initializerOf(node.as<ForInStatement>()->initializer);
+                break;
+            case SyntaxKind::ForOfStatement:
+                initializerOf(node.as<ForOfStatement>()->initializer);
+                break;
+            default:
+                break;
+            }
+        };
+
+        // (one walk for the four of them, #2406)
+        VisitorSkipFuncsAST inside(check);
         for (auto statement : statements)
         {
             // (a visitor walks what is inside the node it is given, not the node)
-            if (statement == SyntaxKind::VariableStatement
-                && (statement->internalFlags & InternalFlags::HoistedLexical) != InternalFlags::HoistedLexical)
+            check(statement);
+            // (what a function, a class or a namespace declares is its own, #2407)
+            if (statement != SyntaxKind::FunctionDeclaration && statement != SyntaxKind::ClassDeclaration
+                && statement != SyntaxKind::ModuleDeclaration)
             {
-                checkList(statement.as<VariableStatement>()->declarationList);
+                inside.visit(statement);
             }
-            else if (statement == SyntaxKind::ForStatement)
-            {
-                initializerOf(statement.as<ForStatement>()->initializer);
-            }
-            else if (statement == SyntaxKind::ForInStatement)
-            {
-                initializerOf(statement.as<ForInStatement>()->initializer);
-            }
-            else if (statement == SyntaxKind::ForOfStatement)
-            {
-                initializerOf(statement.as<ForOfStatement>()->initializer);
-            }
-
-            varStatements.visit(statement);
-            forStatements.visit(statement);
-            forInStatements.visit(statement);
-            forOfStatements.visit(statement);
         }
 
         return result;

@@ -1588,20 +1588,26 @@ namespace mlirgen
     // name is what it is called when it is too deep; the opening ends in the bracket or the brace. \x04 starts a string with
     // line breaks in it, and \x05 and its quote are at each: a long one is a line for each of its lines.
     // Written with what a program has without the default library: a string's length and its characters.
+    // A character is read as its code and text is put together in a buffer, each string made once: text made longer by one
+    // character at a time took most of the time of a console.log of an object (#2405).
     static const char *INSPECT_LAYOUT_SOURCE = R"TS(
 function __inspect_width<TWidth>(__t: TWidth, __wide: boolean): number {
+    const __n: number = __t.length;
     let __w: number = 0;
-    for (let __i: number = 0; __i < __t.length; __i++) {
+    for (let __i: number = 0; __i < __n; __i++) {
         const __b = <int>__t[__i] & 255;
         if (__b >= 128 && __b < 192) continue;
         __w += __b >= 240 || (__wide && __b >= 227) ? 2 : 1;
     }
     return __w;
 }
-function __inspect_spaces<TSpaces>(__n: TSpaces): string {
-    let __s = "";
-    for (let __i: number = 0; __i < __n; __i++) __s += " ";
-    return __s;
+function __inspect_put<TPut>(__b: char[], __t: TPut): void {
+    const __n: number = __t.length;
+    for (let __i: number = 0; __i < __n; __i++) __b.push(__t[__i]);
+}
+function __inspect_line<TLine>(__b: char[], __indent: TLine): void {
+    __b.push(<char>10);
+    for (let __i: number = 0; __i < __indent; __i++) __b.push(<char>32);
 }
 function __inspect_columns<TColumns>(__widths: TColumns[], __count: number, __all: number, __indent: number): number {
     let __total: number = 0;
@@ -1623,95 +1629,108 @@ function __inspect_columns<TColumns>(__widths: TColumns[], __count: number, __al
     while (__columns > 1 && __columns * __actual > 80 - __indent) __columns--;
     return __columns;
 }
-function __inspect_layout<TLayout>(__t: TLayout, __level: number, __indent: number): string {
-    let __out = "";
-    let __i: number = 0;
-    while (__i < __t.length) {
-        const __c = __t[__i];
-        if (__c == "\x04") {
+function __inspect_range<TRange>(__t: TRange, __from: number, __to: number, __level: number, __indent: number): string {
+    const __out: char[] = [];
+    let __i: number = __from;
+    while (__i < __to) {
+        const __c = <int>__t[__i] & 255;
+        if (__c == 4) {
             let __raw: number = 0;
             let __j: number = __i + 2;
-            while (__j < __t.length && __t[__j] != "\x04") {
-                if (__t[__j] == "\x05") { __j += 2; continue; }
-                if (__t[__j] == "\\") __j += __t[__j + 1] == "x" ? 3 : 1;
+            while (__j < __to) {
+                const __d = <int>__t[__j] & 255;
+                if (__d == 4) break;
+                if (__d == 5) { __j += 2; continue; }
+                if (__d == 92) __j += (<int>__t[__j + 1] & 255) == 120 ? 3 : 1;
                 __raw++;
                 __j++;
             }
             const __lines = __raw - 1 > 16 && __raw - 1 > 76 - __indent;
             __i++;
-            while (__i < __t.length && __t[__i] != "\x04") {
-                if (__t[__i] == "\x05") {
-                    if (__lines) __out += __t[__i + 1] + " +\n" + __inspect_spaces(__indent + 2) + __t[__i + 1];
+            while (__i < __to) {
+                const __d = <int>__t[__i] & 255;
+                if (__d == 4) break;
+                if (__d == 5) {
+                    if (__lines) {
+                        __out.push(__t[__i + 1]);
+                        __inspect_put(__out, " +");
+                        __inspect_line(__out, __indent + 2);
+                        __out.push(__t[__i + 1]);
+                    }
                     __i += 2;
                     continue;
                 }
-                __out += __t[__i];
+                __out.push(__t[__i]);
                 __i++;
             }
             __i++;
             continue;
         }
-        if (__c != "\x01") {
-            __out += __c;
+        if (__c != 1) {
+            __out.push(__t[__i]);
             __i++;
             continue;
         }
-        let __name = "";
         __i++;
-        while (__i < __t.length && __t[__i] != "\x02") { __name += __t[__i]; __i++; }
+        const __name = __i;
+        while (__i < __to && (<int>__t[__i] & 255) != 2) __i++;
+        const __nameEnd = __i;
         __i++;
-        let __open = "";
-        while (__i < __t.length && __t[__i] != "\x02" && __t[__i] != "\x03") { __open += __t[__i]; __i++; }
-        const __isList = __open[__open.length - 1] == "[";
-        const __close = __isList ? "]" : "}";
+        const __open = __i;
+        while (__i < __to && (<int>__t[__i] & 255) != 2 && (<int>__t[__i] & 255) != 3) __i++;
+        const __openEnd = __i;
+        const __isList = __openEnd > __open && (<int>__t[__openEnd - 1] & 255) == 91;
         const __items: string[] = [];
-        while (__i < __t.length && __t[__i] == "\x02") {
+        while (__i < __to && (<int>__t[__i] & 255) == 2) {
             __i++;
-            let __item = "";
+            const __start = __i;
             let __depth: number = 0;
-            while (__i < __t.length) {
-                const __d = __t[__i];
-                if (__depth == 0 && (__d == "\x02" || __d == "\x03")) break;
-                if (__d == "\x01") __depth++;
-                if (__d == "\x03") __depth--;
-                __item += __d;
+            while (__i < __to) {
+                const __d = <int>__t[__i] & 255;
+                if (__depth == 0 && (__d == 2 || __d == 3)) break;
+                if (__d == 1) __depth++;
+                if (__d == 3) __depth--;
                 __i++;
             }
-            __items.push(__level > 2 ? "" : __inspect_layout(__item, __level + 1, __indent + 2));
+            __items.push(__level > 2 ? "" : __inspect_range(__t, __start, __i, __level + 1, __indent + 2));
         }
         __i++;
-        const __all = __items.length;
-        if (__all == 0) {
-            __out += __open + __close;
+        const __all: number = __items.length;
+        if (__all > 0 && __level > 2) {
+            __out.push(<char>91);
+            for (let __k: number = __name; __k < __nameEnd; __k++) __out.push(__t[__k]);
+            __out.push(<char>93);
             continue;
         }
-        if (__level > 2) {
-            __out += "[" + __name + "]";
+        for (let __k: number = __open; __k < __openEnd; __k++) __out.push(__t[__k]);
+        if (__all == 0) {
+            __out.push(__isList ? <char>93 : <char>125);
             continue;
         }
         const __widths: number[] = [];
         let __numbers = true;
         let __broken = false;
-        let __length: number = __all + __all + __indent + __open.length + 10;
+        let __length: number = __all + __all + __indent + (__openEnd - __open) + 10;
         for (let __k: number = 0; __k < __all; __k++) {
             const __item = __items[__k];
+            const __size: number = __item.length;
             __widths.push(__inspect_width(__item, true));
             __length += __inspect_width(__item, false);
-            for (let __m: number = 0; __m < __item.length; __m++) if (__item[__m] == "\n") __broken = true;
-            const __first = __item[0];
-            if (__k < 100 && !((__first >= "0" && __first <= "9") || __first == "-" || __item == "NaN" || __item == "Infinity")) __numbers = false;
+            for (let __m: number = 0; __m < __size; __m++) if ((<int>__item[__m] & 255) == 10) __broken = true;
+            const __first = <int>__item[0] & 255;
+            if (__k < 100 && !((__first >= 48 && __first <= 57) || __first == 45 || __item == "NaN" || __item == "Infinity")) __numbers = false;
         }
         const __count = __all > 100 ? 100 : __all;
         const __columns = __isList && __all > 6 ? __inspect_columns(__widths, __count, __all, __indent) : 1;
-        const __line = "\n" + __inspect_spaces(__indent);
         if (__columns == 1) {
             const __one = !__broken && __length <= 80;
-            __out += __open + (__one ? " " : __line + "  ");
             for (let __k: number = 0; __k < __all; __k++) {
-                if (__k > 0) __out += __one ? ", " : "," + __line + "  ";
-                __out += __items[__k];
+                if (__k > 0) __out.push(<char>44);
+                if (__one) __out.push(<char>32); else __inspect_line(__out, __indent + 2);
+                __inspect_put(__out, __items[__k]);
             }
-            __out += (__one ? " " : __line) + __close;
+            if (__one) __out.push(<char>32); else __inspect_line(__out, __indent);
+            __out.push(__isList ? <char>93 : <char>125);
             continue;
         }
         const __wide: number[] = [];
@@ -1720,19 +1739,34 @@ function __inspect_layout<TLayout>(__t: TLayout, __level: number, __indent: numb
             for (let __m: number = __k; __m < __count; __m += __columns) if (__widths[__m] > __max) __max = __widths[__m];
             __wide.push(__max);
         }
-        __out += __open;
         for (let __k: number = 0; __k < __count; __k++) {
             const __column = __k % __columns;
-            if (__column == 0) __out += (__k > 0 ? "," : "") + __line + "  ";
-            const __pad = __inspect_spaces(__wide[__column] - __widths[__k]);
+            if (__column == 0) {
+                if (__k > 0) __out.push(<char>44);
+                __inspect_line(__out, __indent + 2);
+            }
+            const __pad = __wide[__column] - __widths[__k];
             const __last = __column == __columns - 1 || __k == __count - 1;
-            __out += __numbers ? __pad + __items[__k] : __items[__k];
-            if (!__last) __out += __numbers ? ", " : ", " + __pad;
+            if (__numbers) for (let __m: number = 0; __m < __pad; __m++) __out.push(<char>32);
+            __inspect_put(__out, __items[__k]);
+            if (__last) continue;
+            __out.push(<char>44);
+            __out.push(<char>32);
+            if (!__numbers) for (let __m: number = 0; __m < __pad; __m++) __out.push(<char>32);
         }
-        if (__count < __all) __out += "," + __line + "  " + __items[__count];
-        __out += __line + __close;
+        if (__count < __all) {
+            __out.push(<char>44);
+            __inspect_line(__out, __indent + 2);
+            __inspect_put(__out, __items[__count]);
+        }
+        __inspect_line(__out, __indent);
+        __out.push(__isList ? <char>93 : <char>125);
     }
-    return __out;
+    __out.push(<char>0);
+    return <string><Opaque>Ref(__out[0]) + "";
+}
+function __inspect_layout<TLayout>(__t: TLayout, __level: number, __indent: number): string {
+    return __inspect_range(__t, 0, __t.length, __level, __indent);
 }
 )TS";
 

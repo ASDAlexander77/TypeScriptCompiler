@@ -3351,85 +3351,97 @@ namespace mlirgen
         return true;
     }
 
-    // Whether `scope`, the function (or the file) declaring `name`, writes a field or an element of it - `name.f = v`,
-    // `name[k] op= v`, `name.n++`, `delete name.f` - and never assigns `name` itself
-    bool MLIRGenImpl::constLiteralFieldsWritten(Node scope, StringRef name)
+    // The variable whose field or element `node` writes - `name.f = v`, `name[k] op= v`, `name.n++`, `delete name.f`,
+    // `Object.assign(name, ...)` - into `written`, and the one it assigns itself into `assigned`
+    void MLIRGenImpl::addNamesWritten(Node node, llvm::StringSet<> &written, llvm::StringSet<> &assigned)
     {
-        // code at the top of the module: the file
-        if (!scope)
-        {
-            scope = sourceFile;
-        }
-
-        if (!scope)
-        {
-            return false;
-        }
-
-        auto isName = [&](Node node) {
-            return node == SyntaxKind::Identifier && MLIRHelper::getName(node.as<Identifier>()) == name;
+        auto addName = [](Node name, llvm::StringSet<> &names) {
+            if (name && name == SyntaxKind::Identifier)
+            {
+                names.insert(MLIRHelper::getName(name.as<Identifier>()));
+            }
         };
 
         // `name.f`, `name[k]`, `(name).f`
-        auto throughName = [&](Node node) {
-            while (node == SyntaxKind::ParenthesizedExpression)
+        auto addThroughName = [&](Node place) {
+            while (place == SyntaxKind::ParenthesizedExpression)
             {
-                node = node.as<ParenthesizedExpression>()->expression;
+                place = place.as<ParenthesizedExpression>()->expression;
             }
 
-            if (node == SyntaxKind::PropertyAccessExpression)
+            if (place == SyntaxKind::PropertyAccessExpression)
             {
-                return isName(node.as<PropertyAccessExpression>()->expression);
+                addName(place.as<PropertyAccessExpression>()->expression, written);
             }
-
-            if (node == SyntaxKind::ElementAccessExpression)
+            else if (place == SyntaxKind::ElementAccessExpression)
             {
-                return isName(node.as<ElementAccessExpression>()->expression);
+                addName(place.as<ElementAccessExpression>()->expression, written);
             }
-
-            return false;
         };
 
-        auto fieldWritten = false;
-        auto nameAssigned = false;
-        FilterVisitorAST<Node> assignments(SyntaxKind::BinaryExpression, [&](auto node) {
-            auto binary = node.template as<BinaryExpression>();
+        if (node == SyntaxKind::BinaryExpression)
+        {
+            auto binary = node.as<BinaryExpression>();
             SyntaxKind op = binary->operatorToken;
-            if (!isAssignmentOperator(op) && op != SyntaxKind::BarBarEqualsToken
-                && op != SyntaxKind::AmpersandAmpersandEqualsToken && op != SyntaxKind::QuestionQuestionEqualsToken)
+            if (isAssignmentOperator(op) || op == SyntaxKind::BarBarEqualsToken
+                || op == SyntaxKind::AmpersandAmpersandEqualsToken || op == SyntaxKind::QuestionQuestionEqualsToken)
             {
-                return;
+                addThroughName(binary->left);
+                addName(binary->left, assigned);
             }
-
-            fieldWritten |= throughName(binary->left);
-            nameAssigned |= isName(binary->left);
-        });
-        FilterVisitorAST<Node> prefixes(SyntaxKind::PrefixUnaryExpression, [&](auto node) {
-            fieldWritten |= throughName(node.template as<PrefixUnaryExpression>()->operand);
-        });
-        FilterVisitorAST<Node> postfixes(SyntaxKind::PostfixUnaryExpression, [&](auto node) {
-            fieldWritten |= throughName(node.template as<PostfixUnaryExpression>()->operand);
-        });
-        FilterVisitorAST<Node> deletes(SyntaxKind::DeleteExpression, [&](auto node) {
-            fieldWritten |= throughName(node.template as<DeleteExpression>()->expression);
-        });
+        }
+        else if (node == SyntaxKind::PrefixUnaryExpression)
+        {
+            addThroughName(node.as<PrefixUnaryExpression>()->operand);
+        }
+        else if (node == SyntaxKind::PostfixUnaryExpression)
+        {
+            addThroughName(node.as<PostfixUnaryExpression>()->operand);
+        }
+        else if (node == SyntaxKind::DeleteExpression)
+        {
+            addThroughName(node.as<DeleteExpression>()->expression);
+        }
         // `Object.assign(name, ...)` writes its fields too (mlirGenObjectAssignFields)
-        FilterVisitorAST<Node> calls(SyntaxKind::CallExpression, [&](auto node) {
-            auto call = node.template as<CallExpression>();
+        else if (node == SyntaxKind::CallExpression)
+        {
+            auto call = node.as<CallExpression>();
             if (call->expression == SyntaxKind::PropertyAccessExpression && call->arguments.size() > 0)
             {
-                auto access = call->expression.template as<PropertyAccessExpression>();
-                fieldWritten |= isName(call->arguments.front()) && access->expression == SyntaxKind::Identifier
-                                && MLIRHelper::getName(access->expression.template as<Identifier>()) == "Object"
-                                && MLIRHelper::getName(access->name) == "assign";
+                auto access = call->expression.as<PropertyAccessExpression>();
+                if (access->expression == SyntaxKind::Identifier
+                    && MLIRHelper::getName(access->expression.as<Identifier>()) == "Object"
+                    && MLIRHelper::getName(access->name) == "assign")
+                {
+                    addName(call->arguments.front(), written);
+                }
             }
+        }
+    }
+
+    // Whether `scope`, the function (or the file) declaring `name`, writes a field or an element of it
+    // (addNamesWritten) and never assigns `name` itself
+    bool MLIRGenImpl::constLiteralFieldsWritten(Node scope, StringRef name)
+    {
+        // code at the top of the module: the file, walked once for all its names (#2406)
+        if (!scope)
+        {
+            if (!sourceFile)
+            {
+                return false;
+            }
+
+            auto &uses = usesOfSourceFile();
+            return uses.written.contains(name) && !uses.assigned.contains(name);
+        }
+
+        llvm::StringSet<> written;
+        llvm::StringSet<> assigned;
+        ts::visitPreorder(scope, [&](Node node) {
+            addNamesWritten(node, written, assigned);
+            return true;
         });
-        calls.visit(scope);
-        assignments.visit(scope);
-        prefixes.visit(scope);
-        postfixes.visit(scope);
-        deletes.visit(scope);
-        return fieldWritten && !nameAssigned;
+        return written.contains(name) && !assigned.contains(name);
     }
 
     mlir::LogicalResult MLIRGenImpl::mlirGen(VariableDeclarationList variableDeclarationListAST, const GenContext &genContext)
@@ -4989,13 +5001,24 @@ namespace mlirgen
             return true;
         }
 
+        // (what the file's index answers first: no walk of it for every call, #2406)
+        auto name = MLIRHelper::getName(item->name.as<Identifier>());
+        {
+            auto &uses = usesOfSourceFile();
+            auto calleeName = isMethod ? MLIRHelper::getName(callee.as<PropertyAccessExpression>()->name)
+                                       : MLIRHelper::getName(callee.as<Identifier>());
+            if (!(isMethod ? uses.asyncMethods : uses.asyncFunctions).contains(calleeName) || !uses.handled.contains(name))
+            {
+                return true;
+            }
+        }
+
         Node scope = genContext.funcOp ? Node(genContext.functionBody) : Node();
         if (!scope)
         {
             scope = sourceFile;
         }
 
-        auto name = MLIRHelper::getName(item->name.as<Identifier>());
         auto isVariable = [&](Node node) { return node == SyntaxKind::Identifier && MLIRHelper::getName(node.as<Identifier>()) == name; };
         auto isHandled = false;
         ts::visitPreorder(scope, [&](Node node) {
@@ -5018,38 +5041,6 @@ namespace mlirgen
             return !isHandled;
         });
         if (!isHandled)
-        {
-            return true;
-        }
-
-        auto calleeName = isMethod ? MLIRHelper::getName(callee.as<PropertyAccessExpression>()->name)
-                                   : MLIRHelper::getName(callee.as<Identifier>());
-        auto isAsync = false;
-        ts::visitPreorder(sourceFile, [&](Node node) {
-            if (!isMethod && node == SyntaxKind::FunctionDeclaration)
-            {
-                auto function = node.as<FunctionDeclaration>();
-                isAsync = isAsync || (function->name && MLIRHelper::getName(function->name) == calleeName && !function->asteriskToken
-                                      && hasModifier(function, SyntaxKind::AsyncKeyword));
-            }
-            else if (!isMethod && node == SyntaxKind::VariableDeclaration)
-            {
-                auto variable = node.as<VariableDeclaration>();
-                isAsync = isAsync || (variable->name == SyntaxKind::Identifier && variable->initializer
-                                      && variable->initializer == SyntaxKind::ArrowFunction
-                                      && MLIRHelper::getName(variable->name.as<Identifier>()) == calleeName
-                                      && hasModifier(variable->initializer.as<ArrowFunction>(), SyntaxKind::AsyncKeyword));
-            }
-            else if (isMethod && node == SyntaxKind::MethodDeclaration)
-            {
-                auto method = node.as<MethodDeclaration>();
-                isAsync = isAsync || (method->name && method->name == SyntaxKind::Identifier && !method->asteriskToken
-                                      && MLIRHelper::getName(method->name) == calleeName && hasModifier(method, SyntaxKind::AsyncKeyword));
-            }
-
-            return !isAsync;
-        });
-        if (!isAsync)
         {
             return true;
         }
