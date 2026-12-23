@@ -504,7 +504,7 @@ namespace own_inference
     }
 
     void OwnershipInferencePass::walkRecord(llvm::ArrayRef<mlir::Value> starts, llvm::ArrayRef<mlir::Operation *> kills, RecordWalk &walk,
-                                            const llvm::SmallVectorImpl<int32_t> *borrowedFields)
+                                            const BorrowingObject *borrowing)
     {
         struct Pending
         {
@@ -706,6 +706,15 @@ namespace own_inference
                             }
 
                             auto refType = mlir::dyn_cast_or_null<mlir_ts::RefType>(place.second);
+                            // (a borrowing object's method that writes a field the object owns, or one of another object,
+                            // `this.mesh.faces = []` of a borrowed `mesh`: only its borrowed fields hold a borrow, #2412)
+                            if (borrowing && refType)
+                            {
+                                return llvm::any_of(llvm::zip(borrowing->fields, borrowing->borrowedArgs), [&](auto field) {
+                                    return std::get<0>(field) == place.first && std::get<1>(field).getType() == refType.getElementType();
+                                });
+                            }
+
                             if (!recordFields || !refType)
                             {
                                 return true;
@@ -716,7 +725,12 @@ namespace own_inference
                             });
                         };
                         auto places = callDropFields(user);
-                        if ((!places && mayWriteThroughArgument(user, value)) || (places && llvm::any_of(*places, mayBeRecordField)))
+                        if (!places)
+                        {
+                            places = placesWrittenThroughArgument(user, value);
+                        }
+
+                        if (!places || llvm::any_of(*places, mayBeRecordField))
                         {
                             keep(user);
                             continue;
@@ -765,9 +779,9 @@ namespace own_inference
                 // a field written through the record: its old value may be one the record borrows,
                 // which the overwrite would release, and the field may be one its release leaves
                 auto ownField = false;
-                if (auto propertyRefOp = mlir::dyn_cast<mlir_ts::PropertyRefOp>(user); propertyRefOp && borrowedFields)
+                if (auto propertyRefOp = mlir::dyn_cast<mlir_ts::PropertyRefOp>(user); propertyRefOp && borrowing)
                 {
-                    ownField = !llvm::is_contained(*borrowedFields, static_cast<int32_t>(propertyRefOp.getPosition()));
+                    ownField = !llvm::is_contained(borrowing->fields, static_cast<int32_t>(propertyRefOp.getPosition()));
                 }
 
                 if (pending.record && !ownField && mlir::isa<mlir_ts::InterfaceSymbolRefOp, mlir_ts::PropertyRefOp>(user))
@@ -819,28 +833,29 @@ namespace own_inference
         return callee;
     }
 
-    bool OwnershipInferencePass::mayWriteThroughArgument(mlir::Operation *call, mlir::Value argument)
+    std::optional<ParamWritesAnalysis::Places> OwnershipInferencePass::placesWrittenThroughArgument(mlir::Operation *call,
+                                                                                                    mlir::Value argument)
     {
         // (the answer the module pass computed: ParamWritesAnalysis)
         int index;
         auto callee = calleeWithBody(call, argument, index);
         if (!callee)
         {
-            return false;
+            return ParamWritesAnalysis::Places();
         }
 
         if (index < 0 || static_cast<unsigned>(index) >= callee.getBody().front().getNumArguments())
         {
-            return true;
+            return std::nullopt;
         }
 
         auto module = getFunction()->getParentOfType<mlir::ModuleOp>();
         auto writes = module ? getCachedParentAnalysis<ParamWritesAnalysis>(module) : std::nullopt;
         assert(writes && "OwnershipModuleFactsPass must run before OwnershipInferencePass");
-        return !writes || writes->get().writes(callee, static_cast<unsigned>(index));
+        return writes ? writes->get().writes(callee, static_cast<unsigned>(index)) : std::nullopt;
     }
 
-    bool ParamWritesAnalysis::writesThrough(mlir_ts::FuncOp callee, unsigned index, int depth)
+    bool ParamWritesAnalysis::writesAny(mlir_ts::FuncOp callee, unsigned index, int depth, Places &places)
     {
         if (depth > 8)
         {
@@ -884,7 +899,7 @@ namespace own_inference
                     continue;
                 }
 
-                // a field of it: written, or its old value given back
+                // a field of it: written, or its old value given back (which field, but through an interface)
                 if (mlir::isa<mlir_ts::InterfaceSymbolRefOp, mlir_ts::PropertyRefOp>(user))
                 {
                     for (auto *fieldUser : user->getResult(0).getUsers())
@@ -893,7 +908,14 @@ namespace own_inference
                         if (mlir::isa<mlir_ts::ReleaseSlotOp>(fieldUser) ||
                             (fieldStore && fieldStore.getReference() == user->getResult(0)))
                         {
-                            return true;
+                            auto propertyRefOp = mlir::dyn_cast<mlir_ts::PropertyRefOp>(user);
+                            if (!propertyRefOp)
+                            {
+                                return true;
+                            }
+
+                            places.push_back({propertyRefOp.getPosition(), propertyRefOp.getType()});
+                            break;
                         }
                     }
 
@@ -936,11 +958,14 @@ namespace own_inference
                         continue;
                     }
 
-                    auto places = callDropFields(user);
-                    if (places ? llvm::any_of(*places, [](auto &place) {
-                                     return place.first >= 0 || place.first == OWN_INTERFACE_FIELD_POSITION;
-                                 })
-                               : writesThroughArgument(user, value, depth + 1))
+                    if (auto dropped = callDropFields(user))
+                    {
+                        // (an interface's field: its position says so)
+                        llvm::copy_if(*dropped, std::back_inserter(places), [](auto &place) {
+                            return place.first >= 0 || place.first == OWN_INTERFACE_FIELD_POSITION;
+                        });
+                    }
+                    else if (writesAnyThroughArgument(user, value, depth + 1, places))
                     {
                         return true;
                     }
@@ -956,7 +981,7 @@ namespace own_inference
         return false;
     }
 
-    bool ParamWritesAnalysis::writesThroughArgument(mlir::Operation *call, mlir::Value argument, int depth)
+    bool ParamWritesAnalysis::writesAnyThroughArgument(mlir::Operation *call, mlir::Value argument, int depth, Places &places)
     {
         int index;
         auto callee = calleeWithBody(call, argument, index);
@@ -965,7 +990,7 @@ namespace own_inference
             return false;
         }
 
-        return index < 0 || writesThrough(callee, static_cast<unsigned>(index), depth);
+        return index < 0 || writesAny(callee, static_cast<unsigned>(index), depth, places);
     }
 
     ParamWritesAnalysis::ParamWritesAnalysis(mlir::Operation *moduleOp)
@@ -991,7 +1016,9 @@ namespace own_inference
                 auto key = std::make_pair(callee.getOperation(), static_cast<unsigned>(index));
                 if (!answers.contains(key))
                 {
-                    answers[key] = writesThrough(callee, static_cast<unsigned>(index), 0);
+                    Places places;
+                    auto any = writesAny(callee, static_cast<unsigned>(index), 0, places);
+                    answers[key] = any ? std::nullopt : std::optional<Places>(std::move(places));
                 }
             }
         });
@@ -1368,7 +1395,7 @@ namespace own_inference
             }
 
             llvm::SmallVector<mlir::Operation *, 1> kills{newOp.getOperation()};
-            walkRecord({newOp.getResult()}, kills, object->walk, &object->fields);
+            walkRecord({newOp.getResult()}, kills, object->walk, object.get());
             // kept somewhere, or returned: the borrow is what it was, an error where the constructor keeps it
             if (object->walk.kept || !object->walk.returns.empty())
             {

@@ -32,8 +32,10 @@ namespace
 //
 // It asks this of the module as MLIRGen made it, before anything is lowered, in every memory model: every copy is a load of
 // a whole tuple there, and every write a store through a reference into one. Places are told apart by the variable, the
-// global, the field of a type and the element of an array type, whatever the object: what is not known of a call's callee
-// or of a function's callers counts as a copy. A write through a reference to no known place is left as it is.
+// global, the field of a type and the element of an array type, whatever the object: what is not known of a function's
+// callers counts as a copy. What a callee that is not known returns - one of another module - is the caller's own
+// (#2410): most such functions make the tuple they return, and whether one was accepted depended on its module being
+// compiled in. A write through a reference to no known place is left as it is.
 class LostTupleWritePass : public mlir::PassWrapper<LostTupleWritePass, mlir::OperationPass<mlir::ModuleOp>>
 {
     using Path = llvm::SmallVector<int64_t, 4>;
@@ -669,8 +671,8 @@ class LostTupleWritePass : public mlir::PassWrapper<LostTupleWritePass, mlir::Op
                     callees = valuesCalled(op);
                 }
 
-                return callees.empty() || llvm::any_of(callees, [&](mlir_ts::FuncOp funcOp) {
-                    auto returnsCopy = funcOp.getBody().empty();
+                return llvm::any_of(callees, [&](mlir_ts::FuncOp funcOp) {
+                    auto returnsCopy = false;
                     funcOp.walk([&](mlir_ts::ReturnValOp returnOp) {
                         returnsCopy = returnsCopy || isCopy(returnOp.getOperand(), path, returnOp);
                     });

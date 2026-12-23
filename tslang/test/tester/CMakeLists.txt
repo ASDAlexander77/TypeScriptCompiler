@@ -3424,6 +3424,20 @@ foreach(lost_mm gc rc none own)
     set_tests_properties(test-compile-tuple-write-lost-error-${lost_mm} PROPERTIES PASS_REGULAR_EXPRESSION "_error.ts:7:5: error: this write would be lost.*_error.ts:9:5: error: this write would be lost.*_error.ts:11:5: error: this write would be lost.*_error.ts:14:5: error: this write would be lost.*_error.ts:17:5: error: this write would be lost.*_error.ts:19:5: error: this write would be lost.*_error.ts:21:5: error: this write would be lost.*_error.ts:25:5: error: this write would be lost.*_error.ts:27:5: error: this write would be lost.*_error.ts:29:5: error: this write would be lost.*_error.ts:31:5: error: this write would be lost.*_error.ts:33:5: error: this write would be lost"
                                                                                    FAIL_REGULAR_EXPRESSION "Stack dump|Exception Code")
 endforeach()
+# ...nor one to a tuple a function of another module returned, or a function known by its declaration alone (#2410)
+foreach(factory_mm gc rc none own)
+    tslang_add_test(NAME test-compile-export-import-tuple-factory-${factory_mm} COMMAND test-runner -mm=${factory_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/import_tuple_factory.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/export_tuple_factory.ts")
+    tslang_add_test(NAME test-compile-shared-export-import-tuple-factory-${factory_mm} COMMAND test-runner -shared -mm=${factory_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/import_tuple_factory.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/export_tuple_factory.ts")
+    tslang_add_test(NAME test-jit-shared-export-import-tuple-factory-${factory_mm} COMMAND test-runner -jit -shared -mm=${factory_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/import_tuple_factory.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/export_tuple_factory.ts")
+endforeach()
+# -mm=own: a call's result lent out of a local, kept in another local (#2411); a method of a borrowing object that writes a
+# field that borrows nothing (#2412). Refused shapes: own_err_lent_result_in_local_*, own_err_borrowing_object_*
+foreach(lent_test 00own_lent_result_in_local_of_local 00own_borrowing_object_own_fields)
+    foreach(lent_mm gc rc none own)
+        tslang_add_test(NAME test-jit-${lent_test}-${lent_mm} COMMAND test-runner -jit -mm=${lent_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${lent_test}.ts")
+        tslang_add_test(NAME test-compile-${lent_test}-${lent_mm} COMMAND test-runner -mm=${lent_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${lent_test}.ts")
+    endforeach()
+endforeach()
 # a number read out of an `any`, of every kind of value it may hold; the loop that does it makes no block (#2403)
 foreach(any_mm gc rc none)
     tslang_add_test(NAME test-jit-00-any-to-number-every-kind-${any_mm} COMMAND test-runner -jit -mm=${any_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_to_number_every_kind.ts")
@@ -10810,7 +10824,10 @@ set(own_error_cases
     "own_err_borrowing_object_returned|:18:12: error: a value that borrows 'meshes[[][]]' cannot be stored, returned or captured"
     "own_err_borrowing_object_owner_popped|:21:5: error: a value that borrows 'meshes[[][]]' is used here after it may be released or overwritten"
     "own_err_borrowing_object_field_written|:20:5: error: a value that borrows 'meshes[[][]]' cannot be stored, returned or captured"
-    "own_err_borrowing_object_param_stored|:26:5: error: a value that borrows 'meshes[[][]]' cannot be stored, returned or captured")
+    "own_err_borrowing_object_param_stored|:26:5: error: a value that borrows 'meshes[[][]]' cannot be stored, returned or captured"
+    # #2411: a call's result lent out of a local, kept in another
+    "own_err_lent_result_in_local_freed|:23:19: error: 'x' borrows [^\r\n]* but is used here after it may be released or overwritten"
+    "own_err_lent_result_in_local_stored|:2[12]:1[39]: error: [^\r\n]* cannot be stored, returned or captured")
 foreach(own_error_case ${own_error_cases})
     string(FIND "${own_error_case}" "|" own_error_sep)
     string(SUBSTRING "${own_error_case}" 0 ${own_error_sep} own_error_name)

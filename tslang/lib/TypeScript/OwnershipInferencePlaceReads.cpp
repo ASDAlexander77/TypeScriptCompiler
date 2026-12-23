@@ -1224,6 +1224,20 @@ namespace own_inference
         });
     }
 
+    OwnershipInferencePass::BorrowingObject *OwnershipInferencePass::borrowingObjectIn(mlir::Value value, mlir::Operation *at)
+    {
+        for (auto &object : run.borrowingObjects)
+        {
+            auto made = object->object.getResult();
+            if (derivedFrom(made).contains(value) || storedFromSource(rootOf(value), made, at))
+            {
+                return object.get();
+            }
+        }
+
+        return nullptr;
+    }
+
     bool OwnershipInferencePass::argumentOwnsApart(mlir::Operation *call, int32_t index, const Chain &chain)
     {
         auto args = callArgs(call);
@@ -1247,6 +1261,13 @@ namespace own_inference
                 madeHere = true;
                 argumentSource = varOp.getResult();
             }
+        }
+
+        // a borrowing object owns not all its fields hold: `const f = meshes[1].faces; new Builder(meshes[1]).build(); f[0]`,
+        // where `build` sets `this.mesh.faces` (#2412)
+        if (borrowingObjectIn(objectOfMethod(argument), call))
+        {
+            return false;
         }
 
         if (!madeHere && !chain.owned())
@@ -1851,6 +1872,15 @@ namespace own_inference
                 // ...an operand made of a source, or a call's result lent by one (`k.self()`, `k.first()`: `this` or
                 // a field of `k` lent back, which reaches what `k` holds - TSLANG 240, `k.self().add2(k.arr[0])`)
                 std::function<bool(mlir::Value, int)> reaches = [&](mlir::Value operand, int depth) {
+                    // (a borrowing object: what its constructor was given, which its fields hold - `new Builder(meshes[1])
+                    // .replace(meshes[1].faces)` of a `replace` that sets `this.mesh.faces`, #2412)
+                    if (auto *object = borrowingObjectIn(objectOfMethod(operand), drop))
+                    {
+                        return depth >= 8 || llvm::any_of(object->borrowedArgs, [&](mlir::Value given) {
+                                   return !fromRead.contains(given) && reaches(given, depth + 1);
+                               });
+                    }
+
                     if (llvm::any_of(sources, [&](mlir::Value source) { return derivedFrom(source).contains(operand); }))
                     {
                         return true;

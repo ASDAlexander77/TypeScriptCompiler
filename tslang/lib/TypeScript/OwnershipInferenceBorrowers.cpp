@@ -1383,9 +1383,36 @@ namespace own_inference
             // readsBorrowingLocal)
             auto nested = [&](mlir::Operation *nestedUser, llvm::ArrayRef<mlir::Operation *> nestedKills) {
                 auto varOp = mlir::dyn_cast<mlir_ts::VariableOp>(nestedUser);
-                if (!varOp || varOp == borrower || !run.localBorrowingLets.contains(varOp) || collectDepth > 8)
+                if (!varOp || varOp == borrower || collectDepth > 8)
                 {
                     return false;
+                }
+
+                // a local declared from the result of a call that lends back what is read here (`for (const o of this.objects)
+                // { const x = o.animation.matrixOf(t); ... }`, #2411): it borrows the call's result, which the call's own check
+                // decides (checkPlaceRead), and through it what this one borrows - from its declaration on
+                if (!run.localBorrowingLets.contains(varOp))
+                {
+                    if (borrowerOf(varOp, /*consumed=*/true) != varOp || !varOp.getInitializer() ||
+                        !borrowingCall(rootOf(varOp.getInitializer())) || fn.countedValues.contains(varOp.getResult()))
+                    {
+                        return false;
+                    }
+
+                    auto firstOfLocal = uses.size();
+                    mlir::Operation *lentDeclaration = varOp;
+                    ++collectDepth;
+                    auto *lentKept = collectBorrowerUses(varOp, lentDeclaration, uses, bookkeeping, lentDeclaration);
+                    --collectDepth;
+                    for (auto index = firstOfLocal; index < uses.size(); ++index)
+                    {
+                        if (!uses[index].start)
+                        {
+                            uses[index].start = lentDeclaration;
+                        }
+                    }
+
+                    return lentKept == nullptr;
                 }
 
                 // (not this one's kills: the copy reads what it was given after this one is assigned again, and
