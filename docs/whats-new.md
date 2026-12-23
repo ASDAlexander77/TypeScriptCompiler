@@ -1,5 +1,8 @@
 # What's new
 
+- Under `-mm=own` a local that borrows may have a second name: `const y = os[0].m; const x = y` (#2414). A method called
+  through a local that holds a call's result (`let x = t.get(); x.setA()`) no longer frees what another borrow of `t`
+  still reads (#2415).
 - A tuple returned by a function of another module may be written: alpha164 refused it as a copy that is used elsewhere
   unless that module was compiled in (#2410).
 - Under `-mm=own` a call's result that borrows may be kept in a local of a loop's own local (#2411), and an object that

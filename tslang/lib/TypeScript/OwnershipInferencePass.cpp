@@ -76,12 +76,14 @@ namespace own_inference
 
         if (!runOnFunction())
         {
-            overwriteCounts = true;
+            // (with the flag every report may be counted already: what is left to try is counting the copies)
+            (countsFallback ? copiesCounted : overwriteCounts) = true;
             runOnFunction();
         }
 
         // (the next function decides again)
         overwriteCounts = false;
+        copiesCounted = false;
 
         if (countsFallback && !functionFails)
         {
@@ -747,6 +749,7 @@ namespace own_inference
         auto dryRunFailed = false;
         {
             llvm::SetVector<mlir::Operation *> toErase;
+            auto borrowed = false;
             dryRun = true;
             failures = 0;
             auto passed = analyze(toErase);
@@ -763,6 +766,29 @@ namespace own_inference
                 copyRepeats.release();
                 return false;
             }
+            // ...and with the flag, a function with copies of borrows (borrowsOnce): a probe run that takes them for borrows
+            // says whether that is all it needs - nothing is counted then - else it is run again, counting them
+            if (!passed && countsFallback && !copiesCounted && copiesBorrow())
+            {
+                toErase.clear();
+                fn.dryRunCapture.clear();
+                dryRun = true;
+                trialRun = true;
+                failures = 0;
+                passed = analyze(toErase);
+                trialRun = false;
+                dryRun = false;
+                fn.failureSignalled = false;
+                if (!passed)
+                {
+                    splitLetCandidates.clear();
+                    copyRepeats.release();
+                    return false;
+                }
+
+                borrowed = true;
+            }
+
             // The copies are judged with the dry run's facts still set: a store into a borrowing
             // closure's box, or a borrowing field's, is a borrow only by its
             // `__own_capture_borrow`, a fact of the dry run's (`run.facts`, hasFact) until the next run starts.
@@ -801,7 +827,7 @@ namespace own_inference
                 // (after the copies, which read the dry run's erased retains)
                 joinViewRetainPairs(getFunction());
             }
-            else
+            else if (!borrowed)
             {
                 fn.localLetCandidates.clear();
             }

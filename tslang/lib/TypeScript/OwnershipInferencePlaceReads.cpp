@@ -1238,6 +1238,51 @@ namespace own_inference
         return nullptr;
     }
 
+    bool OwnershipInferencePass::holdsLentResult(mlir::Value value)
+    {
+        llvm::SmallVector<mlir::Value> values{value};
+        llvm::DenseSet<mlir::Value> seen;
+        while (!values.empty())
+        {
+            auto next = values.pop_back_val();
+            if (!next || !seen.insert(next).second)
+            {
+                continue;
+            }
+
+            if (borrowingCall(next))
+            {
+                return true;
+            }
+
+            auto root = rootOf(next);
+            values.push_back(root);
+            if (auto argument = mlir::dyn_cast<mlir::BlockArgument>(root))
+            {
+                mergedInto(argument, values);
+                continue;
+            }
+
+            auto loadOp = root.getDefiningOp<mlir_ts::LoadOp>();
+            auto varOp = loadOp ? loadOp.getReference().getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
+            if (!varOp)
+            {
+                continue;
+            }
+
+            values.push_back(varOp.getInitializer());
+            for (auto *user : varOp.getResult().getUsers())
+            {
+                if (isAssignmentOf(user, varOp))
+                {
+                    values.push_back(mlir::cast<mlir_ts::StoreOp>(user).getValue());
+                }
+            }
+        }
+
+        return false;
+    }
+
     bool OwnershipInferencePass::argumentOwnsApart(mlir::Operation *call, int32_t index, const Chain &chain)
     {
         auto args = callArgs(call);
@@ -1278,8 +1323,9 @@ namespace own_inference
         // ...nor a call's result lent by its arguments (`k.self()`, `k.first()`): what it reads is under them, which
         // may be the chain's root (TSLANG 240: `k.self().add2(k.arr[0])` freed `k.arr` under the borrow)
         // (and a virtual call's `this`, read off such a result: `k.self().drain(k.arr[0])` of an overridden `drain`)
+        // (or kept in a local: `const y = t.get(); let x = y; const z = y.a; x.setA(); z[0]`)
         auto object = objectOfMethod(argument);
-        if (borrowingCall(argumentRoot) || borrowingCall(argument) || borrowingCall(object) || borrowingCall(rootOf(object)))
+        if (holdsLentResult(argument) || holdsLentResult(object))
         {
             return false;
         }
@@ -1871,6 +1917,7 @@ namespace own_inference
                 auto known = lentSources(chain, sources);
                 // ...an operand made of a source, or a call's result lent by one (`k.self()`, `k.first()`: `this` or
                 // a field of `k` lent back, which reaches what `k` holds - TSLANG 240, `k.self().add2(k.arr[0])`)
+                llvm::DenseSet<mlir::Operation *> localsSeen;
                 std::function<bool(mlir::Value, int)> reaches = [&](mlir::Value operand, int depth) {
                     // (a borrowing object: what its constructor was given, which its fields hold - `new Builder(meshes[1])
                     // .replace(meshes[1].faces)` of a `replace` that sets `this.mesh.faces`, #2412)
@@ -1913,6 +1960,27 @@ namespace own_inference
                         return llvm::any_of(makerArgs, [&](mlir::Value arg) {
                             return !fromRead.contains(arg) && arg != read->getResult(0) && reaches(arg, depth + 1);
                         });
+                    }
+
+                    // (a local: what it was given, `let x = t.get(); const z = t.l.a; x.setA()` as `t.get().setA()`)
+                    auto localLoad = rootOf(operand) ? rootOf(operand).getDefiningOp<mlir_ts::LoadOp>() : mlir_ts::LoadOp();
+                    auto local = localLoad ? localLoad.getReference().getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
+                    if (local && depth < 8)
+                    {
+                        if (!localsSeen.insert(local).second)
+                        {
+                            return false;
+                        }
+
+                        auto givenReaches = [&](mlir::Value given) {
+                            return given && !fromRead.contains(given) && reaches(given, depth + 1);
+                        };
+                        return givenReaches(local.getInitializer()) ||
+                               llvm::any_of(local.getResult().getUsers(), [&](mlir::Operation *user) {
+                                   return isAssignmentOf(user, local) &&
+                                          reachableAfter(user, drop, llvm::ArrayRef<mlir::Operation *>{}) &&
+                                          givenReaches(mlir::cast<mlir_ts::StoreOp>(user).getValue());
+                               });
                     }
 
                     auto *lender = depth < 8 ? borrowingCall(rootOf(operand)) : nullptr;

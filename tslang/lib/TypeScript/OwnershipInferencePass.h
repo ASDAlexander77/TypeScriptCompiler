@@ -542,6 +542,11 @@ class OwnershipInferencePass
     // those reports: any other stays an error (the handler takes it as a refusal by design).
     bool overwriteCounts = false;
     unsigned overwriteReport = 0;
+
+    // --own-fallback=count: a function where taking the copies of borrows for borrows (borrowsOnce) leaves something
+    // refused is run again without: its copies are owners, which the repairs count. The repairs choose what to count
+    // before the borrow of such a copy is checked, and a copy they took for a borrow stayed an error.
+    bool copiesCounted = false;
     struct OverwriteReportScope
     {
         OwnershipInferencePass &pass;
@@ -628,6 +633,16 @@ class OwnershipInferencePass
     // before it - or null.
     mlir_ts::VariableOp borrowingAssignmentOf(mlir::Operation *user, mlir::Value value);
     void classifyLocalBorrowingLets();
+
+    // Is this local, never assigned, declared from a borrow - a place's or a parameter's read, a call's result lent back?
+    // A copy of it that is kept nowhere borrows the same (`const y = os[0].m; const x = y; x[0]`, #2414)
+    bool borrowsOnce(mlir_ts::VariableOp varOp);
+
+    // Does this function declare a local from one of those (once its dry run refused something)?
+    bool copiesBorrow();
+
+    // The owning, uncaptured local `value` reads: through views, and calls whose result borrows their one argument
+    static mlir_ts::VariableOp localReadBy(mlir::Value value);
     void noteLocalLetCandidate(mlir::Operation *op, llvm::StringRef name);
     void noteMergedBorrow(mlir::Operation *op);
     void markMergeShares();
@@ -1309,6 +1324,9 @@ class OwnershipInferencePass
     // has to be its own - every root of the chain, or the argument: a new value, or a local nothing assigns or captures
     // that was given one - and neither is made of the other (TSLANG 216).
     bool argumentOwnsApart(mlir::Operation *call, int32_t index, const Chain &chain);
+
+    // Is `value` a call's result lent by its arguments, or a local's that may hold one?
+    bool holdsLentResult(mlir::Value value);
 
     // The borrowing object (TSLANG 228) that `value`, given to `at`, is or is read from; else null
     BorrowingObject *borrowingObjectIn(mlir::Value value, mlir::Operation *at);
