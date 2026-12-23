@@ -1069,9 +1069,16 @@ namespace mlirgen
         // (markFreshBlockOwned): a reference of its own, marked so, given back where nothing takes it (§9.30)
         if (compileOptions.isRefCounted() && isa<mlir_ts::ArrayType>(thisValue.getType()))
         {
+            // (through casts of arrays only: a box, `const u: any = [{ id: 1 }]; u.map(f)`, took the array's one reference
+            // over, and an array given back behind it was freed while the box held it)
             auto source = thisValue;
             while (auto castOp = source.getDefiningOp<mlir_ts::CastOp>())
             {
+                if (!isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType>(castOp.getIn().getType()))
+                {
+                    break;
+                }
+
                 source = castOp.getIn();
             }
 

@@ -47,6 +47,13 @@ function main() {
     assert(text(users.filter((u: any) => u.on).map((u: any) => u.id).join("|")) == "1|3", "a chain");
     assert(numbers().reduce((x: any, y: any) => x + y, 0) == 6 && calls == 1, "called once");
 
+    // an array made in its box keeps its elements after a method was called on it: under rc it was freed there
+    for (let i = 0; i < 20; i++) {
+        const other: any = [{ id: 100 }, { id: 200 }, { id: 300 }];
+        assert(text(users.map((u: any) => u.id).join("|")) == "1|2|3", "the array is kept");
+        assert(text(other.map((u: any) => u.id).join("|")) == "100|200|300", "another one");
+    }
+
     const s: any = "a,b,c";
     assert(s.split(",").length == 3 && s.indexOf("b") == 2 && !s.includes("z"), "a string");
     assert(text(s.toUpperCase()) == "A,B,C" && text(s.slice(2, 3)) == "b", "a string's text");
