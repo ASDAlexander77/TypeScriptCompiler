@@ -75,7 +75,7 @@ expression matches, async tasks, C++ exceptions in flight) stays on the thread t
 
 ## The tests
 
-    node run_tests.mjs [--suite=tester,defaultlib] [--triple=wasm32,wasm64] [--mm=none,rc,own] [--debug] [-j<n>] [filter]
+    node run_tests.mjs [--suite=tester,defaultlib] [--triple=wasm32,wasm64] [--mm=none,rc,own] [--debug] [--host-tests] [-j<n>] [filter]
 
 For each triple and model, this compiles the tests and runs each program under Node. The summary
 and every failure are written to `out/results.txt`.
@@ -99,10 +99,11 @@ those two models every wasm compile error counts as a failure.
 
 ## In CI
 
-Every pull request runs both suites on wasm32 and wasm64 under none, rc and own, on Windows and
-Linux: the exe leg of each build job, with its kind of program (release, or `--debug`), against a
-wasm default library that job builds from TypeScriptCompilerDefaultLib's main with the compiler it
-just built (`.github/workflows/cmake-test-release-*.yml`). A release builds the wasm default library
+Every pull request runs both suites on wasm64, and on Emscripten, under rc and own, on Windows and
+Linux, release and `--debug`, against a wasm default library built from TypeScriptCompilerDefaultLib's
+main with the compiler under test (`.github/workflows/cmake-test-release-*.yml`). wasm32 runs only
+the tests that go through the JavaScript host (`--host-tests`): Emscripten covers 32-bit pointers and
+wasm64 covers the host. A release runs wasm32 whole, under none, rc and own. It builds the wasm default library
 into each package and tests the package's compiler, `wasm-ld` and library the same way, release and
 debug (`test_wasm_*` in `create-release.yml`). CI passes `--require-run`: on Node 24, which wasm64
 needs, a test that is only compiled fails.
