@@ -11,6 +11,9 @@ json.ts none                    # (default library) builds a 100000-character st
 00global_interface_initializer.ts own # asserts "a field read" (native own: the same assert)
 00in_interface_runtime_key.ts own # `"k" in` an interface value is asked at run time as of an any, which -mm=own does not do (native own: the same assert)
 
+# about the collector itself, which the other models do not have
+00gc_few_collections.ts rc,none,own # asks the Boehm collector how often it ran (GC_get_gc_no): ctest runs it under gc
+
 # refused by design under the model, as in ctest (which registers them under the other models only)
 00weak_field.ts rc              # '@weak' is not supported under -mm=rc (own spec 93): ctest runs it under gc, none and own
 00let_without_initializer_owns.ts own # copies an `any` holding an object, which -mm=own refuses at run time: ctest runs it under gc, rc and none
