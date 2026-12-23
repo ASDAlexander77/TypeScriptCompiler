@@ -1,5 +1,8 @@
 # What's new
 
+- Under `-mm=own` a local declared in a `try`, `catch` or `finally` may borrow as one declared outside (#2416), and a
+  conditional may mix a call's lent result with any other value: `cond ? t.l : t.get()` (#2417). With
+  `--own-fallback=count` such a conditional no longer crashes (#2419).
 - Under `-mm=own` a local that borrows may have a second name: `const y = os[0].m; const x = y` (#2414). A method called
   through a local that holds a call's result (`let x = t.get(); x.setA()`) no longer frees what another borrow of `t`
   still reads (#2415).

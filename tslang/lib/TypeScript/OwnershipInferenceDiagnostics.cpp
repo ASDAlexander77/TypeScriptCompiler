@@ -327,7 +327,9 @@ namespace own_inference
             return false;
         }
 
-        if (fn.mergeShareRetains.contains(op))
+        if (fn.mergeShareRetains.contains(op) || llvm::any_of(op->getOperands(), [&](mlir::Value operand) {
+                return fn.sharedMerges.contains(rootOf(operand));
+            }))
         {
             return true;
         }
@@ -1414,6 +1416,13 @@ namespace own_inference
         if (readsBorrowingLiteral(op) ? !reportingUncounted() : !reporting())
         {
             return;
+        }
+
+        // (--own-fallback=count: a merge whose lent results take a share each (noteMergedCalls) is resolved as plain own
+        // resolves it - a count of what they borrow too would be one nothing gives back)
+        if (llvm::any_of(op->getOperands(), [&](mlir::Value operand) { return fn.sharedMerges.contains(rootOf(operand)); }))
+        {
+            fn.armedSubject = {};
         }
 
         // an element of a class array pushed into the array a spread makes (`[...bodies]`): the same copy as `slice`, and the
