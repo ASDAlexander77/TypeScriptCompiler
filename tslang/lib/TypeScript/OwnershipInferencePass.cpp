@@ -31,12 +31,102 @@ namespace own_inference
     }
 
 
+    // A local declared in a `finally`: the lowering copies the body for each way into it (the end of the `try`, an
+    // exception, a `return` or a `break`), and every copy declares the one hoisted slot (`ts.Store` + `ts.RetainSlot`), so
+    // no step sees the local's one declaration (slotDeclarationStore, #2416). Each copy gets a slot of its own, where
+    // every use of the slot is of one copy: dominated by its declaration, and no declaration by another.
+    static void splitFinallyCopySlots(mlir::FunctionOpInterface f)
+    {
+        llvm::SmallVector<std::pair<mlir_ts::VariableOp, llvm::SmallVector<mlir::Operation *>>> candidates;
+        f->walk([&](mlir_ts::VariableOp varOp) {
+            if (varOp.getInitializer())
+            {
+                return;
+            }
+
+            llvm::SmallVector<mlir::Operation *> declarations;
+            for (auto *user : varOp->getUsers())
+            {
+                auto storeOp = mlir::isa<mlir_ts::RetainSlotOp>(user)
+                                   ? mlir::dyn_cast_or_null<mlir_ts::StoreOp>(user->getPrevNode())
+                                   : mlir_ts::StoreOp();
+                if (storeOp && storeOp.getReference() == varOp.getResult())
+                {
+                    declarations.push_back(storeOp);
+                }
+            }
+
+            if (declarations.size() > 1)
+            {
+                candidates.push_back({varOp, declarations});
+            }
+        });
+
+        if (candidates.empty())
+        {
+            return;
+        }
+
+        mlir::DominanceInfo dominance(f);
+        for (auto &[varOp, declarations] : candidates)
+        {
+            llvm::SmallVector<std::pair<mlir::OpOperand *, size_t>> uses;
+            auto split = true;
+            for (auto &use : varOp->getUses())
+            {
+                auto *user = use.getOwner();
+                // (the debugger's name for the slot: it stays with the first copy)
+                if (mlir::isa<mlir_ts::DebugVariableOp>(user))
+                {
+                    continue;
+                }
+
+                llvm::SmallVector<size_t> of;
+                for (auto [index, declaration] : llvm::enumerate(declarations))
+                {
+                    if (declaration == user || dominance.properlyDominates(declaration, user))
+                    {
+                        of.push_back(index);
+                    }
+                }
+
+                if (of.size() != 1)
+                {
+                    split = false;
+                    break;
+                }
+
+                uses.push_back({&use, of.front()});
+            }
+
+            if (!split)
+            {
+                continue;
+            }
+
+            mlir::OpBuilder builder(varOp->getContext());
+            builder.setInsertionPointAfter(varOp);
+            llvm::SmallVector<mlir::Value> slots{varOp.getResult()};
+            while (slots.size() < declarations.size())
+            {
+                slots.push_back(builder.clone(*varOp)->getResult(0));
+            }
+
+            for (auto [use, index] : uses)
+            {
+                use->set(slots[index]);
+            }
+        }
+    }
+
     void OwnershipInferencePass::runOnOperation()
     {
         if (getFunction().isExternal())
         {
             return;
         }
+
+        splitFinallyCopySlots(getFunction());
 
         // the pass runs on one function after another: nothing said or decided about the last one carries over
         cycleWarnings.clear();
@@ -3248,7 +3338,7 @@ namespace own_inference
             // the value it consumes, is the local's share (what it is assigned is in its group:
             // countedGroup). Not one declared from a literal, which rc makes at zero (a constant
             // array's copy) and own's first owner holds: its retain would be one too many.
-            auto init = varOp.getInitializer();
+            auto init = declaredValueOf(varOp);
             if (!isOwningVariable(varOp) || !init)
             {
                 return false;
@@ -3480,7 +3570,7 @@ namespace own_inference
             auto varOp = mlir::cast<mlir_ts::VariableOp>(candidate);
             auto slot = varOp.getResult();
             auto type = mlir::cast<mlir_ts::RefType>(varOp.getType()).getElementType();
-            if (!varOp.getInitializer() || varOp.getCaptured().value_or(false) || isCellVariable(slot) || isHandle(slot) ||
+            if (!declaredValueOf(varOp) || varOp.getCaptured().value_or(false) || isCellVariable(slot) || isHandle(slot) ||
                 fn.countedValues.contains(slot))
             {
                 continue;
@@ -3496,10 +3586,7 @@ namespace own_inference
                     retain = retainSlotOp;
                 }
 
-                if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user); storeOp && storeOp.getReference() == slot)
-                {
-                    assigned = true;
-                }
+                assigned = assigned || isAssignmentOf(user, varOp);
             }
 
             // --own-fallback=count: a `let` declared from a call's result that the callee lends (`let b = h.first()`,
@@ -3510,7 +3597,7 @@ namespace own_inference
             if (!retain && countsFallback && !assigned && !isCopyableValueAt(varOp, type) &&
                 mlir::isa<mlir_ts::ClassType, mlir_ts::ArrayType>(type))
             {
-                auto initializer = varOp.getInitializer();
+                auto initializer = declaredValueOf(varOp);
                 auto *call = initializer.getDefiningOp();
                 if (call && isCall(call) && borrowingCall(initializer) == call && !mlir::isa<mlir_ts::InvokeOp>(call))
                 {
@@ -3919,7 +4006,7 @@ namespace own_inference
                 auto index = -1;
                 return placeReadOf(root) == loadOp.getOperation() || (slot && isParameterSlot(slot, index));
             };
-            if (!borrowsOnly(varOp) || !read(varOp.getInitializer()))
+            if (!borrowsOnly(varOp) || !read(declaredValueOf(varOp)))
             {
                 return false;
             }
@@ -5312,8 +5399,12 @@ namespace own_inference
         // copy first, as today; one copyForRetain refuses is refused.
         llvm::SetVector<mlir::Value> refused;
         llvm::SmallVector<mlir::Operation *> retains;
+        // (not the share a call's lent result has of a merge, which own itself made: noteMergedCalls)
+        auto isLentShare = [](mlir::Operation *op) {
+            return op->hasAttr(OWN_MERGE_SHARE_ATTR_NAME) && op->hasAttr(OWN_LENT_COUNT_ATTR_NAME);
+        };
         getFunction()->walk([&](mlir::Operation *op) {
-            if (mlir::isa<mlir_ts::RetainOp, mlir_ts::RetainSlotOp>(op) && !erased.contains(op) &&
+            if (mlir::isa<mlir_ts::RetainOp, mlir_ts::RetainSlotOp>(op) && !erased.contains(op) && !isLentShare(op) &&
                 !run.captureRetains.contains(op) && !run.fieldBorrowRetains.contains(op) && !touchesHandle(op))
             {
                 retains.push_back(op);
@@ -5926,6 +6017,9 @@ namespace own_inference
                          storeOp && storeOp.getValue() == result && storeOp.getReference().getDefiningOp<mlir_ts::VariableOp>() &&
                          !isHoldStore(storeOp))
                 {
+                    // (the store that declares a local of a `try`: its retain is right after it, as a declared local's above)
+                    auto *declarationRetain = declarationRetainOf(user);
+                    taken = taken || (declarationRetain && !toErase.contains(declarationRetain));
                     for (auto *slotUser : storeOp.getReference().getUsers())
                     {
                         released = released || (mlir::isa<mlir_ts::ReleaseSlotOp>(slotUser) && !toErase.contains(slotUser));

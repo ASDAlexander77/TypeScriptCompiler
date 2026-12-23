@@ -74,6 +74,24 @@ namespace own_inference
         return onlyRetainSlotOf(varOp) == retainSlot ? storeOp : mlir_ts::StoreOp();
     }
 
+    mlir_ts::StoreOp OwnershipInferencePass::declarationStoreOf(mlir_ts::VariableOp varOp)
+    {
+        auto *retainSlot = varOp.getInitializer() ? nullptr : onlyRetainSlotOf(varOp);
+        return retainSlot ? slotDeclarationStore(retainSlot) : mlir_ts::StoreOp();
+    }
+
+    mlir::Operation *OwnershipInferencePass::declarationOf(mlir_ts::VariableOp varOp)
+    {
+        auto storeOp = declarationStoreOf(varOp);
+        return storeOp ? storeOp.getOperation() : varOp.getOperation();
+    }
+
+    mlir::Value OwnershipInferencePass::declaredValueOf(mlir_ts::VariableOp varOp)
+    {
+        auto storeOp = declarationStoreOf(varOp);
+        return storeOp ? storeOp.getValue() : varOp.getInitializer();
+    }
+
     bool OwnershipInferencePass::ownsHeap(mlir::Value value)
     {
         // a `value_ref` points at storage it does not own, but one `ts.New` made and seen as its

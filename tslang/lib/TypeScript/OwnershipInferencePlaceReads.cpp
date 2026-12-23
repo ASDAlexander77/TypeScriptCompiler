@@ -743,7 +743,7 @@ namespace own_inference
                 if (auto aliasLet = slotValue ? slotValue.getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
                     aliasLet && isFieldReadAlias(aliasLet))
                 {
-                    bases.push_back(aliasLet.getInitializer());
+                    bases.push_back(declaredValueOf(aliasLet));
                     continue;
                 }
 
@@ -753,7 +753,7 @@ namespace own_inference
                 if (borrowingLet && (borrowsOnly(borrowingLet) || run.localBorrowingLets.contains(borrowingLet)))
                 {
                     chain.anyPlace = true;
-                    bases.push_back(rootOf(borrowingLet.getInitializer()));
+                    bases.push_back(rootOf(declaredValueOf(borrowingLet)));
 
                     for (auto *user : slotValue.getUsers())
                     {
@@ -789,7 +789,7 @@ namespace own_inference
                             }
                         };
 
-                        addSharedValue(owningLet.getInitializer());
+                        addSharedValue(declaredValueOf(owningLet));
 
                         // ...and a hoisted `let` given one value only (isHoistedAlias): what is read through it is that
                         // value's as well. The slot stays a root: a call may be made through it, and it owns a fresh value
@@ -798,7 +798,7 @@ namespace own_inference
                         {
                             for (auto *user : slotValue.getUsers())
                             {
-                                if (isAssignmentOf(user, owningLet))
+                                if (isAssignmentOf(user, owningLet) || declarationRetainOf(user))
                                 {
                                     if (auto givenRoot = rootOf(mlir::cast<mlir_ts::StoreOp>(user).getValue()))
                                     {
@@ -1053,7 +1053,7 @@ namespace own_inference
     // read, as a for-of's held array is (#1414, #1418)
     bool OwnershipInferencePass::isFieldReadAlias(mlir_ts::VariableOp varOp)
     {
-        auto initializer = varOp.getInitializer();
+        auto initializer = declaredValueOf(varOp);
         auto fieldRead = initializer ? initializer.getDefiningOp<mlir_ts::LoadOp>() : mlir_ts::LoadOp();
         if (!fieldRead || varOp.getCaptured().value_or(false) ||
             !mlir::isa_and_nonnull<mlir_ts::PropertyRefOp, mlir_ts::ElementRefOp, mlir_ts::InterfaceSymbolRefOp>(
@@ -1063,7 +1063,8 @@ namespace own_inference
         }
 
         return llvm::all_of(varOp->getUsers(), [&](mlir::Operation *user) {
-            return mlir::isa<mlir_ts::LoadOp, mlir_ts::RetainSlotOp, mlir_ts::ReleaseSlotOp, mlir_ts::DebugVariableOp>(user);
+            return mlir::isa<mlir_ts::LoadOp, mlir_ts::RetainSlotOp, mlir_ts::ReleaseSlotOp, mlir_ts::DebugVariableOp>(user) ||
+                   declarationRetainOf(user);
         });
     }
 
@@ -1077,7 +1078,7 @@ namespace own_inference
         auto stores = 0;
         for (auto *user : varOp->getUsers())
         {
-            if (isAssignmentOf(user, varOp))
+            if (isAssignmentOf(user, varOp) || declarationRetainOf(user))
             {
                 stores++;
             }
@@ -1270,7 +1271,7 @@ namespace own_inference
                 continue;
             }
 
-            values.push_back(varOp.getInitializer());
+            values.push_back(declaredValueOf(varOp));
             for (auto *user : varOp.getResult().getUsers())
             {
                 if (isAssignmentOf(user, varOp))
@@ -1975,7 +1976,7 @@ namespace own_inference
                         auto givenReaches = [&](mlir::Value given) {
                             return given && !fromRead.contains(given) && reaches(given, depth + 1);
                         };
-                        return givenReaches(local.getInitializer()) ||
+                        return givenReaches(declaredValueOf(local)) ||
                                llvm::any_of(local.getResult().getUsers(), [&](mlir::Operation *user) {
                                    return isAssignmentOf(user, local) &&
                                           reachableAfter(user, drop, llvm::ArrayRef<mlir::Operation *>{}) &&
@@ -2568,7 +2569,7 @@ namespace own_inference
                 // result is held. Only one declared from the read, or from the merge a destructuring makes of it (`let [a] =
                 // pair`). (Only then: an empty scope would take away the subject a caller armed.)
                 std::optional<SubjectScope> subject;
-                auto letInit = letKeeps ? letKeeps.getInitializer() : mlir::Value();
+                auto letInit = letKeeps ? declaredValueOf(letKeeps) : mlir::Value();
                 auto letRoot = letInit ? rootOf(letInit) : mlir::Value();
                 // (a merge only when the `let` is counted so, not a `?:` of two reads: that one keeps its caller's subject)
                 if (!kept && loadOp && letRoot &&
@@ -2803,8 +2804,8 @@ namespace own_inference
         auto onlyWalksDown = [&]() {
             // declared anew after it is given the read (a declaration in a loop): given its
             // initializer again
-            auto *after = assignedLet && assignment == assignedLet.getOperation() ? assignment->getNextNode() : assignment;
-            if (!after || reachableAfter(after, assignedLet, llvm::ArrayRef<mlir::Operation *>()))
+            auto *after = assignedLet && assignment == declarationOf(assignedLet) ? assignment->getNextNode() : assignment;
+            if (!after || reachableAfter(after, declarationOf(assignedLet), llvm::ArrayRef<mlir::Operation *>()))
             {
                 return false;
             }

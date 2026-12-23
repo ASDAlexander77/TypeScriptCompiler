@@ -646,6 +646,9 @@ class OwnershipInferencePass
     void noteLocalLetCandidate(mlir::Operation *op, llvm::StringRef name);
     void noteMergedBorrow(mlir::Operation *op);
     void markMergeShares();
+    // a call's lent result merged with anything else (`c ? t.l : t.get()`), what `op` takes: noted for a share of its own
+    void noteMergedCalls(mlir::Operation *op);
+    static mlir::Operation *shareStart(mlir::Value value, mlir::Block *block);
     // a merge's share of `value`: its retain, or the branch that hands it on
     static bool isMergeShareUse(mlir::Operation *user, mlir::Value value);
     static mlir_ts::StoreOp storeAfterRetain(mlir_ts::RetainOp retainOp);
@@ -974,7 +977,16 @@ class OwnershipInferencePass
                                          llvm::SmallVectorImpl<BorrowUse> &uses,
                                          llvm::SmallVectorImpl<mlir::Operation *> &bookkeeping, mlir::Operation *from = nullptr);
 
+    // (not the store that declares a local of a `try`: declarationStoreOf)
     static bool isAssignmentOf(mlir::Operation *op, mlir_ts::VariableOp varOp);
+
+    // A local declared in a `try`, a catch or a finally clause is declared without a value at the function's start (its
+    // cleanup releases it) and given its value by a store where it was declared: that store, or null for any other local
+    static mlir_ts::StoreOp declarationStoreOf(mlir_ts::VariableOp varOp);
+    // What gives a local its first value where it is declared: that store, or the local itself
+    static mlir::Operation *declarationOf(mlir_ts::VariableOp varOp);
+    // ...and that value, or null
+    static mlir::Value declaredValueOf(mlir_ts::VariableOp varOp);
 
     // What `use` hands the very value it uses on to, as that value: a cast or a view of it, the
     // argument of the block a branch passes it to (a merge: `a ?? b`) or the `arith.select` that
@@ -2184,6 +2196,10 @@ class OwnershipInferencePass
         // rc's retains of borrows on their way into a merge the dry run refused (noteMergedBorrow): the real run keeps them
         // as the merge's shares (OWN_MERGE_SHARE_ATTR_NAME)
         llvm::SetVector<mlir::Operation *> mergeShareRetains;
+        // ...and the results of calls that lend them on their way into such a merge, with those merges (noteMergedCalls):
+        // rc takes such a result for a value of its own and has no retain for it - markMergeShares makes it
+        llvm::SetVector<mlir::Value> mergeShareCalls;
+        llvm::DenseSet<mlir::Value> sharedMerges;
         // `let x: C;` declared without a value, refused in the dry run (noteUninitializedLet): counted for the real run
         llvm::SetVector<mlir::Operation *> uninitializedLets;
         // A closure read out of a place and captured by an adapter this compiler made (the dry run's): counted, the

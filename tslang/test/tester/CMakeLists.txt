@@ -3447,6 +3447,23 @@ endforeach()
 add_test(NAME test-own-fallback-00own_second_name_of_borrow
          COMMAND tslang --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count "${PROJECT_SOURCE_DIR}/test/tester/tests/00own_second_name_of_borrow.ts")
 set_tests_properties(test-own-fallback-00own_second_name_of_borrow PROPERTIES PASS_REGULAR_EXPRESSION "done[.]" FAIL_REGULAR_EXPRESSION "error:|assertion failed")
+# -mm=own: locals of a `try` that borrow (#2416); a conditional of a call's lent result and any other value (#2417, and
+# with --own-fallback=count, where it crashed, #2419). Refused still: own_err_borrow_in_try_stored
+foreach(borrow_test 00own_borrows_in_try 00own_lent_result_merged)
+    foreach(borrow_mm gc rc none own)
+        tslang_add_test(NAME test-jit-${borrow_test}-${borrow_mm} COMMAND test-runner -jit -mm=${borrow_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${borrow_test}.ts")
+        tslang_add_test(NAME test-compile-${borrow_test}-${borrow_mm} COMMAND test-runner -mm=${borrow_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${borrow_test}.ts")
+    endforeach()
+    add_test(NAME test-own-fallback-${borrow_test}
+             COMMAND tslang --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count "${PROJECT_SOURCE_DIR}/test/tester/tests/${borrow_test}.ts")
+    set_tests_properties(test-own-fallback-${borrow_test} PROPERTIES PASS_REGULAR_EXPRESSION "done[.]" FAIL_REGULAR_EXPRESSION "error:|assertion failed")
+endforeach()
+# ...one count for such a result: a second one is never given back (no run shows the leak, so the IR is read)
+add_test(NAME test-own-fallback-ir-own_lent_result_merged_count
+         COMMAND tslang --emit=mlir-affine --no-default-lib -mm=own --own-fallback=count "${PROJECT_SOURCE_DIR}/test/tester/own/own_lent_result_merged_count.ts")
+set_tests_properties(test-own-fallback-ir-own_lent_result_merged_count PROPERTIES
+                     PASS_REGULAR_EXPRESSION "ts.Retain[^\n]*__own_lent_count, __own_merge_share"
+                     FAIL_REGULAR_EXPRESSION "error:;__own_lent_count}")
 # a number read out of an `any`, of every kind of value it may hold; the loop that does it makes no block (#2403)
 foreach(any_mm gc rc none)
     tslang_add_test(NAME test-jit-00-any-to-number-every-kind-${any_mm} COMMAND test-runner -jit -mm=${any_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_to_number_every_kind.ts")
@@ -10839,7 +10856,9 @@ set(own_error_cases
     "own_err_lent_result_in_local_stored|:2[12]:1[39]: error: [^\r\n]* cannot be stored, returned or captured"
     # #2414: a second name for a local that borrows, kept
     "own_err_second_name_stored|:15:11: error: 'y' borrows 'os[[][]].m' and cannot be stored, returned or captured"
-    "own_err_second_name_returned|:14:11: error: 'y' borrows 'os[[][]].m' and cannot be stored, returned or captured")
+    "own_err_second_name_returned|:14:11: error: 'y' borrows 'os[[][]].m' and cannot be stored, returned or captured"
+    # #2416: a borrow declared in a `try`, kept
+    "own_err_borrow_in_try_stored|:6:15: error: 'y' borrows 'h.a' and cannot be stored, returned or captured")
 foreach(own_error_case ${own_error_cases})
     string(FIND "${own_error_case}" "|" own_error_sep)
     string(SUBSTRING "${own_error_case}" 0 ${own_error_sep} own_error_name)
