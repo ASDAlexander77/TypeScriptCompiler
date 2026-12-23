@@ -1609,6 +1609,52 @@ class SetLengthOfOpLowering : public TsLlvmPattern<mlir_ts::SetLengthOfOp>
     }
 };
 
+// on a ts.StringLength in a function that may write into a string's bytes (markLengthsOfWrittenText)
+static const char *const TEXT_WRITTEN_ATTR_NAME = "__text_written";
+
+// A string's text does not change, but in the code that fills one: `"".clone().resize(n)`, `Ref(s[0])` given to a
+// C function, a buffer read as a string (`<string>pointer`), as the library's own functions do. In such a function
+// every length is found anew.
+static void markLengthsOfWrittenText(mlir::ModuleOp module)
+{
+    module.walk([&](mlir::FunctionOpInterface function) {
+        SmallVector<mlir_ts::StringLengthOp> lengths;
+        auto writes = false;
+        function->walk([&](Operation *op) {
+            if (auto length = dyn_cast<mlir_ts::StringLengthOp>(op))
+            {
+                lengths.push_back(length);
+            }
+            else if (isa<mlir_ts::StringResizeOp>(op))
+            {
+                writes = true;
+            }
+            else if (auto elementRef = dyn_cast<mlir_ts::ElementRefOp>(op))
+            {
+                writes |= isa<mlir_ts::StringType>(elementRef.getArray().getType()) &&
+                          !llvm::all_of(elementRef->getUsers(), [](Operation *user) { return isa<mlir_ts::LoadOp>(user); });
+            }
+            else if (auto cast = dyn_cast<mlir_ts::CastOp>(op))
+            {
+                // either way: a buffer read as a string may be filled again, and two reads of it are one cast here
+                // when CSE has made them one
+                auto isPointer = [](mlir::Type type) { return isa<mlir_ts::OpaqueType, mlir_ts::RefType>(type); };
+                auto from = cast.getIn().getType();
+                auto to = cast.getRes().getType();
+                writes |= (isa<mlir_ts::StringType>(from) && isPointer(to)) || (isPointer(from) && isa<mlir_ts::StringType>(to));
+            }
+        });
+
+        if (writes)
+        {
+            for (auto length : lengths)
+            {
+                length->setAttr(TEXT_WRITTEN_ATTR_NAME, mlir::UnitAttr::get(length.getContext()));
+            }
+        }
+    });
+}
+
 class StringLengthOpLowering : public TsLlvmPattern<mlir_ts::StringLengthOp>
 {
   public:
@@ -1629,7 +1675,12 @@ class StringLengthOpLowering : public TsLlvmPattern<mlir_ts::StringLengthOp>
 
         auto strlenFuncOp = ch.getOrInsertFunction("strlen", th.getFunctionType(llvmIndexType, {i8PtrTy}));
 
-        rewriter.replaceOpWithNewOp<LLVM::CallOp>(op, strlenFuncOp, transformed.getOp());
+        auto length = rewriter.replaceOpWithNewOp<LLVM::CallOp>(op, strlenFuncOp, transformed.getOp());
+        if (!op->hasAttr(TEXT_WRITTEN_ATTR_NAME))
+        {
+            tagStringLength(length, tsLlvmContext->compileOptions);
+        }
+
         return success();
     }
 };
@@ -1923,6 +1974,12 @@ class StringAppendOpLowering : public TsLlvmPattern<mlir_ts::StringAppendOp>
                     return ValueRange{};
                 },
                 [&](OpBuilder &, Location) -> ValueRange { return ValueRange{}; });
+        }
+
+        // appended in place, it is the same buffer with another text: another string to StringLengthPass
+        if (tsLlvmContext->compileOptions.aliasTags)
+        {
+            newText = rewriter.create<LLVM::LaunderInvariantGroupOp>(loc, i8PtrTy, newText);
         }
 
         rewriter.create<LLVM::StoreOp>(loc, newText, slot);
@@ -12066,6 +12123,8 @@ void TypeScriptToLLVMLoweringPass::runOnOperation()
         signalPassFailure();
         return;
     }
+
+    markLengthsOfWrittenText(m);
 
     // A box of a number (`const i = new (TypeOf<1>)()`) nothing reads but its debug variable (--di): without debug
     // info nothing uses it and it is never made; with it, the debug variable alone kept the allocation, and under rc,

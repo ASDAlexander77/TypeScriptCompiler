@@ -9,15 +9,19 @@
 // The builder writes only into a buffer it allocated and nothing else has seen: before every other use of the
 // variable - a read given to a call, a store elsewhere, a capture, a return, another assignment - the capacity
 // is set to 0, so the next append copies into a fresh buffer, and whoever took the old value keeps it. A reset
-// goes before the use, not after: a use that throws cannot leave the capacity set on the way to a catch.
+// goes before the use, not after: a use that throws cannot leave the capacity set on the way to a catch. In a loop
+// that appends nothing to the variable one reset before the loop does for all its uses: one before each read, every
+// time around, kept LLVM from seeing that the string there is the same one.
 //
 // It runs after ownership inference, which has settled the Retain/ReleaseSlot around an append, and before stack
 // promotion, which could put a concatenation on the stack, where it could not grow. On every function: a
 // `ts.Func`, and the `func.func` the async lowering outlines a continuation into.
 
+#include "mlir/Analysis/CFGLoopInfo.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/LLVMIR/LLVMAttrs.h"
 #include "mlir/IR/Builders.h"
+#include "mlir/IR/Dominance.h"
 #include "mlir/Interfaces/FunctionInterfaces.h"
 #include "mlir/Pass/Pass.h"
 
@@ -28,6 +32,7 @@
 
 #include "scanner_enums.h"
 
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 
@@ -368,14 +373,62 @@ class StringAppendBuilderPass
         }
     }
 
+    // The end of the block before the outermost loop around `use` that has no append in it, when there is one: the
+    // capacity a reset there leaves at 0 stays 0 all through the loop. Null when the use is in no such loop, or the
+    // loop is entered from more than one block.
+    static mlir::Operation *beforeLoop(mlir::Operation *use, mlir_ts::VariableOp variable, llvm::ArrayRef<AppendSite> sites,
+                                       mlir::DominanceInfo &dominance,
+                                       llvm::DenseMap<mlir::Region *, std::unique_ptr<mlir::CFGLoopInfo>> &loopsOf)
+    {
+        mlir::Operation *place = nullptr;
+        auto *variableRegion = variable->getParentRegion();
+        for (auto *op = use; op; op = op->getParentOp())
+        {
+            auto *region = op->getParentRegion();
+            if (!region || !variableRegion->isAncestor(region))
+            {
+                break;
+            }
+
+            if (region->hasOneBlock())
+            {
+                continue;
+            }
+
+            auto &loops = loopsOf[region];
+            if (!loops)
+            {
+                loops = std::make_unique<mlir::CFGLoopInfo>(dominance.getDomTree(region));
+            }
+
+            for (auto *loop = loops->getLoopFor(op->getBlock()); loop; loop = loop->getParentLoop())
+            {
+                auto inLoop = [&](mlir::Operation *other) {
+                    auto *block = region->findAncestorBlockInRegion(*other->getBlock());
+                    return block && loop->contains(block);
+                };
+                if (inLoop(variable) || llvm::any_of(sites, [&](const AppendSite &site) { return inLoop(site.store); }))
+                {
+                    return place;
+                }
+
+                if (auto *before = loop->getLoopPredecessor())
+                {
+                    place = before->getTerminator();
+                }
+            }
+        }
+
+        return place;
+    }
+
     // The capacity of `slot`'s builder back to 0, before `use`: the buffer may be seen by others from there on.
     // Before a read, which may keep it, the buffer is also shrunk when it is mostly spare (ts.StringAppendReset);
     // before a store or a release of the slot the old buffer is let go, and a plain 0 does.
-    static void insertReset(mlir::OpBuilder &builder, mlir::Operation *use, mlir::Value slot, mlir::Value lengthSlot,
+    static void insertReset(mlir::OpBuilder &builder, mlir::Location loc, bool isRead, mlir::Value slot, mlir::Value lengthSlot,
                             mlir::Value capacitySlot)
     {
-        auto loc = use->getLoc();
-        if (mlir::isa<mlir_ts::LoadOp>(use))
+        if (isRead)
         {
             builder.create<mlir_ts::StringAppendResetOp>(loc, slot, lengthSlot, capacitySlot);
             return;
@@ -475,10 +528,21 @@ class StringAppendBuilderPass
         auto capacitySlot = builder.create<mlir_ts::VariableOp>(loc, refIndexType, zero, builder.getBoolAttr(false), builder.getIndexAttr(0));
         capacitySlot->setAttr("__string_append_capacity", builder.getUnitAttr());
 
+        // where each reset goes, and whether a read is among the uses it is for
+        llvm::MapVector<mlir::Operation *, std::pair<mlir::Location, bool>> resets;
+        mlir::DominanceInfo dominance;
+        llvm::DenseMap<mlir::Region *, std::unique_ptr<mlir::CFGLoopInfo>> loopsOf;
         for (auto *use : resetBefore)
         {
-            builder.setInsertionPoint(use);
-            insertReset(builder, use, slot, lengthSlot, capacitySlot);
+            auto *place = beforeLoop(use, variable, sites, dominance, loopsOf);
+            auto &reset = resets.insert({place ? place : use, {use->getLoc(), false}}).first->second;
+            reset.second |= mlir::isa<mlir_ts::LoadOp>(use);
+        }
+
+        for (auto &[place, reset] : resets)
+        {
+            builder.setInsertionPoint(place);
+            insertReset(builder, reset.first, reset.second, slot, lengthSlot, capacitySlot);
         }
 
         for (auto &site : sites)
