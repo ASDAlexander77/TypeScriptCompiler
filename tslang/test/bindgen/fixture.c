@@ -2,6 +2,7 @@
 
 #include <stdarg.h>
 #include <stdlib.h>
+#include <string.h>
 
 struct Counter
 {
@@ -134,4 +135,39 @@ int32_t fx_sum(int32_t count, ...)
 void fx_value_clear(union Value *v)
 {
     v->i = 0;
+}
+
+void fx_label(Label *out)
+{
+    out->text = "a label";
+    out->size = 7;
+}
+
+int32_t fx_label_len(const Label *label)
+{
+    return (int32_t)strlen(label->text) + label->size;
+}
+
+int32_t fx_parse(const char *s, char **end)
+{
+    int32_t value = 0;
+    for (; *s >= '0' && *s <= '9'; s++)
+    {
+        value = value * 10 + (*s - '0');
+    }
+
+    *end = (char *)s;
+    return value;
+}
+
+void fx_fill(char *buffer, int32_t size)
+{
+    memset(buffer, 'x', (size_t)size - 1);
+    buffer[size - 1] = 0;
+}
+
+int32_t fx_say(int32_t (*say)(const char *text))
+{
+    char text[] = "said by C";
+    return say(text);
 }

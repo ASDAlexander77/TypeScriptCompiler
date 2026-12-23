@@ -4322,7 +4322,14 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         auto castResult = builder.create<mlir_ts::CastOp>(location, type, value);
 
         // a pointer read as a string: a string of the program's own, made of the text there now (null stays null)
-        if (isa<mlir_ts::StringType>(type) && isa<mlir_ts::OpaqueType, mlir_ts::RefType>(valueType))
+        // (`p: Ref<char> | null` too, which is held as the pointer)
+        auto isPointer = [](mlir::Type member) { return isa<mlir_ts::OpaqueType, mlir_ts::RefType>(member); };
+        auto pointerOrNull = dyn_cast<mlir_ts::UnionType>(valueType);
+        if (isa<mlir_ts::StringType>(type) &&
+            (isPointer(valueType) || (pointerOrNull && llvm::any_of(pointerOrNull.getTypes(), isPointer) &&
+                                      llvm::all_of(pointerOrNull.getTypes(), [&](mlir::Type member) {
+                                          return isPointer(member) || isa<mlir_ts::NullType>(member);
+                                      }))))
         {
             return V(copyOfCText(location, castResult));
         }

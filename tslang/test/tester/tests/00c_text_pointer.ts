@@ -3,6 +3,7 @@
 // function's argument is the pointer itself, so C can write through it.
 declare function strcpy(dst: string, src: string): string;
 declare function strlen(s: Ref<char>): index;
+declare function strtol(s: string | null, end: Reference<Ref<char> | null> | null, base: s32): s32;
 declare function getenv(name: Ref<char>): Ref<char>;
 declare function strchr(s: Ref<char>, c: int): Ref<char>;
 
@@ -42,6 +43,12 @@ function main() {
     const missing = getenv("TSLANG_C_TEXT_POINTER_UNSET");
     const nothing = <string>missing;
     assert(missing == null && nothing == null, "null stays null");
+
+    // a pointer that may be null, which C fills in
+    let end: Ref<char> | null = null;
+    assert(strtol("12ab", Ref(end), 10) == 12, "a number");
+    const rest = <string>end;
+    assert(rest == "ab" && rest.length == 2, "the text C's pointer is at");
 
     // many of them, let go each time
     let total = 0;

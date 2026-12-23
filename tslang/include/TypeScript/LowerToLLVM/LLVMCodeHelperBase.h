@@ -4,6 +4,7 @@
 #include "TypeScript/LowerToLLVM/TypeConverterHelper.h"
 #include "TypeScript/LowerToLLVM/TypeHelper.h"
 #include "TypeScript/LowerToLLVM/LLVMGlobalsIndex.h"
+#include "TypeScript/LowerToLLVM/AliasTags.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 
@@ -380,7 +381,7 @@ class LLVMCodeHelperBase
 
     unsigned getStringPrefixSize()
     {
-        return 2 * getHeapBlockHeaderSize();
+        return compileOptions.stringPrefixBytes();
     }
 
     mlir::Value getStringLengthPtr(mlir::Location loc, mlir::Value text)
@@ -400,7 +401,9 @@ class LLVMCodeHelperBase
             checkStringLength(loc, text);
         }
 
-        return rewriter.create<LLVM::LoadOp>(loc, tch.convertType(th.getIndexType()), getStringLengthPtr(loc, text));
+        auto length = rewriter.create<LLVM::LoadOp>(loc, tch.convertType(th.getIndexType()), getStringLengthPtr(loc, text));
+        tagAccess(length.getOperation(), AliasClass::StringLength, compileOptions);
+        return length;
     }
 
     // --check-string-length: a call of `void __tslang_check_string_length(ptr)`, internal to the module, which stops the
@@ -441,7 +444,8 @@ class LLVMCodeHelperBase
 
     void setStringLength(mlir::Location loc, mlir::Value text, mlir::Value length)
     {
-        rewriter.create<LLVM::StoreOp>(loc, length, getStringLengthPtr(loc, text));
+        auto store = rewriter.create<LLVM::StoreOp>(loc, length, getStringLengthPtr(loc, text));
+        tagAccess(store.getOperation(), AliasClass::StringLength, compileOptions);
     }
 
     // the length of C's text, or of a string's that was just written by a C function

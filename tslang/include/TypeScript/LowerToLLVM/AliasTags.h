@@ -14,10 +14,10 @@ namespace typescript
 // into an array's elements does not change the array's header or a class's fields, so a loop over an array
 // reads the header once and can be vectorized.
 //
-// One root, "tslang", and four kinds of memory under it, none inside another. A kind names a region of memory,
+// One root, "tslang", and five kinds of memory under it, none inside another. A kind names a region of memory,
 // not an operation: every tagged access to a region carries the same kind. An access whose region is not
 // certain carries no tag, which LLVM reads as "may be any memory": locals, globals, references and pointer
-// casts (Reference<T>, Opaque, DataView's bytes), strings, block headers and counts, vtables, boxes, `any`, a
+// casts (Reference<T>, Opaque, DataView's bytes), strings' text, block headers and counts, vtables, boxes, `any`, a
 // field of a tuple or an object literal (whose `this` may be an array element or a local), memcpy and memset.
 enum class AliasClass
 {
@@ -30,6 +30,8 @@ enum class AliasClass
     ObjectField,
     // the payload of a Shared<T> box, reached through SharedValueRefOp
     SharedValue,
+    // the length in front of a string's text (LLVMCodeHelperBase::getStringLengthPtr); CharCodeAtPass gives it too
+    StringLength,
 };
 
 inline const char *aliasClassName(AliasClass aliasClass)
@@ -44,6 +46,8 @@ inline const char *aliasClassName(AliasClass aliasClass)
         return "object field";
     case AliasClass::SharedValue:
         return "shared value";
+    case AliasClass::StringLength:
+        return "string length";
     case AliasClass::None:
         break;
     }

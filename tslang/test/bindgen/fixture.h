@@ -65,6 +65,19 @@ FIXTURE_API bool fx_not(bool b);
 FIXTURE_API size_t fx_len(const char *s);
 FIXTURE_API const char *fx_greet(void);
 
+// C's own text, which has no length in front of it: Ref<char>
+typedef struct Label
+{
+    const char *text;
+    int32_t size;
+} Label;
+
+FIXTURE_API void fx_label(Label *out);
+FIXTURE_API int32_t fx_label_len(const Label *label);
+FIXTURE_API int32_t fx_parse(const char *s, char **end);
+FIXTURE_API void fx_fill(char *buffer, int32_t size);
+FIXTURE_API int32_t fx_say(int32_t (*say)(const char *text));
+
 // out-parameters
 FIXTURE_API void fx_divmod(int32_t a, int32_t b, int32_t *quotient, int32_t *remainder);
 

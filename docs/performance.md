@@ -115,9 +115,10 @@ executable. Only those sums change: a product summed keeps its order, and nothin
 
 ## Building a string
 
-A string is a NUL-terminated `char*` with no stored length, so `s += x` used to measure `s`, allocate the
-whole result, copy both parts and let the old string go: a string built a piece at a time took time
-quadratic in its length (a million one-character appends: 20 s under `-mm=rc`, 128 s under `-mm=none`).
+A string's length is in front of its text, so `s.length` is a read (#2424). An append still can't write into a
+string something else may hold, so `s += x` used to allocate the whole result, copy both parts and let the
+old string go: a string built a piece at a time took time quadratic in its length (a million one-character
+appends: 20 s under `-mm=rc`, 128 s under `-mm=none`).
 Now an append to a local `string` variable goes in place: the compiler keeps the text's length and its
 buffer's size beside the variable, and `s += x`, `s = s + a + b` and `` s = `${s}...` `` copy only the
 new parts, the buffer growing by doubling. The same million appends take under 0.2 s in every model, and

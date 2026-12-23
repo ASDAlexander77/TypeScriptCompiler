@@ -8,6 +8,12 @@ function twice(x: s32): s32 {
     return x * 2;
 }
 
+function listen(text: Ref<char>): s32 {
+    const said = <string>text;
+    print("listen", said);
+    return said.length;
+}
+
 function main() {
     print("macros", Fx.FIXTURE_ANSWER, Fx.FIXTURE_RATIO, Fx.FIXTURE_NAME);
     print("add", Fx.add(2, 3));
@@ -15,6 +21,23 @@ function main() {
     print("narrow", Fx.widen_s8(-5), Fx.widen_u16(65535), Fx.negate_s8(5), Fx.not(true), Fx.not(false));
     print("len", Fx.len("hello"));
     print("greet", Fx.greet());
+
+    let label: Fx.Label = [null, 0];
+    Fx.label(ReferenceOf(label));
+    const text = <string>label.text;
+    print("label", text, text.length);
+    const written: Fx.Label = { text: "four", size: 1 };
+    print("label_len", Fx.label_len(ReferenceOf(written)));
+    let end: Ref<char> | null = null;
+    const value = Fx.parse("12ab", ReferenceOf(end));
+    const rest = <string>end;
+    print("parse", value, rest, rest.length);
+    let buffer: char[] = [];
+    buffer.length = 5;
+    Fx.fill(ReferenceOf(buffer[0]), 5);
+    const filled = <string>ReferenceOf(buffer[0]);
+    print("fill", filled, filled.length);
+    print("say", Fx.say(<Opaque>listen));
 
     let quotient: s32 = 0;
     let remainder: s32 = 0;

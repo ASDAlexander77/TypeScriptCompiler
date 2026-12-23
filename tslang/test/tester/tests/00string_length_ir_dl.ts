@@ -18,7 +18,31 @@ export function readPast(s: string): number {
     return n;
 }
 
+// a string that grows while it is read
+function grown(n: int): number {
+    let s = "a";
+    let total: number = 0;
+    for (let i = 0; i < n; i++) {
+        total += s.charCodeAt(s.length - 1);
+        s += i % 2 == 0 ? "b" : "c";
+    }
+
+    return total;
+}
+
+// in a function that lets go of a string when a call throws
+function caught(s: string): number {
+    const parts = [s + "x"];
+    try {
+        return parts[0].charCodeAt(s.length);
+    } catch (e) {
+        return -1;
+    }
+}
+
 function main() {
+    assert(grown(5) == 491, "codes of a string that grows");
+    assert(caught("abc") == 120, "a code read in a try");
     assert(readCodes("abc") == 294, "codes");
     assert(readCodes("") == 0, "codes of nothing");
     assert(readPast("abc") == 2294, "past the ends");

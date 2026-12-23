@@ -44,6 +44,12 @@ struct CompileOptions
     {
         return isWasm && sizeBits() == 32 ? 8 : sizeBits() / 8;
     }
+    // From a string's text back to the start of its block: the length, then the block header
+    // (LLVMCodeHelperBase::StringAlloc). The same cross-module contract
+    int stringPrefixBytes() const
+    {
+        return 2 * heapBlockHeaderBytes();
+    }
     bool isWasm;
     bool isWindows;
     // Bionic has its own assert entry points (__assert/__assert2), not glibc's __assert_fail

@@ -11950,6 +11950,116 @@ static void runTimersAfterMain(mlir::ModuleOp m, CompileOptions &compileOptions)
     }
 }
 
+// `main(argc: int, args: Ref<string>)`: the C runtime (or the JIT) gives C's texts, which have no length in front of
+// them. The entry point first makes the program's own strings of them, in a table like C's, a null after the last one;
+// never freed, as C's are not, and their count says so (a literal's).
+static void makeStringsOfMainArguments(mlir::ModuleOp m, CompileOptions &compileOptions)
+{
+    if (compileOptions.isDLL)
+    {
+        return;
+    }
+
+    auto funcOp = dyn_cast_or_null<LLVM::LLVMFuncOp>(m.lookupSymbol(MAIN_ENTRY_NAME));
+    if (!funcOp || funcOp.getBody().empty() || funcOp.getNumArguments() < 2 || funcOp.getArgument(1).use_empty() ||
+        !isa<LLVM::LLVMPointerType>(funcOp.getArgument(1).getType()))
+    {
+        return;
+    }
+
+    auto loc = mlir::UnknownLoc::get(m.getContext());
+    mlir::OpBuilder builder(m.getBodyRegion());
+    auto ptrType = LLVM::LLVMPointerType::get(m.getContext());
+    auto i8Type = builder.getI8Type();
+    auto sizeType = builder.getIntegerType(compileOptions.sizeBits());
+    auto countType = builder.getIntegerType(compileOptions.heapBlockHeaderBytes() * 8);
+
+    auto functionNamed = [&](StringRef name, mlir::Type result, ArrayRef<mlir::Type> inputs) {
+        auto function = dyn_cast_or_null<LLVM::LLVMFuncOp>(m.lookupSymbol(name));
+        if (!function)
+        {
+            mlir::OpBuilder::InsertionGuard guard(builder);
+            builder.setInsertionPointToEnd(m.getBody());
+            function = builder.create<LLVM::LLVMFuncOp>(loc, name, LLVM::LLVMFunctionType::get(result, inputs, false));
+        }
+
+        return function;
+    };
+    auto mallocOp = functionNamed("malloc", ptrType, {sizeType});
+    auto strlenOp = functionNamed("strlen", sizeType, {ptrType});
+
+    builder.setInsertionPointToEnd(m.getBody());
+    auto helper = builder.create<LLVM::LLVMFuncOp>(loc, "__tslang_main_arguments", LLVM::LLVMFunctionType::get(ptrType, {ptrType}, false),
+                                                   LLVM::Linkage::Internal);
+    auto *entry = helper.addEntryBlock(builder);
+    auto addBlock = [&](ArrayRef<mlir::Type> types) {
+        return builder.createBlock(&helper.getBody(), helper.getBody().end(), types, SmallVector<mlir::Location>(types.size(), loc));
+    };
+    auto *none = addBlock({});
+    auto *counting = addBlock({sizeType});
+    auto *counted = addBlock({});
+    auto *making = addBlock({sizeType});
+    auto *make = addBlock({});
+    auto *made = addBlock({});
+
+    auto size = [&](int64_t value) -> mlir::Value {
+        return builder.create<LLVM::ConstantOp>(loc, sizeType, builder.getIntegerAttr(sizeType, value));
+    };
+    auto at = [&](mlir::Type type, mlir::Value base, mlir::Value index) -> mlir::Value {
+        return builder.create<LLVM::GEPOp>(loc, ptrType, type, base, mlir::ValueRange{index});
+    };
+    auto add = [&](mlir::Value left, mlir::Value right) -> mlir::Value { return builder.create<LLVM::AddOp>(loc, left, right); };
+    auto isNull = [&](mlir::Value pointer) -> mlir::Value {
+        return builder.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, pointer, builder.create<LLVM::ZeroOp>(loc, ptrType));
+    };
+    auto call = [&](LLVM::LLVMFuncOp function, mlir::Value argument) -> mlir::Value {
+        return builder.create<LLVM::CallOp>(loc, function, mlir::ValueRange{argument}).getResult();
+    };
+    mlir::Value texts = entry->getArgument(0);
+
+    builder.setInsertionPointToStart(entry);
+    // a host may give no table at all (a WebAssembly one)
+    builder.create<LLVM::CondBrOp>(loc, isNull(texts), none, mlir::ValueRange{}, counting, mlir::ValueRange{size(0)});
+
+    builder.setInsertionPointToStart(none);
+    builder.create<LLVM::ReturnOp>(loc, mlir::ValueRange{texts});
+
+    builder.setInsertionPointToStart(counting);
+    mlir::Value count = counting->getArgument(0);
+    auto last = isNull(builder.create<LLVM::LoadOp>(loc, ptrType, at(ptrType, texts, count)));
+    auto next = add(count, size(1));
+    builder.create<LLVM::CondBrOp>(loc, last, counted, mlir::ValueRange{}, counting, mlir::ValueRange{next});
+
+    builder.setInsertionPointToStart(counted);
+    auto table = call(mallocOp, builder.create<LLVM::MulOp>(loc, next, size(compileOptions.sizeBits() / 8)));
+    builder.create<LLVM::BrOp>(loc, mlir::ValueRange{size(0)}, making);
+
+    builder.setInsertionPointToStart(making);
+    mlir::Value index = making->getArgument(0);
+    auto text = builder.create<LLVM::LoadOp>(loc, ptrType, at(ptrType, texts, index));
+    builder.create<LLVM::CondBrOp>(loc, isNull(text), made, make);
+
+    builder.setInsertionPointToStart(make);
+    auto length = call(strlenOp, text);
+    auto block = call(mallocOp, add(length, size(compileOptions.stringPrefixBytes() + 1)));
+    builder.create<LLVM::StoreOp>(loc, length, block);
+    builder.create<LLVM::StoreOp>(loc,
+                                  builder.create<LLVM::ConstantOp>(loc, countType, builder.getIntegerAttr(countType, HEAP_BLOCK_IMMORTAL)),
+                                  at(i8Type, block, size(compileOptions.heapBlockHeaderBytes())));
+    auto payload = at(i8Type, block, size(compileOptions.stringPrefixBytes()));
+    builder.create<LLVM::MemcpyOp>(loc, payload, text, add(length, size(1)), /*isVolatile=*/false);
+    builder.create<LLVM::StoreOp>(loc, payload, at(ptrType, table, index));
+    builder.create<LLVM::BrOp>(loc, mlir::ValueRange{add(index, size(1))}, making);
+
+    builder.setInsertionPointToStart(made);
+    builder.create<LLVM::StoreOp>(loc, builder.create<LLVM::ZeroOp>(loc, ptrType), at(ptrType, table, index));
+    builder.create<LLVM::ReturnOp>(loc, mlir::ValueRange{table});
+
+    builder.setInsertionPointToStart(&funcOp.getBody().front());
+    auto strings = builder.create<LLVM::CallOp>(loc, helper, mlir::ValueRange{funcOp.getArgument(1)});
+    funcOp.getArgument(1).replaceAllUsesExcept(strings.getResult(), strings);
+}
+
 static void giveEntryPointAnExitCode(mlir::ModuleOp m, CompileOptions &compileOptions)
 {
     if (compileOptions.isJit || compileOptions.isDLL)
@@ -12464,6 +12574,7 @@ void TypeScriptToLLVMLoweringPass::runOnOperation()
     cleanupUnrealizedConversionCast(m);
 
     runTimersAfterMain(m, tsContext.compileOptions);
+    makeStringsOfMainArguments(m, tsContext.compileOptions);
     giveEntryPointAnExitCode(m, tsContext.compileOptions);
 
     emitBorrowFacts(m);

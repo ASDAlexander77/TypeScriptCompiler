@@ -4619,6 +4619,11 @@ namespace mlirgen
             return mlir::failure();
         }
 
+        if (bodiesCalledByCpp.contains(functionLikeDeclarationBaseAST.operator->()))
+        {
+            copyTextGivenByCpp(arguments);
+        }
+
         // the names a destructured parameter binds are read by the body only, which a parameters-only discovery
         // skips (below); a generic function's pattern over `TG<TX>` there has no fields to read yet ("Can't resolve
         // property 'f' of type TG<TX>")

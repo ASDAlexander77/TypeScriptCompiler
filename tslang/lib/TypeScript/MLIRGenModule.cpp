@@ -4710,6 +4710,7 @@ namespace mlirgen
 
         // a pointer cast to a string for a C function alone is given as it is
         passPointersToC(theModule);
+        warnOfTextFromC(theModule);
 
         // the slots of virtual calls made before their class had a vtable
         assignPendingVirtualIndexes();

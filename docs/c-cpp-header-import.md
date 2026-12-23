@@ -31,10 +31,23 @@ exception. These cost time in real ports because nothing reports them:
   string (`strstr`), and under `-mm=rc` the reference count was kept in the 8 bytes before the
   pointer: memory that isn't the program's. Declare the result `Opaque` to get the pointer
   itself - for pointer arithmetic, or for a string the caller has to free (`strdup`), which a
-  copy would leak. A function in a `declare namespace` or a `declare class` is TypeScript
-  compiled elsewhere (the default library's `lib.d.ts`), and its result is not copied.
+  copy would leak. A function in a namespace is C's when it is bound to a symbol by `@linkname`
+  (`tsbindgen --namespace` writes them so); any other in a `declare namespace` or a `declare class` is
+  TypeScript compiled elsewhere (the default library's `lib.d.ts`), and its result is not copied.
+- **A function C calls gets C's text**, not a `string`: declare the parameter of a callback `Ref<char>` and
+  make a string of it, `<string>text`; the compiler warns of a `string` parameter (tslang(20898)). So does
+  a variable a C function writes a pointer into, `strtol`'s `end`: a `Ref<char>`, not a `string`
+  (tslang(20899)). A `string` parameter of a method that C++ calls through a
+  [`@cpp` class](cpp-classes.md) is copied for you.
 - **A `string` going to C is the program's own `char*`**, valid for the call. A C function that
-  keeps it must copy it.
+  keeps it must copy it, and one that writes into it changes a string whose length stays what it was:
+  give it a buffer instead.
+- **`Ref<char>` is a C string**, a pointer to characters with nothing in front: what C gives, and a
+  buffer for C to write into (`const p: Ref<char> = Ref(buffer[0])`, the C function's parameter
+  `Ref<char>`). A `string` holds its length in front of its text, so `<string>p` makes a string, a copy
+  of the text up to its zero byte; `<Ref<char>>s` costs nothing. A pointer cast to `string` in the call
+  of a C function is given as it is; one kept in a variable declared `string` is a copy, and the
+  compiler warns when a C function gets it (tslang(20897)).
 - **`number` is a C `double`.** A C function declared with a `number` parameter must take a
   `double`. A `float` parameter reads garbage with no error, so declare it `f32` instead (see the
   table in section 2).
@@ -79,7 +92,8 @@ compiler):
 | `size_t`/`ptrdiff_t`/`intptr_t` | `index` | |
 | `float` / `double` | `f32` / `number` (`double`) | |
 | `_Bool`/`bool` | `boolean` | |
-| `const char*` (string semantics) | `string` | tslang `string` lowers to a char pointer (`StringType` → LLVM ptr in `LowerToLLVM.cpp`); zero-terminated, compatible with C. |
+| `const char*` parameter, `char*` result | `string` | A tslang `string` is a char pointer (`StringType` → LLVM ptr in `LowerToLLVM.cpp`), zero-terminated; the call copies a result. |
+| `char*` buffer, a struct's `char*` field, what a `char**` points to, a callback's text | `Ref<char>` | C's text has no length in front of it. A `string` converts to it by itself; `<string>p` copies the text. |
 | `T*` (out-param / in-out) | `Reference<T>` | |
 | `void*`, forward-declared `struct S*` (opaque handles) | `Opaque` or a branded `type SHandle = Opaque` | Branding preserves some type safety between different handle types. |
 | `struct S { ... }` (complete, POD) | named tuple `type S = [field1: T1, field2: T2, ...]` | Field order/layout preserved; matches the existing `tm` pattern. |

@@ -4,6 +4,12 @@ scale 3
 narrow -5 65535 -5 false true
 len 5
 greet hello from C
+label a label 7
+label_len 5
+parse 12 ab 2
+fill xxxx 4
+listen said by C
+say 9
 divmod 3 2
 counter 2
 point 7
