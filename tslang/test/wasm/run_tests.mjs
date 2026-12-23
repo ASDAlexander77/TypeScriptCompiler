@@ -27,6 +27,8 @@
 //   -j<n>                      tests at a time (default: the number of CPUs)
 //   --out=<dir>                where the .wasm files and results.txt go (default: ./out)
 //   --timeout=<seconds>        per program run (default: 60)
+//   --host-tests               only the tests that go through the JavaScript host (hostTests below): what
+//                              a pull request runs on wasm32
 //   --require-run              a test compiled but not run (wasm64 before Node 24) fails (CI)
 //   filter                     a regular expression the test's file name has to match
 //
@@ -67,9 +69,19 @@ for (const arg of process.argv.slice(2))
     else if ((m = /^--out=(.+)$/.exec(arg))) options.out = path.resolve(m[1]);
     else if ((m = /^--timeout=(\d+)$/.exec(arg))) options.timeout = Number(m[1]);
     else if (arg === "--require-run") options.requireRun = true;
+    else if (arg === "--host-tests") options.hostTests = true;
     else if (!arg.startsWith("-")) options.filter = new RegExp(arg);
     else { console.error(`unknown option ${arg}`); process.exit(2); }
 }
+
+// --host-tests: what the programs ask of host.mjs - dates, files, regular expressions, number texts,
+// locale, threads, async, exceptions. The rest of the corpus is the compiler's and the library's own
+// code: a pull request runs it on wasm64 (this host) and on Emscripten (32-bit pointers), so on wasm32
+// only the two together, 32-bit pointers through this host, are left to test.
+const hostTests = {
+    defaultlib: /^(date_|fs|process|regex|exec_index|match_object|string_(match|normalize|locale|toLocale)|number_|print(Float|Int)|json(_read|_index)?\.|atomics|thread_|worker_|message_queue|shared_array_buffer|sleep|promise|math|temporal_|error_|catch_library|uri|typed_array_float16|finalization|weakref)/,
+    tester: /^(00)?(async|await|promise|for_await|top_level_await|try_|catch|throw|main_argc|number_text|print)/,
+};
 
 if (options.mm.includes("gc"))
 {
@@ -135,7 +147,8 @@ for (const leg of legs)
 {
     const outDir = path.join(options.out, leg.name);
     fs.mkdirSync(outDir, { recursive: true });
-    const files = leg.suite.files().filter((f) => !options.filter || options.filter.test(f)).sort();
+    const files = leg.suite.files().filter((f) => (!options.filter || options.filter.test(f))
+        && (!options.hostTests || hostTests[leg.suiteName].test(f))).sort();
     for (const file of files)
     {
         const source = fs.readFileSync(path.join(leg.suite.dir, file), "utf8");

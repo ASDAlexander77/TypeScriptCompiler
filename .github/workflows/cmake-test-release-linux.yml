@@ -302,8 +302,8 @@ jobs:
         KIND: ${{ matrix.kind }}
 
   wasm:
-    # As in the Windows workflow: wasm32 and wasm64 against the wasm default library built here by this
-    # compiler, and wasm32-pc-emscripten one job per memory model - the default library built for it by
+    # As in the Windows workflow: wasm64, and of wasm32 what goes through the JavaScript host, against
+    # the wasm default library built here by this compiler, and wasm32-pc-emscripten one job per memory model - the default library built for it by
     # em++, the whole corpus as standalone programs (tslang's own link, under Node's WASI) and the default
     # library's tests linked by em++ -pthread (threads, Workers). Each with its kind of program.
     name: Test (Ubuntu 22.04, ${{ matrix.programs }} programs, ${{ matrix.leg }})
@@ -314,7 +314,7 @@ jobs:
       matrix:
         programs: ${{ fromJSON(inputs.programs || '["release", "debug"]') }}
         # rc and own only: -mm=none is not tested in CI (see the ctest step)
-        leg: [wasm32, wasm64, emscripten-rc, emscripten-own]
+        leg: [wasm64, emscripten-rc, emscripten-own]
     runs-on: ubuntu-22.04
 
     steps:
@@ -362,8 +362,10 @@ jobs:
         TOOL_PATH: ${{github.workspace}}/__build/tslang/ninja/release/bin
         LLVM_AR: ${{github.workspace}}/3rdParty/llvm/release/bin/llvm-ar
         MODE: ${{ matrix.programs }}
-        LEG: ${{ matrix.leg }}
-      run: bash ./TypeScriptCompilerDefaultLib/scripts/build_wasm.sh "$LEG" "$MODE"
+      run: |
+        set -e
+        bash ./TypeScriptCompilerDefaultLib/scripts/build_wasm.sh wasm64 "$MODE"
+        bash ./TypeScriptCompilerDefaultLib/scripts/build_wasm.sh wasm32 "$MODE"
 
     - name: Test ${{ matrix.leg }} (${{ matrix.programs }} programs)
       if: ${{ !startsWith(matrix.leg, 'emscripten') }}
@@ -371,15 +373,16 @@ jobs:
       shell: bash
       env:
         MODE: ${{ matrix.programs }}
-        LEG: ${{ matrix.leg }}
       run: |
         # wasm-ld, which tslang links a wasm program with
         export PATH="${{github.workspace}}/3rdParty/llvm/release/bin:$PATH"
         debug=""; if [ "$MODE" = debug ]; then debug=--debug; fi
+        common="--tslang=${{github.workspace}}/__build/tslang/ninja/release/bin/tslang --default-lib-repo=${{github.workspace}}/TypeScriptCompilerDefaultLib --mm=rc,own --require-run -j4 $debug"
         code=0
-        node run_tests.mjs --tslang=${{github.workspace}}/__build/tslang/ninja/release/bin/tslang \
-          --default-lib-repo=${{github.workspace}}/TypeScriptCompilerDefaultLib --triple="$LEG" --mm=rc,own --require-run -j4 $debug || code=$?
-        if [ $code -ne 0 ]; then cat out/results.txt; fi
+        node run_tests.mjs --triple=wasm64 --out=out-wasm64 $common || { code=$?; cat out-wasm64/results.txt; }
+        # wasm32: only what goes through the JavaScript host. Emscripten's legs run the whole corpus with
+        # 32-bit pointers, wasm64 all of it under this host; a release tests wasm32 whole (create-release.yml)
+        node run_tests.mjs --triple=wasm32 --host-tests --out=out-wasm32 $common || { code=$?; cat out-wasm32/results.txt; }
         exit $code
 
     - name: Install Emscripten SDK

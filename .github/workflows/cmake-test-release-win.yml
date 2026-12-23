@@ -505,8 +505,8 @@ jobs:
         }
         exit $failed
 
-    # The wasm job's legs, here too when this job runs (that job then skips): wasm32, wasm64 and
-    # wasm32-pc-emscripten under rc and own, each with both kinds of program, the test sets side by
+    # The wasm job's legs, here too when this job runs (that job then skips): wasm64, wasm32's
+    # host tests and wasm32-pc-emscripten under rc and own, each with both kinds of program, the test sets side by
     # side. Node 24 from setup-node (kept in the runner's tool cache); the
     # Emscripten SDK in __emsdk, kept between runs and installed once; the Default Library cloned afresh
     # from its main, as the wasm job does. Run even when the exe and JIT tests failed.
@@ -587,7 +587,8 @@ jobs:
         $emenv = $emenvFixed
 
         # Then the test sets side by side, each with its own output folder and log: for each kind of
-        # program, wasm32, wasm64, emscripten and emscripten-pthread (the default library's tests), each
+        # program, wasm32 (--host-tests, as the wasm job), wasm64, emscripten and
+        # emscripten-pthread (the default library's tests), each
         # under rc and own. Emscripten's under emsdk_env (its em++ and Node); wasm32 and wasm64 under
         # Node 24, which wasm64 needs.
         $sets = foreach ($programs in $programsList) {
@@ -598,7 +599,8 @@ jobs:
           foreach ($triple in 'wasm32', 'wasm64', 'emscripten', 'emscripten-pthread') {
             $name = "$triple-$programs"
             $cmd = switch ($triple) {
-              { $_ -like 'wasm*' } { "node run_tests.mjs --triple=$triple --require-run --out=out-$name $common" }
+              'wasm32' { "node run_tests.mjs --triple=$triple --host-tests --require-run --out=out-$name $common" }
+              'wasm64' { "node run_tests.mjs --triple=$triple --require-run --out=out-$name $common" }
               'emscripten' { "call `"$emenv`" >nul && node run_tests.mjs --triple=$triple --out=out-$name $common" }
               default { "call `"$emenv`" >nul && node run_tests.mjs --triple=$triple --suite=defaultlib --out=out-$name $common" }
             }
@@ -641,10 +643,12 @@ jobs:
         exit $failed
 
   wasm:
-    # wasm32 and wasm64 (tslang/test/wasm): the tester's tests and the default library's, under
-    # -mm=none, rc and own, each program run under Node with the JavaScript host, against the wasm
-    # default library built here by this compiler from TypeScriptCompilerDefaultLib's main. wasm64
-    # needs Node 24 (64-bit tables); --require-run fails a test that is only compiled.
+    # wasm64 (tslang/test/wasm): the tester's tests and the default library's, under rc and own, each
+    # program run under Node with the JavaScript host, against the wasm default library built here by
+    # this compiler from TypeScriptCompilerDefaultLib's main. wasm64 needs Node 24 (64-bit tables);
+    # --require-run fails a test that is only compiled. wasm32 in the same job, only what goes through
+    # the host (--host-tests): Emscripten's legs run the whole corpus with 32-bit pointers, and a
+    # release tests wasm32 whole (create-release.yml).
     #
     # wasm32-pc-emscripten (docs/wasm.md), one job per memory model: the default library built for it
     # by this compiler with Emscripten's em++, then two legs. emscripten: the whole corpus, each program
@@ -662,7 +666,7 @@ jobs:
       matrix:
         programs: ${{ fromJSON(inputs.programs || '["release", "debug"]') }}
         # rc and own only: -mm=none is not tested in CI (see the ctest step)
-        leg: [wasm32, wasm64, emscripten-rc, emscripten-own]
+        leg: [wasm64, emscripten-rc, emscripten-own]
     runs-on: windows-latest
 
     steps:
@@ -706,10 +710,11 @@ jobs:
         TOOL_PATH: ${{github.workspace}}/__build/tslang/ninja/x64/release/bin
         LLVM_AR: ${{github.workspace}}/3rdParty/llvm/x64/release/bin/llvm-ar.exe
         MODE: ${{ matrix.programs }}
-        LEG: ${{ matrix.leg }}
       run: |
-        & .\TypeScriptCompilerDefaultLib\scripts\build_wasm.bat $env:LEG $env:MODE
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        foreach ($arch in 'wasm64', 'wasm32') {
+          & .\TypeScriptCompilerDefaultLib\scripts\build_wasm.bat $arch $env:MODE
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
       shell: pwsh
 
     - name: Test ${{ matrix.leg }} (${{ matrix.programs }} programs)
@@ -717,18 +722,19 @@ jobs:
       working-directory: ${{github.workspace}}/tslang/test/wasm
       env:
         MODE: ${{ matrix.programs }}
-        LEG: ${{ matrix.leg }}
       run: |
         # wasm-ld, which tslang links a wasm program with
         $env:PATH = "${{github.workspace}}\3rdParty\llvm\x64\release\bin;$env:PATH"
         $runArgs = @("--tslang=${{github.workspace}}\__build\tslang\ninja\x64\release\bin\tslang.exe",
-                     "--default-lib-repo=${{github.workspace}}\TypeScriptCompilerDefaultLib", "--triple=$env:LEG", "--require-run", "-j4")
+                     "--default-lib-repo=${{github.workspace}}\TypeScriptCompilerDefaultLib", "--require-run", "-j4")
         if ($env:MODE -eq 'debug') { $runArgs += '--debug' }
         # rc and own only: -mm=none is not tested in CI (see the ctest step)
         $runArgs += '--mm=rc,own'
-        node run_tests.mjs @runArgs
-        $code = $LASTEXITCODE
-        if ($code -ne 0) { Get-Content out\results.txt }
+        $code = 0
+        node run_tests.mjs --triple=wasm64 --out=out-wasm64 @runArgs
+        if ($LASTEXITCODE -ne 0) { $code = $LASTEXITCODE; Get-Content out-wasm64\results.txt }
+        node run_tests.mjs --triple=wasm32 --host-tests --out=out-wasm32 @runArgs
+        if ($LASTEXITCODE -ne 0) { $code = $LASTEXITCODE; Get-Content out-wasm32\results.txt }
         exit $code
       shell: pwsh
 
