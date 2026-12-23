@@ -12460,25 +12460,25 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
     endforeach()
 endif()
 
-# Speed of strings, numbers and the collector: a string's length found once (StringLengthPass), a number's text without
+# Speed of strings, numbers and the collector: a string's length read, not found (#2424), a number's text without
 # the C library, collections only in some megabytes of new memory
 add_test(NAME test-string-length-ir
          COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
                  "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00string_length_ir.ts"
                  "-DMODELS=gc,rc,none,own"
-                 "-DLENGTHS=readParam:1,readBuilt:3"
+                 "-DLENGTHS=readParam:0,readBuilt:0"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/string-length-ir.cmake")
 add_test(NAME test-string-length-defaultlib-ir
          COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
                  "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00string_length_ir_dl.ts"
                  "-DMODELS=gc,rc,none,own"
-                 "-DLENGTHS=readCodes:1"
+                 "-DLENGTHS=readCodes:0"
                  -DREQUIRES_DEFAULT_LIB=ON
                  "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build,${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/string-length-ir.cmake")
 set_tests_properties(test-string-length-defaultlib-ir PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
 foreach(mm gc rc none own)
-    foreach(name 00string_length_once 00string_length_changes 00number_text)
+    foreach(name 00string_length_once 00string_length_changes 00string_stored_length 00c_text_pointer 00number_text)
         tslang_add_test(NAME test-jit-${name}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${name}.ts")
         tslang_add_test(NAME test-compile-${name}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${name}.ts")
     endforeach()

@@ -91,6 +91,9 @@ struct CompileOptions
     // --sanitize=address: the program is instrumented with AddressSanitizer and linked with its runtime
     // (transform.cpp, exe.cpp); Linux executables only
     bool sanitizeAddress = false;
+    // --check-string-length: each read of a string's stored length compares it with the text's, and stops the program
+    // when they differ (LLVMCodeHelperBase::getStringLength)
+    bool checkStringLength = false;
     // JSX (.tsx), as tsc's "jsx", "jsxFactory" and "jsxFragmentFactory": empty = the default (react; the
     // default library's h; Fragment). A file's @jsx / @jsxFrag / @jsxRuntime comment wins (MLIRGenJsx.cpp).
     std::string jsxMode;

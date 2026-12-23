@@ -122,7 +122,7 @@ class ConvertFOpLowering : public TsLlvmPattern<mlir_ts::ConvertFOp>
             th.getFunctionType(rewriter.getI32Type(), {th.getPtrType(), llvmIndexType, th.getPtrType()}, true));
 
         auto bufferSizeValue = transformed.getBufferSize();
-        auto newStringValue = ch.MemoryAlloc(bufferSizeValue, MemoryAllocSet::Atomic);
+        auto newStringValue = ch.StringAlloc(bufferSizeValue);
 
         auto formatSpecifierValue = transformed.getFormat();
 
@@ -133,6 +133,7 @@ class ConvertFOpLowering : public TsLlvmPattern<mlir_ts::ConvertFOp>
         for (auto inputVal : transformed.getInputs()) values.push_back(inputVal);
 
         rewriter.create<LLVM::CallOp>(loc, sprintfFuncOp, values);
+        ch.setStringLength(loc, newStringValue, ch.measureText(loc, newStringValue));
 
         // Notify the rewriter that this operation has been removed.
         rewriter.replaceOp(op, newStringValue);
@@ -254,7 +255,7 @@ class PrintOpLowering : public TsLlvmPattern<mlir_ts::PrintOp>
 
             rewriter.create<LLVM::CallOp>(loc, putsFuncOp, valueAsPtr);
 
-            ch.MemoryFree(valueAsPtr);
+            ch.StringFree(valueAsPtr);
         }
         else if (size > 1)
         {
@@ -1609,52 +1610,6 @@ class SetLengthOfOpLowering : public TsLlvmPattern<mlir_ts::SetLengthOfOp>
     }
 };
 
-// on a ts.StringLength in a function that may write into a string's bytes (markLengthsOfWrittenText)
-static const char *const TEXT_WRITTEN_ATTR_NAME = "__text_written";
-
-// A string's text does not change, but in the code that fills one: `"".clone().resize(n)`, `Ref(s[0])` given to a
-// C function, a buffer read as a string (`<string>pointer`), as the library's own functions do. In such a function
-// every length is found anew.
-static void markLengthsOfWrittenText(mlir::ModuleOp module)
-{
-    module.walk([&](mlir::FunctionOpInterface function) {
-        SmallVector<mlir_ts::StringLengthOp> lengths;
-        auto writes = false;
-        function->walk([&](Operation *op) {
-            if (auto length = dyn_cast<mlir_ts::StringLengthOp>(op))
-            {
-                lengths.push_back(length);
-            }
-            else if (isa<mlir_ts::StringResizeOp>(op))
-            {
-                writes = true;
-            }
-            else if (auto elementRef = dyn_cast<mlir_ts::ElementRefOp>(op))
-            {
-                writes |= isa<mlir_ts::StringType>(elementRef.getArray().getType()) &&
-                          !llvm::all_of(elementRef->getUsers(), [](Operation *user) { return isa<mlir_ts::LoadOp>(user); });
-            }
-            else if (auto cast = dyn_cast<mlir_ts::CastOp>(op))
-            {
-                // either way: a buffer read as a string may be filled again, and two reads of it are one cast here
-                // when CSE has made them one
-                auto isPointer = [](mlir::Type type) { return isa<mlir_ts::OpaqueType, mlir_ts::RefType>(type); };
-                auto from = cast.getIn().getType();
-                auto to = cast.getRes().getType();
-                writes |= (isa<mlir_ts::StringType>(from) && isPointer(to)) || (isPointer(from) && isa<mlir_ts::StringType>(to));
-            }
-        });
-
-        if (writes)
-        {
-            for (auto length : lengths)
-            {
-                length->setAttr(TEXT_WRITTEN_ATTR_NAME, mlir::UnitAttr::get(length.getContext()));
-            }
-        }
-    });
-}
-
 class StringLengthOpLowering : public TsLlvmPattern<mlir_ts::StringLengthOp>
 {
   public:
@@ -1669,24 +1624,14 @@ class StringLengthOpLowering : public TsLlvmPattern<mlir_ts::StringLengthOp>
         LLVMCodeHelper ch(op, rewriter, getTypeConverter(), tsLlvmContext->compileOptions);
         TypeConverterHelper tch(getTypeConverter());
 
-        auto loc = op->getLoc();
-        auto i8PtrTy = th.getPtrType();
-        auto llvmIndexType = tch.convertType(th.getIndexType());
-
-        auto strlenFuncOp = ch.getOrInsertFunction("strlen", th.getFunctionType(llvmIndexType, {i8PtrTy}));
-
-        auto length = rewriter.replaceOpWithNewOp<LLVM::CallOp>(op, strlenFuncOp, transformed.getOp());
-        if (!op->hasAttr(TEXT_WRITTEN_ATTR_NAME))
-        {
-            tagStringLength(length, tsLlvmContext->compileOptions);
-        }
-
+        rewriter.replaceOp(op, ch.getStringLength(op->getLoc(), transformed.getOp()));
         return success();
     }
 };
 
-// A new block of `size` bytes with as much of the source as fits, its terminator included; the
-// source is read and nothing else. A null source is copied as the empty string.
+// A new string of `size` bytes, its terminator included, with as much of the source as fits: its length is
+// `size - 1`, whatever the source's was - who made it longer fills it. The source is read and nothing else.
+// A null source is copied as the empty string.
 class StringResizeOpLowering : public TsLlvmPattern<mlir_ts::StringResizeOp>
 {
   public:
@@ -1711,18 +1656,22 @@ class StringResizeOpLowering : public TsLlvmPattern<mlir_ts::StringResizeOp>
                                                     rewriter.create<LLVM::ZeroOp>(loc, i8PtrTy));
         source = rewriter.create<LLVM::SelectOp>(loc, isNull, emptyText, source);
 
-        mlir::Value size = transformed.getSize();
-        auto newStringValue = ch.MemoryAlloc(size);
+        // (room for the terminator at least)
+        auto one = rewriter.create<LLVM::ConstantOp>(loc, llvmIndexType, rewriter.getIntegerAttr(llvmIndexType, 1));
+        mlir::Value size = rewriter.create<LLVM::UMaxOp>(loc, llvmIndexType, transformed.getSize(), one);
+        auto newStringValue = ch.StringAlloc(size);
 
-        auto strlenFuncOp = ch.getOrInsertFunction("strlen", th.getFunctionType(llvmIndexType, {i8PtrTy}));
-        mlir::Value sourceBytes = rewriter.create<LLVM::CallOp>(loc, strlenFuncOp, ValueRange{source}).getResult();
-        sourceBytes = rewriter.create<LLVM::AddOp>(
-            loc, llvmIndexType,
-            ValueRange{sourceBytes, rewriter.create<LLVM::ConstantOp>(loc, llvmIndexType, rewriter.getIntegerAttr(llvmIndexType, 1))});
-        auto fits = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::ult, sourceBytes, size);
-        auto copyBytes = rewriter.create<LLVM::SelectOp>(loc, fits, sourceBytes, size);
+        mlir::Value sourceBytes =
+            rewriter.create<LLVM::AddOp>(loc, llvmIndexType, ValueRange{ch.getStringLength(loc, source), one});
+        auto copyBytes = rewriter.create<LLVM::UMinOp>(loc, llvmIndexType, sourceBytes, size);
 
         ch.MemoryCopy(newStringValue, size, source, copyBytes);
+
+        mlir::Value length = rewriter.create<LLVM::SubOp>(loc, llvmIndexType, ValueRange{size, one});
+        auto end = rewriter.create<LLVM::GEPOp>(loc, i8PtrTy, th.getI8Type(), newStringValue, ValueRange{length});
+        rewriter.create<LLVM::StoreOp>(
+            loc, rewriter.create<LLVM::ConstantOp>(loc, th.getI8Type(), rewriter.getI8IntegerAttr(0)), end);
+        ch.setStringLength(loc, newStringValue, length);
 
         rewriter.replaceOp(op, ValueRange{newStringValue});
         return success();
@@ -1782,10 +1731,7 @@ class StringConcatOpLowering : public TsLlvmPattern<mlir_ts::StringConcatOp>
 
         // TODO implement str concat
         auto i8PtrTy = th.getPtrType();
-        auto i8PtrPtrTy = th.getPtrType();
         auto llvmIndexType = tch.convertType(th.getIndexType());
-
-        auto strlenFuncOp = ch.getOrInsertFunction("strlen", th.getFunctionType(llvmIndexType, {i8PtrTy}));
 
         SmallVector<mlir::Value> opers;
         for (auto oper : transformed.getOps())
@@ -1798,7 +1744,7 @@ class StringConcatOpLowering : public TsLlvmPattern<mlir_ts::StringConcatOp>
         mlir::Value size = clh.createIndexConstantOf(llvmIndexType, 1);
         for (auto oper : opers)
         {
-            auto length = rewriter.create<LLVM::CallOp>(loc, strlenFuncOp, oper).getResult();
+            auto length = ch.getStringLength(loc, oper);
             lengths.push_back(length);
             size = rewriter.create<LLVM::AddOp>(loc, llvmIndexType, ValueRange{size, length});
         }
@@ -1807,7 +1753,7 @@ class StringConcatOpLowering : public TsLlvmPattern<mlir_ts::StringConcatOp>
                             && !isInsidePresplitCoroutine(op);
 
         mlir::Value newStringValue = allocInStack ? ch.Alloca(th.getI8Type(), size, true)
-                                                  : ch.MemoryAlloc(size);
+                                                  : ch.StringAlloc(size);
 
         // copy: each operand at its offset, without its terminator, then one terminator at the end
         mlir::Value offset = clh.createIndexConstantOf(llvmIndexType, 0);
@@ -1821,6 +1767,11 @@ class StringConcatOpLowering : public TsLlvmPattern<mlir_ts::StringConcatOp>
 
         auto end = rewriter.create<LLVM::GEPOp>(loc, i8PtrTy, th.getI8Type(), newStringValue, ValueRange{offset});
         rewriter.create<LLVM::StoreOp>(loc, clh.createI8ConstantOf(0), end);
+        // (the one in the frame is text for a C function, ts.Print's, with nothing in front of it)
+        if (!allocInStack)
+        {
+            ch.setStringLength(loc, newStringValue, offset);
+        }
 
         rewriter.replaceOp(op, ValueRange{newStringValue});
 
@@ -1868,7 +1819,6 @@ class StringAppendOpLowering : public TsLlvmPattern<mlir_ts::StringAppendOp>
         auto loc = op->getLoc();
         auto i8PtrTy = th.getPtrType();
         auto llvmIndexType = tch.convertType(th.getIndexType());
-        auto strlenFuncOp = ch.getOrInsertFunction("strlen", th.getFunctionType(llvmIndexType, {i8PtrTy}));
 
         auto constant = [&](int64_t value) { return clh.createIndexConstantOf(llvmIndexType, value); };
         auto maxOf = [&](mlir::Value a, mlir::Value b) -> mlir::Value {
@@ -1896,7 +1846,7 @@ class StringAppendOpLowering : public TsLlvmPattern<mlir_ts::StringAppendOp>
             auto partText = nullStringAsText(loc, part, rewriter, tch);
             auto known = literalLength(original);
             mlir::Value partLength = known >= 0 ? constant(known)
-                                                : rewriter.create<LLVM::CallOp>(loc, strlenFuncOp, partText).getResult();
+                                                : ch.getStringLength(loc, partText);
             parts.push_back(partText);
             partLengths.push_back(partLength);
             added = add(added, partLength);
@@ -1914,9 +1864,9 @@ class StringAppendOpLowering : public TsLlvmPattern<mlir_ts::StringAppendOp>
                 // not the builder's: a buffer of its own, of just what is needed - a value handed off after every
                 // append (`s += x; f(s)`) costs one copy, as without the builder; growth doubles
                 auto oldText = nullStringAsText(loc, text, rewriter, tch);
-                mlir::Value oldLength = rewriter.create<LLVM::CallOp>(loc, strlenFuncOp, oldText).getResult();
+                mlir::Value oldLength = ch.getStringLength(loc, oldText);
                 mlir::Value size = add(add(oldLength, added), constant(1));
-                mlir::Value newBuffer = ch.MemoryAlloc(size);
+                mlir::Value newBuffer = ch.StringAlloc(size);
                 ch.MemoryCopy(newBuffer, size, oldText, oldLength);
                 // the slot's reference, as the ts.Retain of the `+` result the builder replaced took it
                 if (op.getRetainNew() && tsLlvmContext->compileOptions.isRefCounted())
@@ -1935,7 +1885,7 @@ class StringAppendOpLowering : public TsLlvmPattern<mlir_ts::StringAppendOp>
                     TypeRange{i8PtrTy, llvmIndexType, llvmIndexType}, full,
                     [&](OpBuilder &, Location) -> ValueRange {
                         auto size = maxOf(rewriter.create<LLVM::MulOp>(loc, llvmIndexType, ValueRange{capacity, constant(2)}), needed);
-                        mlir::Value grown = ch.MemoryRealloc(text, size);
+                        mlir::Value grown = ch.StringRealloc(text, size);
                         grownValues = {grown, length, size};
                         return ValueRange(grownValues);
                     },
@@ -1962,6 +1912,7 @@ class StringAppendOpLowering : public TsLlvmPattern<mlir_ts::StringAppendOp>
 
         auto end = rewriter.create<LLVM::GEPOp>(loc, i8PtrTy, th.getI8Type(), newText, ValueRange{offset});
         rewriter.create<LLVM::StoreOp>(loc, clh.createI8ConstantOf(0), end);
+        ch.setStringLength(loc, newText, offset);
 
         // the old value, copied from, goes as the ts.ReleaseSlot the builder replaced would have let it go
         if (op.getReleaseOld() && tsLlvmContext->compileOptions.tracksOwnership())
@@ -1974,12 +1925,6 @@ class StringAppendOpLowering : public TsLlvmPattern<mlir_ts::StringAppendOp>
                     return ValueRange{};
                 },
                 [&](OpBuilder &, Location) -> ValueRange { return ValueRange{}; });
-        }
-
-        // appended in place, it is the same buffer with another text: another string to StringLengthPass
-        if (tsLlvmContext->compileOptions.aliasTags)
-        {
-            newText = rewriter.create<LLVM::LaunderInvariantGroupOp>(loc, i8PtrTy, newText);
         }
 
         rewriter.create<LLVM::StoreOp>(loc, newText, slot);
@@ -2028,14 +1973,15 @@ class StringAppendResetOpLowering : public TsLlvmPattern<mlir_ts::StringAppendRe
                 // a new block of the text's size: an allocator keeps a block shrunk by less than half where it is
                 // (realloc gives nothing back); the header word (an rc count) goes with the text
                 mlir::Value text = rewriter.create<LLVM::LoadOp>(loc, th.getPtrType(), slot);
-                mlir::Value shrunk = ch.MemoryAlloc(used);
+                mlir::Value shrunk = ch.StringAlloc(used);
                 auto headerBytes = clh.createIndexConstantOf(llvmIndexType, -static_cast<int64_t>(ch.getHeapBlockHeaderSize()));
                 auto oldBlock = rewriter.create<LLVM::GEPOp>(loc, th.getPtrType(), th.getI8Type(), text, ValueRange{headerBytes});
                 auto newBlock = rewriter.create<LLVM::GEPOp>(loc, th.getPtrType(), th.getI8Type(), shrunk, ValueRange{headerBytes});
                 mlir::Value word = rewriter.create<LLVM::LoadOp>(loc, llvmIndexType, oldBlock);
                 rewriter.create<LLVM::StoreOp>(loc, word, newBlock);
                 ch.MemoryCopy(shrunk, used, text, used);
-                ch.MemoryFree(text);
+                ch.setStringLength(loc, shrunk, length);
+                ch.StringFree(text);
                 rewriter.create<LLVM::StoreOp>(loc, shrunk, slot);
                 return ValueRange{};
             },
@@ -2047,7 +1993,8 @@ class StringAppendResetOpLowering : public TsLlvmPattern<mlir_ts::StringAppendRe
     }
 };
 
-// A copy of a string: `strlen + 1` bytes, from the allocator `ts.StringConcat` uses. A null string
+// A copy of a string: `length + 1` bytes, from the allocator `ts.StringConcat` uses. C's text (C_TEXT_ATTR_NAME)
+// has no length in front of it, and is measured. A null string
 // stays null and allocates nothing. An optional `{ptr, i1}` is copied only when it holds a value:
 // a pointer whose flag says "none" may be anything.
 class StringCopyOpLowering : public TsLlvmPattern<mlir_ts::StringCopyOp>
@@ -2067,18 +2014,19 @@ class StringCopyOpLowering : public TsLlvmPattern<mlir_ts::StringCopyOp>
         auto i8PtrTy = th.getPtrType();
         auto llvmIndexType = tch.convertType(th.getIndexType());
         auto llvmBoolType = th.getLLVMBoolType();
-        auto strlenFuncOp = ch.getOrInsertFunction("strlen", th.getFunctionType(llvmIndexType, {i8PtrTy}));
+        auto isCText = op->hasAttr(C_TEXT_ATTR_NAME);
 
         auto copyOf = [&](mlir::Value source, mlir::Value copyIt) {
             return clh.conditionalExpressionLowering(
                 loc, i8PtrTy, copyIt,
                 [&](OpBuilder &, Location) -> mlir::Value {
-                    mlir::Value bytes = rewriter.create<LLVM::CallOp>(loc, strlenFuncOp, ValueRange{source}).getResult();
-                    bytes = rewriter.create<LLVM::AddOp>(
+                    auto length = isCText ? ch.measureText(loc, source) : ch.getStringLength(loc, source);
+                    mlir::Value bytes = rewriter.create<LLVM::AddOp>(
                         loc, llvmIndexType,
-                        ValueRange{bytes, rewriter.create<LLVM::ConstantOp>(loc, llvmIndexType, rewriter.getIntegerAttr(llvmIndexType, 1))});
-                    auto copy = ch.MemoryAlloc(bytes);
+                        ValueRange{length, rewriter.create<LLVM::ConstantOp>(loc, llvmIndexType, rewriter.getIntegerAttr(llvmIndexType, 1))});
+                    auto copy = ch.StringAlloc(bytes);
                     ch.MemoryCopy(copy, bytes, source, bytes);
+                    ch.setStringLength(loc, copy, length);
                     return copy;
                 },
                 [&](OpBuilder &, Location) -> mlir::Value { return source; });
@@ -3015,7 +2963,7 @@ class CharToStringOpLowering : public TsLlvmPattern<mlir_ts::CharToStringOp>
         // TODO: review it, !! we can't allocate it in stack - otherwise when returned back from function, it will be poisned
         // TODO: maybe you need to add mechanizm to convert stack values to heap when returned from function
         //auto newStringValue = ch.Alloca(i8PtrTy, bufferSizeValue, true);
-        auto newStringValue = ch.MemoryAlloc(bufferSizeValue);
+        auto newStringValue = ch.StringAlloc(bufferSizeValue);
 
         auto index0Value = clh.createI32ConstantOf(0);
         auto index1Value = clh.createI32ConstantOf(1);
@@ -3024,6 +2972,12 @@ class CharToStringOpLowering : public TsLlvmPattern<mlir_ts::CharToStringOp>
         rewriter.create<LLVM::StoreOp>(loc, transformed.getOp(), addr0);
         auto addr1 = ch.GetAddressOfArrayElement(charType, newStringValue.getType(), newStringValue, index1Value);
         rewriter.create<LLVM::StoreOp>(loc, nullCharValue, addr1);
+
+        // one, but none for the zero character: text ends there
+        TypeConverterHelper tch(getTypeConverter());
+        auto isText = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::ne, transformed.getOp(), nullCharValue);
+        ch.setStringLength(loc, newStringValue,
+                           rewriter.create<LLVM::ZExtOp>(loc, tch.convertType(th.getIndexType()), isText));
 
         rewriter.replaceOp(op, ValueRange{newStringValue});
 
@@ -6811,7 +6765,8 @@ struct DeleteOpLowering : public TsLlvmPattern<mlir_ts::DeleteOp>
 
         LLVMCodeHelper ch(deleteOp, rewriter, getTypeConverter(), tsLlvmContext->compileOptions);
 
-        if (mlir::failed(ch.MemoryFree(transformed.getReference())))
+        auto isString = isa<mlir_ts::StringType>(deleteOp.getReference().getType());
+        if (mlir::failed(isString ? ch.StringFree(transformed.getReference()) : ch.MemoryFree(transformed.getReference())))
         {
             return mlir::failure();
         }
@@ -12124,7 +12079,6 @@ void TypeScriptToLLVMLoweringPass::runOnOperation()
         return;
     }
 
-    markLengthsOfWrittenText(m);
 
     // A box of a number (`const i = new (TypeOf<1>)()`) nothing reads but its debug variable (--di): without debug
     // info nothing uses it and it is never made; with it, the debug variable alone kept the allocation, and under rc,

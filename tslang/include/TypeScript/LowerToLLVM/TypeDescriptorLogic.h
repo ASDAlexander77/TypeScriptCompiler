@@ -34,14 +34,14 @@ class TypeDescriptorLogic
     {
     }
 
-    // { i32 kind, i32 layout, ptr release, ptr retain, ptr share, ptr call, ptr keys, blockHeader }: the block
-    // header an integer of CompileOptions::heapBlockHeaderBytes, the index width but 8 bytes on wasm32
+    // { i32 kind, i32 layout, ptr release, ptr retain, ptr share, ptr call, ptr keys, textLength, blockHeader }: the last
+    // two each an integer of CompileOptions::heapBlockHeaderBytes, the index width but 8 bytes on wasm32
     static LLVM::LLVMStructType getRecordType(mlir::OpBuilder &builder, mlir::Type blockWordType)
     {
         auto i32Ty = builder.getI32Type();
         auto ptrTy = LLVM::LLVMPointerType::get(builder.getContext());
         return LLVM::LLVMStructType::getLiteral(builder.getContext(),
-                                                {i32Ty, i32Ty, ptrTy, ptrTy, ptrTy, ptrTy, ptrTy, blockWordType}, false);
+                                                {i32Ty, i32Ty, ptrTy, ptrTy, ptrTy, ptrTy, ptrTy, blockWordType, blockWordType}, false);
     }
 
     LLVM::LLVMStructType getRecordType()

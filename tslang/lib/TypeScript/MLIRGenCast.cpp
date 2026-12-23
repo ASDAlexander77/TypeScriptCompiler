@@ -4321,6 +4321,12 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
 
         auto castResult = builder.create<mlir_ts::CastOp>(location, type, value);
 
+        // a pointer read as a string: a string of the program's own, made of the text there now (null stays null)
+        if (isa<mlir_ts::StringType>(type) && isa<mlir_ts::OpaqueType, mlir_ts::RefType>(valueType))
+        {
+            return V(copyOfCText(location, castResult));
+        }
+
         // Printing a number into a string allocates one, and nothing was giving it back: in
         // `"s" + k` the conversion's result is read by the concatenation and then forgotten -
         // not received by anything, so not a receiver's to release, and not marked, so not

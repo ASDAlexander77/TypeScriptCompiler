@@ -1274,13 +1274,14 @@ class OwnershipRoutineLogic
 
   private:
 
-    void emitFreeBlock(mlir::Value payloadPtr)
+    // (a string's block starts one word earlier: LLVMCodeHelperBase::StringAlloc)
+    void emitFreeBlock(mlir::Value payloadPtr, bool isString = false)
     {
         TypeHelper th(rewriter);
         auto loc = op->getLoc();
         auto parentModule = op->getParentOfType<ModuleOp>();
 
-        const char *helperName = "__tslang_free_block";
+        const char *helperName = isString ? "__tslang_free_string" : "__tslang_free_block";
         if (!LLVMGlobalsIndex::lookupOwnSymbolAs<LLVM::LLVMFuncOp>(compileOptions, parentModule, helperName))
         {
             OpBuilder::InsertionGuard insertGuard(rewriter);
@@ -1293,7 +1294,14 @@ class OwnershipRoutineLogic
             rewriter.setInsertionPointToStart(entryBlock);
 
             LLVMCodeHelperBase ch(op, rewriter, typeConverter, compileOptions);
-            ch.MemoryFree(entryBlock->getArgument(0));
+            if (isString)
+            {
+                ch.StringFree(entryBlock->getArgument(0));
+            }
+            else
+            {
+                ch.MemoryFree(entryBlock->getArgument(0));
+            }
 
             rewriter.create<LLVM::ReturnOp>(loc, ValueRange{});
 
@@ -2816,7 +2824,7 @@ class OwnershipRoutineLogic
         if (isa<mlir_ts::StringType>(type))
         {
             auto strValue = rewriter.create<LLVM::LoadOp>(loc, ptrTy, slotPtr);
-            emitIfLastReference(strValue, [&]() { emitFreeBlock(strValue); });
+            emitIfLastReference(strValue, [&]() { emitFreeBlock(strValue, /*isString=*/true); });
             return;
         }
 

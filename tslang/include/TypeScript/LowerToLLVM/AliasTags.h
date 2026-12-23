@@ -110,23 +110,6 @@ inline void tagAccess(mlir::Value accessResult, AliasClass aliasClass, const Com
     tagAccess(accessResult ? accessResult.getDefiningOp() : nullptr, aliasClass, compileOptions);
 }
 
-// marks a call of strlen as the length of a string value, whose text does not change while it lives, for
-// StringLengthPass. The tag has a root of its own, and TBAA takes accesses of different roots as possibly the same
-// memory: LLVM's own passes learn nothing from it (they could move the call past the string's release)
-inline void tagStringLength(mlir::LLVM::CallOp call, const CompileOptions &compileOptions)
-{
-    if (!compileOptions.aliasTags)
-    {
-        return;
-    }
-
-    auto *context = call->getContext();
-    auto root = mlir::LLVM::TBAARootAttr::get(context, mlir::StringAttr::get(context, "tslang strings"));
-    auto type = mlir::LLVM::TBAATypeDescriptorAttr::get(context, "string text", {mlir::LLVM::TBAAMemberAttr::get(root, 0)});
-    auto tag = mlir::LLVM::TBAATagAttr::get(type, type, 0);
-    call.setTBAATags(mlir::ArrayAttr::get(context, {tag}));
-}
-
 } // namespace typescript
 
 #endif // MLIR_TYPESCRIPT_LOWERTOLLVM_ALIASTAGS_H_

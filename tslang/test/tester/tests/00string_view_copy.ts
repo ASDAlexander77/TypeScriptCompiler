@@ -1,7 +1,6 @@
-// A string made over an array's memory with `<string><Opaque>Ref(buffer[i])` is a view of that
-// memory (#481). Under rc it keeps no count; where it is kept - returned, stored, pushed,
-// captured - the keeper takes a copy, made after the bytes were written through the view.
-declare function strcpy(dst: string, src: string): string;
+// A buffer is written through a `Ref<char>`, and read as a string with a cast, which copies the text (#2424): the
+// string is a block of its own, kept, returned, stored and pushed as any other (#481, when it was a view).
+declare function strcpy(dst: Ref<char>, src: string): Ref<char>;
 
 class Box {
     s: string = "";
@@ -12,23 +11,23 @@ let g = "";
 function conv(value: string): string {
     let buffer: char[] = [];
     buffer.length = 50;
-    const s = <string><Opaque>Ref(buffer[0]);
+    const s: Ref<char> = Ref(buffer[0]);
     strcpy(s, value);
-    return s;
+    return <string>s;
 }
 
 function convLet(value: string): string {
     let buffer: char[] = [];
     buffer.length = 50;
-    let s = <string><Opaque>Ref(buffer[0]);
+    let s: Ref<char> = Ref(buffer[0]);
     strcpy(s, value);
-    return s;
+    return <string>s;
 }
 
 function tail(): string {
     let buffer: char[] = [];
     buffer.length = 50;
-    strcpy(<string><Opaque>Ref(buffer[0]), "xyz");
+    strcpy(Ref(buffer[0]), "xyz");
     const s = <string><Opaque>Ref(buffer[1]);
     return s;
 }
@@ -36,18 +35,18 @@ function tail(): string {
 function keep(b: Box, arr: string[]) {
     let buffer: char[] = [];
     buffer.length = 50;
-    const s = <string><Opaque>Ref(buffer[0]);
+    const s: Ref<char> = Ref(buffer[0]);
     strcpy(s, "kept");
-    b.s = s;
-    g = s;
-    arr.push(s);
+    b.s = <string>s;
+    g = <string>s;
+    arr.push(<string>s);
 }
 
 // a view is not a block: the word in front of it is element data, not a count
 function frontBytes() {
     let buffer: char[] = [];
     buffer.length = 32;
-    strcpy(<string><Opaque>Ref(buffer[0]), "abcdefghijklmnop");
+    strcpy(Ref(buffer[0]), "abcdefghijklmnop");
     g = <string><Opaque>Ref(buffer[8]);
     const whole = <string><Opaque>Ref(buffer[0]);
     assert(whole == "abcdefghijklmnop", "the bytes in front of a view are not a count");
@@ -58,9 +57,9 @@ function frontBytes() {
 function grows() {
     let buffer: char[] = [];
     buffer.length = 16;
-    const s = <string><Opaque>Ref(buffer[0]);
+    const s: Ref<char> = Ref(buffer[0]);
     strcpy(s, "grows");
-    g = s;
+    g = <string>s;
     for (let j = 0; j < 64; j++) buffer.push(<char>65);
 }
 

@@ -290,6 +290,8 @@ cl::opt<std::string> jsxMode("jsx", cl::desc("How JSX is compiled, as tsc's \"js
 cl::opt<std::string> jsxFactory("jsx-factory", cl::desc("The function a JSX element calls, as tsc's \"jsxFactory\": a name or a dotted name (default h, the default library's). A file's /** @jsx name */ comment wins"), cl::init(""), cl::cat(TypeScriptCompilerCategory));
 cl::opt<std::string> jsxFragmentFactory("jsx-fragment-factory", cl::desc("What a JSX fragment <>...</> passes as its tag, as tsc's \"jsxFragmentFactory\" (default Fragment, the default library's). A file's /** @jsxFrag name */ comment wins"), cl::init(""), cl::cat(TypeScriptCompilerCategory));
 
+cl::opt<bool> checkStringLength("check-string-length", cl::Hidden, cl::init(false), cl::desc("Stop the program when a string's stored length is not its text's (for testing the compiler and the library)"), cl::cat(TypeScriptCompilerDebugCategory));
+
 cl::opt<std::string> sanitize("sanitize", cl::desc("Build the executable with a sanitizer: 'address' (AddressSanitizer: use after free, double free, "
                                                    "out-of-bounds reads and writes of the heap, the stack and globals). Linux executables (--emit=exe) only; "
                                                    "the clang resource directory with the sanitizer runtime is --clang-resource-dir, TSLANG_CLANG_RESOURCE_DIR, "

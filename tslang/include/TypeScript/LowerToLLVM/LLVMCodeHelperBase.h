@@ -212,8 +212,19 @@ class LLVMCodeHelperBase
         // the characters, marked immortal, so a pointer to a string literal and a pointer to
         // a heap string are the same shape and a release can tell them apart. All-ones bytes
         // encode HEAP_BLOCK_IMMORTAL whatever the word size or endianness.
+        //
+        // In front of the count is the text's length, as in every string's block (StringAlloc): up to
+        // the first zero byte, as text ends there (little-endian, as every target is).
         auto headerSize = getHeapBlockHeaderSize();
-        std::string blockBytes(headerSize, (char)0xFF);
+        auto prefixSize = getStringPrefixSize();
+        std::string blockBytes;
+        uint64_t textLength = value.take_until([](char c) { return c == '\0'; }).size();
+        for (unsigned i = 0; i < headerSize; i++)
+        {
+            blockBytes.push_back(static_cast<char>(i < sizeof(textLength) ? (textLength >> (i * 8)) & 0xFF : 0));
+        }
+
+        blockBytes.append(headerSize, (char)0xFF);
         blockBytes.append(value.data(), value.size());
 
         // Create the global at the entry of the module.
@@ -234,7 +245,7 @@ class LLVMCodeHelperBase
         // Get the pointer to the first character in the global string - past the header.
         mlir::Value globalPtr = rewriter.create<LLVM::AddressOfOp>(loc, global);
         return rewriter.create<LLVM::GEPOp>(loc, th.getPtrType(), global.getType(), globalPtr,
-                                            ArrayRef<LLVM::GEPArg>{0, (int32_t)headerSize});
+                                            ArrayRef<LLVM::GEPArg>{0, (int32_t)prefixSize});
     }
 
   public:
@@ -343,6 +354,106 @@ class LLVMCodeHelperBase
         return _MemoryFree<int>(ptrValue);
     }
 
+    // === Strings (docs/superpowers/specs/2026-12-23-stored-length-strings-design.md) ===
+    //
+    // A string's block has one word more than others, in front of the count: its text's length. The
+    // count stays right in front of the payload, so whatever counts, shares or marks blocks reads a
+    // string's as any other; only making, growing and freeing one differ. MemoryAlloc and MemoryFree
+    // must not be used for a string.
+
+    // `bytes` for the characters and the terminator. The length must be stored (setStringLength)
+    // before the string is seen by anything else.
+    mlir::Value StringAlloc(mlir::Value bytes, MemoryAllocSet mode = MemoryAllocSet::Atomic)
+    {
+        return _MemoryAlloc<int>(bytes, mode, /*isString=*/true);
+    }
+
+    mlir::Value StringRealloc(mlir::Value text, mlir::Value bytes)
+    {
+        return _MemoryRealloc<int>(text, bytes, /*isString=*/true);
+    }
+
+    LogicalResult StringFree(mlir::Value text)
+    {
+        return _MemoryFree<int>(text, /*isString=*/true);
+    }
+
+    unsigned getStringPrefixSize()
+    {
+        return 2 * getHeapBlockHeaderSize();
+    }
+
+    mlir::Value getStringLengthPtr(mlir::Location loc, mlir::Value text)
+    {
+        TypeHelper th(rewriter);
+        return rewriter.create<LLVM::GEPOp>(loc, th.getPtrType(), th.getI8Type(), text,
+                                            ArrayRef<LLVM::GEPArg>{-static_cast<int32_t>(getStringPrefixSize())});
+    }
+
+    // the length of a string that is not null
+    mlir::Value getStringLength(mlir::Location loc, mlir::Value text)
+    {
+        TypeHelper th(rewriter);
+        TypeConverterHelper tch(typeConverter);
+        if (compileOptions.checkStringLength)
+        {
+            checkStringLength(loc, text);
+        }
+
+        return rewriter.create<LLVM::LoadOp>(loc, tch.convertType(th.getIndexType()), getStringLengthPtr(loc, text));
+    }
+
+    // --check-string-length: a call of `void __tslang_check_string_length(ptr)`, internal to the module, which stops the
+    // program when the stored length is not the text's
+    void checkStringLength(mlir::Location loc, mlir::Value text)
+    {
+        TypeHelper th(rewriter);
+        TypeConverterHelper tch(typeConverter);
+        constexpr auto name = "__tslang_check_string_length";
+        auto parentModule = op->getParentOfType<ModuleOp>();
+        if (!LLVMGlobalsIndex::lookupOwnSymbolAs<LLVM::LLVMFuncOp>(compileOptions, parentModule, name))
+        {
+            OpBuilder::InsertionGuard insertGuard(rewriter);
+            auto noLoc = rewriter.getUnknownLoc();
+            rewriter.setInsertionPointToStart(parentModule.getBody());
+            auto helper = LLVMGlobalsIndex::createSymbol<LLVM::LLVMFuncOp>(
+                compileOptions, rewriter, noLoc, name, th.getFunctionType(th.getVoidType(), {th.getPtrType()}), LLVM::Linkage::Internal);
+            auto *entryBlock = helper.addEntryBlock(rewriter);
+            auto *wrongBlock = rewriter.createBlock(&helper.getBody(), helper.getBody().end());
+            auto *rightBlock = rewriter.createBlock(&helper.getBody(), helper.getBody().end());
+
+            rewriter.setInsertionPointToStart(entryBlock);
+            auto argument = entryBlock->getArgument(0);
+            auto stored = rewriter.create<LLVM::LoadOp>(noLoc, tch.convertType(th.getIndexType()), getStringLengthPtr(noLoc, argument));
+            auto right = rewriter.create<LLVM::ICmpOp>(noLoc, LLVM::ICmpPredicate::eq, stored, measureText(noLoc, argument));
+            rewriter.create<LLVM::CondBrOp>(noLoc, right, rightBlock, wrongBlock);
+
+            rewriter.setInsertionPointToStart(wrongBlock);
+            rewriter.create<LLVM::Trap>(noLoc);
+            rewriter.create<LLVM::UnreachableOp>(noLoc);
+
+            rewriter.setInsertionPointToStart(rightBlock);
+            rewriter.create<LLVM::ReturnOp>(noLoc, ValueRange{});
+        }
+
+        rewriter.create<LLVM::CallOp>(loc, TypeRange{}, FlatSymbolRefAttr::get(rewriter.getContext(), name), ValueRange{text});
+    }
+
+    void setStringLength(mlir::Location loc, mlir::Value text, mlir::Value length)
+    {
+        rewriter.create<LLVM::StoreOp>(loc, length, getStringLengthPtr(loc, text));
+    }
+
+    // the length of C's text, or of a string's that was just written by a C function
+    mlir::Value measureText(mlir::Location loc, mlir::Value text)
+    {
+        TypeHelper th(rewriter);
+        TypeConverterHelper tch(typeConverter);
+        auto strlenFuncOp =
+            getOrInsertFunction("strlen", th.getFunctionType(tch.convertType(th.getIndexType()), {th.getPtrType()}));
+        return rewriter.create<LLVM::CallOp>(loc, strlenFuncOp, ValueRange{text}).getResult();
+    }
+
     mlir::Value Alloca(mlir::Type elementType, int count, bool inalloca = false)
     {
         auto location = op->getLoc();
@@ -434,6 +545,35 @@ class LLVMCodeHelperBase
                                                  rewriter.getIntegerAttr(llvmIndexType, negated ? -bytes : bytes));
     }
 
+    // what the allocator's block has in front of the payload: the header, and a string's length before it
+    mlir::Value createBlockPrefixSizeConstant(mlir::Location loc, mlir::Type llvmIndexType, bool isString, bool negated = false)
+    {
+        auto bytes = static_cast<int64_t>(isString ? getStringPrefixSize() : getHeapBlockHeaderSize());
+        return rewriter.create<LLVM::ConstantOp>(loc, llvmIndexType,
+                                                 rewriter.getIntegerAttr(llvmIndexType, negated ? -bytes : bytes));
+    }
+
+    // the allocator's block of a payload
+    mlir::Value getAllocationPtrFromPayloadPtr(mlir::Location loc, mlir::Value payloadPtr, mlir::Type llvmIndexType, bool isString)
+    {
+        TypeHelper th(rewriter);
+        auto offset = createBlockPrefixSizeConstant(loc, llvmIndexType, isString, /*negated=*/true);
+        return rewriter.create<LLVM::GEPOp>(loc, th.getPtrType(), th.getI8Type(), payloadPtr, ValueRange{offset});
+    }
+
+    // the count word of the allocator's block
+    mlir::Value getCountPtrFromAllocationPtr(mlir::Location loc, mlir::Value allocationPtr, mlir::Type llvmIndexType, bool isString)
+    {
+        if (!isString)
+        {
+            return allocationPtr;
+        }
+
+        TypeHelper th(rewriter);
+        auto offset = createHeapBlockHeaderSizeConstant(loc, llvmIndexType);
+        return rewriter.create<LLVM::GEPOp>(loc, th.getPtrType(), th.getI8Type(), allocationPtr, ValueRange{offset});
+    }
+
     // payload = block + headerSize
     mlir::Value getPayloadPtrFromBlockPtr(mlir::Location loc, mlir::Value blockPtr, mlir::Type llvmIndexType)
     {
@@ -450,7 +590,7 @@ class LLVMCodeHelperBase
         return rewriter.create<LLVM::GEPOp>(loc, th.getPtrType(), th.getI8Type(), payloadPtr, ValueRange{offset});
     }
 
-    template <typename T> mlir::Value _MemoryAlloc(mlir::Value sizeOfAlloc, MemoryAllocSet memAllocMode)
+    template <typename T> mlir::Value _MemoryAlloc(mlir::Value sizeOfAlloc, MemoryAllocSet memAllocMode, bool isString = false)
     {
         TypeHelper th(rewriter);
         TypeConverterHelper tch(typeConverter);
@@ -493,8 +633,8 @@ class LLVMCodeHelperBase
             effectiveSize = rewriter.create<mlir_ts::DialectCastOp>(loc, llvmIndexType, effectiveSize);
         }
 
-        // reserve the block header in front of the payload
-        auto headerSizeValue = createHeapBlockHeaderSizeConstant(loc, llvmIndexType);
+        // reserve the block header in front of the payload, and a string's length in front of that
+        auto headerSizeValue = createBlockPrefixSizeConstant(loc, llvmIndexType, isString);
         mlir::Value paddedSize = rewriter.create<LLVM::AddOp>(loc, llvmIndexType, ValueRange{effectiveSize, headerSizeValue});
         // --sanitize=address: one byte more, so that an empty payload (an empty array's data) is not addressed one
         // past its block's end - LeakSanitizer takes no such pointer as reaching the block, and an empty array a
@@ -563,13 +703,13 @@ class LLVMCodeHelperBase
             // per allocation on the hot path is not worth paying for dead code.
             rewriter.create<LLVM::StoreOp>(
                 loc, rewriter.create<LLVM::ConstantOp>(loc, llvmIndexType, rewriter.getIntegerAttr(llvmIndexType, 0)),
-                blockPtr);
+                getCountPtrFromAllocationPtr(loc, blockPtr, llvmIndexType, isString));
         }
 
-        return getPayloadPtrFromBlockPtr(loc, blockPtr, llvmIndexType);
+        return getPayloadPtrFromBlockPtr(loc, getCountPtrFromAllocationPtr(loc, blockPtr, llvmIndexType, isString), llvmIndexType);
     }
 
-    template <typename T> mlir::Value _MemoryRealloc(mlir::Value ptrValue, mlir::Value sizeOfAlloc)
+    template <typename T> mlir::Value _MemoryRealloc(mlir::Value ptrValue, mlir::Value sizeOfAlloc, bool isString = false)
     {
         TypeHelper th(rewriter);
         TypeConverterHelper tch(typeConverter);
@@ -598,7 +738,7 @@ class LLVMCodeHelperBase
 
         // the incoming pointer addresses the payload; realloc must see the block base, and the
         // block must stay large enough for the header it carries
-        auto headerSizeValue = createHeapBlockHeaderSizeConstant(loc, llvmIndexType);
+        auto headerSizeValue = createBlockPrefixSizeConstant(loc, llvmIndexType, isString);
         mlir::Value paddedSize = rewriter.create<LLVM::AddOp>(loc, llvmIndexType, ValueRange{effectiveSize, headerSizeValue});
         // --sanitize=address: one byte more, so that an empty payload (an empty array's data) is not addressed one
         // past its block's end - LeakSanitizer takes no such pointer as reaching the block, and an empty array a
@@ -613,10 +753,10 @@ class LLVMCodeHelperBase
         auto nullPtr = rewriter.create<LLVM::ZeroOp>(loc, i8PtrTy);
         auto isNull = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, ptrValue, nullPtr);
         mlir::Value blockPtrValue = rewriter.create<LLVM::SelectOp>(
-            loc, isNull, nullPtr, getBlockPtrFromPayloadPtr(loc, ptrValue, llvmIndexType));
+            loc, isNull, nullPtr, getAllocationPtrFromPayloadPtr(loc, ptrValue, llvmIndexType, isString));
 
         auto callResults = rewriter.create<LLVM::CallOp>(loc, mallocFuncOp, ValueRange{blockPtrValue, paddedSize});
-        mlir::Value newBlockPtr = callResults.getResult();
+        mlir::Value newBlockPtr = getCountPtrFromAllocationPtr(loc, callResults.getResult(), llvmIndexType, isString);
         if (compileOptions.tracksOwnership())
         {
             // a block that was just made - only an empty array's data reaches here with null - gets
@@ -632,7 +772,7 @@ class LLVMCodeHelperBase
         return getPayloadPtrFromBlockPtr(loc, newBlockPtr, llvmIndexType);
     }
 
-    template <typename T> mlir::LogicalResult _MemoryFree(mlir::Value ptrValue)
+    template <typename T> mlir::LogicalResult _MemoryFree(mlir::Value ptrValue, bool isString = false)
     {
         TypeHelper th(rewriter);
         TypeConverterHelper tch(typeConverter);
@@ -653,7 +793,7 @@ class LLVMCodeHelperBase
         auto nullPtr = rewriter.create<LLVM::ZeroOp>(loc, i8PtrTy);
         auto isNull = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, casted, nullPtr);
         mlir::Value blockPtrValue = rewriter.create<LLVM::SelectOp>(
-            loc, isNull, nullPtr, getBlockPtrFromPayloadPtr(loc, casted, llvmIndexType));
+            loc, isNull, nullPtr, getAllocationPtrFromPayloadPtr(loc, casted, llvmIndexType, isString));
 
         rewriter.create<LLVM::CallOp>(loc, freeFuncOp, ValueRange{blockPtrValue});
 

@@ -424,6 +424,10 @@ class LLVMCodeHelper : public LLVMCodeHelperBase
                     ? (mlir::Value)rewriter.create<LLVM::ZeroOp>(loc, th.getPtrType())
                     : (mlir::Value)rewriter.create<LLVM::AddressOfOp>(loc, th.getPtrType(), keysRoutineName);
             setStructValue(loc, recordValue, keysValue, TYPE_DESCR_KEYS);
+            setStructValue(loc, recordValue,
+                           rewriter.create<LLVM::ConstantOp>(
+                               loc, blockWordType, rewriter.getIntegerAttr(blockWordType, static_cast<int64_t>(StringRef(name).take_until([](char c) { return c == '\0'; }).size()))),
+                           TYPE_DESCR_TEXT_LENGTH);
             // a tag doubles as a string payload, so what precedes the name has to read as an
             // immortal block header - see TYPE_DESCR_BLOCK_HEADER
             setStructValue(loc, recordValue,

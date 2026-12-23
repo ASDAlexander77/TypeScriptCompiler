@@ -2754,6 +2754,121 @@ class MLIRGenImpl
         definingOp->setAttr(OWNED_RESULT_ATTR_NAME, builder.getUnitAttr());
     }
 
+    // C's text as a string of the program's own: measured and copied, as it has no length in front of it. A null one
+    // stays null.
+    mlir::Value copyOfCText(mlir::Location location, mlir::Value text)
+    {
+        auto copy = builder.create<mlir_ts::StringCopyOp>(location, text.getType(), text);
+        copy->setAttr(C_TEXT_ATTR_NAME, builder.getUnitAttr());
+        markFreshBlockOwned(location, copy);
+        return copy;
+    }
+
+    // `strcpy(<string>pointer, text)`: the C function takes the pointer itself, and may write through it, when nothing
+    // else reads the string: the copy the cast made (copyOfCText) goes. Done when the module is complete, as only then
+    // every use is known (`const s = <string>pointer; strcpy(s, text); return s`). There the C function is given the
+    // copy, which has room for the text it was made of and no more: a warning.
+    void passPointersToC(mlir::ModuleOp theModule)
+    {
+        SmallVector<mlir_ts::StringCopyOp> copies;
+        theModule.walk([&](mlir_ts::StringCopyOp copy) {
+            // (a C function's own result is no buffer to write into)
+            if (copy->hasAttr(C_TEXT_ATTR_NAME) && copy.getIn().getDefiningOp<mlir_ts::CastOp>())
+            {
+                copies.push_back(copy);
+            }
+        });
+
+        auto isGivenToC = [&](mlir::OpOperand &use) {
+            auto call = dyn_cast<mlir_ts::CallIndirectOp>(use.getOwner());
+            return call && use.getOperandNumber() > 0 &&
+                   isForeignCall(call->getOperand(0), llvm::to_vector(call->getDiscardableAttrs()));
+        };
+
+        for (auto copy : copies)
+        {
+            SmallVector<mlir::OpOperand *> uses;
+            SmallVector<mlir::Operation *> retains;
+            SmallVector<mlir_ts::VariableOp> variables;
+            for (auto &use : copy.getResult().getUses())
+            {
+                if (isa<mlir_ts::RetainOp>(use.getOwner()))
+                {
+                    retains.push_back(use.getOwner());
+                    continue;
+                }
+
+                if (auto variable = dyn_cast<mlir_ts::VariableOp>(use.getOwner()))
+                {
+                    variables.push_back(variable);
+                }
+
+                uses.push_back(&use);
+            }
+
+            if (!uses.empty() && llvm::all_of(uses, [&](auto *use) { return isGivenToC(*use); }))
+            {
+                for (auto *use : uses)
+                {
+                    use->set(copy.getIn());
+                }
+
+                for (auto *retain : retains)
+                {
+                    retain->erase();
+                }
+
+                copy->erase();
+                continue;
+            }
+
+            // the first thing done with it is giving it to C, by its value or as the variable's it was put in
+            auto usedFirstByC = [&](mlir::Value value) {
+                mlir::OpOperand *first = nullptr;
+                for (auto &use : value.getUses())
+                {
+                    if (isa<mlir_ts::RetainOp, mlir_ts::VariableOp>(use.getOwner()) || use.getOwner()->getBlock() != copy->getBlock())
+                    {
+                        continue;
+                    }
+
+                    if (!first || use.getOwner()->isBeforeInBlock(first->getOwner()))
+                    {
+                        first = &use;
+                    }
+                }
+
+                return first && isGivenToC(*first) ? first->getOwner() : nullptr;
+            };
+
+            auto *call = usedFirstByC(copy.getResult());
+            for (auto variable : variables)
+            {
+                mlir_ts::LoadOp firstLoad;
+                for (auto *user : variable->getUsers())
+                {
+                    if (auto load = dyn_cast<mlir_ts::LoadOp>(user);
+                        load && load->getBlock() == copy->getBlock() && (!firstLoad || load->isBeforeInBlock(firstLoad)))
+                    {
+                        firstLoad = load;
+                    }
+                }
+
+                if (!call && firstLoad)
+                {
+                    call = usedFirstByC(firstLoad.getResult());
+                }
+            }
+
+            if (call)
+            {
+                emitWarning(call->getLoc()) << TSLANG_CODE(20897)
+                                            << "the C function is given a copy of the pointer's text, with no room for more: to "
+                                               "write through the pointer, declare the variable and the parameter 'Ref<char>'";
+            }
+        }
+    }
+
     // A store of a local's own value back into it: `value` is a plain read of `reference`, a local's slot, made
     // in this block with only reads after it, so the slot still holds what was read. An atomic or volatile
     // access is the program's to keep.
@@ -20432,9 +20547,7 @@ class MLIRGenImpl
                     // copied into a string of the program's own; `Opaque` is the raw pointer.
                     if (isa<mlir_ts::StringType>(callValue.getType()) && isForeignCall(funcRefValue, callAttrs))
                     {
-                        auto copy = builder.create<mlir_ts::StringCopyOp>(location, callValue.getType(), callValue);
-                        markFreshBlockOwned(location, copy);
-                        return V(copy);
+                        return V(copyOfCText(location, callValue));
                     }
 
                     return callValue;

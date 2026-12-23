@@ -1,4 +1,4 @@
-// A string's length is a walk to its end, found once for a string that stays the same (StringLengthPass). Here is what
+// Loops over a string's length, which is read from in front of its text (#2424; it was found by a walk to the end). Here is what
 // must not be taken for the same string: one appended to, filled in place, or assigned again. The loops over one string
 // (string-length-ir.cmake counts the calls in them) give what they always gave.
 

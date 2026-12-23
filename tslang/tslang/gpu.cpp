@@ -5055,7 +5055,7 @@ llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &
             auto name = function.getName();
             auto counting = name.starts_with("tsret") || name.starts_with("tsrel") || name.starts_with("tsoret") ||
                             name.starts_with("tsshr") || name == "__tslang_retain_block_slot" ||
-                            name == "__tslang_free_block";
+                            name == "__tslang_free_block" || name == "__tslang_free_string";
             if (!counting || !function.getReturnType()->isVoidTy())
             {
                 continue;

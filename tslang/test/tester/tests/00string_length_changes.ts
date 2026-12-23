@@ -1,5 +1,5 @@
 // Ways a string's text, or the string a variable holds, changes between two reads of its length: each read finds the
-// length of that time (StringLengthPass, which finds the length of a string that stays the same once).
+// length of that time.
 
 function fill(b: i8[], t: string) {
     for (let i = 0; i < t.length; i++) { const c: int = t[i]; b[i] = c; } b[t.length] = 0;
@@ -21,6 +21,7 @@ function viaRef(): string {
     const b = make(); const p: Reference<i8> = Ref(b[0]); fill(b, "abc"); const x = (<string>p).length; fill(b, "ab"); return x + "/" + (<string>p).length;
 }
 
+// (a copy of the text of that time)
 function oneString(): string {
     const b = make(); const p: Opaque = Ref(b[0]); fill(b, "abc"); const s = <string>p; const x = s.length; fill(b, "abcde"); return x + "/" + s.length;
 }
@@ -77,7 +78,7 @@ function generator(): string {
 function main() {
     assert(viaCall() == "3/6", "viaCall");
     assert(viaRef() == "3/2", "viaRef");
-    assert(oneString() == "3/5", "oneString");
+    assert(oneString() == "3/3", "oneString");
     assert(field() == "2:2 4:4 6:6 8:8 ", "field");
     assert(global() == "13 35 57 ", "global");
     assert(captured() == "13 35 57 ", "captured");

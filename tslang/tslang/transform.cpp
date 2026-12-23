@@ -68,7 +68,6 @@
 #include "TypeScript/Pass/ArrayNestAliasPass.h"
 #include "TypeScript/Pass/ArrayLoopIntBoundPass.h"
 #include "TypeScript/Pass/ArrayRangeCheckFormPass.h"
-#include "TypeScript/Pass/StringLengthPass.h"
 #include "TypeScript/Pass/FastReductionsPass.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
 #include "llvm/Transforms/Utils/CallPromotionUtils.h"
@@ -1423,7 +1422,6 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
                 return;
             }
 
-            fpm.addPass(ts::StringLengthPass());
             fpm.addPass(UnfoldSelectOverPhiPass());
             fpm.addPass(llvm::JumpThreadingPass());
         });

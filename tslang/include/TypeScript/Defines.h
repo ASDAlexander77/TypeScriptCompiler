@@ -53,6 +53,9 @@
 // returns a heap value without any retain, and treating one of those as owned would skip a
 // retain nobody performed and free live memory.
 #define OWNED_RESULT_ATTR_NAME "__owned_result"
+// On a ts.StringCopy whose source is C's text or a buffer, not a string: it has no length in front of it, so the copy
+// measures it (docs/superpowers/specs/2026-12-23-stored-length-strings-design.md)
+#define C_TEXT_ATTR_NAME "__c_text"
 // -mm=own: the cast of an `any` to an object type that MLIRGen reads only to copy the object's fields out (ownCopyObject):
 // a borrow of the box
 #define OWN_COPIED_OUT_ATTR_NAME "__own_copied_out"
@@ -901,9 +904,10 @@
 // size on every target.
 //
 // This makes the layout below a cross-module contract even though each module emits its
-// own internal-linkage descriptors: a tag produced by one module is read back by another.
+// own internal-linkage descriptors: a tag produced by one module is read back by another
+// (and GpuRuntime.c's GpuTypeRecord says it again).
 // Fields may be added, but never reordered or resized, and a new one goes immediately before
-// the block header, which has to stay last - see TYPE_DESCR_BLOCK_HEADER.
+// the name's length, as the block header has to stay last - see TYPE_DESCR_BLOCK_HEADER.
 #define TYPE_DESCR_KIND 0
 // For a tuple, an id of its layout - its fields' names and types (TypeOfOpHelper::layoutIdOf) -
 // for an interface, an id of its name (which interface a union of interfaces holds, every one's tag
@@ -954,12 +958,15 @@
 // Object.preventExtensions, seal, freeze of an `any`: a dictionary closed as far as `value` (1, 2, 3); any other value
 // as it was
 #define ANY_KEYS_OP_CLOSE 6
+// The length of the name, right in front of the block header: a tag is read as a string (below), and a string's length
+// is there (LLVMCodeHelperBase::StringAlloc)
+#define TYPE_DESCR_TEXT_LENGTH 7
 // The block header, last so that it sits immediately in front of the name bytes. A tag is a
 // `typeof` result, and `typeof x` can be assigned to a `string` and released like any other
 // string - so a tag has to look like a payload with an immortal block header, exactly as a
 // string literal does, on top of being a name preceded by a descriptor. Both reads work off
 // the same pointer: `tag - sizeof(header)` is the marker, `tag - sizeof(record)` the record.
-#define TYPE_DESCR_BLOCK_HEADER 7
+#define TYPE_DESCR_BLOCK_HEADER 8
 
 // Coarse category of the described type. These correspond one-to-one with the names
 // TypeOfOpHelper::typeOfAsString reports, and are derived from that name so the two cannot
