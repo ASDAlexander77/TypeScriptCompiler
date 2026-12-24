@@ -17223,6 +17223,10 @@ class MLIRGenImpl
             {
                 funcOp.setPrivate();
                 funcOp->setAttr("internal_linkage", builder.getUnitAttr());
+                if (gpuProgram)
+                {
+                    funcOp->setAttr(GPU_DROPS_CALLS_ATTR_NAME, builder.getUnitAttr());
+                }
             }
         }
 

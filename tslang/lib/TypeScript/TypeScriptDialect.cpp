@@ -316,8 +316,9 @@ struct TypeScriptInlinerInterface : public mlir::DialectInlinerInterface
         // the functions it calls, it becomes a trap on the GPU (tslang/gpu.cpp), which the growth's allocation,
         // inlined, could not. It is the rare path of a write; LLVM's inliner still decides for the CPU's code
         if (auto callableFunc = dyn_cast<mlir_ts::FuncOp>(callable); callableFunc && (callableFunc.getName().starts_with(".array_grow.") ||
-                             // (and the check of an index of a write, whose calls the GPU's copy drops: #2458)
-                             callableFunc.getName() == ".array_index_check"))
+                             // (and what the GPU's copy drops the calls of, in a program with kernels:
+                             // mlirGenArrayIndexCheck. Elsewhere inlined here, which a loop's vectorizing needs)
+                             callableFunc->hasAttr(GPU_DROPS_CALLS_ATTR_NAME)))
         {
             return false;
         }

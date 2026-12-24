@@ -5,6 +5,8 @@
 #include "TypeScript/DiagnosticCode.h"
 
 #define IDENTIFIER_ATTR_NAME "identifier"
+// on a function whose calls the GPU's copy of the code drops: a call until then, in a program with kernels (#2458)
+#define GPU_DROPS_CALLS_ATTR_NAME "tslang.gpu_drops_calls"
 // on a ts.StringCompare of texts with no length in front of them (the names of symbols): compared as C's strings
 #define C_TEXT_ATTR_NAME "__c_text"
 #define BUILTIN_FUNC_ATTR_NAME "__builtin"
