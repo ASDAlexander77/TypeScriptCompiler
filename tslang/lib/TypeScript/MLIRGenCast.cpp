@@ -11930,11 +11930,13 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         auto fromType = castOp.getIn().getType();
         auto kindFrom = kindOf(fromType);
         auto kindTo = kindOf(to);
-        // (nor is a primitive, an object or a function an array: "cast from type number to array type", #2431)
-        if (kindTo == Kind::Array
-            && (mth.isAnyFunctionType(fromType)
+        // (nor is a primitive or a function an array or an object, nor either of these the other: "cast from type number to
+        // array type", or an array's pointer read as an object, #2431)
+        auto isObject = isa<mlir_ts::ObjectType>(to);
+        if ((kindTo == Kind::Array || isObject)
+            && (mth.isAnyFunctionType(fromType) || (isObject ? kindFrom == Kind::Array : isa<mlir_ts::ObjectType>(fromType))
                 || isa<mlir_ts::NumberType, mlir_ts::BooleanType, mlir_ts::TypePredicateType, mlir_ts::BigIntType, mlir_ts::SymbolType,
-                       mlir_ts::StringType, mlir_ts::CharType, mlir_ts::ObjectType, mlir::IntegerType, mlir::FloatType, mlir::IndexType>(fromType)))
+                       mlir_ts::StringType, mlir_ts::CharType, mlir::IntegerType, mlir::FloatType, mlir::IndexType>(fromType)))
         {
             return false;
         }
