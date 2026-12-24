@@ -1,0 +1,86 @@
+name: Try code signing
+
+# Signs the Windows programs of a published release once more, with SignPath's test certificate, and releases nothing:
+# shows that the project, its artifact configuration and the token are set up before a release depends on them
+# (docs/code-signing.md, "Turning it on"). Started by hand.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: A published release, whose Windows programs are signed
+        required: true
+        default: v0.0-pre-alpha166
+      policy:
+        description: Slug of the signing policy in SignPath
+        required: true
+        default: test-signing
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  sign:
+    name: Sign with the test certificate
+    runs-on: windows-latest
+    timeout-minutes: 70
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: Take the programs out of the release's package
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $asset = "tslang-$env:TAG-windows-x64.zip"
+          gh release download $env:TAG --repo $env:GITHUB_REPOSITORY --pattern $asset
+          if ($LASTEXITCODE) { "::error::no $asset in the release $env:TAG"; exit 1 }
+          New-Item -ItemType Directory -Force -Path unsigned | Out-Null
+          $zip = [IO.Compression.ZipFile]::OpenRead("$pwd\$asset")
+          foreach ($name in 'tslang.exe', 'tsbindgen.exe', 'TypeScriptRuntime.dll') {
+            $entry = $zip.GetEntry($name)
+            if (!$entry) { "::error::$name is not in the package"; exit 1 }
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, "$pwd\unsigned\$name", $true)
+            $details = (Get-Item "unsigned\$name").VersionInfo
+            "$name, product '$($details.ProductName)', version '$($details.ProductVersion)'"
+          }
+          $zip.Dispose()
+
+      - name: Upload the unsigned programs
+        id: unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: tslang-windows-unsigned
+          path: unsigned
+          retention-days: 1
+
+      # the same action, by the same commit, as in create-release.yml
+      - name: Sign
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ inputs.policy }}
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signed
+          parameters: |
+            version: ${{ toJSON(inputs.tag) }}
+
+      # Windows does not trust the test certificate, so the status is not Valid; a program that was changed after it was
+      # signed is HashMismatch, one without a signature NotSigned
+      - name: Check the signatures
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($name in 'tslang.exe', 'tsbindgen.exe', 'TypeScriptRuntime.dll') {
+            $signature = Get-AuthenticodeSignature "signed\$name"
+            "$name $($signature.Status) $($signature.SignerCertificate.Subject)"
+            if (!$signature.SignerCertificate -or $signature.Status -in 'NotSigned', 'HashMismatch') { "::error::$name is not signed: $($signature.StatusMessage)"; exit 1 }
+          }
+          $version = & .\signed\tslang.exe --version | Out-String
+          if ($LASTEXITCODE -or !$version.Contains($env:TAG)) { "::error::the signed tslang does not run: $version"; exit 1 }
+          "signed, and runs: $env:TAG" >> $env:GITHUB_STEP_SUMMARY
