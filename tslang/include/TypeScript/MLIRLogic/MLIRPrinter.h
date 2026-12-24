@@ -46,6 +46,11 @@ class MLIRPrinter
     // declaration text (__decls) supplies it. Unset for diagnostics.
     std::function<bool(mlir_ts::ClassType, std::string &, SmallVectorImpl<mlir::Type> &)> getClassSpecialization;
 
+    // the name of a type alias that holds itself (`type J = number | Record<string, J>`), for the type it is and for what
+    // stands for it inside it; empty for any other type. Its name is all there is to write: spelled out it has no end (#2430).
+    // Unset for diagnostics.
+    std::function<std::string(mlir::Type)> getRecursiveAliasName;
+
     template <typename T>
     void printFieldName(T &out, mlir::Attribute id)
     {
@@ -448,6 +453,23 @@ class MLIRPrinter
             return;
         }
 
+        if (getRecursiveAliasName)
+        {
+            if (auto aliasName = getRecursiveAliasName(type); !aliasName.empty())
+            {
+                out << aliasName.c_str();
+                return;
+            }
+        }
+
+        printTypeBody(out, type);
+    }
+
+    // what the type is, a type alias that holds itself too: the text of its own declaration
+    template <typename T>
+    void printTypeBody(T &out, mlir::Type type)
+    {
+
         // the element of an array type: a union, an intersection or a function type in parentheses, or
         // `(A | null)[]` came out as `A | null[]`, a union of A and an array of null
         auto printElementType = [&](mlir::Type elementType) {
@@ -469,7 +491,10 @@ class MLIRPrinter
 
         llvm::TypeSwitch<mlir::Type>(type)
             .template Case<mlir_ts::ArrayType>([&](auto t) {
-                printElementType(t.getStoredElement());
+                // (the element of `type Nested = (number | Nested)[]` has no name to be written by)
+                auto alias = dyn_cast<mlir_ts::RecursiveAliasType>(t.getStoredElement());
+                printElementType(getRecursiveAliasName && alias && alias.getName().getValue().ends_with(RECURSIVE_ALIAS_ELEMENT_SUFFIX)
+                    ? t.getElementType() : t.getStoredElement());
             })
             .template Case<mlir_ts::RecursiveAliasType>([&](auto t) {
                 out << t.getName().getValue().str().c_str();
@@ -485,6 +510,16 @@ class MLIRPrinter
                 SmallVector<mlir::Type> typeArgs;
                 if (getClassSpecialization && getClassSpecialization(t, genericName, typeArgs))
                 {
+                    // the dictionary of an alias inside it is known by what it is written as (recursiveAliasDictionary)
+                    if (genericName == OBJECT_DICTIONARY_CLASS_NAME && typeArgs.size() == 1 && getRecursiveAliasName
+                        && !getRecursiveAliasName(typeArgs.front()).empty())
+                    {
+                        out << "{ [k: string]: ";
+                        printType(out, typeArgs.front());
+                        out << " }";
+                        return;
+                    }
+
                     out << genericName.c_str() << "<";
                     auto first = true;
                     for (auto typeArg : typeArgs)

@@ -21,6 +21,9 @@
 // declarations set it, which is what keeps parameters and fields - references the frame
 // borrows rather than owns - out of the assignment path. See MLIRGen's takeOwnershipOfLocal.
 #define OWNED_LOCAL_ATTR_NAME "__owned"
+// On a cast of a function to an Opaque that the compiler makes for a table or a comparison of its own: nothing hands
+// that function to C, as the program's own `<Opaque>f` may (warnOfTextFromC).
+#define OWN_FUNCTION_ADDRESS_ATTR_NAME "__own_function_address"
 // On a `ts.ReleaseSlot` a scope exit made for an owned local, while MLIRGen generates the function: a
 // closure written later may capture the local, and its storage then is a cell, which a scope exit gives
 // back with `ts.ReleaseCell` (releaseCapturedSlotsAsCells). Removed when the function is done.
@@ -732,6 +735,8 @@
 #define GENERATOR_CLOSE_NAME "__close"
 // the box a tuple holds the alias it is in by (`type Ast = number | [string, Ast, Ast]`)
 #define RECURSIVE_ALIAS_BOX_SUFFIX "[box]"
+// the element of an alias that is an array of itself (MLIRGenImpl::getArrayOfRecursiveElement)
+#define RECURSIVE_ALIAS_ELEMENT_SUFFIX "[number]"
 #define OBJECT_DICTIONARY_CLASS_NAME "ObjectDictionary"
 // in the name of a class expression whose name another class has: what follows the name written (renameClassExpressionsOfOneName)
 #define CLASS_EXPRESSION_COPY_MARK "$ce"

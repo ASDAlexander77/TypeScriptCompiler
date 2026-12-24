@@ -929,7 +929,7 @@ namespace mlirgen
                         auto funcType = mlir::cast<mlir_ts::FunctionType>(tupleStorageType.getFieldInfo(index).type);
                         auto symbolValue = builder.create<mlir_ts::SymbolRefOp>(
                             location, funcType, mlir::FlatSymbolRefAttr::get(builder.getContext(), name));
-                        return builder.create<mlir_ts::CastOp>(location, getOpaqueType(), symbolValue);
+                        return functionAddressForItself(location, symbolValue);
                     };
 
                     auto getterValue = accessorValue(accessors.first, getterName);

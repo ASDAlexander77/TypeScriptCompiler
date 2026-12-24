@@ -20,6 +20,15 @@ foreach(var TSLANG TESTS_DIR WORK_DIR LLVM_LIB TSLANG_LIB OPT DEFAULT_LIB_CANDID
     endif()
 endforeach()
 
+# Another pair of files, model and text to expect: PROGRAM (`export_<PROGRAM>.ts`, `import_<PROGRAM>.ts`), MM, EXPECT
+if(NOT DEFINED PROGRAM)
+    set(PROGRAM defaultlib_data)
+    set(EXPECT "size: 300")
+endif()
+if(NOT DEFINED MM)
+    set(MM rc)
+endif()
+
 if(WIN32)
     set(exe_suffix ".exe")
     set(dll_prefix "")
@@ -33,12 +42,12 @@ else()
 endif()
 
 # The folder of the shared default library for this target, build and model, from tslang itself
-execute_process(COMMAND "${TSLANG}" --print-default-lib-dir=dll ${OPT} -mm=rc
+execute_process(COMMAND "${TSLANG}" --print-default-lib-dir=dll ${OPT} -mm=${MM}
     OUTPUT_VARIABLE default_lib_dll_subdir
     OUTPUT_STRIP_TRAILING_WHITESPACE
     RESULT_VARIABLE status)
 if(NOT status EQUAL 0 OR default_lib_dll_subdir STREQUAL "")
-    message(FATAL_ERROR "tslang --print-default-lib-dir=dll ${OPT} -mm=rc: exit ${status}")
+    message(FATAL_ERROR "tslang --print-default-lib-dir=dll ${OPT} -mm=${MM}: exit ${status}")
 endif()
 
 # DEFAULT_LIB_PATH at run time wins, so a workflow can point at the library it just built
@@ -67,7 +76,7 @@ set(ENV{DEFAULT_LIB_PATH} "")
 file(REMOVE_RECURSE "${WORK_DIR}")
 file(MAKE_DIRECTORY "${WORK_DIR}")
 
-set(common -mm=rc ${OPT} ${pic} "--default-lib-path=${default_lib}" "--llvm-lib-path=${LLVM_LIB}" "--tslang-lib-path=${TSLANG_LIB}")
+set(common -mm=${MM} ${OPT} ${pic} "--default-lib-path=${default_lib}" "--llvm-lib-path=${LLVM_LIB}" "--tslang-lib-path=${TSLANG_LIB}")
 
 # the loader has to find the library and the default library's DLL
 if(WIN32)
@@ -90,16 +99,16 @@ function(run what)
 endfunction()
 
 run("--emit=dll reading the default library's data"
-    "${TSLANG}" --emit=dll ${common} "${TESTS_DIR}/export_defaultlib_data.ts"
-    -o "${dll_prefix}export_defaultlib_data${dll_suffix}")
+    "${TSLANG}" --emit=dll ${common} "${TESTS_DIR}/export_${PROGRAM}.ts"
+    -o "${dll_prefix}export_${PROGRAM}${dll_suffix}")
 file(COPY "${default_lib_dll_dir}/${dll_prefix}TypeScriptDefaultLib${dll_suffix}" DESTINATION "${WORK_DIR}")
 
 run("--emit=exe importing it"
-    "${TSLANG}" --emit=exe ${common} "${TESTS_DIR}/import_defaultlib_data.ts" -o "main${exe_suffix}")
+    "${TSLANG}" --emit=exe ${common} "${TESTS_DIR}/import_${PROGRAM}.ts" -o "main${exe_suffix}")
 
 run("the program" "${WORK_DIR}/main${exe_suffix}")
-if(NOT out MATCHES "size: 300" OR NOT out MATCHES "done\\.")
+if(NOT out MATCHES "${EXPECT}" OR NOT out MATCHES "done\\.")
     message(FATAL_ERROR "the program:\n${out}")
 endif()
 
-message(STATUS "a shared library reads the default library's data from its DLL")
+message(STATUS "export_${PROGRAM}.ts and import_${PROGRAM}.ts work together (-mm=${MM})")
