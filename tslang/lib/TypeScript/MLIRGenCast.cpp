@@ -3312,6 +3312,16 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             return cast(location, type, V(asString), genContext, disableStrictNullCheck);
         }
 
+        // and in a union with a string in it and no character: `let u: string | number = s[0]` (#2461)
+        if (auto unionType = dyn_cast<mlir_ts::UnionType>(type); unionType && mth.characterAsString(valueType) != valueType
+            && llvm::any_of(unionType.getTypes(), [](mlir::Type member) { return isa<mlir_ts::StringType>(member); })
+            && llvm::none_of(unionType.getTypes(), [](mlir::Type member) { return isa<mlir_ts::CharType>(member); }))
+        {
+            auto asString = cast(location, mth.characterAsString(valueType), value, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(asString)
+            return cast(location, type, V(asString), genContext, disableStrictNullCheck);
+        }
+
         // `const ch: char = 'a'`: a literal of one character is that character (#1574: the low byte of the text's address
         // was taken). Any other string is no character - s[0] is.
         auto unionOfChar = dyn_cast<mlir_ts::UnionType>(type);
