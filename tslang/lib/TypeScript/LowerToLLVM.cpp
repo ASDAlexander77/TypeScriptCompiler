@@ -2349,6 +2349,12 @@ class WeakRefDerefOpLowering : public TsLlvmPattern<mlir_ts::WeakRefDerefOp>
     }
 };
 
+static mlir::Value negate(ConversionPatternRewriter &rewriter, mlir::Location loc, mlir::Value flag)
+{
+    auto isTrue = rewriter.create<LLVM::ConstantOp>(loc, flag.getType(), rewriter.getIntegerAttr(flag.getType(), 1));
+    return rewriter.create<LLVM::XOrOp>(loc, flag, isTrue);
+}
+
 class StringCompareOpLowering : public TsLlvmPattern<mlir_ts::StringCompareOp>
 {
   public:
@@ -2368,8 +2374,9 @@ class StringCompareOpLowering : public TsLlvmPattern<mlir_ts::StringCompareOp>
 
         auto i8PtrTy = th.getPtrType();
 
-        // compare bodies
-        auto strcmpFuncOp = ch.getOrInsertFunction("strcmp", th.getFunctionType(th.getI32Type(), {i8PtrTy, i8PtrTy}));
+        auto code = (SyntaxKind)op.getCode();
+        auto isNotEquals = code == SyntaxKind::ExclamationEqualsToken || code == SyntaxKind::ExclamationEqualsEqualsToken;
+        auto isEquality = isNotEquals || code == SyntaxKind::EqualsEqualsToken || code == SyntaxKind::EqualsEqualsEqualsToken;
 
         // compare ptrs first
         auto intPtrType = llvmtch.getIntPtrType(0);
@@ -2388,7 +2395,14 @@ class StringCompareOpLowering : public TsLlvmPattern<mlir_ts::StringCompareOp>
             loc, th.getLLVMBoolType(), ptrCmpResult,
             [&](OpBuilder &builder, Location loc) {
                 // both not null
+                if (isEquality)
+                {
+                    auto equal = ch.StringsEqual(loc, transformed.getOp1(), transformed.getOp2());
+                    return isNotEquals ? negate(rewriter, loc, equal) : equal;
+                }
+
                 auto const0 = clh.createI32ConstantOf(0);
+                auto strcmpFuncOp = ch.getOrInsertFunction("strcmp", th.getFunctionType(th.getI32Type(), {i8PtrTy, i8PtrTy}));
                 auto compareResult =
                     rewriter.create<LLVM::CallOp>(loc, strcmpFuncOp, ValueRange{transformed.getOp1(), transformed.getOp2()});
 
@@ -2396,16 +2410,6 @@ class StringCompareOpLowering : public TsLlvmPattern<mlir_ts::StringCompareOp>
                 mlir::Value bodyCmpResult;
                 switch ((SyntaxKind)op.getCode())
                 {
-                case SyntaxKind::EqualsEqualsToken:
-                case SyntaxKind::EqualsEqualsEqualsToken:
-                    bodyCmpResult =
-                        rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, compareResult.getResult(), const0);
-                    break;
-                case SyntaxKind::ExclamationEqualsToken:
-                case SyntaxKind::ExclamationEqualsEqualsToken:
-                    bodyCmpResult =
-                        rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::ne, compareResult.getResult(), const0);
-                    break;
                 case SyntaxKind::GreaterThanToken:
                     bodyCmpResult = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::sgt,
                                                                   compareResult.getResult(), const0);
@@ -2561,7 +2565,13 @@ class AnyCompareOpLowering : public TsLlvmPattern<mlir_ts::AnyCompareOp>
         };
         return clh.conditionalExpressionLowering(
             loc, th.getLLVMBoolType(), bothStrings,
-            [&](OpBuilder &, Location) {
+            [&](OpBuilder &, Location) -> mlir::Value {
+                if (isEquality)
+                {
+                    auto equal = ch.StringsEqual(loc, al.UnboxAny(op1, i8PtrTy), al.UnboxAny(op2, i8PtrTy));
+                    return isNotEquals ? negate(rewriter, loc, equal) : equal;
+                }
+
                 auto strcmpFuncOp = ch.getOrInsertFunction("strcmp", th.getFunctionType(th.getI32Type(), {i8PtrTy, i8PtrTy}));
                 auto compareResult = rewriter.create<LLVM::CallOp>(
                     loc, strcmpFuncOp, ValueRange{al.UnboxAny(op1, i8PtrTy), al.UnboxAny(op2, i8PtrTy)});
@@ -2732,11 +2742,8 @@ class AnyCompareOpLowering : public TsLlvmPattern<mlir_ts::AnyCompareOp>
         };
 
         auto compareAsString = [&](mlir::Value strVal1, mlir::Value strVal2) {
-            auto strcmpFuncOp = ch.getOrInsertFunction("strcmp", th.getFunctionType(th.getI32Type(), {th.getPtrType(), th.getPtrType()}));
-            auto cmp = rewriter.create<LLVM::CallOp>(loc, strcmpFuncOp, ValueRange{strVal1, strVal2});
-            auto const0 = clh.createI32ConstantOf(0);
-            return (mlir::Value)rewriter.create<LLVM::ICmpOp>(
-                loc, isEquals ? LLVM::ICmpPredicate::eq : LLVM::ICmpPredicate::ne, cmp.getResult(), const0);
+            auto equal = ch.StringsEqual(loc, strVal1, strVal2);
+            return isEquals ? equal : negate(rewriter, loc, equal);
         };
 
         // number <-> string: coerce the string side with parseFloat
@@ -2842,10 +2849,7 @@ class AnyCompareOpLowering : public TsLlvmPattern<mlir_ts::AnyCompareOp>
                 return sameKindCompare(op, op1, op2, code, loc, al, clh, th, ch, llvmtch, rewriter);
             }
 
-            auto strcmpFuncOp = ch.getOrInsertFunction("strcmp", th.getFunctionType(th.getI32Type(), {th.getPtrType(), th.getPtrType()}));
-            auto tagCmp = rewriter.create<LLVM::CallOp>(loc, strcmpFuncOp, ValueRange{tag1, tag2});
-            auto const0 = clh.createI32ConstantOf(0);
-            auto tagsEqual = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, tagCmp.getResult(), const0);
+            auto tagsEqual = ch.StringsEqual(loc, tag1, tag2);
 
             return clh.conditionalExpressionLowering(
                 loc, th.getLLVMBoolType(), tagsEqual,

@@ -4188,6 +4188,48 @@ void defineDeviceStrcmp(llvm::Function &function)
     builder.CreateRet(result);
 }
 
+// C's memcmp (and bcmp, which LLVM makes of one asked only for equality) in the device module: bytes compared as
+// unsigned, up to the first that differs or `count` of them
+void defineDeviceMemcmp(llvm::Function &function)
+{
+    auto &context = function.getContext();
+    function.setLinkage(llvm::GlobalValue::InternalLinkage);
+    auto entry = llvm::BasicBlock::Create(context, "entry", &function);
+    auto loop = llvm::BasicBlock::Create(context, "loop", &function);
+    auto body = llvm::BasicBlock::Create(context, "body", &function);
+    auto next = llvm::BasicBlock::Create(context, "next", &function);
+    auto differ = llvm::BasicBlock::Create(context, "differ", &function);
+    auto same = llvm::BasicBlock::Create(context, "same", &function);
+    auto left = function.getArg(0);
+    auto right = function.getArg(1);
+    auto count = function.getArg(2);
+    auto i8 = llvm::Type::getInt8Ty(context);
+
+    llvm::IRBuilder<> builder(entry);
+    builder.CreateBr(loop);
+
+    builder.SetInsertPoint(loop);
+    auto index = builder.CreatePHI(count->getType(), 2);
+    index->addIncoming(llvm::ConstantInt::get(count->getType(), 0), entry);
+    builder.CreateCondBr(builder.CreateICmpULT(index, count), body, same);
+
+    builder.SetInsertPoint(body);
+    auto leftByte = builder.CreateLoad(i8, builder.CreateGEP(i8, left, index));
+    auto rightByte = builder.CreateLoad(i8, builder.CreateGEP(i8, right, index));
+    builder.CreateCondBr(builder.CreateICmpNE(leftByte, rightByte), differ, next);
+
+    builder.SetInsertPoint(next);
+    index->addIncoming(builder.CreateAdd(index, llvm::ConstantInt::get(count->getType(), 1)), next);
+    builder.CreateBr(loop);
+
+    builder.SetInsertPoint(differ);
+    builder.CreateRet(builder.CreateSub(builder.CreateZExt(leftByte, function.getReturnType()),
+                                        builder.CreateZExt(rightByte, function.getReturnType())));
+
+    builder.SetInsertPoint(same);
+    builder.CreateRet(llvm::ConstantInt::get(function.getReturnType(), 0));
+}
+
 // A function that calls itself (or a cycle of functions that call each other), called by a kernel, that makes
 // objects, calls Math.random or reads the program's variables: what those need goes through the functions the
 // kernel calls inlined (lowerKernelObjects, lowerHidden), and a call of itself cannot be. So in each such kernel the
@@ -5311,13 +5353,21 @@ llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &
     llvm::ModuleAnalysisManager objectsDceAnalyses;
     llvm::GlobalDCEPass().run(*device, objectsDceAnalyses);
 
-    // strcmp: a class's `.instanceOf` compares names with it (`s instanceof Square`), and `==` of strings (print's
-    // literal text, `"a" == s`). The strings a kernel has are the module's constants, which the GPU has too: the
-    // GPU's own, a loop over bytes
+    // memcmp: a class's `.instanceOf` compares names with it (`s instanceof Square`), and `==` of strings (print's
+    // literal text, `"a" == s`); strcmp: `<` of them. The strings a kernel has are the module's constants, which the
+    // GPU has too, with their lengths before them: the GPU's own, a loop over bytes
     if (auto strcmpFunction = device->getFunction("strcmp");
         strcmpFunction && strcmpFunction->isDeclaration() && !strcmpFunction->use_empty())
     {
         defineDeviceStrcmp(*strcmpFunction);
+    }
+
+    for (auto name : {"memcmp", "bcmp"})
+    {
+        if (auto compare = device->getFunction(name); compare && compare->isDeclaration() && !compare->use_empty())
+        {
+            defineDeviceMemcmp(*compare);
+        }
     }
 
     // what the steps since made (inlined, unrolled, resolved) counts nothing either

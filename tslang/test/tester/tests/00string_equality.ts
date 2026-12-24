@@ -1,0 +1,126 @@
+// Two strings are equal when they are as long and hold the same characters: compared by the stored length first (#2443),
+// and copied piece by piece without a call (#2446)
+function join(a: string, b: string): string { return a + b; }
+function same(a: any, b: any): boolean { return a === b; }
+function loose(a: any, b: any): boolean { return a == b; }
+
+function rank(word: string): number {
+    switch (word) {
+        case "": return 0;
+        case "a": return 1;
+        case "alpha": return 2;
+        case "alphb": return 3;
+        case "a longer text than a word or two": return 4;
+        case "a longer text than a word or twp": return 5;
+        default: return -1;
+    }
+}
+
+const words = ["", "a", "alpha", "alphb", "a longer text than a word or two", "a longer text than a word or twp"];
+for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    assert(rank(w) == i);
+    // made at run time, so another block of memory
+    for (let cut = 0; cut <= w.length; cut++) {
+        let left = "";
+        let right = "";
+        for (let k = 0; k < w.length; k++) {
+            if (k < cut) left += w[k]; else right += w[k];
+        }
+
+        const made = join(left, right);
+        assert(made.length == w.length);
+        assert(made === w && made == w && !(made !== w) && !(made != w));
+        assert(rank(made) == i);
+        assert(same(made, w) && loose(made, w));
+        assert(!(made < w) && made <= w && made >= w);
+    }
+
+    for (let j = 0; j < words.length; j++) {
+        assert((words[j] === w) == (i == j));
+        assert((words[j] !== w) == (i != j));
+        assert(same(words[j], w) == (i == j));
+    }
+}
+
+// a literal of each length, told from a text that differs in one character, whichever it is
+function lengthOf(text: string): number {
+    switch (text) {
+        case "a": return 1;
+        case "ab": return 2;
+        case "abc": return 3;
+        case "abcd": return 4;
+        case "abcde": return 5;
+        case "abcdef": return 6;
+        case "abcdefg": return 7;
+        case "abcdefgh": return 8;
+        case "abcdefghi": return 9;
+        case "abcdefghij": return 10;
+        case "abcdefghijk": return 11;
+        case "abcdefghijkl": return 12;
+        case "abcdefghijklm": return 13;
+        case "abcdefghijklmn": return 14;
+        case "abcdefghijklmno": return 15;
+        case "abcdefghijklmnop": return 16;
+        case "abcdefghijklmnopq": return 17;
+        case "abcdefghijklmnopqr": return 18;
+    }
+
+    return 0;
+}
+
+const letters = "abcdefghijklmnopqr";
+for (let n = 1; n <= letters.length; n++) {
+    let text = "";
+    for (let k = 0; k < n; k++) text += letters[k];
+    assert(lengthOf(text) == n);
+    for (let wrong = 0; wrong < n; wrong++) {
+        let other = "";
+        for (let k = 0; k < n; k++) other += k == wrong ? "#" : letters[k];
+        assert(lengthOf(other) == 0);
+    }
+}
+
+// one a part of the other, and with characters past ASCII
+assert(rank("alph") == -1 && rank("alphaa") == -1 && rank("b") == -1);
+assert("é" !== "è" && join("é", "è") === "éè");
+
+const none: string | null = null;
+const missing: string | undefined = undefined;
+const empty = join("", "");
+assert(none !== "" && missing !== "" && empty === "");
+assert(none === null && missing === undefined && none != empty);
+
+// a type's name, a union told apart by a string
+type Shape = { kind: "circle"; r: number } | { kind: "square"; side: number };
+function area(s: Shape): number { return s.kind === "circle" ? 3 * s.r * s.r : s.side * s.side; }
+assert(area({ kind: "circle", r: 2 }) == 12 && area({ kind: "square", side: 3 }) == 9);
+
+function kindOf(v: any): string {
+    if (typeof v == "number") return "n";
+    if (typeof v == "string") return "s";
+    if (typeof v == "boolean") return "b";
+    return "o";
+}
+
+assert(kindOf(1.5) == "n" && kindOf("x") == "s" && kindOf(true) == "b");
+assert(loose("12", 12) && !loose("12", 13) && !same("12", 12) && !loose("a", 1));
+
+// boxes that no one keeps (#2451): what they hold, not one box for two
+function add(a: any, b: any): number { return <number>a + <number>b; }
+let total: number = 0;
+for (let i = 0; i < 1000; i++) total = add(total, i);
+assert(total == 499500);
+
+class P { constructor(public a: number) {} }
+const kept: P[] = [];
+for (let i = 0; i < 100; i++) { const q = new P(-i); if (q.a <= 0) kept.push(new P(i)); }
+for (let i = 0; i < 100; i++) assert(kept[i].a == i);
+
+const x: number[] = [];
+const y: number[] = [];
+x.push(1);
+y.push(2);
+assert(x[0] == 1 && y[0] == 2 && x.length == 1);
+
+print("done.");

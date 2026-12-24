@@ -395,6 +395,190 @@ class LLVMCodeHelperBase
                                                  : (mlir::Value)rewriter.create<LLVM::ZExtOp>(loc, llvmIndexType, length);
     }
 
+    // Are two strings, neither of them null, the same text? `i1 __tslang_string_equals(ptr, ptr)`, internal to the module and
+    // inlined: the same string, or as many characters, and those alike, where strcmp was a call for each `case` of a
+    // switch (#2443). Beside a literal its length is a constant, and being the same string is not asked
+    // (`__tslang_text_equals`), which would only make the code longer; beside a short one see TextIs.
+    mlir::Value StringsEqual(mlir::Location loc, mlir::Value left, mlir::Value right)
+    {
+        TypeHelper th(rewriter);
+        TypeConverterHelper tch(typeConverter);
+        auto isShort = [](const std::optional<std::string> &literal) {
+            return literal && !literal->empty() && literal->size() <= SHORT_TEXT_LENGTH;
+        };
+        auto leftLiteral = literalTextOf(left);
+        auto rightLiteral = literalTextOf(right);
+        if (isShort(rightLiteral))
+        {
+            return TextIs(loc, left, *rightLiteral);
+        }
+
+        if (isShort(leftLiteral))
+        {
+            return TextIs(loc, right, *leftLiteral);
+        }
+
+        auto besideLiteral = leftLiteral || rightLiteral;
+        StringRef name = besideLiteral ? "__tslang_text_equals" : "__tslang_string_equals";
+        auto boolType = th.getLLVMBoolType();
+        auto parentModule = op->getParentOfType<ModuleOp>();
+        if (!LLVMGlobalsIndex::lookupOwnSymbolAs<LLVM::LLVMFuncOp>(compileOptions, parentModule, name))
+        {
+            auto ptrType = th.getPtrType();
+            auto llvmIndexType = tch.convertType(th.getIndexType());
+            OpBuilder::InsertionGuard insertGuard(rewriter);
+            auto noLoc = rewriter.getUnknownLoc();
+            rewriter.setInsertionPointToStart(parentModule.getBody());
+            auto helper = LLVMGlobalsIndex::createSymbol<LLVM::LLVMFuncOp>(
+                compileOptions, rewriter, noLoc, name, th.getFunctionType(boolType, {ptrType, ptrType}), LLVM::Linkage::Internal);
+            helper.setPassthroughAttr(rewriter.getStrArrayAttr({"inlinehint", "nounwind"}));
+            auto *entryBlock = helper.addEntryBlock(rewriter);
+            auto *lengthsBlock = rewriter.createBlock(&helper.getBody(), helper.getBody().end());
+            auto *textsBlock = rewriter.createBlock(&helper.getBody(), helper.getBody().end());
+            auto *resultBlock = rewriter.createBlock(&helper.getBody(), helper.getBody().end(), boolType, noLoc);
+
+            rewriter.setInsertionPointToStart(entryBlock);
+            auto a = entryBlock->getArgument(0);
+            auto b = entryBlock->getArgument(1);
+            if (besideLiteral)
+            {
+                rewriter.create<LLVM::BrOp>(noLoc, ValueRange{}, lengthsBlock);
+            }
+            else
+            {
+                mlir::Value same = rewriter.create<LLVM::ICmpOp>(noLoc, LLVM::ICmpPredicate::eq, a, b);
+                rewriter.create<LLVM::CondBrOp>(noLoc, same, resultBlock, ValueRange{same}, lengthsBlock, ValueRange{});
+            }
+
+            rewriter.setInsertionPointToStart(lengthsBlock);
+            auto length = loadStringLength(noLoc, b);
+            mlir::Value alike = rewriter.create<LLVM::ICmpOp>(noLoc, LLVM::ICmpPredicate::eq, loadStringLength(noLoc, a), length);
+            rewriter.create<LLVM::CondBrOp>(noLoc, alike, textsBlock, ValueRange{}, resultBlock, ValueRange{alike});
+
+            rewriter.setInsertionPointToStart(textsBlock);
+            // WebAssembly's host gives the program its C functions: no other one asked of it
+            auto compared = compileOptions.isWasm
+                ? callOrInsertFunction(noLoc, "strcmp", th.getFunctionType(th.getI32Type(), {ptrType, ptrType}), ValueRange{a, b})
+                : callOrInsertFunction(noLoc, "memcmp", th.getFunctionType(th.getI32Type(), {ptrType, ptrType, llvmIndexType}),
+                                       ValueRange{a, b, length});
+            auto zero = rewriter.create<LLVM::ConstantOp>(noLoc, th.getI32Type(), rewriter.getI32IntegerAttr(0));
+            mlir::Value equal = rewriter.create<LLVM::ICmpOp>(noLoc, LLVM::ICmpPredicate::eq, compared.getResult(), zero);
+            rewriter.create<LLVM::BrOp>(noLoc, ValueRange{equal}, resultBlock);
+
+            rewriter.setInsertionPointToStart(resultBlock);
+            rewriter.create<LLVM::ReturnOp>(noLoc, ValueRange{resultBlock->getArgument(0)});
+        }
+
+        return rewriter
+            .create<LLVM::CallOp>(loc, TypeRange{boolType}, FlatSymbolRefAttr::get(rewriter.getContext(), name), ValueRange{left, right})
+            .getResult();
+    }
+
+    // Is `text`, not null, the literal of 1 to 16 characters? Its length, and then its characters by the word, two at most
+    // (the last may go over the first again; the NUL at the end makes `s32` and its like one word). In a function of its
+    // own, always inlined: less code than a call of memcmp, so that the small function with the test - of what an `any`
+    // holds, of a union's `kind` - stays small enough to be inlined too (#2443, #2451).
+    static constexpr size_t SHORT_TEXT_LENGTH = 16;
+
+    mlir::Value TextIs(mlir::Location loc, mlir::Value text, StringRef literal)
+    {
+        TypeHelper th(rewriter);
+        TypeConverterHelper tch(typeConverter);
+        auto boolType = th.getLLVMBoolType();
+        auto ptrType = th.getPtrType();
+        auto name = "__tslang_text_is." + llvm::toHex(literal, /*LowerCase=*/true);
+        auto parentModule = op->getParentOfType<ModuleOp>();
+        if (!LLVMGlobalsIndex::lookupOwnSymbolAs<LLVM::LLVMFuncOp>(compileOptions, parentModule, name))
+        {
+            OpBuilder::InsertionGuard insertGuard(rewriter);
+            auto noLoc = rewriter.getUnknownLoc();
+            rewriter.setInsertionPointToStart(parentModule.getBody());
+            auto helper = LLVMGlobalsIndex::createSymbol<LLVM::LLVMFuncOp>(
+                compileOptions, rewriter, noLoc, name, th.getFunctionType(boolType, {ptrType}), LLVM::Linkage::Internal);
+            helper.setPassthroughAttr(rewriter.getStrArrayAttr({"alwaysinline", "nounwind"}));
+            auto *entryBlock = helper.addEntryBlock(rewriter);
+            auto *textBlock = rewriter.createBlock(&helper.getBody(), helper.getBody().end());
+            auto *resultBlock = rewriter.createBlock(&helper.getBody(), helper.getBody().end(), boolType, noLoc);
+
+            rewriter.setInsertionPointToStart(entryBlock);
+            auto argument = entryBlock->getArgument(0);
+            auto length = loadStringLength(noLoc, argument);
+            auto expectedLength =
+                rewriter.create<LLVM::ConstantOp>(noLoc, length.getType(), rewriter.getIntegerAttr(length.getType(), literal.size()));
+            mlir::Value isAsLong = rewriter.create<LLVM::ICmpOp>(noLoc, LLVM::ICmpPredicate::eq, length, expectedLength);
+            rewriter.create<LLVM::CondBrOp>(noLoc, isAsLong, textBlock, ValueRange{}, resultBlock, ValueRange{isAsLong});
+
+            rewriter.setInsertionPointToStart(textBlock);
+            // with the NUL, unless the characters are a whole number of words themselves
+            auto bytes = literal.str();
+            if (!llvm::isPowerOf2_64(bytes.size()))
+            {
+                bytes.push_back('\0');
+            }
+
+            auto wordSize = std::min<size_t>(llvm::bit_floor(bytes.size()), 8);
+            auto wordType = rewriter.getIntegerType(wordSize * 8);
+            // the bits in which the word at `offset` is another one
+            auto difference = [&](size_t offset) -> mlir::Value {
+                uint64_t expected = 0;
+                for (size_t index = 0; index < wordSize; index++)
+                {
+                    expected |= (uint64_t)(uint8_t)bytes[offset + index] << (index * 8);
+                }
+
+                mlir::Value address = argument;
+                if (offset > 0)
+                {
+                    address = rewriter.create<LLVM::GEPOp>(noLoc, ptrType, th.getI8Type(), argument,
+                                                           ArrayRef<LLVM::GEPArg>{(int32_t)offset});
+                }
+
+                auto word = rewriter.create<LLVM::LoadOp>(noLoc, wordType, address, /*alignment=*/1);
+                auto expectedWord = rewriter.create<LLVM::ConstantOp>(
+                    noLoc, wordType, rewriter.getIntegerAttr(wordType, mlir::APInt(wordSize * 8, expected)));
+                return rewriter.create<LLVM::XOrOp>(noLoc, word, expectedWord);
+            };
+
+            auto different = difference(0);
+            if (bytes.size() > wordSize)
+            {
+                different = rewriter.create<LLVM::OrOp>(noLoc, different, difference(bytes.size() - wordSize));
+            }
+
+            auto zero = rewriter.create<LLVM::ConstantOp>(noLoc, wordType, rewriter.getIntegerAttr(wordType, 0));
+            mlir::Value isEqual = rewriter.create<LLVM::ICmpOp>(noLoc, LLVM::ICmpPredicate::eq, different, zero);
+            rewriter.create<LLVM::BrOp>(noLoc, ValueRange{isEqual}, resultBlock);
+
+            rewriter.setInsertionPointToStart(resultBlock);
+            rewriter.create<LLVM::ReturnOp>(noLoc, ValueRange{resultBlock->getArgument(0)});
+        }
+
+        return rewriter.create<LLVM::CallOp>(loc, TypeRange{boolType}, FlatSymbolRefAttr::get(rewriter.getContext(), name), ValueRange{text})
+            .getResult();
+    }
+
+    // the text of a string's address that is a literal's (getOrCreateGlobalString)
+    std::optional<std::string> literalTextOf(mlir::Value text)
+    {
+        auto offset = text.getDefiningOp<LLVM::GEPOp>();
+        auto address = offset ? offset.getBase().getDefiningOp<LLVM::AddressOfOp>() : LLVM::AddressOfOp();
+        auto global = address ? lookupGlobal(op->getParentOfType<ModuleOp>(), address.getGlobalName()) : LLVM::GlobalOp();
+        auto block = global && global.getConstant() ? dyn_cast_or_null<mlir::StringAttr>(global.getValueOrNull()) : mlir::StringAttr();
+        if (!block || block.getValue().size() <= CompileOptions::heapBlockHeaderBytes)
+        {
+            return std::nullopt;
+        }
+
+        auto indices = offset.getRawConstantIndices();
+        if (!offset.getDynamicIndices().empty() || indices.size() != 2 || indices[0] != 0 ||
+            indices[1] != CompileOptions::heapBlockHeaderBytes)
+        {
+            return std::nullopt;
+        }
+
+        return block.getValue().drop_front(CompileOptions::heapBlockHeaderBytes).take_until([](char c) { return c == '\0'; }).str();
+    }
+
     // --check-string-length: a call of `void __tslang_check_string_length(ptr)`, internal to the module, which stops the
     // program when the stored length is not the text's
     void checkStringLength(mlir::Location loc, mlir::Value text)
