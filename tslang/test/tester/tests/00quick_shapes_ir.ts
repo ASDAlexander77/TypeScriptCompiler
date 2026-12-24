@@ -29,6 +29,7 @@ export function sumBoxes(n: int): number {
 
 // a remainder of whole numbers, and of a number that may be one
 export function seventh(i: int): number { const x: number = i; return x % 7; }
+// (a number less than the divisor is told without a division, #2464)
 export function tenth(x: number): number { return x % 10; }
 
 // a character compared as a string
