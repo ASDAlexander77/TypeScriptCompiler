@@ -6019,7 +6019,7 @@ genContext);
                     NodeArray<Expression> argumentsArray;
                     argumentsArray.push_back(nf.createIdentifier(S(INSTANCEOF_PARAM_NAME)));
                     cmpLogic =
-                        nf.createBinaryExpression(cmpRttiToParam, nf.createToken(SyntaxKind::BarBarToken),
+                        nf.createBinaryExpression(cmpLogic, nf.createToken(SyntaxKind::BarBarToken),
                                                   nf.createCallExpression(nf.createPropertyAccessExpression(
                                                                               nf.createToken(SyntaxKind::SuperKeyword),
                                                                               nf.createIdentifier(S(INSTANCEOF_NAME))),

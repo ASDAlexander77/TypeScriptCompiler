@@ -2301,7 +2301,8 @@ class OwnershipRoutineLogic
     // Reads the release routine out of the descriptor `tagValue` names and calls it on
     // `valueSlotPtr`, when the descriptor has one. This is the payoff of tags pointing into
     // descriptors: a value whose type is only known at run time can still be released.
-    void releaseViaDescriptor(mlir::Value tagValue, mlir::Value valueSlotPtr)
+    // `isInBox`: the value is in a block of the heap, so its address given to a call costs nothing
+    void releaseViaDescriptor(mlir::Value tagValue, mlir::Value valueSlotPtr, bool isInBox = false)
     {
         TypeHelper th(rewriter);
         TypeConverterHelper tch(typeConverter);
@@ -2317,13 +2318,55 @@ class OwnershipRoutineLogic
         auto releaseFn = rewriter.create<LLVM::LoadOp>(loc, th.getPtrType(), releasePtrSlot);
 
         emitIfNonNull(releaseFn, [&]() {
-            // indirect call: callee pointer is operand #0, the rest are call arguments, and
-            // AttrSizedOperandSegments needs that split set explicitly
-            mlir::SmallVector<mlir::Value> ops{releaseFn, valueSlotPtr};
-            auto callOp = rewriter.create<LLVM::CallOp>(loc, TypeRange{}, ops);
-            callOp.getProperties().setOperandSegmentSizes({static_cast<int32_t>(ops.size()), 0});
-            callOp.setOpBundleSizes({});
+            if (isInBox)
+            {
+                emitCallOfRelease(releaseFn, valueSlotPtr);
+            }
+            else
+            {
+                emitIndirectCall(releaseFn, valueSlotPtr);
+            }
         });
+    }
+
+    void emitIndirectCall(mlir::Value routine, mlir::Value slotPtr)
+    {
+        // callee pointer is operand #0, the rest are call arguments, and AttrSizedOperandSegments needs
+        // that split set explicitly
+        mlir::SmallVector<mlir::Value> ops{routine, slotPtr};
+        auto callOp = rewriter.create<LLVM::CallOp>(op->getLoc(), TypeRange{}, ops);
+        callOp.getProperties().setOperandSegmentSizes({static_cast<int32_t>(ops.size()), 0});
+        callOp.setOpBundleSizes({});
+    }
+
+    // `releaseFn(slotPtr)`, in a function of its own that is never inlined: LLVM makes the call a compare and a direct,
+    // inlined call for each of the routines there are, and an `any`'s release would be too large to be inlined itself in
+    // a program that has classes. Inlined, the box of a number that nothing keeps goes away (#2451).
+    void emitCallOfRelease(mlir::Value releaseFn, mlir::Value slotPtr)
+    {
+        TypeHelper th(rewriter);
+        auto loc = op->getLoc();
+        auto parentModule = op->getParentOfType<ModuleOp>();
+
+        const char *helperName = "__tslang_call_release";
+        if (!LLVMGlobalsIndex::lookupOwnSymbolAs<LLVM::LLVMFuncOp>(compileOptions, parentModule, helperName))
+        {
+            OpBuilder::InsertionGuard insertGuard(rewriter);
+            rewriter.setInsertionPointToStart(parentModule.getBody());
+
+            auto helper = LLVMGlobalsIndex::createSymbol<LLVM::LLVMFuncOp>(compileOptions, rewriter,
+                loc, helperName, th.getFunctionType(th.getVoidType(), {th.getPtrType(), th.getPtrType()}), LLVM::Linkage::Internal);
+            setOutOfLine(helper, /*cold=*/false);
+
+            auto *entryBlock = helper.addEntryBlock(rewriter);
+            rewriter.setInsertionPointToStart(entryBlock);
+            emitIndirectCall(entryBlock->getArgument(0), entryBlock->getArgument(1));
+            rewriter.create<LLVM::ReturnOp>(loc, ValueRange{});
+            dropDebugLocations(helper);
+        }
+
+        rewriter.create<LLVM::CallOp>(loc, TypeRange{}, FlatSymbolRefAttr::get(rewriter.getContext(), helperName),
+                                      ValueRange{releaseFn, slotPtr});
     }
 
     // Both directions for a value shaped { .., this, type } - an interface, and a bound or
@@ -2919,7 +2962,7 @@ class OwnershipRoutineLogic
                 auto dataSlot = rewriter.create<LLVM::GEPOp>(loc, ptrTy, anyStructType, boxValue,
                                                              ArrayRef<LLVM::GEPArg>{0, ANY_DATA});
 
-                releaseViaDescriptor(tagValue, dataSlot);
+                releaseViaDescriptor(tagValue, dataSlot, /*isInBox=*/true);
                 emitFreeBlock(boxValue);
             });
             return;

@@ -11429,7 +11429,9 @@ class MLIRGenImpl
                                   "return b < 0xC0 ? 1 : b >= 0xF0 ? 4 : b >= 0xE0 ? 3 : 2;\n"
                                   "}\n"
                                   "function __utf8_char_at<S>(s: S, i: int): string {\n"
+                                  // (an ASCII character's is one of the texts there are: no new string)
                                   "const n = __utf8_len(s, i);\n"
+                                  "if (n == 1) return <string>s[i];\n"
                                   "let r: string = \"\" + <string>s[i];\n"
                                   "for (let k = 1; k < n && i + k < s.length; k++) r = r + <string>s[i + k];\n"
                                   "return r;\n"

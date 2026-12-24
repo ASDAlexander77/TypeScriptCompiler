@@ -69,6 +69,10 @@
 #include "TypeScript/Pass/ArrayLoopIntBoundPass.h"
 #include "TypeScript/Pass/ArrayRangeCheckFormPass.h"
 #include "TypeScript/Pass/CharCodeAtPass.h"
+#include "TypeScript/Pass/CharacterTextPass.h"
+#include "TypeScript/Pass/InstanceOfPass.h"
+#include "TypeScript/Pass/LoopObjectPass.h"
+#include "TypeScript/Pass/IntegerRemainderPass.h"
 #include "TypeScript/Pass/IntegerSumPass.h"
 #include "TypeScript/Pass/LibraryMathPass.h"
 #include "TypeScript/Pass/FastReductionsPass.h"
@@ -1014,6 +1018,86 @@ struct RcPairEliminationPass : llvm::PassInfoMixin<RcPairEliminationPass>
     }
 };
 
+// -mm=rc: `text.charCodeAt(i)` holds a reference of `text`, a string read from a variable that others may write, while the
+// library's function runs (#2454): `tsretv_<type>(value)` before the call, `tsrelv_<type>(value)` after it. Where nothing
+// between the two calls anything that lets go of a reference, what holds the string holds it all the while.
+//
+// Only of a value read from memory that is no local: a new string, held by nobody, has a count of 0, and the pair is what
+// frees it.
+struct RcReadPairPass : llvm::PassInfoMixin<RcReadPairPass>
+{
+    static bool isHeldElsewhere(const llvm::Value *value)
+    {
+        auto *load = llvm::dyn_cast<llvm::LoadInst>(value);
+        return load && !llvm::isa<llvm::AllocaInst>(llvm::getUnderlyingObject(load->getPointerOperand()));
+    }
+
+    // the release of what `retain` took, on the one way there is to it; null when something on it may release
+    static llvm::Instruction *releaseOf(llvm::CallInst *retain, llvm::StringRef type)
+    {
+        auto *inst = retain->getNextNode();
+        while (inst)
+        {
+            llvm::StringRef other;
+            auto *call = llvm::dyn_cast<llvm::CallInst>(inst);
+            if (RcPairEliminationPass::isCountCall(*inst, "tsrelv_", &other))
+            {
+                return other == type && call->getArgOperand(0) == retain->getArgOperand(0) ? inst : nullptr;
+            }
+
+            if (auto *branch = llvm::dyn_cast<llvm::BranchInst>(inst))
+            {
+                auto *next = branch->getParent()->getUniqueSuccessor();
+                if (!next || next->getUniquePredecessor() != branch->getParent())
+                {
+                    return nullptr;
+                }
+
+                inst = &next->front();
+                continue;
+            }
+
+            if (inst->isTerminator()
+                || (call && !call->onlyReadsMemory() && !RcPairEliminationPass::isCountCall(*inst, "tsretv_")))
+            {
+                return nullptr;
+            }
+
+            inst = inst->getNextNode();
+        }
+
+        return nullptr;
+    }
+
+    llvm::PreservedAnalyses run(llvm::Function &func, llvm::FunctionAnalysisManager &)
+    {
+        auto erased = false;
+        for (auto changed = true; changed;)
+        {
+            changed = false;
+            for (auto &inst : llvm::make_early_inc_range(llvm::instructions(func)))
+            {
+                llvm::StringRef type;
+                if (!RcPairEliminationPass::isCountCall(inst, "tsretv_", &type) || !isHeldElsewhere(inst.getOperand(0)))
+                {
+                    continue;
+                }
+
+                if (auto *release = releaseOf(llvm::cast<llvm::CallInst>(&inst), type))
+                {
+                    release->eraseFromParent();
+                    inst.eraseFromParent();
+                    changed = erased = true;
+                    // (the release may be the instruction the walk goes on with)
+                    break;
+                }
+            }
+        }
+
+        return erased ? llvm::PreservedAnalyses::none() : llvm::PreservedAnalyses::all();
+    }
+};
+
 // wasm: a load or a store whose address is a function (at any constant offset) is on a path that never runs.
 // SpeculativeDirectCallPass tests a function value against every function of its type, and inlines each
 // one under its test; in a test the program never passes - IntIter's loop asking "is it foo3's `next`?" -
@@ -1408,8 +1492,10 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
                 pm.addPass(SpeculativeDirectCallPass());
             }
 
+            pm.addPass(ts::StringReadsPass());
             if (refCounted)
             {
+                pm.addPass(llvm::createModuleToFunctionPassAdaptor(RcReadPairPass()));
                 pm.addPass(RcPairEliminationPass());
             }
 
@@ -1417,6 +1503,7 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
             fpm.addPass(ts::CharCodeAtPass(blockHeaderBytes, aliasTags));
             fpm.addPass(ts::LibraryMathPass());
             fpm.addPass(llvm::SROAPass(llvm::SROAOptions::ModifyCFG));
+            fpm.addPass(ts::InstanceOfPass());
             fpm.addPass(llvm::JumpThreadingPass());
             pm.addPass(llvm::createModuleToFunctionPassAdaptor(std::move(fpm)));
         });
@@ -1426,6 +1513,7 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
             if (level == llvm::OptimizationLevel::O2 || level == llvm::OptimizationLevel::O3)
             {
                 fpm.addPass(ts::IntegerSumPass());
+                fpm.addPass(ts::CharacterTextPass());
             }
         });
 
@@ -1436,6 +1524,7 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
                 return;
             }
 
+            fpm.addPass(ts::LoopObjectPass());
             fpm.addPass(UnfoldSelectOverPhiPass());
             fpm.addPass(llvm::JumpThreadingPass());
         });
@@ -1461,6 +1550,9 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
             {
                 fpm.addPass(ts::FastReductionsPass());
             }
+
+            // (after the loops' own passes, which see one block; no loop with a call of fmod is vectorized)
+            fpm.addPass(ts::IntegerRemainderPass());
 
             if (!loopSplitting)
             {

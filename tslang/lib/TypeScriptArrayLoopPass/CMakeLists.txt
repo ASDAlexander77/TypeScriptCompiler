@@ -1,6 +1,7 @@
 set(LLVM_LINK_COMPONENTS
   Analysis
   Core
+  ScalarOpts
   Support
   TransformUtils
   )
@@ -11,9 +12,13 @@ add_llvm_library(TypeScriptArrayLoopPass
   ArrayNestAliasPass.cpp
   ArrayRangeCheckFormPass.cpp
   CharCodeAtPass.cpp
+  CharacterTextPass.cpp
   FastReductionsPass.cpp
+  InstanceOfPass.cpp
+  IntegerRemainderPass.cpp
   IntegerSumPass.cpp
   LibraryMathPass.cpp
+  LoopObjectPass.cpp
 
   ADDITIONAL_HEADER_DIRS
 
