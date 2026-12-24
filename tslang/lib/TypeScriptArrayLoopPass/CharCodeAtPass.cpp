@@ -21,6 +21,15 @@ bool isCharCodeAt(const CallBase &call)
            call.getType()->isDoubleTy();
 }
 
+// a read of a string's stored length, by its tag (LowerToLLVM/AliasTags.h)
+bool isStringLength(const LoadInst &load)
+{
+    auto *tag = load.getMetadata(LLVMContext::MD_tbaa);
+    auto *type = tag && tag->getNumOperands() > 1 ? dyn_cast_or_null<MDNode>(tag->getOperand(1)) : nullptr;
+    auto *name = type && type->getNumOperands() > 0 ? dyn_cast_or_null<MDString>(type->getOperand(0)) : nullptr;
+    return name && name->getString() == "string length" && load.getType()->isIntegerTy(32);
+}
+
 } // namespace
 
 PreservedAnalyses ts::CharCodeAtPass::run(Function &F, FunctionAnalysisManager &FAM)
@@ -34,10 +43,6 @@ PreservedAnalyses ts::CharCodeAtPass::run(Function &F, FunctionAnalysisManager &
         }
     }
 
-    if (codes.empty())
-    {
-        return PreservedAnalyses::all();
-    }
 
     for (auto *code : codes)
     {
@@ -74,5 +79,17 @@ PreservedAnalyses ts::CharCodeAtPass::run(Function &F, FunctionAnalysisManager &
         code->eraseFromParent();
     }
 
-    return PreservedAnalyses::none();
+    // No length is negative (a text is shorter than 2 GB): an index counted up to one does not wrap, so in a loop over the
+    // characters the test of `within` is true, and the loop is vectorized (#2444)
+    auto changed = !codes.empty();
+    for (auto &instruction : instructions(F))
+    {
+        if (auto *load = dyn_cast<LoadInst>(&instruction); load && isStringLength(*load))
+        {
+            load->setMetadata(LLVMContext::MD_range, MDBuilder(F.getContext()).createRange(APInt(32, 0), APInt::getSignedMaxValue(32)));
+            changed = true;
+        }
+    }
+
+    return changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
 }
