@@ -12524,7 +12524,7 @@ add_test(NAME test-string-length-defaultlib-ir
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/string-length-ir.cmake")
 set_tests_properties(test-string-length-defaultlib-ir PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
 foreach(mm gc rc none own)
-    foreach(name 00string_length_once 00string_length_changes 00string_stored_length 00c_text_pointer 00cpp_text_parameter 00number_text)
+    foreach(name 00string_length_once 00string_length_changes 00string_stored_length 00c_text_pointer 00cpp_text_parameter 00number_text 00class_value_no_warning)
         tslang_add_test(NAME test-jit-${name}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${name}.ts")
         tslang_add_test(NAME test-compile-${name}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${name}.ts")
     endforeach()
@@ -12535,6 +12535,14 @@ add_test(NAME test-compile-c-text-warning
                  "${PROJECT_SOURCE_DIR}/test/tester/tests/c_text_warning.ts" -o "${CMAKE_CURRENT_BINARY_DIR}/c-text-warning.obj")
 set_tests_properties(test-compile-c-text-warning PROPERTIES PASS_REGULAR_EXPRESSION "ts:10:10: warning: C would call.*ts:14:5: warning: the C function may put"
                                                             FAIL_REGULAR_EXPRESSION "ts:11:|ts:17:|Stack dump|Assertion failed")
+# ...nor a class used as a value, whose constructor the compiler keeps in a table of its own (#2435): test-runner's --nowarn
+# hides warnings, so it is compiled here without it
+foreach(mm gc rc none own)
+    add_test(NAME test-compile-class-value-no-warning-${mm}
+             COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=${mm}
+                     "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_value_no_warning.ts" -o "${CMAKE_CURRENT_BINARY_DIR}/class-value-no-warning-${mm}.obj")
+    set_tests_properties(test-compile-class-value-no-warning-${mm} PROPERTIES FAIL_REGULAR_EXPRESSION "warning:|error:|Stack dump|Assertion failed")
+endforeach()
 # compiled only: under the JIT the collector is the runtime DLL's, set up by jitEnableGCThreads
 tslang_add_test(NAME test-compile-00gc_few_collections COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00gc_few_collections.ts")
 

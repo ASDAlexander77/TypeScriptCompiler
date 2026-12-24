@@ -2889,6 +2889,15 @@ class MLIRGenImpl
         }
     }
 
+    // A function's address as the compiler keeps it in its own tables (an accessor's cell, a class used as a value) and
+    // compares it: not one the program hands out
+    mlir::Value functionAddressForItself(mlir::Location location, mlir::Value function)
+    {
+        auto address = builder.create<mlir_ts::CastOp>(location, getOpaqueType(), function);
+        address->setAttr(OWN_FUNCTION_ADDRESS_ATTR_NAME, builder.getUnitAttr());
+        return address;
+    }
+
     // Text that C gives the program some other way than as a call's result has no length in front of it, and nothing here
     // can copy it: what a callback is called with, and what a C function puts in a string variable whose address it was
     // given. 'Ref<char>' is the type for it: a warning.
@@ -2905,7 +2914,8 @@ class MLIRGenImpl
         };
 
         theModule.walk([&](mlir_ts::CastOp cast) {
-            if (isa<mlir_ts::OpaqueType>(cast.getRes().getType()) && takesString(cast.getIn().getType()))
+            if (isa<mlir_ts::OpaqueType>(cast.getRes().getType()) && takesString(cast.getIn().getType())
+                && !cast->hasAttr(OWN_FUNCTION_ADDRESS_ATTR_NAME))
             {
                 warnOfCallback(cast.getLoc());
             }

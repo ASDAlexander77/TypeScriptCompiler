@@ -7185,7 +7185,7 @@ genContext);
                         }
 
                         auto methodValue = methodSymbolValue(location, methodInfo, genContext);
-                        return methodValue ? builder.create<mlir_ts::CastOp>(location, getOpaqueType(), methodValue) : mlir::Value();
+                        return methodValue ? functionAddressForItself(location, methodValue) : mlir::Value();
                     };
 
                     auto getterValue = accessorValue(accessorsForField.get);
@@ -8429,7 +8429,7 @@ genContext);
                 value = builder.create<mlir_ts::LoadOp>(location, refType.getElementType(), value);
             }
 
-            return builder.create<mlir_ts::CastOp>(location, opaqueType, value);
+            return functionAddressForItself(location, value);
         };
         auto functionAddress = [&](MethodInfo *methodInfo) -> mlir::Value {
             if (!methodInfo)
@@ -8455,7 +8455,7 @@ genContext);
 
             auto symbolRefOp = builder.create<mlir_ts::SymbolRefOp>(
                 location, methodInfo->funcType, mlir::FlatSymbolRefAttr::get(builder.getContext(), methodInfo->funcName));
-            return builder.create<mlir_ts::CastOp>(location, opaqueType, symbolRefOp);
+            return functionAddressForItself(location, symbolRefOp);
         };
 
         // the vtable, for a static read through the value (an abstract class has one for that)

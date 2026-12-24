@@ -14020,7 +14020,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             return mlir::Value();
         }
 
-        return builder.create<mlir_ts::CastOp>(location, getOpaqueType(), value);
+        return functionAddressForItself(location, value);
     }
 
     mlir::Value MLIRGenImpl::functionNameText(mlir::Location location, mlir::Value value)
@@ -14096,7 +14096,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         for (auto &[symbol, type] : taken)
         {
             auto function = builder.create<mlir_ts::SymbolRefOp>(location, type, mlir::FlatSymbolRefAttr::get(symbol));
-            auto ofFunction = builder.create<mlir_ts::CastOp>(location, getOpaqueType(), function);
+            auto ofFunction = functionAddressForItself(location, function);
             auto same = builder.create<mlir_ts::LogicalBinaryOp>(location, getBooleanType(),
                                                                  builder.getI32IntegerAttr((int)SyntaxKind::EqualsEqualsToken),
                                                                  address, ofFunction);
