@@ -32,7 +32,7 @@ PACKAGE=$WORK_DIR/$NAME.tar.xz
 mkdir -p "$WORK_DIR" "$PREFIX"
 if [ ! -f "$PACKAGE" ]; then
     echo "Downloading $NAME.tar.xz"
-    curl -fsSL --retry 3 -o "$PACKAGE.part" \
+    curl -fsSL --retry 5 --retry-all-errors -o "$PACKAGE.part" \
         "https://github.com/llvm/llvm-project/releases/download/llvmorg-$VERSION/$NAME.tar.xz"
     mv "$PACKAGE.part" "$PACKAGE"
 fi
