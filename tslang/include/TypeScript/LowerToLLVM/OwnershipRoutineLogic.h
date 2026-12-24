@@ -2317,13 +2317,43 @@ class OwnershipRoutineLogic
         auto releaseFn = rewriter.create<LLVM::LoadOp>(loc, th.getPtrType(), releasePtrSlot);
 
         emitIfNonNull(releaseFn, [&]() {
+            emitCallOfRelease(releaseFn, valueSlotPtr);
+        });
+    }
+
+    // `releaseFn(slotPtr)`, in a function of its own that is never inlined: LLVM makes the call a compare and a direct,
+    // inlined call for each of the routines there are, and an `any`'s release would be too large to be inlined itself in
+    // a program that has classes. Inlined, the box of a number that nothing keeps goes away (#2451).
+    void emitCallOfRelease(mlir::Value releaseFn, mlir::Value slotPtr)
+    {
+        TypeHelper th(rewriter);
+        auto loc = op->getLoc();
+        auto parentModule = op->getParentOfType<ModuleOp>();
+
+        const char *helperName = "__tslang_call_release";
+        if (!LLVMGlobalsIndex::lookupOwnSymbolAs<LLVM::LLVMFuncOp>(compileOptions, parentModule, helperName))
+        {
+            OpBuilder::InsertionGuard insertGuard(rewriter);
+            rewriter.setInsertionPointToStart(parentModule.getBody());
+
+            auto helper = LLVMGlobalsIndex::createSymbol<LLVM::LLVMFuncOp>(compileOptions, rewriter,
+                loc, helperName, th.getFunctionType(th.getVoidType(), {th.getPtrType(), th.getPtrType()}), LLVM::Linkage::Internal);
+            setOutOfLine(helper, /*cold=*/false);
+
+            auto *entryBlock = helper.addEntryBlock(rewriter);
+            rewriter.setInsertionPointToStart(entryBlock);
             // indirect call: callee pointer is operand #0, the rest are call arguments, and
             // AttrSizedOperandSegments needs that split set explicitly
-            mlir::SmallVector<mlir::Value> ops{releaseFn, valueSlotPtr};
+            mlir::SmallVector<mlir::Value> ops{entryBlock->getArgument(0), entryBlock->getArgument(1)};
             auto callOp = rewriter.create<LLVM::CallOp>(loc, TypeRange{}, ops);
             callOp.getProperties().setOperandSegmentSizes({static_cast<int32_t>(ops.size()), 0});
             callOp.setOpBundleSizes({});
-        });
+            rewriter.create<LLVM::ReturnOp>(loc, ValueRange{});
+            dropDebugLocations(helper);
+        }
+
+        rewriter.create<LLVM::CallOp>(loc, TypeRange{}, FlatSymbolRefAttr::get(rewriter.getContext(), helperName),
+                                      ValueRange{releaseFn, slotPtr});
     }
 
     // Both directions for a value shaped { .., this, type } - an interface, and a bound or
