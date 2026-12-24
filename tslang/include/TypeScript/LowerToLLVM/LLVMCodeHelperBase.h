@@ -314,11 +314,45 @@ class LLVMCodeHelperBase
         auto llvmIndexType = count.getType();
         if (compileOptions.isWindows)
         {
-            // errno_t memcpy_s(void *dest, size_t destSize, const void *src, size_t count)
-            auto memcpySFuncOp = getOrInsertFunction(
-                "memcpy_s",
-                th.getFunctionType(rewriter.getI32Type(), {th.getPtrType(), llvmIndexType, th.getPtrType(), llvmIndexType}));
-            rewriter.create<LLVM::CallOp>(loc, memcpySFuncOp, ValueRange{dest, destSize, src, count});
+            // `void __tslang_copy(ptr dest, size destSize, ptr src, size count)`, internal to the module and inlined: a
+            // plain copy where it fits, which LLVM makes a move or two of when it is short. memcpy_s, a function LLVM
+            // does not know, was a call for each piece of a text (#2446)
+            constexpr auto name = "__tslang_copy";
+            auto copyType = th.getFunctionType(th.getVoidType(), {th.getPtrType(), llvmIndexType, th.getPtrType(), llvmIndexType});
+            auto parentModule = op->getParentOfType<ModuleOp>();
+            if (!LLVMGlobalsIndex::lookupOwnSymbolAs<LLVM::LLVMFuncOp>(compileOptions, parentModule, name))
+            {
+                // errno_t memcpy_s(void *dest, size_t destSize, const void *src, size_t count)
+                auto memcpySFuncOp = getOrInsertFunction(
+                    "memcpy_s",
+                    th.getFunctionType(rewriter.getI32Type(), {th.getPtrType(), llvmIndexType, th.getPtrType(), llvmIndexType}));
+
+                OpBuilder::InsertionGuard insertGuard(rewriter);
+                auto noLoc = rewriter.getUnknownLoc();
+                rewriter.setInsertionPointToStart(parentModule.getBody());
+                auto helper = LLVMGlobalsIndex::createSymbol<LLVM::LLVMFuncOp>(compileOptions, rewriter, noLoc, name, copyType,
+                                                                               LLVM::Linkage::Internal);
+                helper.setPassthroughAttr(rewriter.getStrArrayAttr({"inlinehint", "nounwind"}));
+                auto *entryBlock = helper.addEntryBlock(rewriter);
+                auto *fitsBlock = rewriter.createBlock(&helper.getBody(), helper.getBody().end());
+                auto *endsBlock = rewriter.createBlock(&helper.getBody(), helper.getBody().end());
+                auto arguments = entryBlock->getArguments();
+
+                rewriter.setInsertionPointToStart(entryBlock);
+                auto fits = rewriter.create<LLVM::ICmpOp>(noLoc, LLVM::ICmpPredicate::ule, arguments[3], arguments[1]);
+                rewriter.create<LLVM::CondBrOp>(noLoc, fits, fitsBlock, endsBlock);
+
+                rewriter.setInsertionPointToStart(fitsBlock);
+                rewriter.create<LLVM::MemcpyOp>(noLoc, arguments[0], arguments[2], arguments[3], /*isVolatile=*/false);
+                rewriter.create<LLVM::ReturnOp>(noLoc, ValueRange{});
+
+                rewriter.setInsertionPointToStart(endsBlock);
+                rewriter.create<LLVM::CallOp>(noLoc, memcpySFuncOp, ValueRange(arguments));
+                rewriter.create<LLVM::ReturnOp>(noLoc, ValueRange{});
+            }
+
+            rewriter.create<LLVM::CallOp>(loc, TypeRange{}, FlatSymbolRefAttr::get(rewriter.getContext(), name),
+                                          ValueRange{dest, destSize, src, count});
             return;
         }
 
