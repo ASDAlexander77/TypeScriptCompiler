@@ -95,6 +95,72 @@ class ArrayLayout : public LLVMCodeHelperBase
         return fieldAddress(arrayType, header, ARRAY_CAPACITY_INDEX);
     }
 
+    // whether a value of `type` holds no pointer. An integer as wide as one may be one, and bytes are raw memory, where a
+    // program may keep some
+    static bool holdsNoPointer(mlir::Type type, unsigned pointerBits)
+    {
+        if (auto integerType = dyn_cast<mlir::IntegerType>(type))
+        {
+            return integerType.getWidth() < pointerBits && integerType.getWidth() != 8;
+        }
+
+        if (auto structType = dyn_cast<LLVM::LLVMStructType>(type))
+        {
+            return !structType.isOpaque() && !structType.getBody().empty()
+                   && llvm::all_of(structType.getBody(), [&](mlir::Type field) { return holdsNoPointer(field, pointerBits); });
+        }
+
+        return isa<mlir::FloatType>(type);
+    }
+
+    // The collector reads no elements of numbers (#2452): under gc their block is one it does not scan, which is not
+    // cleared either. Growing a block keeps its kind.
+    bool isDataUnscanned(mlir_ts::ArrayType arrayType)
+    {
+        TypeHelper th(rewriter);
+        auto indexType = cast<mlir::IntegerType>(typeConverter->convertType(th.getIndexType()));
+        return compileOptions.memoryModel == MemoryModelGC && holdsNoPointer(typeConverter->convertType(arrayType.getElementType()), indexType.getWidth());
+    }
+
+    // a block for the elements of an array
+    mlir::Value allocateData(mlir_ts::ArrayType arrayType, mlir::Value bytes, MemoryAllocSet mode = MemoryAllocSet::None)
+    {
+        if (!isDataUnscanned(arrayType))
+        {
+            return MemoryAlloc(bytes, mode);
+        }
+
+        auto data = MemoryAlloc(bytes, MemoryAllocSet::Atomic);
+        if (mode == MemoryAllocSet::Zero)
+        {
+            TypeHelper th(rewriter);
+            auto loc = op->getLoc();
+            rewriter.create<LLVM::MemsetOp>(
+                loc, data, rewriter.create<LLVM::ConstantOp>(loc, th.getI8Type(), rewriter.getI8IntegerAttr(0)), bytes,
+                /*isVolatile=*/false);
+        }
+
+        return data;
+    }
+
+    // the block with `bytes` for the elements, moved; a new one for null
+    mlir::Value growData(mlir_ts::ArrayType arrayType, mlir::Value data, mlir::Value bytes)
+    {
+        if (!isDataUnscanned(arrayType))
+        {
+            return MemoryRealloc(data, bytes);
+        }
+
+        TypeHelper th(rewriter);
+        CodeLogicHelper clh(op, rewriter);
+        auto loc = op->getLoc();
+        auto isNull = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, data, rewriter.create<LLVM::ZeroOp>(loc, th.getPtrType()));
+        return clh.conditionalExpressionLowering(
+            loc, th.getPtrType(), isNull,
+            [&](OpBuilder &, Location) -> mlir::Value { return MemoryAlloc(bytes, MemoryAllocSet::Atomic); },
+            [&](OpBuilder &, Location) -> mlir::Value { return MemoryRealloc(data, bytes); });
+    }
+
     // room for `needed` elements in the non-null `header` (spec section 6): when `needed` is past
     // the capacity, the data block grows to max(4, 2 * capacity, needed) elements and what lies
     // past the old capacity is zeroed. Returns the data pointer, already stored in the header.
@@ -142,7 +208,7 @@ class ArrayLayout : public LLVMCodeHelperBase
 
                 checkLength(needed);
                 auto newBytes = bytesFor(arrayType, newCapacity);
-                auto grown = MemoryRealloc(currentData, newBytes);
+                auto grown = growData(arrayType, currentData, newBytes);
                 checkAllocated(grown, newBytes);
 
                 auto sizeOfElement = rewriter.create<mlir_ts::DialectCastOp>(

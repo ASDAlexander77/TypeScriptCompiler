@@ -1451,11 +1451,17 @@ class CastLogicHelper
             return layout.zero(arrayTypeTs);
         }
 
+        // (no block for `[]`: its first growth makes one)
+        if (size == 0)
+        {
+            return layout.make(arrayTypeTs, rewriter.create<LLVM::ZeroOp>(loc, th.getPtrType()), sizeValue);
+        }
+
         // a constant array's data is static: the array gets a copy of it, so a push reallocates
         // the copy and never the read-only original
         auto arrayValueSize = TypeHelper::arrayTypeOf(llvmSrcElementType, size);
         auto bytesSize = rewriter.create<mlir_ts::SizeOfOp>(loc, th.getIndexType(), arrayValueSize);
-        auto copyAllocated = ch.MemoryAlloc(bytesSize);
+        auto copyAllocated = layout.allocateData(arrayTypeTs, bytesSize);
         rewriter.create<mlir_ts::MemoryCopyOp>(loc, copyAllocated, in, bytesSize);
 
         return layout.make(arrayTypeTs, copyAllocated, sizeValue);

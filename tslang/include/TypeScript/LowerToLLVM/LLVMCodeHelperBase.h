@@ -248,6 +248,49 @@ class LLVMCodeHelperBase
     }
 
   public:
+    // The text of one character: one of the 256 there are, each a block like a literal's, in a table of 16 bytes a text
+    // (the header, the character, the NUL after it). `s[i]` and each ASCII character of `for (const c of s)` made a new
+    // string each time (#2445). The zero character's is no text: its length is 0
+    mlir::Value getCharacterText(mlir::Location loc, mlir::Value character)
+    {
+        constexpr auto name = "__tslang_character_texts";
+        constexpr auto textBytes = 2 * CompileOptions::heapBlockHeaderBytes;
+        TypeHelper th(rewriter);
+        auto parentModule = op->getParentOfType<ModuleOp>();
+        auto table = lookupGlobal(parentModule, name);
+        if (!table)
+        {
+            std::string texts;
+            for (unsigned code = 0; code < 256; code++)
+            {
+                std::string text(textBytes, '\0');
+                text[0] = code ? 1 : 0;
+                std::fill_n(text.begin() + CompileOptions::heapBlockHeaderBytes - CompileOptions::heapBlockCountBytes,
+                            CompileOptions::heapBlockCountBytes, static_cast<char>(0xFF));
+                text[CompileOptions::heapBlockHeaderBytes] = static_cast<char>(code);
+                texts += text;
+            }
+
+            OpBuilder::InsertionGuard insertGuard(rewriter);
+            rewriter.setInsertionPointToStart(parentModule.getBody());
+            seekLast<StringAttr>(parentModule.getBody());
+            table = createGlobal(loc, th.getArrayType(th.getI8Type(), texts.size()), true, LLVM::Linkage::Internal, name,
+                                 rewriter.getStringAttr(texts));
+            table.setAlignment(textBytes);
+        }
+
+        auto indexType = rewriter.getI32Type();
+        auto constantOf = [&](int64_t value) -> mlir::Value {
+            return rewriter.create<LLVM::ConstantOp>(loc, indexType, rewriter.getIntegerAttr(indexType, value));
+        };
+        mlir::Value code = rewriter.create<LLVM::ZExtOp>(loc, indexType, character);
+        mlir::Value place = rewriter.create<LLVM::AddOp>(
+            loc, rewriter.create<LLVM::MulOp>(loc, code, constantOf(textBytes)), constantOf(CompileOptions::heapBlockHeaderBytes));
+        mlir::Value tablePtr = rewriter.create<LLVM::AddressOfOp>(loc, table);
+        return rewriter.create<LLVM::GEPOp>(loc, th.getPtrType(), th.getI8Type(), tablePtr, ValueRange{place},
+                                            LLVM::GEPNoWrapFlags::inbounds);
+    }
+
     mlir::Value getOrCreateGlobalString(std::string value)
     {
         return getOrCreateGlobalString(getStorageStringName(value), value);

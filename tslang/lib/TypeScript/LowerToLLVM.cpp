@@ -2092,7 +2092,7 @@ class StringCopyOpLowering : public TsLlvmPattern<mlir_ts::StringCopyOp>
             ArrayLayout al(op, rewriter, getTypeConverter(), tsLlvmContext->compileOptions);
             auto length = al.length(arrayType, in);
             auto bytes = al.bytesFor(arrayType, length);
-            auto data = ch.MemoryAlloc(bytes);
+            auto data = al.allocateData(arrayType, bytes);
             ch.MemoryCopy(data, bytes, al.data(arrayType, in), bytes);
             rewriter.replaceOp(op, ValueRange{al.make(arrayType, data, length)});
             return success();
@@ -2962,40 +2962,8 @@ class CharToStringOpLowering : public TsLlvmPattern<mlir_ts::CharToStringOp>
     LogicalResult matchAndRewrite(mlir_ts::CharToStringOp op, Adaptor transformed,
                                   ConversionPatternRewriter &rewriter) const final
     {
-        
-
-        TypeHelper th(rewriter);
-        CodeLogicHelper clh(op, rewriter);
         LLVMCodeHelper ch(op, rewriter, typeConverter, tsLlvmContext->compileOptions);
-
-        auto loc = op->getLoc();
-
-        auto charType = mlir_ts::CharType::get(rewriter.getContext());
-
-        auto i8PtrTy = th.getPtrType();
-
-        auto bufferSizeValue = clh.createI64ConstantOf(2);
-        // TODO: review it, !! we can't allocate it in stack - otherwise when returned back from function, it will be poisned
-        // TODO: maybe you need to add mechanizm to convert stack values to heap when returned from function
-        //auto newStringValue = ch.Alloca(i8PtrTy, bufferSizeValue, true);
-        auto newStringValue = ch.StringAlloc(bufferSizeValue);
-
-        auto index0Value = clh.createI32ConstantOf(0);
-        auto index1Value = clh.createI32ConstantOf(1);
-        auto nullCharValue = clh.createI8ConstantOf(0);
-        auto addr0 = ch.GetAddressOfArrayElement(charType, newStringValue.getType(), newStringValue, index0Value);
-        rewriter.create<LLVM::StoreOp>(loc, transformed.getOp(), addr0);
-        auto addr1 = ch.GetAddressOfArrayElement(charType, newStringValue.getType(), newStringValue, index1Value);
-        rewriter.create<LLVM::StoreOp>(loc, nullCharValue, addr1);
-
-        // one, but none for the zero character: text ends there
-        TypeConverterHelper tch(getTypeConverter());
-        auto isText = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::ne, transformed.getOp(), nullCharValue);
-        ch.setStringLength(loc, newStringValue,
-                           rewriter.create<LLVM::ZExtOp>(loc, tch.convertType(th.getIndexType()), isText));
-
-        rewriter.replaceOp(op, ValueRange{newStringValue});
-
+        rewriter.replaceOp(op, ch.getCharacterText(op->getLoc(), transformed.getOp()));
         return success();
     }
 };
@@ -6040,9 +6008,12 @@ struct CreateArrayOpLowering : public TsLlvmPattern<mlir_ts::CreateArrayOp>
 
         // a promoted literal: the elements in a block in the frame, immortal like a heap block that
         // is never freed (StackBlockAlloc)
+        // (none for `[]`: its first growth makes one)
         auto onStack = createArrayOp->hasAttr(STACK_ALLOC_ATTR_NAME);
-        auto allocated = onStack ? ch.StackBlockAlloc(TypeHelper::arrayTypeOf(llvmElementType, createArrayOp.getItems().size()))
-                                 : ch.MemoryAlloc(multSizeOfTypeValue);
+        ArrayLayout layout(createArrayOp, rewriter, getTypeConverter(), tsLlvmContext->compileOptions);
+        mlir::Value allocated = onStack ? ch.StackBlockAlloc(TypeHelper::arrayTypeOf(llvmElementType, createArrayOp.getItems().size()))
+                                 : createArrayOp.getItems().empty() ? rewriter.create<LLVM::ZeroOp>(loc, th.getPtrType()).getResult()
+                                 : layout.allocateData(arrayType, multSizeOfTypeValue);
 
         mlir::Value index = clh.createIndexConstantOf(llvmIndexType, 0);
         auto next = false;
@@ -6074,7 +6045,6 @@ struct CreateArrayOpLowering : public TsLlvmPattern<mlir_ts::CreateArrayOp>
             next = true;
         }
 
-        ArrayLayout layout(createArrayOp, rewriter, getTypeConverter(), tsLlvmContext->compileOptions);
         if (onStack)
         {
             // its header too: nothing counts either block, nothing frees them
@@ -6163,7 +6133,7 @@ struct NewArrayOpLowering : public TsLlvmPattern<mlir_ts::NewArrayOp>
 
         // zeroed: its elements are not set yet, and under `-mm=rc` the first store into one
         // releases what the slot held - `malloc`'s leftovers would be released as a reference
-        auto allocated = ch.MemoryAlloc(multSizeOfTypeValue, MemoryAllocSet::Zero);
+        auto allocated = layout.allocateData(arrayType, multSizeOfTypeValue, MemoryAllocSet::Zero);
         layout.checkAllocated(allocated, multSizeOfTypeValue);
 
         auto structValue3 = layout.make(arrayType, allocated, transformed.getCount());
@@ -6576,7 +6546,7 @@ struct ArraySpliceOpLowering : public TsLlvmPattern<mlir_ts::ArraySpliceOp>
         else
         {
             auto removedBytes = layout.bytesFor(arrayType, decSizeAsLLVMType);
-            auto removedData = ch.MemoryAlloc(removedBytes, MemoryAllocSet::None);
+            auto removedData = layout.allocateData(arrayType, removedBytes);
             layout.checkAllocated(removedData, removedBytes);
 
             auto removedFrom = rewriter.create<LLVM::GEPOp>(loc, ptrType, llvmElementType, currentPtr, ValueRange{startIndexAsLLVMType});
@@ -6729,7 +6699,7 @@ struct ArrayViewOpLowering : public TsLlvmPattern<mlir_ts::ArrayViewOp>
         auto sizeOfTypeValueMLIR = rewriter.create<mlir_ts::SizeOfOp>(loc, th.getIndexType(), elementType);
         auto sizeOfTypeValue = rewriter.create<mlir_ts::DialectCastOp>(loc, llvmIndexType, sizeOfTypeValueMLIR);
         auto bytes = rewriter.create<LLVM::MulOp>(loc, llvmIndexType, ValueRange{sizeOfTypeValue, count});
-        auto copy = ch.MemoryAlloc(bytes);
+        auto copy = layout.allocateData(arrayType, bytes);
         ch.MemoryCopy(copy, bytes, arrayOffset, bytes);
 
         // the copy holds a second reference to each element, and its release gives them back
