@@ -1019,6 +1019,7 @@ tslang_add_test(NAME test-compile-00-conditional-nested-record-literal-temporary
 tslang_add_test(NAME test-compile-00-generic-callback-closure-late-class COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_callback_closure_late_class.ts")
 tslang_add_test(NAME test-compile-00-interface-print COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00interface_print.ts")
 tslang_add_test(NAME test-compile-00-class-method-devirtualized COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_method_devirtualized.ts")
+tslang_add_test(NAME test-compile-00-class-accessor-devirtualized COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_accessor_devirtualized.ts")
 tslang_add_test(NAME test-compile-00-call-arg-param-field-global COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00call_arg_param_field_global.ts")
 tslang_add_test(NAME test-compile-00-class-accessor-untyped-setter COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_accessor_untyped_setter.ts")
 tslang_add_test(NAME test-compile-00-class-super COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_super.ts")
@@ -2198,6 +2199,7 @@ tslang_add_test(NAME test-jit-00-conditional-nested-record-literal-temporary COM
 tslang_add_test(NAME test-jit-00-generic-callback-closure-late-class COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_callback_closure_late_class.ts")
 tslang_add_test(NAME test-jit-00-interface-print COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00interface_print.ts")
 tslang_add_test(NAME test-jit-00-class-method-devirtualized COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_method_devirtualized.ts")
+tslang_add_test(NAME test-jit-00-class-accessor-devirtualized COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_accessor_devirtualized.ts")
 tslang_add_test(NAME test-jit-00-call-arg-param-field-global COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00call_arg_param_field_global.ts")
 tslang_add_test(NAME test-jit-00-class-accessor-untyped-setter COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_accessor_untyped_setter.ts")
 tslang_add_test(NAME test-jit-00-class-super COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_super.ts")
@@ -5299,6 +5301,7 @@ set(TSLANG_CORPUS
     00generic_callback_closure_late_class.ts
     00interface_print.ts
     00class_method_devirtualized.ts
+    00class_accessor_devirtualized.ts
     00call_arg_param_field_global.ts
     00class_accessor_untyped_setter.ts
     00class_accessor.ts
@@ -9221,6 +9224,12 @@ add_test(NAME test-class-method-devirtualized-ir
          COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
                  "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00class_method_devirtualized.ts"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/class-method-devirtualized.cmake")
+
+# The same of a getter and a setter.
+add_test(NAME test-class-accessor-devirtualized-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00class_accessor_devirtualized.ts"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/class-accessor-devirtualized.cmake")
 
 # A rest parameter its function says it keeps (`@keeps`) is released once emptied under own, as an
 # inferred keep's is (spec 72); no run can see the leak, so the IR is read.

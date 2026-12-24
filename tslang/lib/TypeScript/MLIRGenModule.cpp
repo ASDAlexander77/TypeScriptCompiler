@@ -2723,6 +2723,46 @@ namespace mlirgen
                 vtableOp->erase();
             }
         }
+
+        // a getter or setter no class overrides, the same: named by the op, as a @final one is. Only the one the op
+        // calls counts - `a.v` where a subclass overrides the setter alone still reads through a's getter.
+        llvm::SmallVector<mlir_ts::ThisIndirectAccessorOp> accessors;
+        theModule.walk([&](mlir_ts::ThisIndirectAccessorOp accessorOp) { accessors.push_back(accessorOp); });
+
+        for (auto accessorOp : accessors)
+        {
+            auto closedAccessor = [&](mlir::Value accessor) {
+                auto refOp = accessor.getDefiningOp<mlir_ts::VirtualSymbolRefOp>();
+                return refOp && candidates.contains(refOp.getIdentifier()) && !kept.contains(refOp.getIdentifier())
+                           ? refOp.getIdentifierAttr()
+                           : mlir::FlatSymbolRefAttr();
+            };
+
+            auto getter = closedAccessor(accessorOp.getGetAccessor());
+            auto setter = closedAccessor(accessorOp.getSetAccessor());
+            if ((accessorOp.getSetValue() && !setter) || (accessorOp.getNumResults() > 0 && !getter))
+            {
+                continue;
+            }
+
+            mlir::OpBuilder accessorBuilder(accessorOp);
+            auto directOp = accessorBuilder.create<mlir_ts::ThisAccessorOp>(
+                accessorOp.getLoc(), accessorOp->getResultTypes(), accessorOp.getThisVal(), getter, setter, accessorOp.getSetValue());
+            directOp->setDiscardableAttrs(accessorOp->getDiscardableAttrDictionary());
+            accessorOp->replaceAllUsesWith(directOp);
+
+            llvm::SmallVector<mlir::Value> unused{accessorOp.getGetAccessor(), accessorOp.getSetAccessor()};
+            accessorOp.erase();
+            while (!unused.empty())
+            {
+                auto *unusedOp = unused.pop_back_val().getDefiningOp();
+                if (unusedOp && mlir::isa<mlir_ts::VirtualSymbolRefOp, mlir_ts::UndefOp>(unusedOp) && unusedOp->use_empty())
+                {
+                    unused.append(unusedOp->operand_begin(), unusedOp->operand_end());
+                    unusedOp->erase();
+                }
+            }
+        }
     }
 
     mlir::LogicalResult MLIRGenImpl::mlirGenCodeGenInit(SourceFile module)
