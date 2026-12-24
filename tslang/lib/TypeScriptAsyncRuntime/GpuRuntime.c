@@ -40,6 +40,7 @@
 
 #include <stdint.h>
 #include <stdio.h>
+#include "CountedBlock.h"
 #include <stdlib.h>
 #include <string.h>
 #ifndef _WIN32
@@ -2776,19 +2777,13 @@ TSLANG_GPU_EXPORT void __tslang_gpu_array_free(void *handle)
     array->freed = 1;
 }
 
-// -mm=rc: a GpuArray's handle is a counted block (the collector table's alloc under rc, tslang/gpu.cpp): the word
-// in front of it the count, one when made, the caller's (the stubs that make one say their result is owned,
+// -mm=rc: a GpuArray's handle is a counted block (the collector table's alloc under rc, tslang/gpu.cpp): its
+// count (CountedBlock.h) one when made, the caller's (the stubs that make one say their result is owned,
 // MLIRGenImpl::gpuArrayStub), and the handle's release routine (OwnershipRoutineLogic, GpuArrayType) calls __tslang_gpu_array_release on
 // its last reference: the GPU memory given back (after any launch still running that may use it), and the handle.
-#define GPU_ARRAY_HANDLE_WORD sizeof(intptr_t)
-
 TSLANG_GPU_EXPORT void *__tslang_gpu_array_counted_alloc(size_t bytes)
 {
-    char *block = (char *)calloc(1, GPU_ARRAY_HANDLE_WORD + bytes);
-    if (!block)
-        return NULL;
-    *(intptr_t *)block = 1;
-    return block + GPU_ARRAY_HANDLE_WORD;
+    return countedBlockNew(bytes);
 }
 
 TSLANG_GPU_EXPORT void __tslang_gpu_array_release(void *given)
@@ -2808,7 +2803,7 @@ TSLANG_GPU_EXPORT void __tslang_gpu_array_release(void *given)
     // the record goes at the next sweep (gpuArraySweep: no handle)
     array->link = NULL;
     handle->magic = 0;
-    free((char *)handle - GPU_ARRAY_HANDLE_WORD);
+    countedBlockFree(handle);
 }
 
 // The class objects of a launch (GPU_OBJECT and GPU_OBJECTS arguments): each object once, by its address, however
