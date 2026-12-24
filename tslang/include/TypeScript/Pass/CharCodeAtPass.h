@@ -9,7 +9,8 @@ namespace ts
     // The library is compiled on its own, so its body is not there to be inlined, and a loop over a text's characters
     // called it for each. The length is in front of the text (CompileOptions::heapBlockHeaderBytes), 32 bits of its block's header.
     //
-    // First in the pipeline, so what follows sees the check and the read: the length is read once for a loop.
+    // First in the pipeline, so what follows sees the check and the read: the length is read once for a loop. Every read
+    // of a string's length is said to be no negative number here too.
     class CharCodeAtPass : public llvm::PassInfoMixin<CharCodeAtPass>
     {
         // how far before the text its length is; CompileOptions::aliasTags

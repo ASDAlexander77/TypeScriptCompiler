@@ -1261,6 +1261,8 @@ static int prepareJitProcess(CompileOptions &compileOptions, bool nativeImage)
         }
         addSym("memset", (void*)&memset);
         addSym("memcpy", (void*)&memcpy);
+        // two strings of one length (LLVMCodeHelperBase::StringsEqual)
+        addSym("memcmp", (void*)&memcmp);
 #ifdef _WIN32
         // the bounded copy a Windows target emits (LLVMCodeHelperBase::MemoryCopy)
         addSym("memcpy_s", (void*)&memcpy_s);
@@ -1565,6 +1567,7 @@ static std::unique_ptr<llvm::orc::LLJIT> createJit(llvm::orc::JITTargetMachineBu
         }
         addOverride("memset", (void *)&memset);
         addOverride("memcpy", (void *)&memcpy);
+        addOverride("memcmp", (void *)&memcmp);
 #ifdef _WIN32
         addOverride("memcpy_s", (void *)&memcpy_s);
         // see jitSprintfS

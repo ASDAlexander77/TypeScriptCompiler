@@ -242,22 +242,29 @@ class GCPass : public mlir::PassWrapper<GCPass, ModulePass>
         }
 
         // The allocator's own state is inaccessible memory it reads and writes, as LLVM declares
-        // malloc: `memory(inaccessiblemem: readwrite)`. `allockind` alone no longer stops the
+        // malloc: `memory(inaccessiblemem: readwrite)`, and nothing else: said to write other memory
+        // too, a field just written into a new object was loaded back after the next allocation, and
+        // no object could be deleted (#2451, ProcessHeapPass). `allockind` alone no longer stops the
         // merge - with this LLVM two GC_malloc(8) calls, the storage of two empty arrays, became
         // one call, both arrays grew through GC_realloc of the same block, and the heap was
         // corrupted (`s += x` produced an empty string further on, only with optimization).
         auto *context = funcOp->getContext();
-        auto memoryEffects = LLVM::MemoryEffectsAttr::get(context, LLVM::ModRefInfo::Mod, LLVM::ModRefInfo::NoModRef,
+        auto memoryEffects = LLVM::MemoryEffectsAttr::get(context, LLVM::ModRefInfo::NoModRef, LLVM::ModRefInfo::NoModRef,
                                                             LLVM::ModRefInfo::ModRef, LLVM::ModRefInfo::NoModRef,
                                                             LLVM::ModRefInfo::NoModRef, LLVM::ModRefInfo::NoModRef);
         funcOp.setMemoryEffectsAttr(memoryEffects);
 
-        // AllocFnKind::Alloc = 1<<0, Zeroed = 1<<4. GC_malloc/GC_malloc_atomic/GC_malloc_uncollectable zero-fill;
-        // GC_memalign (GC_memalign) does not guarantee zeroing, so only mark Alloc for it.
-        uint64_t allocKind = newName == "GC_memalign" ? /*Alloc*/ 1 : /*Alloc|Zeroed*/ 1 | (1 << 4);
+        // AllocFnKind::Alloc = 1<<0, Uninitialized = 1<<3, Zeroed = 1<<4. GC_malloc and GC_malloc_uncollectable
+        // zero-fill. GC_malloc_atomic does not: said to, it lost the stores of zero after it, so a string made of
+        // the character 0 had no end, and a shortened one kept its old text. GC_memalign promises nothing.
+        uint64_t allocKind = newName == "GC_malloc_atomic" ? /*Alloc|Uninitialized*/ 1 | (1 << 3)
+                             : newName == "GC_memalign"    ? /*Alloc*/ 1
+                                                           : /*Alloc|Zeroed*/ 1 | (1 << 4);
         auto kindEntry = mlir::ArrayAttr::get(
             context, {mlir::StringAttr::get(context, "allockind"),
                       mlir::StringAttr::get(context, std::to_string(allocKind))});
+        auto familyEntry = mlir::ArrayAttr::get(
+            context, {mlir::StringAttr::get(context, "alloc-family"), mlir::StringAttr::get(context, "gc")});
 
         llvm::SmallVector<mlir::Attribute> passthrough;
         if (auto existing = funcOp.getPassthroughAttr())
@@ -272,6 +279,7 @@ class GCPass : public mlir::PassWrapper<GCPass, ModulePass>
             passthrough.append(existing.begin(), existing.end());
         }
         passthrough.push_back(kindEntry);
+        passthrough.push_back(familyEntry);
         funcOp.setPassthroughAttr(mlir::ArrayAttr::get(context, passthrough));
     }
 

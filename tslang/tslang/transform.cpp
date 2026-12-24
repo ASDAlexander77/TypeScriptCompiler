@@ -69,6 +69,8 @@
 #include "TypeScript/Pass/ArrayLoopIntBoundPass.h"
 #include "TypeScript/Pass/ArrayRangeCheckFormPass.h"
 #include "TypeScript/Pass/CharCodeAtPass.h"
+#include "TypeScript/Pass/IntegerSumPass.h"
+#include "TypeScript/Pass/LibraryMathPass.h"
 #include "TypeScript/Pass/FastReductionsPass.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
 #include "llvm/Transforms/Utils/CallPromotionUtils.h"
@@ -1413,11 +1415,19 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
 
             llvm::FunctionPassManager fpm;
             fpm.addPass(ts::CharCodeAtPass(blockHeaderBytes, aliasTags));
+            fpm.addPass(ts::LibraryMathPass());
             fpm.addPass(llvm::SROAPass(llvm::SROAOptions::ModifyCFG));
             fpm.addPass(llvm::JumpThreadingPass());
             pm.addPass(llvm::createModuleToFunctionPassAdaptor(std::move(fpm)));
         });
 
+        // where InstCombine has just run: it makes the rest of what this leaves
+        pb.registerPeepholeEPCallback([](llvm::FunctionPassManager &fpm, llvm::OptimizationLevel level) {
+            if (level == llvm::OptimizationLevel::O2 || level == llvm::OptimizationLevel::O3)
+            {
+                fpm.addPass(ts::IntegerSumPass());
+            }
+        });
 
         // after a function's callees are inlined into it
         pb.registerScalarOptimizerLateEPCallback([](llvm::FunctionPassManager &fpm, llvm::OptimizationLevel level) {

@@ -347,6 +347,8 @@ mlir::Value LogicOp(Operation *binOp, SyntaxKind op, mlir::Value left, mlir::Typ
         auto boolType = mlir_ts::BooleanType::get(ctx);
         mlir::Value value = builder.create<mlir_ts::StringCompareOp>(loc, boolType, nameOf(left, leftType), nameOf(right, rightType),
                                                                      builder.getI32IntegerAttr((int)op));
+        // (a name is the end of another text: there is no length in front of it)
+        value.getDefiningOp()->setAttr(C_TEXT_ATTR_NAME, builder.getUnitAttr());
         return builder.create<mlir_ts::DialectCastOp>(loc, typeConverter.convertType(boolType), value);
     }
     else if (isa<mlir_ts::InterfaceType>(leftType))

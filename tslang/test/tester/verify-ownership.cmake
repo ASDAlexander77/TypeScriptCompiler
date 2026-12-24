@@ -81,6 +81,7 @@ set(not_compilable_alone
     00float16_array_jit.ts
     # charCodeAt: needs the default library (test-string-length-defaultlib-ir)
     00string_length_ir_dl.ts
+    00quick_shapes_ir_dl.ts
     # asks the collector how often it ran, which rc does not have (test-compile-00gc_few_collections)
     00gc_few_collections.ts
     # WeakRef<T> is an error under rc (own spec 84): rc has no weak count

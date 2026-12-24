@@ -65,7 +65,8 @@ if(MODE STREQUAL "codegen")
         run("--emit=asm for ${triple}" TRUE
             "${TSLANG}" --emit=asm --opt -mm=none --no-default-lib -mtriple=${triple} app.ts -o ${triple}.s)
         file(READ "${WORK_DIR}/${triple}.s" asm)
-        # an immediate operand that is a symbol: `$s_123`, where a number is `$123`
+        # an immediate operand that is a symbol: `$s_123`, where a number is `$123` (not in a comment: `# kill: def $al`)
+        string(REGEX REPLACE "#[^\n]*" "" asm "${asm}")
         if(asm MATCHES "\\$[A-Za-z_.]")
             set(${triple}_absolute TRUE)
         endif()

@@ -69,12 +69,8 @@ class DiscriminatedUnionLogic
             mlir::Value isMember;
             if (text)
             {
-                auto strcmpFuncOp = ch.getOrInsertFunction(
-                    "strcmp", th.getFunctionType(th.getI32Type(), {th.getPtrType(), th.getPtrType()}));
                 auto literal = ch.getOrCreateGlobalString(mlir::cast<mlir::StringAttr>(value).getValue().str());
-                auto compared = rewriter.create<LLVM::CallOp>(loc, strcmpFuncOp, ValueRange{text, literal});
-                auto zero = rewriter.create<LLVM::ConstantOp>(loc, i32Type, rewriter.getI32IntegerAttr(0));
-                isMember = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, compared.getResult(), zero);
+                isMember = ch.StringsEqual(loc, text, literal);
             }
             else if (auto floatType = dyn_cast<mlir::FloatType>(fieldType))
             {
