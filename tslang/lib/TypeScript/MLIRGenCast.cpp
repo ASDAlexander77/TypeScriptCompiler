@@ -3212,10 +3212,11 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
 
         // a class object where a number is expected (`+m`, `m * 2` of a class with `valueOf()`): what its valueOf gives,
         // as JavaScript converts it (#1837). It was refused as a cast of the class to a number
-        if (auto classType = dyn_cast<mlir_ts::ClassType>(valueType);
-            classType && (isa<mlir_ts::NumberType>(type) || isa<mlir::IntegerType, mlir::FloatType>(type)))
+        // (a @value class's too)
+        if (auto className = classNameOfObject(valueType);
+            className && (isa<mlir_ts::NumberType>(type) || isa<mlir::IntegerType, mlir::FloatType>(type)))
         {
-            auto classInfo = getClassInfoByFullName(classType.getName().getValue());
+            auto classInfo = getClassInfoByFullName(className.getValue());
             if (classInfo && classInfo->findMethod("valueOf"))
             {
                 auto result = mlirGenCallThisMethod(location, value, "valueOf", undefined, undefined, genContext);
@@ -3966,6 +3967,26 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         }
         else if (isa<mlir_ts::ValueType>(valueType) && !isa<mlir_ts::OptionalType, mlir_ts::UnionType>(type))
         {
+            // its own `[Symbol.toPrimitive]`, as an ordinary class's (below, it is the tuple of its fields, with no methods)
+            if (auto className = classNameOfObject(valueType))
+            {
+                auto classInfo = getClassInfoByFullName(className.getValue());
+                if (classInfo && classInfo->findMethod(SYMBOL_TO_PRIMITIVE))
+                {
+                    if (auto result = castViaToPrimitive(location, type, value, valueType, genContext))
+                    {
+                        return *result;
+                    }
+                }
+            }
+
+            // (said here, of the class, for the same reason)
+            if (areHeldUnalike(type, mlir::cast<mlir_ts::ValueType>(valueType).getStorageType()))
+            {
+                emitError(location) << TSLANG_CODE(20364) << "invalid cast from " << to_print(valueType) << " to " << to_print(type);
+                return mlir::failure();
+            }
+
             return cast(location, type, valueStorage(location, value), genContext, disableStrictNullCheck);
         }
         // one that may be missing is true when it holds a value, as an object is
@@ -4030,6 +4051,14 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
 
             auto callObject = builder.create<mlir_ts::CreateTupleOp>(location, callableObjectFields(type), fieldValues);
             return cast(location, type, callObject, genContext);
+        }
+
+        // ...and such an object given as a function is its `.call` (#2441)
+        if (mth.isAnyFunctionType(type) && !isa<mlir_ts::OptionalType>(type) && callableObjectCallType(valueType))
+        {
+            auto callValue = mlirGenPropertyAccessExpression(location, value, CALL_FIELD_NAME, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(callValue)
+            return cast(location, type, V(callValue), genContext);
         }
 
         if (mlir::failed(verifyCastPreconditions(location, type, valueType, disableStrictNullCheck)))
@@ -4427,6 +4456,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             || isa<mlir_ts::SymbolType>(type)
             || isa<mlir_ts::NullType>(type))
             && (isa<mlir_ts::ClassType>(valueType)
+                || isa<mlir_ts::ValueType>(valueType)
                 || isa<mlir_ts::ClassStorageType>(valueType)
                 || isa<mlir_ts::ObjectType>(valueType)
                 || isa<mlir_ts::InterfaceType>(valueType)
@@ -6132,6 +6162,29 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
 
     std::optional<ValueOrLogicalResult> MLIRGenImpl::castTupleLikeVariants(mlir::Location location, mlir::Type type, mlir::Value value, mlir::Type valueType, const GenContext &genContext)
     {
+        // an array or a string given where only a length is wanted, `{ length: number }`: an object of its own with the
+        // length copied, as a class's fields are (#2440); an interface reads it instead (castLengthToInterface)
+        if (isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType, mlir_ts::StringType>(mth.stripLiteralType(valueType)))
+        {
+            auto objectType = dyn_cast<mlir_ts::ObjectType>(type);
+            auto lengthType = dyn_cast_or_null<mlir_ts::TupleType>(objectType ? objectType.getStorageType() : type);
+            if (lengthType && lengthType.size() == 1
+                && lengthType.getFieldInfo(0).id == MLIRHelper::TupleFieldName(LENGTH_FIELD_NAME, builder.getContext())
+                && mth.isNumericType(lengthType.getFieldInfo(0).type))
+            {
+                auto length = mlirGenPropertyAccessExpression(location, value, LENGTH_FIELD_NAME, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(length)
+                CAST_A(fieldValue, location, lengthType.getFieldInfo(0).type, V(length), genContext);
+                auto lengthObject = V(builder.create<mlir_ts::CreateTupleOp>(location, lengthType, mlir::ValueRange{fieldValue}));
+                if (!objectType)
+                {
+                    return lengthObject;
+                }
+
+                return cast(location, type, lengthObject, genContext);
+            }
+        }
+
         // const tuple to tuple
         if (auto srcConstTupleType = dyn_cast<mlir_ts::ConstTupleType>(valueType))
         {
@@ -9160,6 +9213,98 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         return std::nullopt;
     }
 
+    // Two types whose values are held in ways that have nothing to do with one another: a number, a text, a record (an object
+    // literal, a tuple, a @value's fields), an array, a class's object, an interface, a function. One is never the other as
+    // it is, and a conversion there is (a record made a class's object, anything's text, its truth) is made before this is
+    // asked. The cast went on to the lowering, which warned (20005) and gave a meaningless value, or, where both are a
+    // pointer, read one as the other without a word (#2437).
+    bool MLIRGenImpl::areHeldUnalike(mlir::Type type, mlir::Type valueType)
+    {
+        enum class Held { Unknown, Number, Text, Record, Array, Class, Interface, Function };
+        std::function<Held(mlir::Type)> heldAs = [&](mlir::Type heldType) {
+            heldType = mth.stripLiteralType(heldType);
+            if (auto enumType = dyn_cast<mlir_ts::EnumType>(heldType))
+            {
+                return heldAs(enumType.getElementType());
+            }
+
+            if (heldType.isIntOrIndexOrFloat()
+                || isa<mlir_ts::NumberType, mlir_ts::BooleanType, mlir_ts::CharType, mlir_ts::BigIntType>(heldType))
+            {
+                return Held::Number;
+            }
+
+            if (isa<mlir_ts::StringType>(heldType))
+            {
+                return Held::Text;
+            }
+
+            // (`object`, whose fields are not known, takes any object; `{}` takes anything)
+            if (auto objectType = dyn_cast<mlir_ts::ObjectType>(heldType))
+            {
+                heldType = objectType.getStorageType();
+                if (!isa_and_nonnull<mlir_ts::TupleType, mlir_ts::ConstTupleType>(heldType))
+                {
+                    return Held::Unknown;
+                }
+            }
+
+            if (auto tupleType = dyn_cast<mlir_ts::TupleType>(heldType))
+            {
+                return tupleType.size() == 0 ? Held::Unknown : Held::Record;
+            }
+
+            if (auto constTupleType = dyn_cast<mlir_ts::ConstTupleType>(heldType))
+            {
+                return constTupleType.size() == 0 ? Held::Unknown : Held::Record;
+            }
+
+            if (isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType>(heldType))
+            {
+                return Held::Array;
+            }
+
+            if (isa<mlir_ts::ClassType>(heldType))
+            {
+                return Held::Class;
+            }
+
+            if (isa<mlir_ts::InterfaceType>(heldType))
+            {
+                return Held::Interface;
+            }
+
+            return !isa<mlir_ts::OptionalType>(heldType) && mth.isAnyFunctionType(heldType) ? Held::Function : Held::Unknown;
+        };
+
+        // anything is true or false, and has a text
+        auto to = heldAs(type);
+        if (to == Held::Unknown || to == Held::Text || isa<mlir_ts::BooleanType>(mth.stripLiteralType(type)))
+        {
+            return false;
+        }
+
+        auto from = heldAs(valueType);
+        if (from == Held::Unknown || from == to)
+        {
+            return false;
+        }
+
+        // a text read as a number (`<number>"5"`)
+        if (from == Held::Text && to == Held::Number)
+        {
+            return false;
+        }
+
+        // an interface without members takes any value, and one is read as its object's class (both are casts of their own)
+        if (to == Held::Interface)
+        {
+            return false;
+        }
+
+        return !(from == Held::Interface && to == Held::Class);
+    }
+
     mlir::LogicalResult MLIRGenImpl::verifyCastCompatibility(mlir::Location location, mlir::Type type, mlir::Type valueType)
     {
         if (mth.isAnyFunctionType(valueType) &&
@@ -9312,6 +9457,12 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 emitError(location) << TSLANG_CODE(20364) << "invalid cast from " << to_print(valueType) << " to " << to_print(type);
                 return mlir::failure();
             }
+        }
+
+        if (areHeldUnalike(type, valueType))
+        {
+            emitError(location) << TSLANG_CODE(20364) << "invalid cast from " << to_print(valueType) << " to " << to_print(type);
+            return mlir::failure();
         }
 
         if (mlir::failed(verifyUnrelatedClassCast(location, type, valueType)))
