@@ -30858,6 +30858,20 @@ class MLIRGenImpl
     // wrong casts
     // TODO: put it into Cast::Verify
     mlir::LogicalResult verifyCastCompatibility(mlir::Location location, mlir::Type type, mlir::Type valueType);
+    bool areHeldUnalike(mlir::Type type, mlir::Type valueType);
+
+    // the class of an object, or of a @value class's value; null for any other type
+    mlir::FlatSymbolRefAttr classNameOfObject(mlir::Type type)
+    {
+        if (auto classType = dyn_cast<mlir_ts::ClassType>(type))
+        {
+            return classType.getName();
+        }
+
+        auto valueType = dyn_cast<mlir_ts::ValueType>(type);
+        return valueType ? valueType.getName() : mlir::FlatSymbolRefAttr();
+    }
+
     mlir::LogicalResult verifyUnrelatedClassCast(mlir::Location location, mlir::Type type, mlir::Type valueType);
     bool areIncompatibleUnrelatedClasses(mlir::Location location, mlir::Type type, mlir::Type valueType, std::string &mismatch);
 

@@ -2792,6 +2792,26 @@ foreach(mm gc rc none own)
     tslang_add_test(NAME test-jit-${mm}-00-switch-typeof COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00switch_typeof.ts")
 endforeach()
 
+# values held in ways that have nothing to do with one another (#2437): an error at each place; and the ones that do convert,
+# an array as `{ length }` (#2440), a callable object as a function (#2441; under own a closure can't be made one yet)
+foreach(mm gc rc none own)
+    tslang_add_test(NAME test-compile-${mm}-00-cast-object-length COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00cast_object_length.ts")
+    tslang_add_test(NAME test-jit-${mm}-00-cast-object-length COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00cast_object_length.ts")
+endforeach()
+foreach(mm gc rc none own)
+    tslang_add_test(NAME test-compile-${mm}-00-cast-unlike-in-generic COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00cast_unlike_in_generic.ts")
+    tslang_add_test(NAME test-jit-${mm}-00-cast-unlike-in-generic COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00cast_unlike_in_generic.ts")
+endforeach()
+foreach(mm gc rc none)
+    tslang_add_test(NAME test-compile-${mm}-00-callable-object-as-function COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00callable_object_as_function.ts")
+    tslang_add_test(NAME test-jit-${mm}-00-callable-object-as-function COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00callable_object_as_function.ts")
+endforeach()
+add_test(NAME test-cast-unalike
+         COMMAND ${CMAKE_COMMAND}
+                 "-DTSLANG=$<TARGET_FILE:tslang>"
+                 "-DTESTS_DIR=${PROJECT_SOURCE_DIR}/test/tester/tests"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/cast-unalike"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/cast-unalike.cmake")
 # a program's functions named as libc's (#1561); the executable, which is what they broke: exe-libc-names.cmake
 foreach(mm gc rc none own)
     tslang_add_test(NAME test-jit-${mm}-00-libc-names COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00libc_names.ts")
@@ -4377,7 +4397,7 @@ set_tests_properties(test-compile-decorator-function-error PROPERTIES PASS_REGUL
 # an object given to a number was its address: an error (#2242)
 add_test(NAME test-compile-object-as-number-error
          COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/object_as_number_error.ts")
-set_tests_properties(test-compile-object-as-number-error PROPERTIES PASS_REGULAR_EXPRESSION "is not assignable to type 'number'"
+set_tests_properties(test-compile-object-as-number-error PROPERTIES PASS_REGULAR_EXPRESSION "(is not assignable to type 'number'|invalid cast from {a:s32} to number)"
                                                          FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed|Exception Code|failed to legalize")
 # a function value stored as a method read its arguments one off: an error (#2209)
 add_test(NAME test-compile-function-value-as-method-error
