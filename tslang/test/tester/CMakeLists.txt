@@ -12541,7 +12541,7 @@ add_test(NAME test-string-length-ir
 # own they stay), a remainder of integers (#2447), a class told by its table (#2449), an object a loop carries (#2453), no
 # memory for the elements of `[]` (#2452)
 set(quick_shapes "rank|not|@[a-z]*cmp,appendShort|must|store i16")
-string(APPEND quick_shapes ",seventh|not|frem,seventh|not|fmod,tenth|must|srem,isD|not|call,isD|not|character_texts")
+string(APPEND quick_shapes ",seventh|not|frem,seventh|not|fmod,tenth|must|srem,tenth|must|llvm.fabs,isD|not|call,isD|not|character_texts")
 string(APPEND quick_shapes ",chain|not|alloc,chain|not|load,isSquare|must|vtbl,none|not|i64 8[)]")
 foreach(quick_shapes_case "ir;gc,rc,none;${quick_shapes},sumBoxes|not|alloc,summed|not|alloca" "ir-own;own;${quick_shapes}" "ir-gc;gc;three|must|GC_malloc_atomic")
     list(GET quick_shapes_case 0 quick_shapes_name)

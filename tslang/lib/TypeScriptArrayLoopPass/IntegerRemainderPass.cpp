@@ -12,11 +12,19 @@ using namespace llvm::PatternMatch;
 namespace
 {
 
+bool isMadeOfInteger(Value *number)
+{
+    auto *cast = dyn_cast<CastInst>(number);
+    return cast && cast->getSrcTy()->isIntegerTy()
+        && (isa<SIToFPInst>(cast) ? cast->getSrcTy()->getIntegerBitWidth() <= 32
+                                  : isa<UIToFPInst>(cast) && cast->getSrcTy()->getIntegerBitWidth() < 32);
+}
+
 // the 32-bit integer a double is, when it is made of one; null for another
 Value *wholeOf(IRBuilder<> &builder, Value *number)
 {
     auto *cast = dyn_cast<CastInst>(number);
-    if (!cast || !cast->getSrcTy()->isIntegerTy())
+    if (!cast || !isMadeOfInteger(number))
     {
         return nullptr;
     }
@@ -78,6 +86,25 @@ PreservedAnalyses ts::IntegerRemainderPass::run(Function &F, FunctionAnalysisMan
             divisor = builder.getInt32(static_cast<uint32_t>(whole.getExtValue()));
         }
 
+        // -1 % 1 and -0 % 1 are -0
+        auto keepsSign = isSignOfZeroRead(remainder) && !isa<UIToFPInst>(left);
+
+        // A number less than the divisor is its own remainder, as in `t = (t + x) % 1000003`, where nearly each is: told
+        // first, as fmod does, or a loop that waits for each remainder waits for the division (4 times as slow, #2464)
+        if (!isMadeOfInteger(left))
+        {
+            auto *size = builder.CreateUnaryIntrinsic(Intrinsic::fabs, left);
+            auto *limit = builder.CreateUnaryIntrinsic(Intrinsic::fabs, right);
+            auto *rest = SplitBlockAndInsertIfThen(builder.CreateFCmpUGE(size, limit), remainder->getIterator(), /*Unreachable=*/false);
+            auto *phi = PHINode::Create(remainder->getType(), 2, "remainder", remainder->getIterator());
+            remainder->replaceAllUsesWith(phi);
+            remainder->moveBefore(rest->getIterator());
+            // (the block of the remainder may be split below, which corrects this)
+            phi->addIncoming(remainder, rest->getParent());
+            phi->addIncoming(left, rest->getParent()->getSinglePredecessor());
+            builder.SetInsertPoint(remainder);
+        }
+
         SmallVector<Value *, 3> tests;
         // The number made an integer, and that is the number again: then it was that integer. Of a number that is none
         // the integer is anything, and frozen, so the same in both places
@@ -99,8 +126,6 @@ PreservedAnalyses ts::IntegerRemainderPass::run(Function &F, FunctionAnalysisMan
             tests.push_back(builder.CreateICmpSGT(divisor, builder.getInt32(0)));
         }
 
-        // -1 % 1 and -0 % 1 are -0
-        auto keepsSign = isSignOfZeroRead(remainder) && !isa<UIToFPInst>(left);
         auto wholeRemainder = [&](IRBuilder<> &at) {
             auto *whole = at.CreateSIToFP(at.CreateSRem(dividend, divisor), remainder->getType());
             return keepsSign ? at.CreateCopySign(whole, left) : whole;

@@ -26,7 +26,11 @@ function isEven(x: number): boolean { return x % 2 == 0; }
 function ofInt(i: int, y: number): number { const x: number = i; return x % y; }
 function slot(x: number): int { return <int>(x % 10); }
 
+// nearly each number is less than the divisor (#2464)
+function wrapped(n: int): number { let t: number = 0; for (let i = 1; i < n; i++) t = (t + i % 7) % 103; return t; }
+
 function main() {
+    assert(wrapped(1000) == 10);
     for (let i = 0; i < values.length; i++) {
         const x = values[i];
         for (let j = 0; j < values.length; j++) check(x % values[j], x, values[j]);

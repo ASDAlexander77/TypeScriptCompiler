@@ -500,7 +500,6 @@ class LLVMCodeHelperBase
         if (!LLVMGlobalsIndex::lookupOwnSymbolAs<LLVM::LLVMFuncOp>(compileOptions, parentModule, name))
         {
             auto ptrType = th.getPtrType();
-            auto llvmIndexType = tch.convertType(th.getIndexType());
             OpBuilder::InsertionGuard insertGuard(rewriter);
             auto noLoc = rewriter.getUnknownLoc();
             rewriter.setInsertionPointToStart(parentModule.getBody());
@@ -539,13 +538,20 @@ class LLVMCodeHelperBase
             rewriter.create<LLVM::CondBrOp>(noLoc, alike, textsBlock, ValueRange{}, resultBlock, ValueRange{alike});
 
             rewriter.setInsertionPointToStart(textsBlock);
-            // WebAssembly's host gives the program its C functions: no other one asked of it
-            auto compared = compileOptions.isWasm
-                ? callOrInsertFunction(noLoc, "strcmp", th.getFunctionType(th.getI32Type(), {ptrType, ptrType}), ValueRange{a, b})
-                : callOrInsertFunction(noLoc, "memcmp", th.getFunctionType(th.getI32Type(), {ptrType, ptrType, llvmIndexType}),
-                                       ValueRange{a, b, length});
-            auto zero = rewriter.create<LLVM::ConstantOp>(noLoc, th.getI32Type(), rewriter.getI32IntegerAttr(0));
-            mlir::Value equal = rewriter.create<LLVM::ICmpOp>(noLoc, LLVM::ICmpPredicate::eq, compared.getResult(), zero);
+            mlir::Value equal;
+            if (compileOptions.isWasm)
+            {
+                // WebAssembly's host gives the program its C functions: no other one asked of it
+                auto compared =
+                    callOrInsertFunction(noLoc, "strcmp", th.getFunctionType(th.getI32Type(), {ptrType, ptrType}), ValueRange{a, b});
+                auto zero = rewriter.create<LLVM::ConstantOp>(noLoc, th.getI32Type(), rewriter.getI32IntegerAttr(0));
+                equal = rewriter.create<LLVM::ICmpOp>(noLoc, LLVM::ICmpPredicate::eq, compared.getResult(), zero);
+            }
+            else
+            {
+                equal = TextsOfLengthEqual(noLoc, a, b, length);
+            }
+
             rewriter.create<LLVM::BrOp>(noLoc, ValueRange{equal}, resultBlock);
 
             rewriter.setInsertionPointToStart(resultBlock);
@@ -554,6 +560,73 @@ class LLVMCodeHelperBase
 
         return rewriter
             .create<LLVM::CallOp>(loc, TypeRange{boolType}, FlatSymbolRefAttr::get(rewriter.getContext(), name), ValueRange{left, right})
+            .getResult();
+    }
+
+    // Are the first `length` characters of two texts, a NUL after them in both, the same? A short text by two words, of
+    // which the last may go over the first again: a call of memcmp takes longer than that, and longer than the strcmp it
+    // replaced, for a key of a Map (#2465)
+    mlir::Value TextsOfLengthEqual(mlir::Location noLoc, mlir::Value left, mlir::Value right, mlir::Value length)
+    {
+        TypeHelper th(rewriter);
+        TypeConverterHelper tch(typeConverter);
+        auto name = "__tslang_texts_equal";
+        auto boolType = th.getLLVMBoolType();
+        auto parentModule = op->getParentOfType<ModuleOp>();
+        if (!LLVMGlobalsIndex::lookupOwnSymbolAs<LLVM::LLVMFuncOp>(compileOptions, parentModule, name))
+        {
+            auto ptrType = th.getPtrType();
+            auto lengthType = length.getType();
+            OpBuilder::InsertionGuard insertGuard(rewriter);
+            rewriter.setInsertionPointToStart(parentModule.getBody());
+            auto helper = LLVMGlobalsIndex::createSymbol<LLVM::LLVMFuncOp>(compileOptions, rewriter, noLoc, name,
+                th.getFunctionType(boolType, {ptrType, ptrType, lengthType}), LLVM::Linkage::Internal);
+            helper.setPassthroughAttr(rewriter.getStrArrayAttr({"nounwind"}));
+            auto *entryBlock = helper.addEntryBlock(rewriter);
+            auto a = entryBlock->getArgument(0);
+            auto b = entryBlock->getArgument(1);
+            auto count = entryBlock->getArgument(2);
+            auto constant = [&](int64_t value) -> mlir::Value {
+                return rewriter.create<LLVM::ConstantOp>(noLoc, lengthType, rewriter.getIntegerAttr(lengthType, value));
+            };
+            // the bits in which the words at `offset` differ
+            auto differenceAt = [&](mlir::Type wordType, mlir::Value offset) -> mlir::Value {
+                auto wordOf = [&](mlir::Value text) -> mlir::Value {
+                    auto address = rewriter.create<LLVM::GEPOp>(noLoc, ptrType, th.getI8Type(), text, ValueRange{offset});
+                    return rewriter.create<LLVM::LoadOp>(noLoc, wordType, address, /*alignment=*/1);
+                };
+                return rewriter.create<LLVM::XOrOp>(noLoc, wordOf(a), wordOf(b));
+            };
+            // `size` characters to twice as many, the NUL one of them; others go to the next block
+            for (auto size : {8, 4})
+            {
+                auto *wordsBlock = rewriter.createBlock(&helper.getBody(), helper.getBody().end());
+                auto *nextBlock = rewriter.createBlock(&helper.getBody(), helper.getBody().end());
+                rewriter.setInsertionPointToEnd(size == 8 ? entryBlock : wordsBlock->getPrevNode());
+                auto over = rewriter.create<LLVM::SubOp>(noLoc, count, constant(size - 1));
+                auto fits = rewriter.create<LLVM::ICmpOp>(noLoc, LLVM::ICmpPredicate::ule, over, constant(size));
+                rewriter.create<LLVM::CondBrOp>(noLoc, fits, wordsBlock, nextBlock);
+
+                rewriter.setInsertionPointToStart(wordsBlock);
+                auto wordType = rewriter.getIntegerType(size * 8);
+                mlir::Value difference = rewriter.create<LLVM::OrOp>(noLoc, differenceAt(wordType, constant(0)), differenceAt(wordType, over));
+                auto zero = rewriter.create<LLVM::ConstantOp>(noLoc, wordType, rewriter.getIntegerAttr(wordType, 0));
+                mlir::Value equal = rewriter.create<LLVM::ICmpOp>(noLoc, LLVM::ICmpPredicate::eq, difference, zero);
+                rewriter.create<LLVM::ReturnOp>(noLoc, ValueRange{equal});
+                rewriter.setInsertionPointToStart(nextBlock);
+            }
+
+            auto llvmIndexType = tch.convertType(th.getIndexType());
+            mlir::Value size = lengthType == llvmIndexType ? mlir::Value(count) : rewriter.create<LLVM::ZExtOp>(noLoc, llvmIndexType, count);
+            auto compared = callOrInsertFunction(noLoc, "memcmp", th.getFunctionType(th.getI32Type(), {ptrType, ptrType, llvmIndexType}),
+                                                 ValueRange{a, b, size});
+            auto zero = rewriter.create<LLVM::ConstantOp>(noLoc, th.getI32Type(), rewriter.getI32IntegerAttr(0));
+            mlir::Value equal = rewriter.create<LLVM::ICmpOp>(noLoc, LLVM::ICmpPredicate::eq, compared.getResult(), zero);
+            rewriter.create<LLVM::ReturnOp>(noLoc, ValueRange{equal});
+        }
+
+        return rewriter
+            .create<LLVM::CallOp>(noLoc, TypeRange{boolType}, FlatSymbolRefAttr::get(rewriter.getContext(), name), ValueRange{left, right, length})
             .getResult();
     }
 
