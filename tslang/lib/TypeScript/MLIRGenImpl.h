@@ -10145,7 +10145,8 @@ class MLIRGenImpl
         // ...but several object shapes are the union of them (JSON.stringify of `[1, { a: 1 }, { b: "x" }]`, #1569): an
         // object's fields can't be walked through Opaque. Not in the helper, which returns what it is given.
         // (and several interfaces, of which nothing can be read through it either, #1744)
-        if (members.size() > 1 && (typeOfName == "tuple" || typeOfName == "object" || typeOfName == "interface") && !isInHelperSource(loc(expr), genContext))
+        // (and several arrays, whose elements were read as bare pointers: JSON.stringify of a `string[] | number[]`, #2429)
+        if (members.size() > 1 && (typeOfName == "tuple" || typeOfName == "object" || typeOfName == "interface" || typeOfName == "array") && !isInHelperSource(loc(expr), genContext))
         {
             return members.size() == unionType.getTypes().size() ? mlir::Type(unionType) : getUnionType(members);
         }
@@ -24591,9 +24592,43 @@ class MLIRGenImpl
             return mlir::failure();
         }
 
+        addEmptyArrayToItemType(arrayInfo);
+
         arrayInfo.adjustArrayType(getAnyType());
 
         return mlir::success();
+    }
+
+    // `[1, []]`: an array of numbers and arrays, as `[1, [2]]` is. The `[]`, passed over by accumulateArrayItemType, was made
+    // a number: the address of nothing, or a crash (#2429)
+    void addEmptyArrayToItemType(struct ArrayInfo &arrayInfo)
+    {
+        auto elementType = arrayInfo.accumulatedArrayElementType;
+        if (!arrayInfo.emptyArrayItems || !elementType || arrayInfo.recevierContext.receiverElementType
+            || arrayInfo.recevierContext.receiverTupleType || mth.isGenericType(elementType))
+        {
+            return;
+        }
+
+        // (a tuple is made of it with what it lacks filled)
+        auto takesArray = [](mlir::Type type) {
+            return isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType, mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::AnyType,
+                       mlir_ts::UnknownType, mlir_ts::OpaqueType, mlir_ts::NeverType>(type);
+        };
+        auto itemType = mth.stripOptionalType(elementType);
+        auto unionType = dyn_cast<mlir_ts::UnionType>(itemType);
+        if (takesArray(itemType) || (unionType && llvm::any_of(unionType.getTypes(), takesArray)))
+        {
+            return;
+        }
+
+        SmallVector<mlir::Type> types{elementType, getArrayType(getAnyType())};
+        arrayInfo.accumulatedArrayElementType = getUnionType(types);
+        arrayInfo.notAllItemsTheSameType = true;
+        if (arrayInfo.dataType == TypeData::NotSet)
+        {
+            arrayInfo.dataType = TypeData::Tuple;
+        }
     }
 
     ValueOrLogicalResult createConstArrayOrTuple(mlir::Location location, ArrayRef<ArrayElement> values, struct ArrayInfo arrayInfo, const GenContext &genContext)
