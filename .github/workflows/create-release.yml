@@ -57,7 +57,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
-          SIGNED: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+          SIGNED: ${{ vars.SIGNPATH_SIGN_RELEASES == 'true' }}
         run: |
           use=false
           if [ "$SIGNED" = true ]; then
@@ -450,14 +450,14 @@ jobs:
           retention-days: 1          
   
   # The Windows package with the project's own programs signed by SignPath Foundation (docs/code-signing.md). Only
-  # with the variable SIGNPATH_ORGANIZATION_ID set; without it the package is released as it was built. It waits for
+  # with the variable SIGNPATH_SIGN_RELEASES set to true; without it the package is released as it was built. It waits for
   # an approval by hand in SignPath, and needs no more than the build: every job before a signing has to have run on
   # GitHub's machines, which the tests' need not. The tests run on the package as built: signing adds a signature to
   # three files and changes nothing else.
   sign_windows:
     name: Sign Windows programs
     needs: build_on_windows
-    if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+    if: ${{ vars.SIGNPATH_SIGN_RELEASES == 'true' }}
     runs-on: windows-latest
     timeout-minutes: 330
     permissions:
@@ -1048,7 +1048,7 @@ jobs:
           tag_name: ${{ github.ref }}
           release_name: Release ${{ github.ref }}
           body: |
-            [Code signing policy](https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/docs/code-signing.md). The Windows programs of this release are ${{ vars.SIGNPATH_ORGANIZATION_ID != '' && 'signed. Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).' || 'not signed.' }}
+            [Code signing policy](https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/docs/code-signing.md). The Windows programs of this release are ${{ vars.SIGNPATH_SIGN_RELEASES == 'true' && 'signed. Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).' || 'not signed.' }}
           draft: true
           prerelease: true
     outputs:

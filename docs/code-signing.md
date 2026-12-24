@@ -1,7 +1,7 @@
 # Code signing policy
 
-**Status:** releases are not signed yet. The project is being prepared for
-[SignPath Foundation](https://signpath.org/), which signs open source programs for free. A release that is signed says so
+**Status:** releases are not signed yet. [SignPath Foundation](https://signpath.org/), which signs open source programs
+for free, has accepted the project; the signing is being set up. A release that is signed says so
 in its notes.
 
 When releases are signed: free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by
@@ -57,16 +57,26 @@ Report a signed program that should not have been signed as a
 
 ## Turning it on
 
-For the maintainer, once SignPath Foundation has accepted the project:
+For the maintainer. First the test certificate, which Windows does not trust and no release is signed with:
 
-1. In SignPath, link the predefined trusted build system *GitHub.com* to the project, and paste
+1. In SignPath, create the project with this repository's address, and paste
    [artifact-configuration.xml](../scripts/signpath/artifact-configuration.xml) into its artifact configuration.
-2. In this repository's *Settings, Secrets and variables, Actions*, add the secret `SIGNPATH_API_TOKEN` (of a user who
-   may submit), and the variables `SIGNPATH_PROJECT_SLUG`, `SIGNPATH_SIGNING_POLICY_SLUG` and, last,
-   `SIGNPATH_ORGANIZATION_ID`, which turns signing on.
-3. Push a release's tag. The job *Sign Windows programs* waits up to 5 hours for the approval in SignPath: approve when
-   the run's tests have passed. The Windows package is added to the draft release after that.
-4. Change the status at the top of this page.
+2. Under *Trusted Build Systems* add the predefined *GitHub.com*, and link it to the project.
+3. Make the CI user a submitter of the project's signing policies, and create an API token for that user.
+4. In this repository's *Settings, Secrets and variables, Actions*, add the token as the secret `SIGNPATH_API_TOKEN`, and
+   the variables `SIGNPATH_ORGANIZATION_ID`, `SIGNPATH_PROJECT_SLUG` and `SIGNPATH_SIGNING_POLICY_SLUG` (the policy for
+   releases). These alone sign no release.
+5. Start [Try code signing](../.github/workflows/test-signing.yml) by hand in *Actions*, with the test policy's slug. It
+   signs the programs of a published release again and releases nothing.
 
-With `SIGNPATH_ORGANIZATION_ID` set, the Windows package is always built on GitHub's machine, not on a self-hosted one:
-SignPath signs nothing else for an open source project. Without it a release is made as before, unsigned.
+Then, once SignPath has reviewed the setup and added the production certificate:
+
+6. Set the variable `SIGNPATH_SIGN_RELEASES` to `true`.
+7. Push a release's tag. The job *Sign Windows programs* waits up to 5 hours for the approval in SignPath: approve when
+   the run's tests have passed. The Windows package is added to the draft release after that. A program whose signature
+   Windows does not trust fails the job, so do not do this with the test certificate.
+8. Change the status at the top of this page.
+
+With `SIGNPATH_SIGN_RELEASES` set to `true`, the Windows package is always built on GitHub's machine, not on a
+self-hosted one: SignPath signs nothing else for an open source project. Without it a release is made as before,
+unsigned.
