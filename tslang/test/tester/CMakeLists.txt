@@ -12538,9 +12538,12 @@ add_test(NAME test-string-length-ir
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/string-length-ir.cmake")
 # Code that LLVM is to make short: strings compared by length and by word (#2443), a loop over a text and a sum of whole
 # numbers (#2444), a short copy (#2446), the library's Math functions (#2448), boxes of `any` nothing keeps (#2451: under
-# own they stay)
+# own they stay), a remainder of integers (#2447), a class told by its table (#2449), an object a loop carries (#2453), no
+# memory for the elements of `[]` (#2452)
 set(quick_shapes "rank|not|@[a-z]*cmp,appendShort|must|store i16")
-foreach(quick_shapes_case "ir;gc,rc,none;${quick_shapes},sumBoxes|not|alloc" "ir-own;own;${quick_shapes}")
+string(APPEND quick_shapes ",seventh|not|frem,seventh|not|fmod,tenth|must|srem,isD|not|call,isD|not|character_texts")
+string(APPEND quick_shapes ",chain|not|alloc,chain|not|load,isSquare|must|vtbl,none|not|i64 8[)]")
+foreach(quick_shapes_case "ir;gc,rc,none;${quick_shapes},sumBoxes|not|alloc" "ir-own;own;${quick_shapes}" "ir-gc;gc;three|must|GC_malloc_atomic")
     list(GET quick_shapes_case 0 quick_shapes_name)
     list(GET quick_shapes_case 1 quick_shapes_models)
     list(GET quick_shapes_case 2 quick_shapes_shapes)
@@ -12550,6 +12553,25 @@ foreach(quick_shapes_case "ir;gc,rc,none;${quick_shapes},sumBoxes|not|alloc" "ir
                      "-DMODELS=${quick_shapes_models}" "-DSHAPES=${quick_shapes_shapes}"
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
 endforeach()
+# searches in place (#2450), and no count of a string read from a variable around them (#2454)
+add_test(NAME test-string-searches-defaultlib-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00string_searches_dl.ts"
+                 "-DMODELS=gc,rc,none,own"
+                 "-DSHAPES=startsGa|must|load i16,startsGa|not|memcmp,endsAb|must|load i16,endsAb|not|call,countD|not|atomicrmw,countD|not|charCodeAt"
+                 -DREQUIRES_DEFAULT_LIB=ON
+                 "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build,${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
+set_tests_properties(test-string-searches-defaultlib-ir PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+# (its elements' memory is asked for by the library's Array)
+add_test(NAME test-array-data-kinds-defaultlib
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00array_data_kinds_dl.ts"
+                 "-DMODELS=gc,rc,none,own" "-DSHAPES=main|not|frem"
+                 -DREQUIRES_DEFAULT_LIB=ON
+                 "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build,${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
+set_tests_properties(test-array-data-kinds-defaultlib PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
 add_test(NAME test-quick-shapes-defaultlib-ir
          COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
                  "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00quick_shapes_ir_dl.ts"
@@ -12560,7 +12582,7 @@ add_test(NAME test-quick-shapes-defaultlib-ir
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
 set_tests_properties(test-quick-shapes-defaultlib-ir PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
 foreach(mm gc rc none own)
-    foreach(name 00string_equality 00integer_sum 00quick_shapes_ir)
+    foreach(name 00string_equality 00integer_sum 00quick_shapes_ir 00integer_remainder 00character_text 00instance_of_table 00loop_object)
         tslang_add_test(NAME test-jit-${name}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${name}.ts")
         tslang_add_test(NAME test-compile-${name}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${name}.ts")
     endforeach()

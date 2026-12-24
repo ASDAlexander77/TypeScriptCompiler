@@ -1,4 +1,5 @@
-// What the optimized code of these must hold, or must not (quick-shapes-ir.cmake): #2443, #2446, #2451
+// What the optimized code of these must hold, or must not (quick-shapes-ir.cmake): #2443, #2446, #2451, #2445, #2447,
+// #2449, #2452, #2453
 
 // a word told from others: its length and a word or two of memory, no call
 export function rank(word: string): number {
@@ -26,6 +27,41 @@ export function sumBoxes(n: int): number {
     return total;
 }
 
+// a remainder of whole numbers, and of a number that may be one
+export function seventh(i: int): number { const x: number = i; return x % 7; }
+export function tenth(x: number): number { return x % 10; }
+
+// a character compared as a string
+export function isD(text: string, i: int): boolean { return text[i] == "d"; }
+
+// an object made in each pass of a loop from the one before
+class Vec {
+    x: number; y: number;
+    constructor(x: number, y: number) { this.x = x; this.y = y; }
+    add(o: Vec): Vec { return new Vec(this.x + o.x, this.y + o.y); }
+}
+export function chain(n: int, step: number): number {
+    let a = new Vec(0, 0);
+    const b = new Vec(1, step);
+    for (let i = 0; i < n; i++) a = a.add(b);
+    return a.x * a.y;
+}
+
+// an object's class
+class Shape { n = 1; }
+class Square extends Shape { side = 2; }
+class Round extends Shape { r = 3; }
+export function isSquare(s: Shape): boolean { return s instanceof Square; }
+
+// the elements of an array of numbers
+export function three(a: number, b: number): number[] { return [a, b, a + b]; }
+export function none(): number[] { return []; }
+
+assert(seventh(-9) == -2 && tenth(23.5) == 3.5);
+assert(isD("abcd", 3) && !isD("abcd", 0));
+assert(chain(4, 2) == 32);
+assert(isSquare(new Square()) && !isSquare(new Round()) && !isSquare(new Shape()));
+assert(three(1, 2)[2] == 3 && none().length == 0);
 assert(rank("seven") + rank("two") == 7);
 assert(appendShort(3) == "ababab");
 assert(sumBoxes(4) == 6);
