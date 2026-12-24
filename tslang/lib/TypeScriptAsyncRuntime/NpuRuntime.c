@@ -10,6 +10,7 @@
 // The headers are not needed: the few structures used are declared here, as GpuRuntime.c declares its own
 // (level-zero's ze_api.h and intel/level-zero-npu-extensions' ze_graph_ext.h are where they come from).
 
+#include "CountedBlock.h"
 #include <math.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -5490,16 +5491,10 @@ TSLANG_NPU_EXPORT void __tslang_npu_array_free(void *handle)
 
 // -mm=rc and own: the handle is a counted block, its 32-bit count right in front, one when made (the stubs that make
 // one say their result is owned), and its last release comes here (OwnershipRoutineLogic, NpuArrayType)
-// CompileOptions::heapBlockHeaderBytes
-#define HEAP_BLOCK_HEADER_BYTES 8
 
 TSLANG_NPU_EXPORT void *__tslang_npu_array_counted_alloc(size_t bytes)
 {
-    char *block = calloc(1, HEAP_BLOCK_HEADER_BYTES + bytes);
-    if (!block)
-        return NULL;
-    ((int32_t *)(block + HEAP_BLOCK_HEADER_BYTES))[-1] = 1;
-    return block + HEAP_BLOCK_HEADER_BYTES;
+    return countedBlockNew(bytes);
 }
 
 TSLANG_NPU_EXPORT void __tslang_npu_array_release(void *given)
@@ -5512,7 +5507,7 @@ TSLANG_NPU_EXPORT void __tslang_npu_array_release(void *given)
     handle->array->link = NULL; // the record goes at the next sweep
     npuLeave();
     handle->magic = 0;
-    free((char *)handle - HEAP_BLOCK_HEADER_BYTES);
+    countedBlockFree(handle);
 }
 
 // the call npuCall holds: kept for its group's end, or run

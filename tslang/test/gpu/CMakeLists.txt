@@ -1426,3 +1426,49 @@ if ("NVPTX" IN_LIST LLVM_TARGETS_TO_BUILD)
     set_tests_properties(test-gpu-compile-class-relink PROPERTIES PASS_REGULAR_EXPRESSION "\\.entry "
                          FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}" TIMEOUT 120)
 endif()
+
+# A new GpuArray's and NpuArray's handle has one reference, the caller's, where the compiler keeps it (#2457)
+foreach(gpu_handle_model rc own)
+    add_test(NAME test-gpu-counted-handle-${gpu_handle_model}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=${gpu_handle_model}
+                     "${gpu_compile_dir}/counted_handle.ts")
+    set_tests_properties(test-gpu-counted-handle-${gpu_handle_model} PROPERTIES
+                         PASS_REGULAR_EXPRESSION "gpu 1 0 0.*npu 1 0 0"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}" TIMEOUT 120)
+endforeach()
+
+# The programs of this directory (gpu_*.ts), which a GPU runs: compiled here, so that one the compiler no longer takes
+# is found without a GPU (gpu_print.ts was refused for two releases, #2456). A new program is taken by itself; those
+# listed need the default library, or print an error by design
+if ("NVPTX" IN_LIST LLVM_TARGETS_TO_BUILD)
+    set(gpu_programs_not_here gpu_array gpu_array_own gpu_arrows gpu_async gpu_batch_callbacks gpu_batch_objects
+        gpu_batch_shared_own gpu_batch_views gpu_batch_views_rc gpu_blocks gpu_callbacks gpu_clamped_half
+        gpu_class_results gpu_extremes gpu_float gpu_helper_arrays gpu_links gpu_math gpu_math_library gpu_matmul
+        gpu_matmul_bench gpu_matmul_short gpu_objects gpu_own gpu_random gpu_recursion gpu_recursion_deep
+        gpu_reduce_repeatable gpu_scan gpu_seed gpu_small_gaps gpu_typed_arrays gpu_variables gpu_write_only)
+    # (the first calls the collector; what the others do, -mm=own refuses)
+    set(gpu_programs_gc_only gpu_batch_temporaries)
+    set(gpu_programs_not_own gpu_array_fields_rc gpu_classes gpu_fields gpu_object_fields gpu_relink_batch_rc
+        gpu_relink_rc)
+    file(GLOB gpu_programs CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/gpu_*.ts")
+    foreach(gpu_program_file IN LISTS gpu_programs)
+        get_filename_component(gpu_program "${gpu_program_file}" NAME_WE)
+        if (gpu_program IN_LIST gpu_programs_not_here)
+            continue()
+        endif()
+
+        foreach(gpu_program_model gc rc own)
+            if ((gpu_program IN_LIST gpu_programs_gc_only AND NOT gpu_program_model STREQUAL "gc") OR
+                (gpu_program IN_LIST gpu_programs_not_own AND gpu_program_model STREQUAL "own"))
+                continue()
+            endif()
+
+            add_test(NAME test-gpu-program-${gpu_program}-${gpu_program_model}
+                     COMMAND $<TARGET_FILE:tslang> --emit=llvm --opt --nowarn --no-default-lib -mm=${gpu_program_model}
+                             --gpu-arch=sm_75 "${gpu_program_file}" -o -)
+            set_tests_properties(test-gpu-program-${gpu_program}-${gpu_program_model} PROPERTIES
+                                 PASS_REGULAR_EXPRESSION "\\.entry "
+                                 FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}" TIMEOUT 120)
+        endforeach()
+    endforeach()
+endif()
