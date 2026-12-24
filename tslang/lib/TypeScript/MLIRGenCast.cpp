@@ -3983,6 +3983,11 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             // (said here, of the class, for the same reason)
             if (areHeldUnalike(type, mlir::cast<mlir_ts::ValueType>(valueType).getStorageType()))
             {
+                if (!genContext.typeParamsWithArgs.empty())
+                {
+                    return mlirGenThrowTypeError(location, type, "Can't cast a value to a type it is not of", genContext);
+                }
+
                 emitError(location) << TSLANG_CODE(20364) << "invalid cast from " << to_print(valueType) << " to " << to_print(type);
                 return mlir::failure();
             }
@@ -4288,6 +4293,13 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         if (auto result = castExtensionFunctionType(location, type, value, valueType))
         {
             return *result;
+        }
+
+        // (in a function made for given types it may be code they never reach - `typeof value == "number"` of a T that is an
+        // object, the other members of a union the cast made for it asks for -: it throws where it is reached)
+        if (!genContext.typeParamsWithArgs.empty() && areHeldUnalike(type, valueType))
+        {
+            return mlirGenThrowTypeError(location, type, "Can't cast a value to a type it is not of", genContext);
         }
 
         if (mlir::failed(verifyCastCompatibility(location, type, valueType)))
