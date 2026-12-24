@@ -5045,6 +5045,15 @@ llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &
 
     llvm::StripDebugInfo(*device);
 
+    // nor what a print in a kernel does: its call becomes a record (recordPrints), and the CPU prints. Before anything
+    // looks at what the kernels reach: an array's text is made by functions that call themselves, and with them
+    // inlined into the kernel (unrollKernelRecursion) no call was left to record (#2456)
+    for (auto &site : printSites(*device))
+    {
+        site.first->deleteBody();
+        site.first->setComdat(nullptr);
+    }
+
     // nor the host's linker options (obj.cpp's includeUncaughtReporter gives a COFF entry one string each; the ELF
     // writer of an AMDGPU object wants two and stopped every --emit=exe of a GPU program, TSLANG_ISSUES 271)
     if (auto *linkerOptions = device->getNamedMetadata("llvm.linker.options"))
