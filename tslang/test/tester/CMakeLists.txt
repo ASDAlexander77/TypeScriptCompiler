@@ -12543,7 +12543,7 @@ add_test(NAME test-string-length-ir
 set(quick_shapes "rank|not|@[a-z]*cmp,appendShort|must|store i16")
 string(APPEND quick_shapes ",seventh|not|frem,seventh|not|fmod,tenth|must|srem,isD|not|call,isD|not|character_texts")
 string(APPEND quick_shapes ",chain|not|alloc,chain|not|load,isSquare|must|vtbl,none|not|i64 8[)]")
-foreach(quick_shapes_case "ir;gc,rc,none;${quick_shapes},sumBoxes|not|alloc" "ir-own;own;${quick_shapes}" "ir-gc;gc;three|must|GC_malloc_atomic")
+foreach(quick_shapes_case "ir;gc,rc,none;${quick_shapes},sumBoxes|not|alloc,summed|not|alloca" "ir-own;own;${quick_shapes}" "ir-gc;gc;three|must|GC_malloc_atomic")
     list(GET quick_shapes_case 0 quick_shapes_name)
     list(GET quick_shapes_case 1 quick_shapes_models)
     list(GET quick_shapes_case 2 quick_shapes_shapes)

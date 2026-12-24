@@ -47,6 +47,11 @@ export function chain(n: int, step: number): number {
     return a.x * a.y;
 }
 
+// a function that changes a variable of the one around it
+function each(list: number[], f: (x: number) => void) { for (let i = 0; i < list.length; i++) f(list[i]); }
+const numbers: number[] = [1, 2, 3];
+export function summed(): number { let t: number = 0; each(numbers, x => { t += x; }); return t; }
+
 // an object's class
 class Shape { n = 1; }
 class Square extends Shape { side = 2; }
@@ -60,6 +65,7 @@ export function none(): number[] { return []; }
 assert(seventh(-9) == -2 && tenth(23.5) == 3.5);
 assert(isD("abcd", 3) && !isD("abcd", 0));
 assert(chain(4, 2) == 32);
+assert(summed() == 6);
 assert(isSquare(new Square()) && !isSquare(new Round()) && !isSquare(new Shape()));
 assert(three(1, 2)[2] == 3 && none().length == 0);
 assert(rank("seven") + rank("two") == 7);
