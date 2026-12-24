@@ -301,6 +301,10 @@ class LLVMCodeHelperBase
     // parameter handler ends the process); glibc, Bionic and Darwin have no memcpy_s, and get the
     // fortified __memcpy_chk instead ("buffer overflow detected"), which LLVM turns back into a
     // plain memcpy where it can prove the copy fits. Wasm has neither: llvm.memcpy.
+    //
+    // It is `void __tslang_copy(ptr dest, size destSize, ptr src, size count)`, internal to the module and inlined: a plain
+    // copy where it fits, which LLVM makes a move or two of when it is short, and that function where it does not. As a
+    // call of the function it was one for each piece of a text (#2446).
     void MemoryCopy(mlir::Value dest, mlir::Value destSize, mlir::Value src, mlir::Value count)
     {
         auto loc = op->getLoc();
@@ -312,55 +316,48 @@ class LLVMCodeHelperBase
 
         TypeHelper th(rewriter);
         auto llvmIndexType = count.getType();
-        if (compileOptions.isWindows)
+        auto ptrType = th.getPtrType();
+        constexpr auto name = "__tslang_copy";
+        auto parentModule = op->getParentOfType<ModuleOp>();
+        if (!LLVMGlobalsIndex::lookupOwnSymbolAs<LLVM::LLVMFuncOp>(compileOptions, parentModule, name))
         {
-            // `void __tslang_copy(ptr dest, size destSize, ptr src, size count)`, internal to the module and inlined: a
-            // plain copy where it fits, which LLVM makes a move or two of when it is short. memcpy_s, a function LLVM
-            // does not know, was a call for each piece of a text (#2446)
-            constexpr auto name = "__tslang_copy";
-            auto copyType = th.getFunctionType(th.getVoidType(), {th.getPtrType(), llvmIndexType, th.getPtrType(), llvmIndexType});
-            auto parentModule = op->getParentOfType<ModuleOp>();
-            if (!LLVMGlobalsIndex::lookupOwnSymbolAs<LLVM::LLVMFuncOp>(compileOptions, parentModule, name))
-            {
-                // errno_t memcpy_s(void *dest, size_t destSize, const void *src, size_t count)
-                auto memcpySFuncOp = getOrInsertFunction(
-                    "memcpy_s",
-                    th.getFunctionType(rewriter.getI32Type(), {th.getPtrType(), llvmIndexType, th.getPtrType(), llvmIndexType}));
+            // errno_t memcpy_s(void *dest, size_t destSize, const void *src, size_t count)
+            // void *__memcpy_chk(void *dest, const void *src, size_t count, size_t destSize)
+            auto checkedFuncOp = compileOptions.isWindows
+                ? getOrInsertFunction("memcpy_s", th.getFunctionType(rewriter.getI32Type(), {ptrType, llvmIndexType, ptrType, llvmIndexType}))
+                : getOrInsertFunction("__memcpy_chk", th.getFunctionType(ptrType, {ptrType, ptrType, llvmIndexType, llvmIndexType}));
 
-                OpBuilder::InsertionGuard insertGuard(rewriter);
-                auto noLoc = rewriter.getUnknownLoc();
-                rewriter.setInsertionPointToStart(parentModule.getBody());
-                auto helper = LLVMGlobalsIndex::createSymbol<LLVM::LLVMFuncOp>(compileOptions, rewriter, noLoc, name, copyType,
-                                                                               LLVM::Linkage::Internal);
-                helper.setPassthroughAttr(rewriter.getStrArrayAttr({"inlinehint", "nounwind"}));
-                auto *entryBlock = helper.addEntryBlock(rewriter);
-                auto *fitsBlock = rewriter.createBlock(&helper.getBody(), helper.getBody().end());
-                auto *endsBlock = rewriter.createBlock(&helper.getBody(), helper.getBody().end());
-                auto arguments = entryBlock->getArguments();
+            OpBuilder::InsertionGuard insertGuard(rewriter);
+            auto noLoc = rewriter.getUnknownLoc();
+            rewriter.setInsertionPointToStart(parentModule.getBody());
+            auto helper = LLVMGlobalsIndex::createSymbol<LLVM::LLVMFuncOp>(
+                compileOptions, rewriter, noLoc, name,
+                th.getFunctionType(th.getVoidType(), {ptrType, llvmIndexType, ptrType, llvmIndexType}), LLVM::Linkage::Internal);
+            helper.setPassthroughAttr(rewriter.getStrArrayAttr({"inlinehint", "nounwind"}));
+            auto *entryBlock = helper.addEntryBlock(rewriter);
+            auto *fitsBlock = rewriter.createBlock(&helper.getBody(), helper.getBody().end());
+            auto *endsBlock = rewriter.createBlock(&helper.getBody(), helper.getBody().end());
+            auto to = entryBlock->getArgument(0);
+            auto room = entryBlock->getArgument(1);
+            auto from = entryBlock->getArgument(2);
+            auto bytes = entryBlock->getArgument(3);
 
-                rewriter.setInsertionPointToStart(entryBlock);
-                auto fits = rewriter.create<LLVM::ICmpOp>(noLoc, LLVM::ICmpPredicate::ule, arguments[3], arguments[1]);
-                rewriter.create<LLVM::CondBrOp>(noLoc, fits, fitsBlock, endsBlock);
+            rewriter.setInsertionPointToStart(entryBlock);
+            auto fits = rewriter.create<LLVM::ICmpOp>(noLoc, LLVM::ICmpPredicate::ule, bytes, room);
+            rewriter.create<LLVM::CondBrOp>(noLoc, fits, fitsBlock, endsBlock);
 
-                rewriter.setInsertionPointToStart(fitsBlock);
-                rewriter.create<LLVM::MemcpyOp>(noLoc, arguments[0], arguments[2], arguments[3], /*isVolatile=*/false);
-                rewriter.create<LLVM::ReturnOp>(noLoc, ValueRange{});
+            rewriter.setInsertionPointToStart(fitsBlock);
+            rewriter.create<LLVM::MemcpyOp>(noLoc, to, from, bytes, /*isVolatile=*/false);
+            rewriter.create<LLVM::ReturnOp>(noLoc, ValueRange{});
 
-                rewriter.setInsertionPointToStart(endsBlock);
-                rewriter.create<LLVM::CallOp>(noLoc, memcpySFuncOp, ValueRange(arguments));
-                rewriter.create<LLVM::ReturnOp>(noLoc, ValueRange{});
-            }
-
-            rewriter.create<LLVM::CallOp>(loc, TypeRange{}, FlatSymbolRefAttr::get(rewriter.getContext(), name),
-                                          ValueRange{dest, destSize, src, count});
-            return;
+            rewriter.setInsertionPointToStart(endsBlock);
+            rewriter.create<LLVM::CallOp>(noLoc, checkedFuncOp,
+                                          compileOptions.isWindows ? ValueRange{to, room, from, bytes} : ValueRange{to, from, bytes, room});
+            rewriter.create<LLVM::ReturnOp>(noLoc, ValueRange{});
         }
 
-        // void *__memcpy_chk(void *dest, const void *src, size_t count, size_t destSize)
-        auto memcpyChkFuncOp = getOrInsertFunction(
-            "__memcpy_chk",
-            th.getFunctionType(th.getPtrType(), {th.getPtrType(), th.getPtrType(), llvmIndexType, llvmIndexType}));
-        rewriter.create<LLVM::CallOp>(loc, memcpyChkFuncOp, ValueRange{dest, src, count, destSize});
+        rewriter.create<LLVM::CallOp>(loc, TypeRange{}, FlatSymbolRefAttr::get(rewriter.getContext(), name),
+                                      ValueRange{dest, destSize, src, count});
     }
 
     mlir::Value MemoryAlloc(mlir::Type storageType, MemoryAllocSet zero = MemoryAllocSet::None)
@@ -431,7 +428,8 @@ class LLVMCodeHelperBase
 
     // Are two strings, neither of them null, the same text? `i1 __tslang_string_equals(ptr, ptr)`, internal to the module and
     // inlined: the same string, or as many characters, and those alike, where strcmp was a call for each `case` of a
-    // switch (#2443). Beside a literal its length is a constant, and being the same string is not asked
+    // switch (#2443). Of two lengths the longer string ends at the shorter one's: it was made longer and not filled
+    // (StringResizeOp), and is its text up to the NUL. Beside a literal being the same string is not asked
     // (`__tslang_text_equals`), which would only make the code longer; beside a short one see TextIs.
     mlir::Value StringsEqual(mlir::Location loc, mlir::Value left, mlir::Value right)
     {
@@ -485,8 +483,16 @@ class LLVMCodeHelperBase
             }
 
             rewriter.setInsertionPointToStart(lengthsBlock);
-            auto length = loadStringLength(noLoc, b);
-            mlir::Value alike = rewriter.create<LLVM::ICmpOp>(noLoc, LLVM::ICmpPredicate::eq, loadStringLength(noLoc, a), length);
+            // (the longer one's character at the shorter one's length: that string's own NUL where the lengths are alike)
+            auto leftLength = loadStringLength(noLoc, a);
+            auto rightLength = loadStringLength(noLoc, b);
+            auto isLeftLonger = rewriter.create<LLVM::ICmpOp>(noLoc, LLVM::ICmpPredicate::ugt, leftLength, rightLength);
+            mlir::Value longer = rewriter.create<LLVM::SelectOp>(noLoc, isLeftLonger, a, b);
+            mlir::Value length = rewriter.create<LLVM::SelectOp>(noLoc, isLeftLonger, rightLength, leftLength);
+            auto last = rewriter.create<LLVM::GEPOp>(noLoc, ptrType, th.getI8Type(), longer, ValueRange{length});
+            auto end = rewriter.create<LLVM::LoadOp>(noLoc, th.getI8Type(), last);
+            auto nul = rewriter.create<LLVM::ConstantOp>(noLoc, th.getI8Type(), rewriter.getI8IntegerAttr(0));
+            mlir::Value alike = rewriter.create<LLVM::ICmpOp>(noLoc, LLVM::ICmpPredicate::eq, end, nul);
             rewriter.create<LLVM::CondBrOp>(noLoc, alike, textsBlock, ValueRange{}, resultBlock, ValueRange{alike});
 
             rewriter.setInsertionPointToStart(textsBlock);
@@ -508,11 +514,12 @@ class LLVMCodeHelperBase
             .getResult();
     }
 
-    // Is `text`, not null, the literal of 1 to 16 characters? Its length, and then its characters by the word, two at most
-    // (the last may go over the first again; the NUL at the end makes `s32` and its like one word). In a function of its
-    // own, always inlined: less code than a call of memcmp, so that the small function with the test - of what an `any`
-    // holds, of a union's `kind` - stays small enough to be inlined too (#2443, #2451).
-    static constexpr size_t SHORT_TEXT_LENGTH = 16;
+    // Is `text`, not null, the literal of 1 to 15 characters? It is as long at least, and its characters with the NUL
+    // after them are the literal's, by the word, two at most (the last may go over the first again). Not the same length:
+    // a string made longer (`s.length = 64`) and not filled is the text up to its NUL. In a function of its own, always
+    // inlined: less code than a call of memcmp, so that the small function with the test - of what an `any` holds, of a
+    // union's `kind` - stays small enough to be inlined too (#2443, #2451).
+    static constexpr size_t SHORT_TEXT_LENGTH = 15;
 
     mlir::Value TextIs(mlir::Location loc, mlir::Value text, StringRef literal)
     {
@@ -539,18 +546,15 @@ class LLVMCodeHelperBase
             auto length = loadStringLength(noLoc, argument);
             auto expectedLength =
                 rewriter.create<LLVM::ConstantOp>(noLoc, length.getType(), rewriter.getIntegerAttr(length.getType(), literal.size()));
-            mlir::Value isAsLong = rewriter.create<LLVM::ICmpOp>(noLoc, LLVM::ICmpPredicate::eq, length, expectedLength);
+            mlir::Value isAsLong = rewriter.create<LLVM::ICmpOp>(noLoc, LLVM::ICmpPredicate::uge, length, expectedLength);
             rewriter.create<LLVM::CondBrOp>(noLoc, isAsLong, textBlock, ValueRange{}, resultBlock, ValueRange{isAsLong});
 
             rewriter.setInsertionPointToStart(textBlock);
-            // with the NUL, unless the characters are a whole number of words themselves
             auto bytes = literal.str();
-            if (!llvm::isPowerOf2_64(bytes.size()))
-            {
-                bytes.push_back('\0');
-            }
-
-            auto wordSize = std::min<size_t>(llvm::bit_floor(bytes.size()), 8);
+            bytes.push_back('\0');
+            // (one character and its NUL by the byte, as `s[i]` writes them: read as one word, `s[i] == "d"` kept the
+            // string it makes in memory)
+            auto wordSize = bytes.size() == 2 ? 1 : std::min<size_t>(llvm::bit_floor(bytes.size()), 8);
             auto wordType = rewriter.getIntegerType(wordSize * 8);
             // the bits in which the word at `offset` is another one
             auto difference = [&](size_t offset) -> mlir::Value {

@@ -12537,10 +12537,10 @@ add_test(NAME test-string-length-ir
                  "-DLENGTHS=readParam:0,readBuilt:0"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/string-length-ir.cmake")
 # Code that LLVM is to make short: strings compared by length and by word (#2443), a loop over a text and a sum of whole
-# numbers (#2444), a short copy (#2446), the library's Math functions (#2448), boxes of `any` nothing keeps (#2451: under rc
-# and own they are counted, and stay)
+# numbers (#2444), a short copy (#2446), the library's Math functions (#2448), boxes of `any` nothing keeps (#2451: under
+# own they stay)
 set(quick_shapes "rank|not|@[a-z]*cmp,appendShort|must|store i16")
-foreach(quick_shapes_case "ir;gc,none;${quick_shapes},sumBoxes|not|alloc" "ir-counted;rc,own;${quick_shapes}")
+foreach(quick_shapes_case "ir;gc,rc,none;${quick_shapes},sumBoxes|not|alloc" "ir-own;own;${quick_shapes}")
     list(GET quick_shapes_case 0 quick_shapes_name)
     list(GET quick_shapes_case 1 quick_shapes_models)
     list(GET quick_shapes_case 2 quick_shapes_shapes)

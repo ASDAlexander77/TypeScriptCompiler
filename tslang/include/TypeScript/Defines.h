@@ -5,6 +5,8 @@
 #include "TypeScript/DiagnosticCode.h"
 
 #define IDENTIFIER_ATTR_NAME "identifier"
+// on a ts.StringCompare of texts with no length in front of them (the names of symbols): compared as C's strings
+#define C_TEXT_ATTR_NAME "__c_text"
 #define BUILTIN_FUNC_ATTR_NAME "__builtin"
 #define GENERIC_ATTR_NAME "__generic"
 // instances of one generic function being made at once, each called from the one before (MLIRGenGenerics.cpp)

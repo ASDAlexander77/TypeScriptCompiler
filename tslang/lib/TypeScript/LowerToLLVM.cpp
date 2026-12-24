@@ -1667,6 +1667,12 @@ class StringResizeOpLowering : public TsLlvmPattern<mlir_ts::StringResizeOp>
 
         ch.MemoryCopy(newStringValue, size, source, copyBytes);
 
+        // what is not filled is no text: two strings made longer are equal as their texts are (StringsEqual)
+        auto rest = rewriter.create<LLVM::GEPOp>(loc, i8PtrTy, th.getI8Type(), newStringValue, ValueRange{copyBytes});
+        rewriter.create<LLVM::MemsetOp>(loc, rest, rewriter.create<LLVM::ConstantOp>(loc, th.getI8Type(), rewriter.getI8IntegerAttr(0)),
+                                        rewriter.create<LLVM::SubOp>(loc, llvmIndexType, ValueRange{size, copyBytes}),
+                                        /*isVolatile=*/false);
+
         mlir::Value length = rewriter.create<LLVM::SubOp>(loc, llvmIndexType, ValueRange{size, one});
         auto end = rewriter.create<LLVM::GEPOp>(loc, i8PtrTy, th.getI8Type(), newStringValue, ValueRange{length});
         rewriter.create<LLVM::StoreOp>(
@@ -2395,7 +2401,7 @@ class StringCompareOpLowering : public TsLlvmPattern<mlir_ts::StringCompareOp>
             loc, th.getLLVMBoolType(), ptrCmpResult,
             [&](OpBuilder &builder, Location loc) {
                 // both not null
-                if (isEquality)
+                if (isEquality && !op->hasAttr(C_TEXT_ATTR_NAME))
                 {
                     auto equal = ch.StringsEqual(loc, transformed.getOp1(), transformed.getOp2());
                     return isNotEquals ? negate(rewriter, loc, equal) : equal;
@@ -2410,6 +2416,16 @@ class StringCompareOpLowering : public TsLlvmPattern<mlir_ts::StringCompareOp>
                 mlir::Value bodyCmpResult;
                 switch ((SyntaxKind)op.getCode())
                 {
+                case SyntaxKind::EqualsEqualsToken:
+                case SyntaxKind::EqualsEqualsEqualsToken:
+                    bodyCmpResult =
+                        rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, compareResult.getResult(), const0);
+                    break;
+                case SyntaxKind::ExclamationEqualsToken:
+                case SyntaxKind::ExclamationEqualsEqualsToken:
+                    bodyCmpResult =
+                        rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::ne, compareResult.getResult(), const0);
+                    break;
                 case SyntaxKind::GreaterThanToken:
                     bodyCmpResult = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::sgt,
                                                                   compareResult.getResult(), const0);

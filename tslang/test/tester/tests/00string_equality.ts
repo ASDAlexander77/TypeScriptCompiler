@@ -81,6 +81,20 @@ for (let n = 1; n <= letters.length; n++) {
     }
 }
 
+// a string made longer and not filled is the text up to its end
+for (let n = 1; n <= letters.length; n++) {
+    let text = "";
+    for (let k = 0; k < n; k++) text += letters[k];
+    let longer = text;
+    longer.length = 40;
+    let longest = text;
+    longest.length = 100;
+    const other = join(text, "z");
+    assert(lengthOf(longer) == n);
+    assert(longer === text && text === longer && longer === longest && longest === longer);
+    assert(longer !== other && other !== longer && longer !== "" && !same(longer, other) && same(longer, text));
+}
+
 // one a part of the other, and with characters past ASCII
 assert(rank("alph") == -1 && rank("alphaa") == -1 && rank("b") == -1);
 assert("é" !== "è" && join("é", "è") === "éè");

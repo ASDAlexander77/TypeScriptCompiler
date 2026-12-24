@@ -254,9 +254,12 @@ class GCPass : public mlir::PassWrapper<GCPass, ModulePass>
                                                             LLVM::ModRefInfo::NoModRef, LLVM::ModRefInfo::NoModRef);
         funcOp.setMemoryEffectsAttr(memoryEffects);
 
-        // AllocFnKind::Alloc = 1<<0, Zeroed = 1<<4. GC_malloc/GC_malloc_atomic/GC_malloc_uncollectable zero-fill;
-        // GC_memalign (GC_memalign) does not guarantee zeroing, so only mark Alloc for it.
-        uint64_t allocKind = newName == "GC_memalign" ? /*Alloc*/ 1 : /*Alloc|Zeroed*/ 1 | (1 << 4);
+        // AllocFnKind::Alloc = 1<<0, Uninitialized = 1<<3, Zeroed = 1<<4. GC_malloc and GC_malloc_uncollectable
+        // zero-fill. GC_malloc_atomic does not: said to, it lost the stores of zero after it, so a string made of
+        // the character 0 had no end, and a shortened one kept its old text. GC_memalign promises nothing.
+        uint64_t allocKind = newName == "GC_malloc_atomic" ? /*Alloc|Uninitialized*/ 1 | (1 << 3)
+                             : newName == "GC_memalign"    ? /*Alloc*/ 1
+                                                           : /*Alloc|Zeroed*/ 1 | (1 << 4);
         auto kindEntry = mlir::ArrayAttr::get(
             context, {mlir::StringAttr::get(context, "allockind"),
                       mlir::StringAttr::get(context, std::to_string(allocKind))});
