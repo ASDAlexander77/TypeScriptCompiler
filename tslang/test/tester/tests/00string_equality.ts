@@ -4,6 +4,32 @@ function join(a: string, b: string): string { return a + b; }
 function same(a: any, b: any): boolean { return a === b; }
 function loose(a: any, b: any): boolean { return a == b; }
 
+// texts of each length up to 40, alike and with one other character at each place (#2465: short ones by the word)
+function eachLength() {
+    const letters = "abcdefghijklmnopqrstuvwxyzabcdefghijklmnop";
+    for (let length = 0; length <= 40; length++) {
+        let one = "";
+        let other = "";
+        for (let i = 0; i < length; i++) { one += letters[i]; other += letters[i]; }
+        assert(one == other && same(one, other));
+        assert(one != other + "x" && one + "x" != other);
+        for (let at = 0; at < length; at++) {
+            let changed = "";
+            for (let i = 0; i < length; i++) changed += i == at ? "#" : letters[i];
+            assert(changed.length == length && one != changed && changed != one && !same(one, changed));
+        }
+    }
+
+    // longer than its text is the text up to its end
+    let part = "key";
+    part += "12";
+    part.length = 30;
+    let whole = "key1";
+    whole += "2";
+    assert(part == whole && whole == part);
+}
+eachLength();
+
 function rank(word: string): number {
     switch (word) {
         case "": return 0;
