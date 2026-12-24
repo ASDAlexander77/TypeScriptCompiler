@@ -11941,6 +11941,13 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             return false;
         }
 
+        // (nor is an object or an array a number: its address was, and -mm=own took it for handed over, #2434)
+        if (isa<mlir_ts::NumberType, mlir_ts::BigIntType, mlir_ts::SymbolType, mlir::IntegerType, mlir::FloatType, mlir::IndexType>(to)
+            && (kindFrom == Kind::Array || kindFrom == Kind::Tuple || isa<mlir_ts::ObjectType>(fromType)))
+        {
+            return false;
+        }
+
         return kindFrom == Kind::Other || kindTo == Kind::Other || kindFrom == kindTo;
     }
 
@@ -12526,6 +12533,12 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                         if (isa<mlir_ts::ObjectType>(type))
                         {
                             return kind == "array" || kind == "function";
+                        }
+
+                        if ((kind == "array" || kind == "object")
+                            && isa<mlir_ts::NumberType, mlir_ts::BigIntType, mlir_ts::SymbolType, mlir::IntegerType, mlir::FloatType, mlir::IndexType>(type))
+                        {
+                            return true;
                         }
 
                         // (as text, where nothing is asserted, a function stays an error)

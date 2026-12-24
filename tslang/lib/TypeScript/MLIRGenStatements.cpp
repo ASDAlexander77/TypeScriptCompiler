@@ -4316,8 +4316,15 @@ namespace mlirgen
 
         // an array that may be missing, `for (const v of record["a"])`: the array, as the direct loop reads it - through the
         // library's iterator, -mm=own refused one of tuples (#2114)
+        // (or one of several, `number[][] | number[]`, each walked by index alike: the library's iterator gives an element a
+        // second owner, which -mm=own refused in the library's own source, #2433)
+        auto isArrayOrArrays = [](mlir::Type type) {
+            auto unionType = dyn_cast<mlir_ts::UnionType>(type);
+            return isa<mlir_ts::ArrayType>(type)
+                || (unionType && llvm::all_of(unionType.getTypes(), llvm::IsaPred<mlir_ts::ArrayType>));
+        };
         if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(exprValue.getType());
-            optionalType && isa<mlir_ts::ArrayType>(optionalType.getElementType()))
+            optionalType && isArrayOrArrays(optionalType.getElementType()))
         {
             exprValue = builder.create<mlir_ts::ValueOp>(location, optionalType.getElementType(), exprValue);
         }
@@ -4331,7 +4338,7 @@ namespace mlirgen
             exprValue = V(iterated);
         }
 
-        auto skip = isa<mlir_ts::ArrayType>(exprValue.getType())
+        auto skip = isArrayOrArrays(exprValue.getType())
                  || isa<mlir_ts::StringType>(exprValue.getType());
         // we need to ignore SYMBOL_ITERATOR for array to use simplier method and do not cause the stackoverflow
         if (!skip)
