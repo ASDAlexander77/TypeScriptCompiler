@@ -155,7 +155,7 @@ class Loud extends Cell<string> {
     }
 }
 
-function read(c: Cell<string>): string {
+function textOf(c: Cell<string>): string {
     return c.v;
 }
 
@@ -201,7 +201,7 @@ function others() {
     const c = new Cell<number>(1);
     c.v = c.v + 1;
     assert(c.v == 2, "generic");
-    assert(read(new Cell<string>("a")) == "a" && read(new Loud("a")) == "a!", "a specialization overridden");
+    assert(textOf(new Cell<string>("a")) == "a" && textOf(new Loud("a")) == "a!", "a specialization overridden");
 }
 
 function main() {
