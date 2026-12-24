@@ -745,11 +745,17 @@ class LLVMCodeHelperBase
             // a block that was just made - only an empty array's data reaches here with null - gets
             // the header's reference under rc (ArrayLayout::make), and otherwise the word an
             // allocation is born with (_MemoryAlloc)
-            auto countPtr = getCountPtr(loc, newPayloadPtr);
-            auto word = rewriter.create<LLVM::LoadOp>(loc, th.getI32Type(), countPtr);
-            auto bornWord = rewriter.create<LLVM::ConstantOp>(
-                loc, th.getI32Type(), rewriter.getI32IntegerAttr(compileOptions.isRefCounted() ? 1 : 0));
-            rewriter.create<LLVM::StoreOp>(loc, rewriter.create<LLVM::SelectOp>(loc, isNull, bornWord, word), countPtr);
+            // The whole 8-byte header at once, the count in its upper half (every target is little-endian): the next
+            // realloc copies the header with one load, and a store of the count alone could not be forwarded to it -
+            // each growth waited about 4 ns (#2438)
+            static_assert(CompileOptions::heapBlockHeaderBytes == 8 && CompileOptions::heapBlockCountBytes == 4);
+            auto headerPtr = rewriter.create<LLVM::GEPOp>(loc, i8PtrTy, th.getI8Type(), newPayloadPtr,
+                                                          ArrayRef<LLVM::GEPArg>{-CompileOptions::heapBlockHeaderBytes});
+            auto header = rewriter.create<LLVM::LoadOp>(loc, th.getI64Type(), headerPtr, /*alignment=*/4);
+            auto bornHeader = rewriter.create<LLVM::ConstantOp>(
+                loc, th.getI64Type(), rewriter.getI64IntegerAttr(compileOptions.isRefCounted() ? int64_t(1) << 32 : 0));
+            rewriter.create<LLVM::StoreOp>(
+                loc, rewriter.create<LLVM::SelectOp>(loc, isNull, bornHeader, header), headerPtr, /*alignment=*/4);
         }
 
         return newPayloadPtr;
