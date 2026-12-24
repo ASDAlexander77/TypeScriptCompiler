@@ -10717,7 +10717,8 @@ class MLIRGenImpl
             // of the `else` matches the comparison it is given
             // (a tuple - `[string, number]` - is an array in JavaScript; its `typeof` here says "tuple", as an object's does.
             // A generic function's test is of an array in one instance and of a tuple in another)
-            auto testedType = mth.stripOptionalType(evaluate(tested, genContext));
+            auto testedType = evaluate(tested, genContext);
+            testedType = testedType ? mth.stripOptionalType(testedType) : testedType;
             auto ofTuple = testedType && isTupleOfElements(testedType);
             auto key = std::make_pair(static_cast<const void *>(expr.operator->()), ofTuple ? 1u : 0u);
             if (auto known = arrayIsArrayRewrites.find(key); known != arrayIsArrayRewrites.end())
@@ -31981,6 +31982,7 @@ class MLIRGenImpl
         });
 
         addTypeDeclarationToExport(type);
+        addRecursiveAliasToExport(type);
 
         return false;
     }
@@ -32128,12 +32130,24 @@ class MLIRGenImpl
     {
         // TODO: add distinct declaration
 
+        // (an alias that holds itself may be declared already, for a function or a class that names it)
+        if (recursiveAliasNamer()(type) == getFullNamespaceNameOf(elementNamespace, name))
+        {
+            auto alias = mlir_ts::RecursiveAliasType::get(builder.getContext(), builder.getStringAttr(getFullNamespaceNameOf(elementNamespace, name)));
+            if (isAddedToExport(alias))
+            {
+                return;
+            }
+
+            exportedTypes.insert(alias);
+        }
+
         // we need to add it anyway as it is type declaration
         addDependancyTypesToExport(type);
 
         SmallVector<char> out;
         llvm::raw_svector_ostream ss(out);        
-        MLIRDeclarationPrinter dp(ss, classSpecializationNamer());
+        MLIRDeclarationPrinter dp(ss, classSpecializationNamer(), recursiveAliasNamer());
         dp.objectTypesAreReferences = objectTypesAreReferences;
         dp.printTypeDeclaration(name, elementNamespace, type);
 
@@ -32156,7 +32170,7 @@ class MLIRGenImpl
 
         SmallVector<char> out;
         llvm::raw_svector_ostream ss(out);
-        MLIRDeclarationPrinter dp(ss, classSpecializationNamer());
+        MLIRDeclarationPrinter dp(ss, classSpecializationNamer(), recursiveAliasNamer());
         dp.objectTypesAreReferences = objectTypesAreReferences;
         dp.print(interfaceInfo);
 
@@ -32184,7 +32198,7 @@ class MLIRGenImpl
 
         SmallVector<char> out;
         llvm::raw_svector_ostream ss(out);
-        MLIRDeclarationPrinter dp(ss, classSpecializationNamer());
+        MLIRDeclarationPrinter dp(ss, classSpecializationNamer(), recursiveAliasNamer());
         dp.objectTypesAreReferences = objectTypesAreReferences;
         dp.printGenericClass(interfaceInfo->elementNamespace, declText);
 
@@ -32205,7 +32219,7 @@ class MLIRGenImpl
 
         SmallVector<char> out;
         llvm::raw_svector_ostream ss(out);        
-        MLIRDeclarationPrinter dp(ss, classSpecializationNamer());
+        MLIRDeclarationPrinter dp(ss, classSpecializationNamer(), recursiveAliasNamer());
         dp.objectTypesAreReferences = objectTypesAreReferences;
         dp.printEnum(name, elementNamespace, enumType.getValues());
 
@@ -32221,7 +32235,7 @@ class MLIRGenImpl
 
         SmallVector<char> out;
         llvm::raw_svector_ostream ss(out);
-        MLIRDeclarationPrinter dp(ss, classSpecializationNamer());
+        MLIRDeclarationPrinter dp(ss, classSpecializationNamer(), recursiveAliasNamer());
         dp.objectTypesAreReferences = objectTypesAreReferences;
         dp.printVariableDeclaration(name, elementNamespace, type, isConst, dllName);
 
@@ -32238,7 +32252,7 @@ class MLIRGenImpl
 
         SmallVector<char> out;
         llvm::raw_svector_ostream ss(out);
-        MLIRDeclarationPrinter dp(ss, classSpecializationNamer());
+        MLIRDeclarationPrinter dp(ss, classSpecializationNamer(), recursiveAliasNamer());
         dp.objectTypesAreReferences = objectTypesAreReferences;
         auto marker = [&](StringRef name) {
             auto attr = funcOp ? funcOp->getAttrOfType<mlir::DenseI32ArrayAttr>(name) : mlir::DenseI32ArrayAttr();
@@ -32278,6 +32292,68 @@ class MLIRGenImpl
         }
 
         return genericClassInfo;
+    }
+
+    static std::string getFullNamespaceNameOf(NamespaceInfo::TypePtr elementNamespace, StringRef name)
+    {
+        return elementNamespace && !elementNamespace->fullName.empty() ? (elementNamespace->fullName + "." + name).str() : name.str();
+    }
+
+    // see MLIRPrinter::getRecursiveAliasName
+    MLIRDeclarationPrinter::RecursiveAliasNameFn recursiveAliasNamer()
+    {
+        return [this](mlir::Type type) -> std::string {
+            auto alias = dyn_cast_or_null<mlir_ts::RecursiveAliasType>(type);
+            if (auto arrayType = dyn_cast_or_null<mlir_ts::ArrayType>(type))
+            {
+                // the box of it in a tuple, and `type Nested = (number | Nested)[]`: the array is the alias
+                alias = dyn_cast<mlir_ts::RecursiveAliasType>(arrayType.getStoredElement());
+                auto name = alias ? alias.getName().getValue() : StringRef();
+                if (name.consume_back(RECURSIVE_ALIAS_BOX_SUFFIX) || name.consume_back(RECURSIVE_ALIAS_ELEMENT_SUFFIX))
+                {
+                    return name.str();
+                }
+
+                alias = mlir_ts::RecursiveAliasType();
+            }
+
+            if (auto found = recursiveAliasOfBody.find(type); !alias && found != recursiveAliasOfBody.end())
+            {
+                alias = mlir::cast<mlir_ts::RecursiveAliasType>(found->second);
+            }
+
+            auto name = alias ? alias.getName().getValue() : StringRef();
+            return name.ends_with(RECURSIVE_ALIAS_ELEMENT_SUFFIX) ? std::string() : name.str();
+        };
+    }
+
+    // `type J = number | J[]` that a declaration names: declared with it, exported or not - a declaration has only its name
+    // (#2430)
+    void addRecursiveAliasToExport(mlir::Type type)
+    {
+        auto fullName = recursiveAliasNamer()(type);
+        auto found = fullName.empty() ? recursiveAliasNamespaces.end() : recursiveAliasNamespaces.find(fullName);
+        if (found == recursiveAliasNamespaces.end())
+        {
+            return;
+        }
+
+        // (one of the default library is in every program)
+        auto elementNamespace = found->second;
+        if (!compileOptions.noDefaultLib && (!elementNamespace || elementNamespace->fullName.empty()))
+        {
+            return;
+        }
+
+        // (met by its box in a tuple: what it is, not the box)
+        auto boxType = dyn_cast<mlir_ts::ArrayType>(type);
+        auto boxed = boxType ? dyn_cast<mlir_ts::RecursiveAliasType>(boxType.getStoredElement()) : mlir_ts::RecursiveAliasType();
+        if (boxed && boxed.getName().getValue().ends_with(RECURSIVE_ALIAS_BOX_SUFFIX))
+        {
+            type = boxed.getBody();
+        }
+
+        addTypeDeclarationToExport(StringRef(fullName).substr(fullName.rfind('.') + 1), elementNamespace, type);
     }
 
     // see MLIRPrinter::getClassSpecialization
@@ -32335,7 +32411,7 @@ class MLIRGenImpl
 
         SmallVector<char> out;
         llvm::raw_svector_ostream ss(out);
-        MLIRDeclarationPrinter dp(ss, classSpecializationNamer());
+        MLIRDeclarationPrinter dp(ss, classSpecializationNamer(), recursiveAliasNamer());
         dp.objectTypesAreReferences = objectTypesAreReferences;
         dp.print(newClassPtr);
 
@@ -32382,7 +32458,7 @@ class MLIRGenImpl
 
         SmallVector<char> out;
         llvm::raw_svector_ostream ss(out);
-        MLIRDeclarationPrinter dp(ss, classSpecializationNamer());
+        MLIRDeclarationPrinter dp(ss, classSpecializationNamer(), recursiveAliasNamer());
         dp.objectTypesAreReferences = objectTypesAreReferences;
         dp.printGenericClass(genericFunctionInfo->elementNamespace, declText);
 
@@ -32428,7 +32504,7 @@ class MLIRGenImpl
 
         SmallVector<char> out;
         llvm::raw_svector_ostream ss(out);
-        MLIRDeclarationPrinter dp(ss, classSpecializationNamer());
+        MLIRDeclarationPrinter dp(ss, classSpecializationNamer(), recursiveAliasNamer());
         dp.objectTypesAreReferences = objectTypesAreReferences;
         dp.printGenericClass(genericClassInfo->elementNamespace, declText);
 
@@ -32470,7 +32546,7 @@ class MLIRGenImpl
 
         SmallVector<char> out;
         llvm::raw_svector_ostream ss(out);
-        MLIRDeclarationPrinter dp(ss, classSpecializationNamer());
+        MLIRDeclarationPrinter dp(ss, classSpecializationNamer(), recursiveAliasNamer());
         dp.objectTypesAreReferences = objectTypesAreReferences;
         dp.printGenericClass(genericInterfaceInfo->elementNamespace, declText);
 
@@ -32501,7 +32577,7 @@ class MLIRGenImpl
 
         SmallVector<char> out;
         llvm::raw_svector_ostream ss(out);
-        MLIRDeclarationPrinter dp(ss, classSpecializationNamer());
+        MLIRDeclarationPrinter dp(ss, classSpecializationNamer(), recursiveAliasNamer());
         dp.objectTypesAreReferences = objectTypesAreReferences;
         dp.printGenericClass(elementNamespace, declText);
 
@@ -34726,6 +34802,8 @@ class MLIRGenImpl
     // ...and the aliases that are arrays of themselves, while they are expanded: their elements (getArrayOfRecursiveElement)
     llvm::StringMap<mlir_ts::RecursiveAliasType> arrayAliasElements;
     llvm::DenseMap<mlir::Type, mlir::Type> recursiveAliasOfBody;
+    // where each is declared, by its full name (addRecursiveAliasToExport)
+    llvm::StringMap<NamespaceInfo::TypePtr> recursiveAliasNamespaces;
 
     // how many levels of a generic alias are being expanded, each naming the next (expandGenericTypeAlias)
     llvm::StringMap<int> genericTypeAliasDepth;
@@ -34827,6 +34905,9 @@ class MLIRGenImpl
     // of it only where the program says so
     // while what `x as T` or `<T>x` says is made of x (not of a literal)
     bool valueIsAsserted = false;
+
+    // ...and says it is one of the members of the union x is
+    bool memberIsAsserted = false;
 
     bool castIsAssertion = false;
 

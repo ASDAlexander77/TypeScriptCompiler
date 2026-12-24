@@ -732,6 +732,8 @@
 #define GENERATOR_CLOSE_NAME "__close"
 // the box a tuple holds the alias it is in by (`type Ast = number | [string, Ast, Ast]`)
 #define RECURSIVE_ALIAS_BOX_SUFFIX "[box]"
+// the element of an alias that is an array of itself (MLIRGenImpl::getArrayOfRecursiveElement)
+#define RECURSIVE_ALIAS_ELEMENT_SUFFIX "[number]"
 #define OBJECT_DICTIONARY_CLASS_NAME "ObjectDictionary"
 // in the name of a class expression whose name another class has: what follows the name written (renameClassExpressionsOfOneName)
 #define CLASS_EXPRESSION_COPY_MARK "$ce"

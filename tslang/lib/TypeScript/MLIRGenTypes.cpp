@@ -3849,7 +3849,7 @@ namespace mlirgen
             return std::nullopt;
         }
 
-        auto elementAlias = mlir_ts::RecursiveAliasType::get(builder.getContext(), builder.getStringAttr(aliasName + "[number]"));
+        auto elementAlias = mlir_ts::RecursiveAliasType::get(builder.getContext(), builder.getStringAttr(aliasName + RECURSIVE_ALIAS_ELEMENT_SUFFIX));
         auto [entry, inserted] = arrayAliasElements.try_emplace(aliasName, elementAlias);
         auto elementType = getType(element, genContext);
         if (inserted)
@@ -3868,6 +3868,7 @@ namespace mlirgen
         }
 
         recursiveAliasOfBody[elementType] = elementAlias;
+        recursiveAliasNamespaces[aliasName] = currentNamespace;
         return mlir::Type(getArrayType(elementAlias));
     }
 

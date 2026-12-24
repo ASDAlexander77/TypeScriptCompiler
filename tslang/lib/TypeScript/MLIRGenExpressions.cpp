@@ -526,6 +526,8 @@ namespace mlirgen
                                          return isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType, mlir_ts::TupleType, mlir_ts::ConstTupleType>(member);
                                      })));
         MLIRValueGuard<bool> valueGuard(valueIsAsserted, isa<mlir_ts::UnionType>(typeInfo));
+        auto assertedUnion = dyn_cast<mlir_ts::UnionType>(exprValue.getType());
+        MLIRValueGuard<bool> memberGuard(memberIsAsserted, assertedUnion && llvm::is_contained(assertedUnion.getTypes(), typeInfo));
         MLIRValueGuard<mlir::Operation *> programGuard(castingForProgramIn);
         if (genContext.funcOp && typeAssertionAST->type == SyntaxKind::TypeReference
             && typeAssertionAST->type.as<TypeReferenceNode>()->typeName == SyntaxKind::Identifier
@@ -626,6 +628,8 @@ namespace mlirgen
                                          return isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType, mlir_ts::TupleType, mlir_ts::ConstTupleType>(member);
                                      })));
         MLIRValueGuard<bool> valueGuard(valueIsAsserted, isa<mlir_ts::UnionType>(typeInfo));
+        auto assertedUnion = dyn_cast<mlir_ts::UnionType>(exprValue.getType());
+        MLIRValueGuard<bool> memberGuard(memberIsAsserted, assertedUnion && llvm::is_contained(assertedUnion.getTypes(), typeInfo));
         CAST_A(castedValue, location, typeInfo, exprValue, genContext);
         return castedValue;
     }

@@ -5100,8 +5100,8 @@ namespace mlirgen
     }
 
     // `type Rec = { [k: string]: number | Rec }`: a dictionary can hold only itself by name (recursiveAliasDictionary), so
-    // what it holds is made the alias that names itself: `type .Rec_value = number | { [k: string]: .Rec_value }` and
-    // `type Rec = { [k: string]: .Rec_value }` (an `interface Rec` with only that signature too, #2303)
+    // what it holds is made the alias that names itself: `type __Rec_value = number | { [k: string]: __Rec_value }` and
+    // `type Rec = { [k: string]: __Rec_value }` (an `interface Rec` with only that signature too, #2303)
     void MLIRGenImpl::splitRecordOfItself(TypeAliasDeclaration typeAliasDeclarationAST, StringRef name)
     {
         if (typeAliasDeclarationAST->type != SyntaxKind::TypeLiteral || !getGenericClassInfoByFullName(OBJECT_DICTIONARY_CLASS_NAME))
@@ -5116,7 +5116,8 @@ namespace mlirgen
         }
 
         auto signature = ts::Node(members.front()).as<IndexSignatureDeclaration>();
-        auto valueName = "." + name.str() + "_value";
+        // (a name a declaration can write: an exported one is read back by it, #2430)
+        auto valueName = "__" + name.str() + "_value";
         auto registerValue = [&](TypeNode valueType) {
             getTypeAliasMap().insert({StringRef(valueName).copy(stringAllocator), {mlir::Type(), valueType}});
         };
@@ -5234,6 +5235,7 @@ namespace mlirgen
             }
 
             recursiveAliasOfBody[type] = alias;
+            recursiveAliasNamespaces[fullName] = currentNamespace;
             if (recursiveBoxAliases.contains(fullName))
             {
                 (void)mlir_ts::RecursiveAliasType::get(builder.getContext(), builder.getStringAttr(fullName + RECURSIVE_ALIAS_BOX_SUFFIX))

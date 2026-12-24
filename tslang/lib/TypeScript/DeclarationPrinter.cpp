@@ -30,7 +30,18 @@ namespace typescript
         mp.objectTypesAreReferences = objectTypesAreReferences;
         mp.quoteNonIdentifierFieldNames = true;
         mp.getClassSpecialization = getClassSpecialization;
-        mp.printType<raw_ostream>(os, type);
+        mp.getRecursiveAliasName = getRecursiveAliasName;
+        if (declaredAlias.empty())
+        {
+            mp.printType<raw_ostream>(os, type);
+            return;
+        }
+
+        mp.getRecursiveAliasName = [&](mlir::Type inner) {
+            auto name = getRecursiveAliasName(inner);
+            return name == declaredAlias ? name.substr(name.rfind('.') + 1) : name;
+        };
+        mp.printTypeBody<raw_ostream>(os, type);
     }
     
     void MLIRDeclarationPrinter::printNamespaceBegin(NamespaceInfo::TypePtr elementNamespace) {
@@ -371,7 +382,11 @@ namespace typescript
         printBeforeDeclaration();
 
         os << "type " << name << " = ";
+        auto aliasName = getRecursiveAliasName ? getRecursiveAliasName(type) : std::string();
+        auto fullName = elementNamespace && !elementNamespace->fullName.empty() ? (elementNamespace->fullName + "." + name).str() : name.str();
+        declaredAlias = !aliasName.empty() && aliasName == fullName ? aliasName : std::string();
         print(type);
+        declaredAlias.clear();
         os << ";";
         newline();
 

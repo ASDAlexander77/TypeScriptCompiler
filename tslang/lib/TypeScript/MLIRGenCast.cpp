@@ -11927,8 +11927,18 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             return true;
         }
 
-        auto kindFrom = kindOf(castOp.getIn().getType());
+        auto fromType = castOp.getIn().getType();
+        auto kindFrom = kindOf(fromType);
         auto kindTo = kindOf(to);
+        // (nor is a primitive, an object or a function an array: "cast from type number to array type", #2431)
+        if (kindTo == Kind::Array
+            && (mth.isAnyFunctionType(fromType)
+                || isa<mlir_ts::NumberType, mlir_ts::BooleanType, mlir_ts::TypePredicateType, mlir_ts::BigIntType, mlir_ts::SymbolType,
+                       mlir_ts::StringType, mlir_ts::CharType, mlir_ts::ObjectType, mlir::IntegerType, mlir::FloatType, mlir::IndexType>(fromType)))
+        {
+            return false;
+        }
+
         return kindFrom == Kind::Other || kindTo == Kind::Other || kindFrom == kindTo;
     }
 
@@ -12490,6 +12500,37 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                     // `enabled && handle` makes of a boolean and a `Handle | null`, could not be
                     // tested in an `if` at all.
 
+                    // A member of the union asserted (`v as T[]` of a `number | T[] | { a: number }`): what is of another kind is
+                    // not it. `return t` of an object or a class there did not compile (#2431), and that of an array as a
+                    // function, or as an object, gave the one's pointer as the other
+                    auto isMember = llvm::is_contained(unionType.getTypes(), type)
+                        && llvm::none_of(unionType.getTypes(), llvm::IsaPred<mlir_ts::OpaqueType>);
+                    auto isOfAnotherKind = [&](StringRef kind) {
+                        if (!isMember || kind == "null" || kind == "undefined")
+                        {
+                            return false;
+                        }
+
+                        if (isa<mlir_ts::ArrayType>(type))
+                        {
+                            return kind != "array";
+                        }
+
+                        if (mth.isAnyFunctionType(type))
+                        {
+                            return kind != "function";
+                        }
+
+                        if (isa<mlir_ts::ObjectType>(type))
+                        {
+                            return kind == "array" || kind == "function";
+                        }
+
+                        // (as text, where nothing is asserted, a function stays an error)
+                        return kind == "function" && memberIsAsserted
+                            && isa<mlir_ts::StringType, mlir_ts::NumberType, mlir::IntegerType, mlir::FloatType>(type);
+                    };
+
                     // default
                     auto next = false;
                     for (auto& pair : typeOfs)
@@ -12502,6 +12543,10 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                         if (toBoolean && (pair.getKey() == "null" || pair.getKey() == "undefined"))
                         {
                             ss << S("return false;\n");
+                        }
+                        else if (isOfAnotherKind(pair.getKey()))
+                        {
+                            ss << S("throw \"Can't cast from union type\";\n");
                         }
                         else if (pair.getKey() == "tuple")
                         {
