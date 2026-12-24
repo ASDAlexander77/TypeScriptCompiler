@@ -26,4 +26,16 @@ namespace ts
     };
 }
 
+namespace ts
+{
+    // The library's functions that only read a string (`charCodeAt`, `startsWith`, `indexOf`, ...) are said to: they give
+    // nothing back and throw nothing, so -mm=rc's reference of the string held around such a call is not needed
+    // (RcPairEliminationPass, #2454), and the call needs no way out for an exception.
+    class StringReadsPass : public llvm::PassInfoMixin<StringReadsPass>
+    {
+      public:
+        llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &MAM);
+    };
+}
+
 #endif // CHAR_CODE_AT_PASS__H
