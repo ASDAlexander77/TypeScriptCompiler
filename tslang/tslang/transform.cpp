@@ -76,6 +76,7 @@
 #include "TypeScript/Pass/IntegerSumPass.h"
 #include "TypeScript/Pass/LibraryMathPass.h"
 #include "TypeScript/Pass/FastReductionsPass.h"
+#include "TypeScript/Pass/NarrowStoredValuePass.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
 #include "llvm/Transforms/Utils/CallPromotionUtils.h"
 #include "llvm/Analysis/InstructionSimplify.h"
@@ -1381,6 +1382,13 @@ static void applyFastMathFlags(llvm::Module &m)
             continue;
         }
 
+        // a number's digits are found by exact arithmetic: a division that rounds as reading the text does, a product
+        // kept as a sum of two doubles (ConvertLogic.h). Reordered or contracted it gives other digits
+        if (func.getName().starts_with("__ts_number_to_string"))
+        {
+            continue;
+        }
+
         // backend (SelectionDAG/GlobalISel) counterparts of the IR flags
         func.addFnAttr("unsafe-fp-math", "true");
         func.addFnAttr("no-signed-zeros-fp-math", "true");
@@ -1553,6 +1561,8 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
 
             // (after the loops' own passes, which see one block; no loop with a call of fmod is vectorized)
             fpm.addPass(ts::IntegerRemainderPass());
+            // a value a loop stores as a byte is worked out in a byte, not in the 64 bits of the loop's counter
+            fpm.addPass(ts::NarrowStoredValuePass());
 
             if (!loopSplitting)
             {

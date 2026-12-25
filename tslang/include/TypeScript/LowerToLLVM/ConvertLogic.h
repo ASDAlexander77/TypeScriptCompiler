@@ -185,7 +185,8 @@ class ConvertLogic
     // `void __ts_number_to_string(ptr out, f64 v)`, internal to the module (a public one in every
     // module collides when the modules link together), writing at most
     // NUMBER_TO_STRING_BUFFER_SIZE bytes. Most numbers have 15 digits or fewer: those are found by
-    // arithmetic and written by __ts_decimal_to_string. The others' digits: for p = 0..16, `%.*e`
+    // arithmetic and written by __ts_decimal_to_string, and so are those of 16 and 17 from 1e-6 up to 1e15 (#2470).
+    // The others' digits, and of the few the arithmetic cannot tell: for p = 0..16, `%.*e`
     // with p decimals until strtod reads the same double back, which gives the shortest correctly
     // rounded digit string (a shorter one ending in 0 would have matched first, so it has no
     // trailing zeros). The digits and the exponent are then laid out as JS does, by snprintf with
@@ -331,6 +332,7 @@ class ConvertLogic
         auto *fractionBlock = newBlock();
         auto *nextFractionBlock = newBlock();
         auto *probeBlock = newBlock();
+        auto *longBlock = newBlock();
         rewriter.setInsertionPointToEnd(notIntegerBlock);
         mlir::Value sign = rewriter.create<LLVM::SelectOp>(noLoc, isNegative, text("-"), text(""));
         auto tenTo15 = clh.createF64ConstantOf(1e15);
@@ -349,7 +351,7 @@ class ConvertLogic
         mlir::Value power = fractionLoopBlock->getArgument(1);
         mlir::Value scaled = rewriter.create<LLVM::FMulOp>(noLoc, magnitude, power);
         rewriter.create<LLVM::CondBrOp>(noLoc, fcmp(LLVM::FCmpPredicate::olt, scaled, tenTo15), fractionTryBlock, ValueRange{},
-                                        loopBlock, ValueRange{i32Const(15)});
+                                        longBlock, ValueRange{});
 
         rewriter.setInsertionPointToEnd(fractionTryBlock);
         mlir::Value candidate = rewriter.create<LLVM::FPToSIOp>(
@@ -366,6 +368,118 @@ class ConvertLogic
             ValueRange{rewriter.create<LLVM::AddOp>(noLoc, fractionDigits, i32Const(1)),
                        rewriter.create<LLVM::FMulOp>(noLoc, power, clh.createF64ConstantOf(10.0))},
             fractionLoopBlock);
+
+        // 16 or 17 digits (#2470: most results of arithmetic on fractions; two rounds of the CRT's formatting and reading
+        // back and two more calls to lay them out took 130 to 370 ns). Here 10^d is the first power that takes the number
+        // to 10^15 or more, so m, the whole number nearest to v * 10^d, has 16 digits, and it reads back as v when it is
+        // nearer to v * 10^d than half the gap between v and the doubles next to it, times 10^d. The product is exact
+        // as a sum of two doubles (Dekker's, by halves of 26 bits: no fused multiply, which half the targets call the
+        // C library for), so m and its distance are known to 2^-52. When 16 digits do not read back, 17 do, and the
+        // nearest whole number to v * 10^(d+1) is them. Whatever is too close to tell - a tie between two whole numbers,
+        // a distance within 1e-5 of the half gap - and a power of two, whose lower gap is half the upper, goes the slow
+        // way, as does d = 22: 10^23 is no exact double.
+        struct Nearest
+        {
+            mlir::Value whole;
+            mlir::Value distance;
+            mlir::Value unsure;
+        };
+
+        auto fconst = [&](double v) -> mlir::Value { return clh.createF64ConstantOf(v); };
+        auto i64Value = [&](int64_t v) -> mlir::Value {
+            return rewriter.create<LLVM::ConstantOp>(noLoc, i64Ty, rewriter.getI64IntegerAttr(v));
+        };
+        auto fadd = [&](mlir::Value l, mlir::Value r) -> mlir::Value { return rewriter.create<LLVM::FAddOp>(noLoc, l, r); };
+        auto fsub = [&](mlir::Value l, mlir::Value r) -> mlir::Value { return rewriter.create<LLVM::FSubOp>(noLoc, l, r); };
+        auto fmul = [&](mlir::Value l, mlir::Value r) -> mlir::Value { return rewriter.create<LLVM::FMulOp>(noLoc, l, r); };
+        auto toDouble = [&](mlir::Value v) -> mlir::Value { return rewriter.create<LLVM::SIToFPOp>(noLoc, f64Ty, v); };
+        auto toWhole = [&](mlir::Value v) -> mlir::Value { return rewriter.create<LLVM::FPToSIOp>(noLoc, i64Ty, v); };
+        auto fabs = [&](mlir::Value v) -> mlir::Value { return rewriter.create<LLVM::FAbsOp>(noLoc, f64Ty, v); };
+        // the halves of a double: the upper 26 bits and the rest
+        auto upperHalf = [&](mlir::Value v) -> mlir::Value {
+            auto shifted = fmul(v, fconst(134217729.0));
+            return fsub(shifted, fsub(shifted, v));
+        };
+        auto nearestWhole = [&](mlir::Value powerOfTen) -> Nearest {
+            auto product = fmul(magnitude, powerOfTen);
+            auto upperV = upperHalf(magnitude);
+            auto lowerV = fsub(magnitude, upperV);
+            auto upperP = upperHalf(powerOfTen);
+            auto lowerP = fsub(powerOfTen, upperP);
+            // v * 10^d = product + rest, exactly
+            auto rest = fadd(fadd(fadd(fsub(fmul(upperV, upperP), product), fmul(upperV, lowerP)), fmul(lowerV, upperP)),
+                             fmul(lowerV, lowerP));
+            // the whole part of the product (below 2^57, and a whole number itself from 2^52), and what is left
+            auto wholePart = toWhole(product);
+            auto left = fadd(fsub(product, toDouble(wholePart)), rest);
+            // the whole number nearest to what is left, which may be negative: the floor of it and a half
+            auto half = fadd(left, fconst(0.5));
+            mlir::Value step = toWhole(half);
+            auto above = fcmp(LLVM::FCmpPredicate::ogt, toDouble(step), half);
+            step = rewriter.create<LLVM::SelectOp>(noLoc, above, rewriter.create<LLVM::SubOp>(noLoc, step, i64Value(1)), step);
+            mlir::Value distance = fabs(fsub(left, toDouble(step)));
+            auto unsure = fcmp(LLVM::FCmpPredicate::ogt, distance, fconst(0.5 - 1e-5));
+            return {rewriter.create<LLVM::AddOp>(noLoc, wholePart, step), distance, unsure};
+        };
+
+        auto *sixteenBlock = newBlock();
+        auto *sixteenSureBlock = newBlock();
+        auto *sixteenNotBlock = newBlock();
+        auto *seventeenBlock = newBlock();
+        auto *stripBlock = newBlock({i64Ty, i32Ty});
+        auto *stripMoreBlock = newBlock();
+        auto *strippedBlock = newBlock();
+        rewriter.setInsertionPointToEnd(longBlock);
+        mlir::Value bits = rewriter.create<LLVM::BitcastOp>(noLoc, i64Ty, magnitude);
+        auto powerOfTwo = icmp(LLVM::ICmpPredicate::eq, rewriter.create<LLVM::AndOp>(noLoc, bits, i64Value(0xFFFFFFFFFFFFFLL)),
+                               i64Value(0));
+        auto tooDeep = icmp(LLVM::ICmpPredicate::sgt, fractionDigits, i32Const(21));
+        rewriter.create<LLVM::CondBrOp>(noLoc, rewriter.create<LLVM::OrOp>(noLoc, powerOfTwo, tooDeep), loopBlock,
+                                        ValueRange{i32Const(15)}, sixteenBlock, ValueRange{});
+
+        rewriter.setInsertionPointToEnd(sixteenBlock);
+        auto sixteen = nearestWhole(power);
+        // half the gap to the next double, 2^(e - 53) for v in [2^e, 2^(e + 1)): the exponent's bits less 53. Times 10^d
+        // it is exact, a power of two times a double
+        mlir::Value halfGap = rewriter.create<LLVM::BitcastOp>(
+            noLoc, f64Ty,
+            rewriter.create<LLVM::ShlOp>(
+                noLoc,
+                rewriter.create<LLVM::SubOp>(noLoc, rewriter.create<LLVM::LShrOp>(noLoc, bits, i64Value(52)), i64Value(53)),
+                i64Value(52)));
+        auto reach = fmul(halfGap, power);
+        rewriter.create<LLVM::CondBrOp>(noLoc, sixteen.unsure, loopBlock, ValueRange{i32Const(15)}, sixteenSureBlock, ValueRange{});
+
+        rewriter.setInsertionPointToEnd(sixteenSureBlock);
+        rewriter.create<LLVM::CondBrOp>(noLoc, fcmp(LLVM::FCmpPredicate::olt, sixteen.distance, fmul(reach, fconst(1.0 - 1e-5))),
+                                        stripBlock, ValueRange{sixteen.whole, fractionDigits}, sixteenNotBlock, ValueRange{});
+
+        rewriter.setInsertionPointToEnd(sixteenNotBlock);
+        rewriter.create<LLVM::CondBrOp>(noLoc, fcmp(LLVM::FCmpPredicate::ogt, sixteen.distance, fmul(reach, fconst(1.0 + 1e-5))),
+                                        seventeenBlock, ValueRange{}, loopBlock, ValueRange{i32Const(15)});
+
+        rewriter.setInsertionPointToEnd(seventeenBlock);
+        auto seventeen = nearestWhole(fmul(power, fconst(10.0)));
+        rewriter.create<LLVM::CondBrOp>(
+            noLoc, seventeen.unsure, loopBlock, ValueRange{i32Const(15)}, stripBlock,
+            ValueRange{seventeen.whole, rewriter.create<LLVM::AddOp>(noLoc, fractionDigits, i32Const(1))});
+
+        // strip(m, d): no zeros at the end of a fraction (the nearest whole number may be 10^16, or one of 15 digits)
+        rewriter.setInsertionPointToEnd(stripBlock);
+        mlir::Value stripped = stripBlock->getArgument(0);
+        mlir::Value strippedDigits = stripBlock->getArgument(1);
+        mlir::Value tenth = rewriter.create<LLVM::UDivOp>(noLoc, stripped, i64Value(10));
+        auto endsInZero = icmp(LLVM::ICmpPredicate::eq, rewriter.create<LLVM::MulOp>(noLoc, tenth, i64Value(10)), stripped);
+        auto hasFraction = icmp(LLVM::ICmpPredicate::sgt, strippedDigits, i32Const(0));
+        rewriter.create<LLVM::CondBrOp>(noLoc, rewriter.create<LLVM::AndOp>(noLoc, endsInZero, hasFraction), stripMoreBlock,
+                                        strippedBlock);
+
+        rewriter.setInsertionPointToEnd(stripMoreBlock);
+        rewriter.create<LLVM::BrOp>(noLoc, ValueRange{tenth, rewriter.create<LLVM::SubOp>(noLoc, strippedDigits, i32Const(1))},
+                                    stripBlock);
+
+        rewriter.setInsertionPointToEnd(strippedBlock);
+        printDecimal(stripped, strippedDigits);
 
         // very large or small: 15 digits that do not read back leave 16 and 17 to try; those that do may be fewer
         rewriter.setInsertionPointToEnd(probeBlock);

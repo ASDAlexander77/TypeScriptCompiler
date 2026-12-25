@@ -11,7 +11,8 @@ current GC implementation, what each would buy us, and a phased implementation p
 
 ## 1. Current GC implementation (baseline)
 
-The compiler uses **Boehm-Demers-Weiser GC 8.2.12** (`gc-8.2.12.tar.gz` in the repo root)
+The compiler uses **Boehm-Demers-Weiser GC 8.2.12** (`gc-8.2.12.tar.gz` in the repo root,
+built with the patches of [`gc/`](../gc/README.md))
 as a **conservative, non-moving** collector. Integration today is entirely at the
 allocation-call level — no LLVM GC infrastructure is used:
 

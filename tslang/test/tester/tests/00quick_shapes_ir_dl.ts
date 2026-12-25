@@ -15,6 +15,42 @@ export function countSpaces(text: string): number {
     return count;
 }
 
+// bytes worked out as bytes, sixteen and more at a time (#2473)
+export function fillBytes(bytes: Uint8Array, r: int) {
+    for (let i = 0; i < bytes.length; i++) bytes[i] = (i * 7 + r) & 255;
+}
+
+export function fillKnown(r: int): number {
+    const n = 1000;
+    const bytes = new Uint8Array(n);
+    for (let i = 0; i < n; i++) bytes[i] = (i * 7 + r) & 255;
+    let h = 0;
+    for (let i = 0; i < n; i++) h = (h + bytes[i]) & 0xffffff;
+    return h;
+}
+
+function filled() {
+    // each value against the same worked out in a number
+    const bytes = new Uint8Array(1000);
+    fillBytes(bytes, 300);
+    let sum = 0;
+    for (let i = 0; i < 1000; i++) {
+        const expected: number = (i * 7 + 300) % 256;
+        assert(bytes[i] == expected);
+        sum += expected;
+    }
+
+    assert(fillKnown(300) == sum);
+    // what does not fit a byte is cut the same: products past 32 bits, a minus, bits put together
+    const words = new Uint16Array(300);
+    for (let i = 0; i < 300; i++) words[i] = (i * 70001 - 5) ^ (i | 3);
+    for (let i = 0; i < 300; i++) assert(words[i] == (((i * 70001 - 5) ^ (i | 3)) & 0xffff));
+    const small = new Int8Array(300);
+    for (let i = 0; i < 300; i++) small[i] = i * i * 3 - i;
+    for (let i = 0; i < 300; i++) assert(small[i] == (((i * i * 3 - i) << 24) >> 24));
+}
+
+filled();
 assert(low(-1, 5) == -5 && zeros(1) == 31);
 assert(whole(4) == 22 && tests(5) && !tests(5.5));
 assert(hash("ab") == 3105);

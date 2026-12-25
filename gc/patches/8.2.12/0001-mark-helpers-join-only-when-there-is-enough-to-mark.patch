@@ -1,0 +1,78 @@
+tslang: mark helpers join a collection only when there is enough to mark.
+
+With parallel marking every collection wakes the helper threads and waits for
+them, which costs more than marking a small heap takes. A collection is marked
+by the collecting thread alone when the last one found less than 2 MiB alive in
+objects that may hold pointers (GC_MARK_HELP_MIN_KB in the environment sets
+another size, 0 is the released behaviour).
+
+diff --git a/mark.c b/mark.c
+index 407f8c1..0aa974d 100644
+--- a/mark.c
++++ b/mark.c
+@@ -84,6 +84,40 @@ GC_INNER struct obj_kind GC_obj_kinds[MAXOBJKINDS] = {
+ 
+ #ifdef PARALLEL_MARK
+   GC_INNER GC_bool GC_parallel_mark_disabled = FALSE;
++
++  /* tslang: the mark helpers join a collection only when there is      */
++  /* enough to mark.  Waking them and waiting for them costs more than  */
++  /* marking a small heap takes: a program that keeps little collected  */
++  /* 15-45% slower with the helpers than without.  What there is to     */
++  /* mark is taken to be what the last collection found alive in        */
++  /* objects that may hold pointers; below GC_MARK_HELP_MIN_KB (an      */
++  /* environment variable, in KiB; 0 is always with helpers) the        */
++  /* collection is marked by the collecting thread alone, the way a     */
++  /* collection that may be stopped is.  The default is where the two   */
++  /* ways took the same time: alone was faster with 1 MiB alive, the    */
++  /* helpers with 2.5 MiB.                                              */
++# ifndef GC_MARK_HELP_MIN_BYTES
++#   define GC_MARK_HELP_MIN_BYTES ((word)2 * 1024 * 1024)
++# endif
++  STATIC GC_bool GC_mark_alone = FALSE;
++
++  STATIC GC_bool GC_little_to_mark(void)
++  {
++    static GC_bool known = FALSE;
++    static word min_bytes = GC_MARK_HELP_MIN_BYTES;
++
++    if (!known) {
++      char *text = GETENV("GC_MARK_HELP_MIN_KB");
++
++      if (text != NULL) {
++        long kb = atol(text);
++
++        if (kb >= 0) min_bytes = (word)kb * 1024;
++      }
++      known = TRUE;
++    }
++    return GC_composite_in_use < min_bytes;
++  }
+ #endif
+ 
+ /* Is a collection in progress?  Note that this can return true in the  */
+@@ -326,7 +360,14 @@ static void alloc_mark_stack(size_t);
+               /* For now, parallel marker is disabled if there is       */
+               /* a chance that marking could be interrupted by          */
+               /* a client-supplied time limit or custom stop function.  */
++                /* tslang: nor is it used when there is little to mark. */
++                /* Decided once for a collection, when its marking      */
++                /* starts with the mark stack as the roots left it.     */
+                 if (GC_parallel && !GC_parallel_mark_disabled) {
++                  GC_mark_alone = GC_little_to_mark();
++                }
++                if (GC_parallel && !GC_parallel_mark_disabled
++                    && !GC_mark_alone) {
+                   GC_do_parallel_mark();
+                   GC_ASSERT((word)GC_mark_stack_top < (word)GC_first_nonempty);
+                   GC_mark_stack_top = GC_mark_stack - 1;
+@@ -488,7 +529,8 @@ GC_INNER mse * GC_signal_mark_stack_overflow(mse *msp)
+       /* We are using a local_mark_stack in parallel mode, so   */
+       /* do not signal the global mark stack to be resized.     */
+       /* That will be done if required in GC_return_mark_stack. */
+-      if (!GC_parallel)
++      /* tslang: marking alone uses the global mark stack.      */
++      if (!GC_parallel || GC_mark_alone)
+         GC_mark_stack_too_small = TRUE;
+ #   else
+       GC_mark_stack_too_small = TRUE;

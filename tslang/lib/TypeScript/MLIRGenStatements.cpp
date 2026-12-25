@@ -3409,7 +3409,11 @@ namespace mlirgen
 
                         auto varDecl = std::make_shared<VariableDeclarationDOM>(name, elementType, location);
                         varDecl->setReadWriteAccess();
-                        if (own && assignedInBody)
+                        // ...and one the body does not assign, when it is a value: the iteration's copy never changes,
+                        // so a closure that takes its value sees what one sharing its cell would. Sharing it, every
+                        // closure made in an inner loop would own the one cell of this iteration, which own refuses
+                        // ("'r' is moved inside a loop", #2472)
+                        if (own && (assignedInBody || mth.isValueType(elementType)))
                         {
                             varDecl->setCaptureByValue();
                         }

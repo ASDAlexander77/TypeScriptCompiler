@@ -1,0 +1,66 @@
+# The module of FILE, a program compiled with the default library, under each memory model in MODELS: none of the names
+# in ABSENT (separated by commas) is in it, and the program runs. Reports SKIPPED where the default library is not built.
+cmake_minimum_required(VERSION 3.17.3)
+
+foreach(var TSLANG FILE MODELS ABSENT DEFAULT_LIB_CANDIDATES)
+    if(NOT DEFINED ${var})
+        message(FATAL_ERROR "${var} is required")
+    endif()
+    # comma-separated on the command line, as add_test splits a CMake list into arguments
+    string(REPLACE "," ";" ${var} "${${var}}")
+endforeach()
+
+set(built_models "")
+foreach(mm ${MODELS})
+    execute_process(COMMAND "${TSLANG}" --print-default-lib-dir=lib --opt --opt_level=3 -mm=${mm}
+                    OUTPUT_VARIABLE subdir OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE status)
+    if(NOT status EQUAL 0 OR subdir STREQUAL "")
+        message(FATAL_ERROR "tslang --print-default-lib-dir=lib -mm=${mm}: exit ${status}")
+    endif()
+    foreach(candidate "$ENV{DEFAULT_LIB_PATH}" ${DEFAULT_LIB_CANDIDATES})
+        if(NOT candidate STREQUAL "" AND IS_DIRECTORY "${candidate}/${subdir}")
+            set(default_lib_${mm} "${candidate}")
+            list(APPEND built_models ${mm})
+            break()
+        endif()
+    endforeach()
+endforeach()
+if(built_models STREQUAL "")
+    if("$ENV{TSLANG_REQUIRE_DEFAULT_LIB}" STREQUAL "1")
+        message(FATAL_ERROR "the default library is not built for any of ${MODELS}")
+    endif()
+    message(STATUS "SKIPPED: the default library is not built")
+    return()
+endif()
+
+set(failures "")
+foreach(mm ${built_models})
+    set(ENV{DEFAULT_LIB_PATH} "${default_lib_${mm}}")
+    execute_process(COMMAND "${TSLANG}" --emit=mlir --opt --opt_level=3 -mm=${mm} "${FILE}" -o -
+                    OUTPUT_VARIABLE module ERROR_VARIABLE errors RESULT_VARIABLE status TIMEOUT 120)
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR "-mm=${mm}: exit ${status}\n${errors}")
+    endif()
+    string(APPEND module "${errors}")
+    string(LENGTH "${module}" size)
+    if(size LESS 1000)
+        message(FATAL_ERROR "-mm=${mm}: no module was printed\n${module}")
+    endif()
+
+    execute_process(COMMAND "${TSLANG}" --emit=jit --opt --opt_level=3 -mm=${mm} "${FILE}"
+                    OUTPUT_VARIABLE output ERROR_VARIABLE errors RESULT_VARIABLE status TIMEOUT 120)
+    if(NOT status EQUAL 0 OR NOT output MATCHES "done\\.")
+        message(FATAL_ERROR "-mm=${mm}: the program: exit ${status}\n${output}\n${errors}")
+    endif()
+
+    foreach(name ${ABSENT})
+        string(FIND "${module}" "${name}" at)
+        if(NOT at EQUAL -1)
+            string(APPEND failures "-mm=${mm}: the module has ${name}\n")
+        endif()
+    endforeach()
+endforeach()
+
+if(NOT failures STREQUAL "")
+    message(FATAL_ERROR "${failures}")
+endif()

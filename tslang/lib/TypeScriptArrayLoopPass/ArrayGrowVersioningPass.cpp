@@ -238,8 +238,10 @@ class LoopGrowChecks
     }
 
     // as SimpleLoopUnswitch asks before it copies a loop: nothing that may not be duplicated, no token used outside
-    // its block, no convergent call, and no cleanuppad or catchswitch where it leaves (a landing pad takes another
-    // invoke)
+    // its block, no convergent call, and no catchswitch where it leaves. A landing pad takes another invoke, and so
+    // does a cleanuppad: unswitching splits the blocks a loop leaves to, which it cannot do to a pad, and copyLoop
+    // splits none - it adds the copy's blocks to the phis there (#2469: under rc on Windows the growth of every array
+    // loop inlined into a routine with something to release unwinds to one, and none was copied)
     bool canCopy()
     {
         if (!loop.isSafeToClone())
@@ -267,7 +269,7 @@ class LoopGrowChecks
         loop.getUniqueExitBlocks(exits);
         for (auto *exit : exits)
         {
-            if (isa<CleanupPadInst, CatchSwitchInst>(&*exit->getFirstNonPHIIt()))
+            if (isa<CatchSwitchInst>(&*exit->getFirstNonPHIIt()))
             {
                 return false;
             }
@@ -502,15 +504,20 @@ class LoopGrowChecks
         // (an index with no no-wrap flag - `i * m + j`, an s32 sum that may wrap - is one too: the test below that
         // its first value is not above its last holds only if it did not wrap, #1845)
         auto isSigned = isSignedPredicate(check.predicate);
-        if (check.widened)
-        {
-            return nullptr;
-        }
 
         // the iterations the loop runs before it leaves through its latch: no more than that, whatever other
         // way out it has
         auto *count = se.getExitCount(&loop, latch);
         auto *ivType = check.iv->getType();
+        // The latch compares an index of fewer bits than its bound, a value read before the loop (`const n = a.length;
+        // for (i < n) a[i] = ...`, #2469): there is a count only while the index does not wrap. The count that holds
+        // then, and inRange asks on entry that it does not.
+        SmallVector<const SCEVPredicate *, 4> assumed;
+        if (isa<SCEVCouldNotCompute>(count))
+        {
+            count = se.getPredicatedExitCount(&loop, latch, &assumed);
+        }
+
         if (isa<SCEVCouldNotCompute>(count))
         {
             return nullptr;
@@ -518,11 +525,18 @@ class LoopGrowChecks
 
         // a count of a wider type (the loop counts in i64, the index is an s32 sum: `i * m + j`, #1845) that fits the
         // index's type with room to spare: below 2^N, as the no-wrap test below needs
+        const SCEV *wideCount = nullptr;
         if (se.getTypeSizeInBits(count->getType()) > se.getTypeSizeInBits(ivType))
         {
             if (se.getUnsignedRangeMax(count).getActiveBits() >= se.getTypeSizeInBits(ivType))
             {
-                return nullptr;
+                if (assumed.empty())
+                {
+                    return nullptr;
+                }
+
+                // (not known to: asked on entry)
+                wideCount = count;
             }
 
             count = se.getTruncateExpr(count, ivType);
@@ -548,9 +562,49 @@ class LoopGrowChecks
             return nullptr;
         }
 
+        Value *assumedHolds = nullptr;
+        if (!assumed.empty())
+        {
+            Value *wide = nullptr;
+            if (wideCount)
+            {
+                wide = expand(wideCount, wideCount->getType());
+                if (!wide)
+                {
+                    return nullptr;
+                }
+            }
+
+            IRBuilder<> builder(preheader->getTerminator());
+            SCEVExpander expander(se, "array.grow");
+            for (auto *predicate : assumed)
+            {
+                // (true when it does not hold)
+                auto *holds = builder.CreateNot(expander.expandCodeForPredicate(predicate, preheader->getTerminator()));
+                assumedHolds = assumedHolds ? builder.CreateAnd(assumedHolds, holds) : holds;
+            }
+
+            if (wide)
+            {
+                auto *wideType = cast<IntegerType>(wide->getType());
+                auto highest = APInt::getSignedMaxValue(ivType->getIntegerBitWidth()).zext(wideType->getBitWidth());
+                assumedHolds = builder.CreateAnd(assumedHolds, builder.CreateICmpULE(wide, ConstantInt::get(wideType, highest)));
+            }
+        }
+
         IRBuilder<> builder(preheader->getTerminator());
         auto *noWrap = builder.CreateICmp(isSigned ? ICmpInst::ICMP_SLE : ICmpInst::ICMP_ULE, start, last);
-        return builder.CreateAnd(noWrap, builder.CreateICmp(check.predicate, last, onEntry(check.len)),
+        if (assumedHolds)
+        {
+            noWrap = builder.CreateAnd(assumedHolds, noWrap);
+        }
+
+        // (an index the check widens, own's: no index wraps between the first and the last, so the last one widened the
+        // same way is the highest it compares)
+        auto *lastCompared = !check.widened ? last
+                             : isSigned     ? builder.CreateSExt(last, check.len->getType())
+                                            : builder.CreateZExt(last, check.len->getType());
+        return builder.CreateAnd(noWrap, builder.CreateICmp(check.predicate, lastCompared, onEntry(check.len)),
                                  "array.long.enough");
     }
 

@@ -12,6 +12,16 @@ export function rank(word: string): number {
     return 0;
 }
 
+// words of two characters, the `kind` of many a union: one switch over the first byte, no length read (#2467)
+export function figure(kind: string): number {
+    switch (kind) {
+        case "sq": return 1;
+        case "re": return 2;
+        case "sx": return 3;
+    }
+    return 0;
+}
+
 // a short piece put at the end
 export function appendShort(n: int): string {
     let text = "";
@@ -70,6 +80,7 @@ assert(summed() == 6);
 assert(isSquare(new Square()) && !isSquare(new Round()) && !isSquare(new Shape()));
 assert(three(1, 2)[2] == 3 && none().length == 0);
 assert(rank("seven") + rank("two") == 7);
+assert(figure("sq") == 1 && figure("re") == 2 && figure("sx") == 3 && figure("s") == 0 && figure("sqr") == 0 && figure("") == 0);
 assert(appendShort(3) == "ababab");
 assert(sumBoxes(4) == 6);
 print("done.");

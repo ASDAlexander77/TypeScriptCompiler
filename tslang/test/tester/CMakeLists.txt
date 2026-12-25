@@ -10051,7 +10051,7 @@ add_test(NAME test-array-loop-vectorize-ir
                  "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00array_loop_vectorize.ts"
                  "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}"
                  "-DMODELS=gc,rc,none,own"
-                 "-DVECTOR_FUNCS=scaleInside,stepWin,scaleNum,addNum,addLen,scaleNumBound,scaleWinBound,scaleNumUpTo"
+                 "-DVECTOR_FUNCS=scaleInside,stepWin,scaleNum,addNum,addLen,scaleNumBound,scaleWinBound,scaleNumUpTo,scaleLenLocal"
                  "-DSCALAR_FUNCS=sumInside,sumWin,dotInside"
                  "-DVECTOR_LOOPS=stencilTwice:2,stencilCalls:2"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/array-loop-vectorize-ir.cmake")
@@ -10075,7 +10075,8 @@ add_test(NAME test-array-loop-vectorize-dl-ir
                  "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00array_loop_vectorize_dl.ts"
                  "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}"
                  "-DMODELS=gc,rc,none,own"
-                 "-DVECTOR_FUNCS=scaleLocal,addLenDl"
+                 "-DVECTOR_FUNCS=scaleLocal,addLenDl,scaleLenLocalDl"
+                 "-DVECTOR_INLINED_FUNCS=scaleHeld,scaleHeldLocal"
                  -DDEFAULT_LIB=ON
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/array-loop-vectorize-ir.cmake")
 # Methods no virtual call names leave their classes' vtables (#1339); the program runs in the tests below
@@ -12540,7 +12541,7 @@ add_test(NAME test-string-length-ir
 # numbers (#2444), a short copy (#2446), the library's Math functions (#2448), boxes of `any` nothing keeps (#2451: under
 # own they stay), a remainder of integers (#2447), a class told by its table (#2449), an object a loop carries (#2453), no
 # memory for the elements of `[]` (#2452)
-set(quick_shapes "rank|not|@[a-z]*cmp,appendShort|must|store i16")
+set(quick_shapes "rank|not|@[a-z]*cmp,figure|must|switch i8,figure|not|load i32,appendShort|must|store i16")
 string(APPEND quick_shapes ",seventh|not|frem,seventh|not|fmod,tenth|must|srem,tenth|must|llvm.fabs,isD|not|call,isD|not|character_texts")
 string(APPEND quick_shapes ",chain|not|alloc,chain|not|load,isSquare|must|vtbl,none|not|i64 8[)]")
 foreach(quick_shapes_case "ir;gc,rc,none;${quick_shapes},sumBoxes|not|alloc,summed|not|alloca" "ir-own;own;${quick_shapes}" "ir-gc;gc;three|must|GC_malloc_atomic")
@@ -12576,7 +12577,7 @@ add_test(NAME test-quick-shapes-defaultlib-ir
          COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
                  "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00quick_shapes_ir_dl.ts"
                  "-DMODELS=gc,rc,none,own"
-                 "-DSHAPES=low|not|@Math,zeros|not|@Math,whole|not|@Math,tests|not|call i1,hash|not|fptosi,countSpaces|must|<[0-9]+ x i8>"
+                 "-DSHAPES=low|not|@Math,zeros|not|@Math,whole|not|@Math,tests|not|call i1,hash|not|fptosi,countSpaces|must|<[0-9]+ x i8>,fillBytes|must|mul <[0-9]+ x i8>,fillKnown|must|mul <[0-9]+ x i8>"
                  -DREQUIRES_DEFAULT_LIB=ON
                  "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build,${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
@@ -12603,11 +12604,29 @@ add_test(NAME test-string-length-defaultlib-ir
                  "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build,${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/string-length-ir.cmake")
 set_tests_properties(test-string-length-defaultlib-ir PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+add_test(NAME test-one-line-no-helpers-defaultlib
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00one_line_no_helpers_dl.ts"
+                 "-DMODELS=gc,rc,none,own" "-DABSENT=.any_string,.any_keys_,.any_key<,.unbox"
+                 "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build,${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/no-helpers-mlir.cmake")
+set_tests_properties(test-one-line-no-helpers-defaultlib PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
 foreach(mm gc rc none own)
-    foreach(name 00string_length_once 00string_length_changes 00string_stored_length 00c_text_pointer 00cpp_text_parameter 00number_text 00class_value_no_warning)
+    foreach(name 00string_length_once 00string_length_changes 00string_stored_length 00c_text_pointer 00cpp_text_parameter 00number_text 00number_text_long 00class_value_no_warning 00closure_outer_loop_counter)
         tslang_add_test(NAME test-jit-${name}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${name}.ts")
         tslang_add_test(NAME test-compile-${name}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${name}.ts")
     endforeach()
+endforeach()
+# --fast-math leaves the routine that finds a number's digits as it is: its division and its products are exact (#2470)
+foreach(mm gc rc none own)
+    add_test(NAME test-jit-opt-${mm}-number-text-fast-math
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --opt --opt_level=3 --no-default-lib -mm=${mm} --fast-math
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/tests/00number_text_fast_math.ts")
+    set_tests_properties(test-jit-opt-${mm}-number-text-fast-math
+                         PROPERTIES PASS_REGULAR_EXPRESSION "done\\."
+                                    FAIL_REGULAR_EXPRESSION "assert|error:|Stack dump|PLEASE submit")
+    tslang_add_test(NAME test-compile-${mm}-number-text-literals COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00number_text_fast_math.ts")
 endforeach()
 # a function with a `string` parameter given to C, and a `string` variable C writes a pointer into; not the `Ref<char>` ones
 add_test(NAME test-compile-c-text-warning
@@ -12625,6 +12644,14 @@ foreach(mm gc rc none own)
 endforeach()
 # compiled only: under the JIT the collector is the runtime DLL's, set up by jitEnableGCThreads
 tslang_add_test(NAME test-compile-00gc_few_collections COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00gc_few_collections.ts")
+# the collector's mark helpers join only when enough is alive (gc/patches, #2468): a heap that grows, shrinks and grows
+# again, as the collector decides, with helpers in every collection (0) and in none
+tslang_add_test(NAME test-compile-00gc_heap_grows_and_shrinks COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00gc_heap_grows_and_shrinks.ts")
+tslang_add_test(NAME test-jit-00gc_heap_grows_and_shrinks COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00gc_heap_grows_and_shrinks.ts")
+foreach(kb 0 99999999)
+    tslang_add_test(NAME test-compile-00gc_heap_grows_and_shrinks-helpers-from-${kb} COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00gc_heap_grows_and_shrinks.ts")
+    set_property(TEST test-compile-00gc_heap_grows_and_shrinks-helpers-from-${kb} APPEND PROPERTY ENVIRONMENT "GC_MARK_HELP_MIN_KB=${kb}")
+endforeach()
 
 # String append builder (docs/superpowers/specs/2026-12-10-string-append-builder-design.md): `s += x` on a local
 # string appends in place; the text every reader sees is as before, in every model
