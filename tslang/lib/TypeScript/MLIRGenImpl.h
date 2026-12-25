@@ -6732,6 +6732,9 @@ class MLIRGenImpl
 
     mlir::LogicalResult mlirGen(VariableDeclaration item, VariableClass varClass, const GenContext &genContext);
     void narrowByInitializer(mlir::Location location, VariableDeclaration item, const GenContext &genContext);
+    bool anyLocalHoldsNumbers(VariableDeclaration item, VariableClass varClass, const GenContext &genContext);
+    // the declarations asked (anyLocalHoldsNumbers)
+    std::map<void *, bool> anyLocalsAsked;
     std::optional<mlir::LogicalResult> mlirGenRestOfFreshArray(VariableDeclaration item, VariableClass varClass,
                                                                const GenContext &genContext);
 

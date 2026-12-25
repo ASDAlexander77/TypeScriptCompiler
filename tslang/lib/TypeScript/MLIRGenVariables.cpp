@@ -2380,6 +2380,16 @@ namespace mlirgen
             return *taken;
         }
 
+        // `let x: any = 0; ... x = x + 1` (#2489): an `any` that only ever holds numbers is a `number`
+        if (anyLocalHoldsNumbers(item, varClass, genContext))
+        {
+            NodeFactory nf(NodeFactoryFlags::None);
+            auto number = nf.createToken(SyntaxKind::NumberKeyword);
+            number->pos = item->type->pos;
+            number->_end = item->type->_end;
+            item->type = number.as<TypeNode>();
+        }
+
         // `let x: C;` written as a statement, with no value (not a local the compiler makes, nor one a destructuring
         // or a loop's head declares): -mm=own owns a class's or a string's (adjustLocalVariableType), and a union
         // that owns heap memory starts as its type's default in every model
@@ -2961,6 +2971,307 @@ namespace mlirgen
 
         auto pattern = placed(nf.createArrayBindingPattern(leading));
         return mlirGen(declare(pattern.template as<BindingName>(), arrayName()), varClass, genContext);
+    }
+
+    // `let x: any = 0; for (...) x = x + 1; return <number>x;` (#2489): a local declared `any` that starts as a number
+    // and is given only numbers made of numbers and itself is a number each time it is read. As an `any` each `+`
+    // made a box for its result and one for the other operand, and found what the two are by their type names.
+    // It is declared a `number` where nothing can tell: every use of the name in its function is one of
+    //   - `x = E`, `x += E` (`-=`, `*=`, `/=`, `%=`, `**=`), `x++`, `x--` as a statement, E made of number literals,
+    //     x, `+ - * / % **` and values cast to `number`;
+    //   - a side of a comparison whose two sides are such;
+    //   - a cast to `number`.
+    // Anything else - a call given x, a member of it, a template, a function inside that names it, a result that
+    // would be typed by it (`const y = x`, `return x`) - leaves it an `any`.
+    bool MLIRGenImpl::anyLocalHoldsNumbers(VariableDeclaration item, VariableClass varClass, const GenContext &genContext)
+    {
+        if (!item->type || item->type != SyntaxKind::AnyKeyword || !item->initializer || item->name != SyntaxKind::Identifier ||
+            !genContext.funcOp || declarationMode || genContext.funcOp == genContext.rootStatementsFuncOp ||
+            (varClass.type != VariableType::Let && varClass.type != VariableType::Const))
+        {
+            return false;
+        }
+
+        auto key = static_cast<void *>(item.instance.get());
+        if (auto asked = anyLocalsAsked.find(key); asked != anyLocalsAsked.end())
+        {
+            return asked->second;
+        }
+
+        auto &holds = anyLocalsAsked[key];
+        holds = false;
+
+        // the function it is declared in
+        Node body = genContext.functionBody;
+        if (!body)
+        {
+            return false;
+        }
+
+        auto name = MLIRHelper::getName(item->name.as<Identifier>());
+        auto unwrapped = [&](Node node) {
+            while (node == SyntaxKind::ParenthesizedExpression)
+            {
+                node = node.as<ParenthesizedExpression>()->expression;
+            }
+
+            return node;
+        };
+        auto isIt = [&](Node node) {
+            node = unwrapped(node);
+            return node == SyntaxKind::Identifier && MLIRHelper::getName(node.as<Identifier>()) == name;
+        };
+
+        std::function<bool(Node)> names = [&](Node node) -> bool {
+            if (!node)
+            {
+                return false;
+            }
+
+            if (node == SyntaxKind::Identifier)
+            {
+                return MLIRHelper::getName(node.as<Identifier>()) == name;
+            }
+
+            auto found = false;
+            ts::FuncT<> visitNode = [&](Node child) -> Node {
+                found = found || names(child);
+                return undefined;
+            };
+            ts::ArrayFuncT<> visitArray = [&](NodeArray<Node> children) -> Node {
+                for (auto child : children)
+                {
+                    found = found || names(child);
+                }
+
+                return undefined;
+            };
+            ts::forEachChild(node, visitNode, visitArray);
+            return found;
+        };
+
+        auto ok = true;
+        // (the declaration is one written in this body: not one the compiler makes, whose other uses are not all here)
+        auto declared = false;
+        std::function<void(Node)> walk;
+        // a number made of number literals, the local and what is cast to a number
+        std::function<bool(Node)> numeric = [&](Node node) -> bool {
+            node = unwrapped(node);
+            if (!node)
+            {
+                return false;
+            }
+
+            switch ((SyntaxKind)node)
+            {
+            case SyntaxKind::NumericLiteral:
+                return true;
+            case SyntaxKind::Identifier:
+                return isIt(node);
+            case SyntaxKind::PrefixUnaryExpression: {
+                auto unary = node.as<PrefixUnaryExpression>();
+                return (unary->_operator == SyntaxKind::MinusToken || unary->_operator == SyntaxKind::PlusToken) &&
+                       numeric(unary->operand);
+            }
+            case SyntaxKind::BinaryExpression: {
+                auto binary = node.as<BinaryExpression>();
+                switch ((SyntaxKind)binary->operatorToken)
+                {
+                case SyntaxKind::PlusToken:
+                case SyntaxKind::MinusToken:
+                case SyntaxKind::AsteriskToken:
+                case SyntaxKind::SlashToken:
+                case SyntaxKind::PercentToken:
+                case SyntaxKind::AsteriskAsteriskToken:
+                    return numeric(binary->left) && numeric(binary->right);
+                default:
+                    return false;
+                }
+            }
+            case SyntaxKind::TypeAssertionExpression:
+            case SyntaxKind::AsExpression: {
+                TypeNode type = node == SyntaxKind::AsExpression ? node.as<AsExpression>()->type : node.as<TypeAssertion>()->type;
+                Node of = node == SyntaxKind::AsExpression ? node.as<AsExpression>()->expression.as<Node>()
+                                                           : node.as<TypeAssertion>()->expression.as<Node>();
+                if (!type || type != SyntaxKind::NumberKeyword)
+                {
+                    return false;
+                }
+
+                if (!numeric(of))
+                {
+                    walk(of);
+                }
+
+                return true;
+            }
+            default:
+                return false;
+            }
+        };
+
+        // (as a statement its value is used nowhere: what it would be typed as does not matter)
+        Node statement;
+
+        walk = [&](Node node) {
+            if (!node || !ok)
+            {
+                return;
+            }
+
+            switch ((SyntaxKind)node)
+            {
+            case SyntaxKind::Identifier:
+                if (isIt(node))
+                {
+                    ok = false;
+                }
+
+                return;
+            case SyntaxKind::ExpressionStatement:
+                statement = node.as<ExpressionStatement>()->expression;
+                break;
+            case SyntaxKind::ForStatement:
+                statement = node.as<ForStatement>()->incrementor;
+                break;
+            case SyntaxKind::FunctionDeclaration:
+            case SyntaxKind::FunctionExpression:
+            case SyntaxKind::ArrowFunction:
+            case SyntaxKind::MethodDeclaration:
+            case SyntaxKind::Constructor:
+            case SyntaxKind::GetAccessor:
+            case SyntaxKind::SetAccessor:
+            case SyntaxKind::ClassDeclaration:
+            case SyntaxKind::ClassExpression:
+                // (a function inside that names it reads or writes it some other time)
+                if (names(node))
+                {
+                    ok = false;
+                    return;
+                }
+
+                break;
+            case SyntaxKind::VariableDeclaration: {
+                auto declaration = node.as<VariableDeclaration>();
+                if (declaration->name == SyntaxKind::Identifier)
+                {
+                    // (another of the name)
+                    if (declaration != item && isIt(declaration->name))
+                    {
+                        ok = false;
+                        return;
+                    }
+
+                    walk(declaration->type);
+                    if (declaration == item)
+                    {
+                        declared = true;
+                        if (!numeric(declaration->initializer) || names(declaration->initializer))
+                        {
+                            ok = false;
+                        }
+                    }
+                    else
+                    {
+                        walk(declaration->initializer);
+                    }
+
+                    return;
+                }
+
+                break;
+            }
+            case SyntaxKind::Parameter:
+                if (names(node))
+                {
+                    ok = false;
+                    return;
+                }
+
+                break;
+            case SyntaxKind::PrefixUnaryExpression:
+            case SyntaxKind::PostfixUnaryExpression: {
+                auto isPrefix = node == SyntaxKind::PrefixUnaryExpression;
+                auto operation = isPrefix ? (SyntaxKind)node.as<PrefixUnaryExpression>()->_operator
+                                          : (SyntaxKind)node.as<PostfixUnaryExpression>()->_operator;
+                Node operand = isPrefix ? node.as<PrefixUnaryExpression>()->operand.as<Node>()
+                                        : node.as<PostfixUnaryExpression>()->operand.as<Node>();
+                if ((operation == SyntaxKind::PlusPlusToken || operation == SyntaxKind::MinusMinusToken) && isIt(operand))
+                {
+                    ok = unwrapped(statement) == node;
+                    return;
+                }
+
+                break;
+            }
+            case SyntaxKind::BinaryExpression: {
+                auto binary = node.as<BinaryExpression>();
+                switch ((SyntaxKind)binary->operatorToken)
+                {
+                case SyntaxKind::EqualsToken:
+                case SyntaxKind::PlusEqualsToken:
+                case SyntaxKind::MinusEqualsToken:
+                case SyntaxKind::AsteriskEqualsToken:
+                case SyntaxKind::SlashEqualsToken:
+                case SyntaxKind::PercentEqualsToken:
+                case SyntaxKind::AsteriskAsteriskEqualsToken:
+                    if (isIt(binary->left))
+                    {
+                        ok = unwrapped(statement) == node && numeric(binary->right);
+                        return;
+                    }
+
+                    break;
+                case SyntaxKind::LessThanToken:
+                case SyntaxKind::GreaterThanToken:
+                case SyntaxKind::LessThanEqualsToken:
+                case SyntaxKind::GreaterThanEqualsToken:
+                case SyntaxKind::EqualsEqualsToken:
+                case SyntaxKind::ExclamationEqualsToken:
+                case SyntaxKind::EqualsEqualsEqualsToken:
+                case SyntaxKind::ExclamationEqualsEqualsToken:
+                    if ((names(binary->left) || names(binary->right)) && numeric(binary->left) && numeric(binary->right))
+                    {
+                        return;
+                    }
+
+                    break;
+                default:
+                    break;
+                }
+
+                break;
+            }
+            case SyntaxKind::TypeAssertionExpression:
+            case SyntaxKind::AsExpression:
+                if (numeric(node))
+                {
+                    return;
+                }
+
+                break;
+            default:
+                break;
+            }
+
+            ts::FuncT<> visitNode = [&](Node child) -> Node {
+                walk(child);
+                return undefined;
+            };
+            ts::ArrayFuncT<> visitArray = [&](NodeArray<Node> children) -> Node {
+                for (auto child : children)
+                {
+                    walk(child);
+                }
+
+                return undefined;
+            };
+            ts::forEachChild(node, visitNode, visitArray);
+        };
+
+        walk(body);
+        holds = ok && declared;
+        return holds;
     }
 
     // `let w: number | string = 1; w += 1`: a local declared with a union is what it starts as, until it is given
