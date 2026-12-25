@@ -4054,14 +4054,11 @@ struct FuncOpLowering : public TsLlvmPattern<mlir_ts::FuncOp>
             LLVMRTTIHelperVC rttih(funcOp, rewriter, typeConverter, tsLlvmContext->compileOptions);
             rttih.setPersonality(newFuncOp);
 
-            // Only where Win32ExceptionPass rewrites the function's landing pads into funclets:
-            // that rewrite is per function and is not made to survive the function's body being
-            // copied into another. Itanium landing pads are what LLVM's inliner is written for,
-            // so elsewhere a function is not kept out of line for having a `try` or a `using`.
-            if (tsLlvmContext->compileOptions.isWindows && !isUnboxRest)
-            {
-                funcAttrs.push_back(TS_ATTR("noinline"));
-            }
+            // A function with a `try`, a `using`, or a value to give back when a call throws is inlined as any other
+            // (#2489): on Windows Win32ExceptionPass has made its landing pads funclets before the optimizer runs,
+            // and LLVM's inliner copies funclets as it copies Itanium landing pads. Kept out of line there, a helper
+            // with `any` parameters under rc or own - which gives them back when its `+` throws - was a call and two
+            // boxes for each use.
         }
 
         // copy attributes over

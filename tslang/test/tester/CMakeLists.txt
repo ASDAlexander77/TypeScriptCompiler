@@ -12624,8 +12624,17 @@ add_test(NAME test-whole-number-kept-ir
                  "-DMODELS=gc,rc,none,own"
                  "-DSHAPES=hashMasked|not|fmul,hashSigned|not|fmul,hashUnsigned|not|fmul,mixed|not|fmul,mixed|not|fsub,hashInexact|must|fmul,scaleByNumber|not|fptosi,sumByNumber|not|fptosi,even|not|frem,odd|not|frem,isMinusOne|not|frem,threeOfFour|not|frem,byMinusTwo|not|frem,countEven|not|frem,half|must|frem,ofThree|must|frem"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
+# A function with a `try` is inlined (#2489). Windows only: there it was kept out of line, and elsewhere the handlers
+# are landing pads, whose size the inliner weighs in its own way.
+if(WIN32)
+    add_test(NAME test-inline-with-handlers-ir
+             COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                     "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00inline_with_handlers.ts"
+                     "-DMODELS=gc,rc,none,own" "-DSHAPES=doubles|not|checked[(],counts|not|counted[(]"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
+endif()
 foreach(mm gc rc none own)
-    foreach(name 00string_equality 00integer_sum 00quick_shapes_ir 00integer_remainder 00character_text 00instance_of_table 00loop_object 00whole_number_kept)
+    foreach(name 00string_equality 00integer_sum 00quick_shapes_ir 00integer_remainder 00character_text 00instance_of_table 00loop_object 00whole_number_kept 00inline_with_handlers)
         tslang_add_test(NAME test-jit-${name}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${name}.ts")
         tslang_add_test(NAME test-compile-${name}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${name}.ts")
     endforeach()
