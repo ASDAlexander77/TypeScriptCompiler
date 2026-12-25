@@ -11438,6 +11438,21 @@ tslang_add_import_tests(import-source-export-const "${import_source_dir}" import
 # "'let' does not have initializer" warning for it
 set_tests_properties(test-compile-shared-import-source-export-const test-jit-shared-import-source-export-const
                      PROPERTIES FAIL_REGULAR_EXPRESSION "does not have initializer|Stack dump|Assertion failed")
+# An exported const of a literal (#2486): a loop it bounds loads nothing in the loop and is vectorized, in the module
+# that declares it and in one that imports it
+tslang_add_test(NAME test-jit-import-source-literal-const COMMAND test-runner -jit "${import_source_dir}/import_literal_const.ts")
+tslang_add_import_tests(import-source-literal-const "${import_source_dir}" import_literal_const literal_const_module)
+foreach(literal_const_case "module;literal_const_module;addHere" "importer;import_literal_const;addImported")
+    list(GET literal_const_case 0 literal_const_name)
+    list(GET literal_const_case 1 literal_const_file)
+    list(GET literal_const_case 2 literal_const_function)
+    add_test(NAME test-import-source-literal-const-${literal_const_name}-ir
+             COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                     "-DFILE=${import_source_dir}/${literal_const_file}.ts"
+                     "-DMODELS=gc,rc,none,own"
+                     "-DSHAPES=${literal_const_function}|must|<[0-9]+ x float>,${literal_const_function}|not|load i32[,] ptr @"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
+endforeach()
 
 # The JIT cache (--emit=jit, on by default): each .ts module imported is an object of its own,
 # loaded beside the program's - imported through two others and initialized first; and a program

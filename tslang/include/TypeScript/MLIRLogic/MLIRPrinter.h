@@ -419,6 +419,13 @@ class MLIRPrinter
                 SmallVector<char> Str;
                 // signed unless its type says otherwise: `-1` was printed 4294967295 (#1972)
                 auto intType = dyn_cast<mlir::IntegerType>(a.getType());
+                // a boolean: `true` was printed -1, which an importer read as a number (#2486)
+                if (intType && intType.getWidth() == 1)
+                {
+                    out << (a.getValue().isZero() ? "false" : "true");
+                    return;
+                }
+
                 if (intType && intType.isUnsigned())
                     a.getValue().toStringUnsigned(Str);
                 else
