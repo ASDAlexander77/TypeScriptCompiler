@@ -12637,7 +12637,7 @@ add_test(NAME test-whole-number-kept-ir
          COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
                  "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00whole_number_kept.ts"
                  "-DMODELS=gc,rc,none,own"
-                 "-DSHAPES=hashMasked|not|fmul,hashSigned|not|fmul,hashUnsigned|not|fmul,mixed|not|fmul,mixed|not|fsub,hashInexact|must|fmul,scaleByNumber|not|fptosi,sumByNumber|not|fptosi,even|not|frem,odd|not|frem,isMinusOne|not|frem,threeOfFour|not|frem,byMinusTwo|not|frem,countEven|not|frem,half|must|frem,ofThree|must|frem"
+                 "-DSHAPES=hashMasked|not|fmul,hashSigned|not|fmul,hashUnsigned|not|fmul,mixed|not|fmul,mixed|not|fsub,hashInexact|must|fmul,remainderBits|must|fptosi double %[0-9]+ to i32,remainderBits|not|frem,scaleByNumber|not|fptosi,sumByNumber|not|fptosi,even|not|frem,odd|not|frem,isMinusOne|not|frem,threeOfFour|not|frem,byMinusTwo|not|frem,countEven|not|frem,half|must|frem,ofThree|must|frem"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
 # An `any` local that only holds numbers is a `number` (#2489): no box in its loop; one that anything else may see
 # stays an `any`
