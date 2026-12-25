@@ -679,7 +679,9 @@ class LoadLibraryPermanentlyOpLowering : public TsLlvmPattern<mlir_ts::LoadLibra
 
         auto i8PtrTy = th.getPtrType();
 
-        auto loadLibraryPermanentlyFuncOp = ch.getOrInsertFunction("tslang_load_library_permanently", th.getFunctionType(rewriter.getI32Type(), {i8PtrTy}));
+        auto loadLibraryPermanentlyFuncOp = ch.getOrInsertFunction(
+            op.getNative() ? "tslang_load_native_library" : "tslang_load_library_permanently",
+            th.getFunctionType(rewriter.getI32Type(), {i8PtrTy}));
         rewriter.replaceOpWithNewOp<LLVM::CallOp>(op, loadLibraryPermanentlyFuncOp, ValueRange{transformed.getFilename()});
 
         return success();

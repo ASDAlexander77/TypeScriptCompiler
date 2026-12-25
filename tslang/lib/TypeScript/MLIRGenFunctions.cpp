@@ -3541,10 +3541,12 @@ namespace mlirgen
         // check decorator for class
         auto dynamicImport = false;
         StringRef dllFuncName = funcProto->getName();
+        std::string dllLibraryName;
         iterateDecorators(functionLikeDeclarationBaseAST, genContext, [&](StringRef name, SmallVector<StringRef> args) {
             if (name == DLL_IMPORT && args.size() > 0)
             {
                 dynamicImport = true;
+                dllLibraryName = args.front().str();
             }
 
             if (name == DLL_NAME && args.size() > 0)
@@ -3558,7 +3560,7 @@ namespace mlirgen
             // TODO: we do not need to register funcOp as we need to reference global variables
             auto result = mlirGenFunctionLikeDeclarationDynamicImport(
                 location, funcOp, funcProto->getNameWithoutNamespace(), funcOp.getFunctionType(),
-                dllFuncName, funcDeclGenContext, false);
+                dllFuncName, funcDeclGenContext, false, dllLibraryName);
             return {result, funcOp, funcProto->getName().str(), false};
         }
 
@@ -3705,10 +3707,20 @@ namespace mlirgen
     }
 
     mlir::LogicalResult MLIRGenImpl::mlirGenFunctionLikeDeclarationDynamicImport(mlir::Location location, mlir_ts::FuncOp declared,
-        StringRef funcName, mlir_ts::FunctionType functionType, StringRef dllFuncName, const GenContext &genContext, bool isFullNamespaceName)
+        StringRef funcName, mlir_ts::FunctionType functionType, StringRef dllFuncName, const GenContext &genContext, bool isFullNamespaceName,
+        StringRef libraryName)
     {
         registerVariable(location, funcName, isFullNamespaceName, VariableType::Var,
             [&](mlir::Location location, const GenContext &context) -> TypeValueInitType {
+                // `@dllimport("name.dll")`: the library is loaded before its function is looked up; nothing else
+                // loads it, and a program found only the functions of the libraries loaded already (#2484).
+                // "." is a library loaded by its import (mlirGenImportSharedLib)
+                if (!libraryName.empty() && libraryName != ".")
+                {
+                    auto libraryNameValue = V(mlirGenStringValue(location, libraryName.str(), true));
+                    builder.create<mlir_ts::LoadLibraryPermanentlyOp>(location, mth.getI32Type(), libraryNameValue, /*native=*/true);
+                }
+
                 // add command to load reference fron DLL
                 auto fullName = V(mlirGenStringValue(location, dllFuncName.str(), true));
                 auto referenceToFuncOpaque = builder.create<mlir_ts::SearchForAddressOfSymbolOp>(location, getOpaqueType(), fullName);

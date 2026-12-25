@@ -527,6 +527,19 @@ static int jitLoadLibraryPermanently(const char *fileName)
     return llvm::sys::DynamicLibrary::LoadLibraryPermanently(fileName);
 }
 
+// A library `@dllimport("name")` names on a function: not one of tslang's, so its heap is its own affair
+static int jitLoadNativeLibrary(const char *fileName)
+{
+    std::string error;
+    if (llvm::sys::DynamicLibrary::LoadLibraryPermanently(fileName, &error))
+    {
+        llvm::WithColor::error(llvm::errs(), "tslang") << "cannot load " << fileName << ": " << error << "\n";
+        return 1;
+    }
+
+    return 0;
+}
+
 static void *jitSearchForAddressOfSymbol(const char *symbolName)
 {
     return llvm::sys::DynamicLibrary::SearchForAddressOfSymbol(symbolName);
@@ -1406,6 +1419,8 @@ static std::unique_ptr<llvm::orc::LLJIT> createJit(llvm::orc::JITTargetMachineBu
         llvm::orc::SymbolMap dynamicLibrarySymbols;
         dynamicLibrarySymbols[interner("tslang_load_library_permanently")] = {
             llvm::orc::ExecutorAddr::fromPtr(&jitLoadLibraryPermanently), llvm::JITSymbolFlags::Exported};
+        dynamicLibrarySymbols[interner("tslang_load_native_library")] = {
+            llvm::orc::ExecutorAddr::fromPtr(&jitLoadNativeLibrary), llvm::JITSymbolFlags::Exported};
         dynamicLibrarySymbols[interner("tslang_search_for_address_of_symbol")] = {
             llvm::orc::ExecutorAddr::fromPtr(&jitSearchForAddressOfSymbol), llvm::JITSymbolFlags::Exported};
         dynamicLibrarySymbols[interner("tslang_check_members")] = {

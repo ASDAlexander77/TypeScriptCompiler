@@ -2726,8 +2726,11 @@ def TypeScript_LoadLibraryPermanentlyOp : TypeScript_Op<"LoadLibraryPermanentlyO
   let description = [{
     Example:
       %1 = ts.load_library_permanently %file_name : i32
+
+    `native`: a library `@dllimport("name")` names on a function, which is not one of tslang's:
+    it is loaded as it is, without the checks a library of declarations gets.
   }];
-  let arguments = (ins TypeScript_String:$filename);
+  let arguments = (ins TypeScript_String:$filename, UnitAttr:$native);
   let results = (outs I32:$result);
 }
 
