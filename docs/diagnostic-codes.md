@@ -867,7 +867,7 @@ In the text, `…` stands for the parts of the message made at compile time (nam
 | 20857 | error | '…' returns a tuple that borrows … and owns nothing, which -mm=own cannot tell another module yet | OwnershipSignaturePass.cpp |
 | 20858 | error | '@…' of '…' says its result is a record that borrows …, but its body returns a borrow of it as it is | OwnershipSignaturePass.cpp |
 | 20859 | error | '…' returns a record that borrows …, which another module can learn only from '@…' beside its '@…' | OwnershipSignaturePass.cpp |
-| 20860 | error | '@…' of '…' names …, but it neither makes a generator whose state borrows its arguments nor returns one | OwnershipSignaturePass.cpp |
+| 20860 | error | '@…' of '…' names …, but it returns neither a generator whose state borrows its arguments nor a value of its own | OwnershipSignaturePass.cpp |
 | 20861 | error | '@…' of '…' names …, but the state it makes borrows  | OwnershipSignaturePass.cpp |
 | 20862 | error | '…' overrides '…', and has to say the same '@…', '@…', '@…' and '@…' | OwnershipSignaturePass.cpp |
 | 20863 | error | -mm=own cannot make a WeakRef to a '…' in a program that shares what may hold one with another thread: a weak count is not atomic | OwnershipSignaturePass.cpp |

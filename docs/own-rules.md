@@ -164,6 +164,7 @@ signature.
 | Result borrows `p` | `@lends("p")` | The result is a borrow with `p`'s root. |
 | Result is a record borrowing `p`, `q` | `@lends("p", "q") @record` | The caller owns the record; its fields are borrows. |
 | A generator's state borrows `p` | `@borrows("p")` | The generator may not outlive `p`. |
+| A returned object reads `p` by an address it does not own | `@borrows("p")` | The caller owns the object, which may not outlive `p`. |
 | Keeps `p` for good | `@immortalizes("p")` | The caller makes the argument immortal. |
 | Frees nothing | `@nodrops` on a declaration | The call ends no borrow. |
 | Frees only named fields | none; recorded in the object file | The call ends borrows of those fields only. |
@@ -213,7 +214,7 @@ message it must give. The families:
 | Use after move | `'x' is used here after its value was moved` | Decision 2 failed: a read follows the taker. |
 | Move on some paths | `'x' is moved here on some paths only` | A release is reached by paths that moved the value and paths that did not, and cannot be placed on the edges between them. |
 | Move in a loop | `'x' is moved inside a loop but was made outside it` | The taker runs again without the value being made again. |
-| Borrow kept | `... cannot be stored, returned or captured` | A borrow is given to a place that may outlive it. The subject says what it borrows: a field, an element, a call's result, a captured variable, a generator's arguments, a temporary. |
+| Borrow kept | `... cannot be stored, returned or captured` | A borrow is given to a place that may outlive it. The subject says what it borrows: a field, an element, a call's result, a captured variable, a generator's arguments, the arguments an object was made from, a temporary. |
 | Borrow outlived | `... is used here after it may be released or overwritten` | An event that ends the borrow is followed by a use. The note names the event. |
 | Borrowed value moved | `'x' borrows it; a borrowed value cannot be moved` | The owner is moved while a borrow of it is live. |
 | Mixed ownership | `'x' is moved here, but it is given a value it borrows elsewhere` and `... is merged from several branches` | One place would own on some paths and borrow on others. |

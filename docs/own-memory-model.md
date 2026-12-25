@@ -24,7 +24,7 @@ about it, and `Shared<T>` gives opt-in shared ownership.
   - [`@keeps`](#keeps) - the parameters a function keeps
   - [`@lends`](#lends) - the arguments a result borrows
   - [`@record`](#record) - a result that is a box of borrows
-  - [`@borrows`](#borrows) - the arguments a generator borrows
+  - [`@borrows`](#borrows) - the arguments a generator, or a returned object, borrows
   - [`@immortalizes`](#immortalizes) - the parameters a function keeps for good
   - [`@nodrops`](#nodrops) - a C function that frees nothing
   - [`@final`](#final) - a class nobody extends, a method nobody overrides
@@ -977,7 +977,8 @@ m4_record_err.ts:8:1: error: 'pairOf' returns a record that borrows 'a', 'b', wh
 
 `@borrows("p")`, on a generator: the generator's state borrows `p` (or `"this"`). The caller owns
 the generator, but it may not outlive `p`. It also goes on a function that returns such a
-generator. On anything else it is an error.
+generator, and on a function that returns an object of its own that reads `p` ([below](#an-object-that-reads-its-argument)).
+On anything else it is an error.
 
 A generator borrows its parameters without saying so, `this` among them: an extension
 generator such as `function* keys<T>(this: T[])`, called `a.keys()`, may not outlive `a`. A function
@@ -1014,6 +1015,44 @@ function main() {
 ```text
 abcabc
 ```
+
+#### An object that reads its argument
+
+An object can hold the address of something it does not own: an `Opaque` field with the address of a
+string's characters, which native code or a later cast reads. Nothing in the body shows the compiler
+that, so the function that makes the object says it: `@borrows("s")` on a function whose result is a
+value of its own. The caller owns the object, and may not keep it past `s`: it cannot be returned,
+stored in a field, a global or an array, or captured by a closure that escapes, and it cannot be used
+after `s` is given a new value. A number read out of it is a copy, and goes anywhere. A function that
+returns what such a function gives says `@borrows` too. The default library's `RegExp.exec` says it:
+its result reads what it matched out of the searched text.
+
+```typescript
+class View {
+    constructor(private at: Opaque, public length: int) {}
+
+    get text(): string {
+        return <string>this.at + "";
+    }
+}
+
+@borrows("s")
+function viewOf(s: string): View {
+    return new View(<Opaque>s, s.length);
+}
+
+function first(n: number): View {
+    const text = "ab" + n;
+    return viewOf(text);    // error: the View would outlive `text`
+}
+```
+
+```text
+b1_view.ts:14:33: error: a value that borrows the arguments it was made from cannot be stored, returned or captured
+```
+
+The compiler takes the signature at its word: it holds the callers to the bound, and checks only that
+the result is the function's own to give (not a borrow of an argument, which `@lends` says).
 
 ### `@immortalizes`
 

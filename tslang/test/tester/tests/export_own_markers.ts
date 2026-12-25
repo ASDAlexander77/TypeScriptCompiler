@@ -38,3 +38,18 @@ export class Word {
 export function *lettersOf(w: Word) {
     for (const c of w.text) yield <string>c;
 }
+
+// an object that reads its argument by an address it does not own (#2476): the importer owns the view, which may
+// not outlive the text
+export class View {
+    constructor(private at: Opaque, public length: int) {}
+
+    get text(): string {
+        return <string>this.at + "";
+    }
+}
+
+@borrows("s")
+export function viewOf(s: string): View {
+    return new View(<Opaque>s, s.length);
+}
