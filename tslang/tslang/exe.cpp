@@ -781,7 +781,8 @@ void removeCommandArgs(clang::driver::Compilation *c, llvm::ArrayRef<const char*
 }
 
 // Writes a COFF object for `machine` holding an RT_MANIFEST resource (ID 1, en-US) that asks for
-// asInvoker execution, as link.exe's /manifest:embed and lld-link's default manifest do, and puts
+// asInvoker execution, as link.exe's /manifest:embed and lld-link's default manifest do, and for
+// UTF-8 as the program's code page (Windows 10 1903 and newer; older ones ignore it), and puts
 // its path in `path`. The .res image is built as lld-link builds its own, then converted with the
 // same writer llvm-cvtres uses.
 static llvm::Error writeAsInvokerManifestObj(llvm::COFF::MachineTypes machine, llvm::SmallVectorImpl<char> &path)
@@ -796,6 +797,11 @@ static llvm::Error writeAsInvokerManifestObj(llvm::COFF::MachineTypes machine, l
         "      </requestedPrivileges>\n"
         "    </security>\n"
         "  </trustInfo>\n"
+        "  <application xmlns=\"urn:schemas-microsoft-com:asm.v3\">\n"
+        "    <windowsSettings>\n"
+        "      <activeCodePage xmlns=\"http://schemas.microsoft.com/SMI/2019/WindowsSettings\">UTF-8</activeCodePage>\n"
+        "    </windowsSettings>\n"
+        "  </application>\n"
         "</assembly>\n";
     const size_t manifestSize = sizeof(manifest) - 1;
     const uint16_t rtManifest = 24;
@@ -986,7 +992,7 @@ int linkBinary(const char *argv0, const LinkRequest &request, CompileOptions &co
     std::string defaultLibPathOpt;
     std::string defaultLibFile;
     std::string defaultLibFileOpt;
-    // Windows x86 programs: the asInvoker manifest's resource object, removed after the link
+    // Windows programs: the manifest's resource object, removed after the link
     llvm::SmallString<128> manifestObjFileName;
     llvm::FileRemover manifestObjRemover;
 
@@ -1354,14 +1360,19 @@ int linkBinary(const char *argv0, const LinkRequest &request, CompileOptions &co
         // Windows asks for elevation before starting a 32-bit program that has no
         // requestedExecutionLevel and whose name contains "setup", "install", "update" or "patch"
         // (installer detection), so `my_setup.exe` or `dispatch.exe` would never start. Link an
-        // asInvoker manifest in. x64 programs are exempt and keep having no manifest; a DLL is
-        // never launched, so it needs none. Not `-manifest:embed`: the driver links with MSVC's
+        // asInvoker manifest in. Every program gets it, as it also makes UTF-8 the program's code
+        // page: `main`'s argv and the paths the C runtime opens are then UTF-8, as the program's
+        // strings are, and not the system's ANSI code page (#2483). A DLL is never launched and
+        // has the code page of the program that loads it, so it needs none. Not `-manifest:embed`: the driver links with MSVC's
         // link.exe when Visual Studio is installed, and link.exe embeds a manifest by running
         // rc.exe, which is only on PATH in a developer prompt (LNK1158: cannot run 'rc.exe').
         // A ready-made resource object needs no tool and serves link.exe and lld-link alike.
-        if (arch == llvm::Triple::x86 && !shared)
+        if (!shared)
         {
-            if (auto error = writeAsInvokerManifestObj(llvm::COFF::IMAGE_FILE_MACHINE_I386, manifestObjFileName))
+            auto machine = arch == llvm::Triple::x86       ? llvm::COFF::IMAGE_FILE_MACHINE_I386
+                           : arch == llvm::Triple::aarch64 ? llvm::COFF::IMAGE_FILE_MACHINE_ARM64
+                                                           : llvm::COFF::IMAGE_FILE_MACHINE_AMD64;
+            if (auto error = writeAsInvokerManifestObj(machine, manifestObjFileName))
             {
                 llvm::WithColor::error(llvm::errs(), "tslang")
                     << "could not write the manifest object for " << request.output << ": "

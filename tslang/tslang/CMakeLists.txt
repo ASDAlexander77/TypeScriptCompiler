@@ -140,6 +140,12 @@ add_dependencies(tslang tslang-gpumatmul)
 set_source_files_properties(gpu.cpp PROPERTIES OBJECT_DEPENDS "${TSLANG_GPUMATH_INC};${TSLANG_GPUMATMUL_INC}")
 target_include_directories(tslang PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(tslang PRIVATE ${LIBS})
+if (MSVC)
+    # UTF-8 as tslang's code page (Windows 10 1903 and newer): the program the JIT runs and the native libraries
+    # it loads then open the paths the program's strings name, which are UTF-8 (#2483). The linker merges it
+    # into the manifest it makes.
+    target_sources(tslang PRIVATE tslang.manifest)
+endif()
 if (WIN32)
     # mimalloc, which the JIT gives the program it runs as its heap (jit.cpp)
     target_link_libraries(tslang PRIVATE TypeScriptMimallocCore)

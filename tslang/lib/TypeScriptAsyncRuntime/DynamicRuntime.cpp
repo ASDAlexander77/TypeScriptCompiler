@@ -14,6 +14,7 @@
 
 #include "TypeScript/MemberTableCheck.h"
 
+#include <cstdio>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -22,8 +23,6 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
-
-#include <cstdio>
 
 #include "TypeScript/ProcessHeap.h"
 #else
@@ -47,7 +46,9 @@ std::vector<void *> &loadedHandles()
     return handles;
 }
 
-void *openLibrary(const char *fileName)
+// `native`: a library `@dllimport("name")` names on a function. It is not one of tslang's, so it
+// has no heap of the program's to share.
+void *openLibrary(const char *fileName, bool native)
 {
 #ifdef _WIN32
     auto size = MultiByteToWideChar(CP_UTF8, 0, fileName, -1, nullptr, 0);
@@ -65,7 +66,7 @@ void *openLibrary(const char *fileName)
     // A program on mimalloc lends it to every library it loads (ProcessHeapExports.inc). A library
     // that keeps a heap of its own - one a tslang before that built - would free the program's
     // blocks on it, and the program its: refused here, before any of its code runs.
-    if (typescript::process_heap::programUsesMimalloc()
+    if (!native && typescript::process_heap::programUsesMimalloc()
         && !typescript::process_heap::librarySharesHeap(wideFileName.c_str()))
     {
         fprintf(stderr,
@@ -90,10 +91,7 @@ void *findSymbol(void *handle, const char *symbolName)
 #endif
 }
 
-} // namespace
-
-// 0 when the library is loaded (or already was), 1 when it cannot be.
-extern "C" int tslang_load_library_permanently(const char *fileName)
+int loadLibrary(const char *fileName, bool native)
 {
     if (!fileName)
     {
@@ -101,9 +99,14 @@ extern "C" int tslang_load_library_permanently(const char *fileName)
         return 1;
     }
 
-    auto handle = openLibrary(fileName);
+    auto handle = openLibrary(fileName, native);
     if (!handle)
     {
+        if (native)
+        {
+            fprintf(stderr, "tslang runtime: cannot load %s\n", fileName);
+        }
+
         return 1;
     }
 
@@ -121,6 +124,20 @@ extern "C" int tslang_load_library_permanently(const char *fileName)
 
     handles.push_back(handle);
     return 0;
+}
+
+} // namespace
+
+// 0 when the library is loaded (or already was), 1 when it cannot be.
+extern "C" int tslang_load_library_permanently(const char *fileName)
+{
+    return loadLibrary(fileName, false);
+}
+
+// A library `@dllimport("name")` names on a function. 0 when it is loaded, 1 when it cannot be.
+extern "C" int tslang_load_native_library(const char *fileName)
+{
+    return loadLibrary(fileName, true);
 }
 
 extern "C" void *tslang_search_for_address_of_symbol(const char *symbolName)

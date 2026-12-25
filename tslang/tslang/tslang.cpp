@@ -955,7 +955,13 @@ int main(int argc, char **argv)
 
     // Read before the passes lower it away: a program that loads a tslang shared library has to
     // share that library's garbage collector, so linking needs to know. See exe.cpp.
-    module->walk([&](mlir::typescript::LoadLibraryPermanentlyOp) { compileOptions.importsSharedLibrary = true; });
+    // Not a library `@dllimport("name")` names on a function: it is not one of tslang's, and shares nothing.
+    module->walk([&](mlir::typescript::LoadLibraryPermanentlyOp op) {
+        if (!op.getNative())
+        {
+            compileOptions.importsSharedLibrary = true;
+        }
+    });
 
     // Under own, a program build compiles the .ts modules it imports first, and its module gets their facts: a call
     // into them is then known to free what it frees, as with --own-facts (plan own-whole-program-facts Task 2). They
