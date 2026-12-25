@@ -12604,6 +12604,13 @@ add_test(NAME test-string-length-defaultlib-ir
                  "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build,${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/string-length-ir.cmake")
 set_tests_properties(test-string-length-defaultlib-ir PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+add_test(NAME test-one-line-no-helpers-defaultlib
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00one_line_no_helpers_dl.ts"
+                 "-DMODELS=gc,rc,none,own" "-DABSENT=.any_string,.any_keys_,.any_key<,.unbox"
+                 "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build,${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/no-helpers-mlir.cmake")
+set_tests_properties(test-one-line-no-helpers-defaultlib PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
 foreach(mm gc rc none own)
     foreach(name 00string_length_once 00string_length_changes 00string_stored_length 00c_text_pointer 00cpp_text_parameter 00number_text 00number_text_long 00class_value_no_warning 00closure_outer_loop_counter)
         tslang_add_test(NAME test-jit-${name}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${name}.ts")

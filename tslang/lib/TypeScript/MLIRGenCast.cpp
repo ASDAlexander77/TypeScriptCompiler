@@ -13872,6 +13872,18 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
     // not. Whatever fails leaves the type without one, and a key read through it a TypeError.
     void MLIRGenImpl::ensureAnyKeysAdapter(mlir::Location location, mlir::Type type, const GenContext &genContext)
     {
+        // Asked from code of the discovery pass or of the scratch module: that code is thrown away with its module,
+        // and what stays is generated again and asks again. The request outlived it. A helper made there from
+        // source has a context of its own (parsePartialStatements), neither partial nor a dummy run, so its
+        // `throw new RangeError` asked for RangeError's adapter in every program whose library has a generic class
+        // with an indexed store: the adapter reads any key, so it brought the any-to-text helper, the property
+        // reader, the unboxing helpers and TypeError's adapter - some forty helper functions in a program that
+        // prints one line (#2471)
+        if (discoveryDepth > 0 || (tempModule && theModule == tempModule))
+        {
+            return;
+        }
+
         // a class boxed is read by name: its member table has its members (MLIRGenMemberTable.cpp)
         if (!genContext.allowPartialResolve)
         {
