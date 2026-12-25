@@ -8,6 +8,7 @@
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/IR/Attributes.h"
 #include "llvm/IR/Dominators.h"
+#include "llvm/IR/EHPersonalities.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Module.h"
@@ -28,6 +29,8 @@ constexpr uint64_t MAX_BOX_BYTES = 256;
 // the block of zero bytes a null `any` is read as (AnyLogic::boxOf), and its size
 constexpr auto NULL_BOX = ".null_any_box";
 constexpr uint64_t NULL_BOX_BYTES = 32;
+// a type's descriptor, which holds its name: an `any`'s tag
+constexpr auto TYPE_DESCRIPTOR = "td_";
 
 // a value a box's field holds: a number, an address
 bool isScalar(Type *type)
@@ -157,6 +160,21 @@ std::unique_ptr<Box> boxOf(const DataLayout &layout, CallInst *call)
         box->writes.push_back(write);
     }
 
+    // An `any`'s box, which nobody writes once it is made (AnyLogic::castToAny): the size of its value, then its tag -
+    // the name in a type's descriptor - then the value. Any other object made here may be written later, through the
+    // variable or by whoever it is given to.
+    auto written = [&](int64_t offset) -> Value * {
+        auto found = find_if(box->writes, [&](const Write &write) { return write.offset == offset; });
+        return found == box->writes.end() ? nullptr : found->store->getValueOperand();
+    };
+    auto *size = written(0);
+    auto *tag = size ? written(layout.getTypeStoreSize(size->getType()).getFixedValue()) : nullptr;
+    auto *descriptor = tag && isa<Constant>(tag) ? dyn_cast<GlobalVariable>(tag->stripInBoundsConstantOffsets()) : nullptr;
+    if (!size || !isa<ConstantInt>(size) || !descriptor || !descriptor->getName().starts_with(TYPE_DESCRIPTOR))
+    {
+        return nullptr;
+    }
+
     // filled before it is carried on
     for (auto *user : box->entry->users())
     {
@@ -209,6 +227,8 @@ class Web
     DominatorTree &DT;
     LoopInfo &LI;
     GlobalVariable *nullBox;
+    // the handler each block of code is part of, where the function has handlers that are functions of their own
+    const DenseMap<BasicBlock *, ColorVector> &handlers;
 
     SmallVector<Box *, 4> boxes;
     SmallSetVector<Instruction *, 16> nodes;
@@ -227,8 +247,8 @@ class Web
     DenseMap<Instruction *, SmallVector<Instruction *, 2>> made;
 
   public:
-    Web(Function &F, DominatorTree &DT, LoopInfo &LI, GlobalVariable *nullBox)
-        : F(F), layout(F.getDataLayout()), DT(DT), LI(LI), nullBox(nullBox)
+    Web(Function &F, DominatorTree &DT, LoopInfo &LI, GlobalVariable *nullBox, const DenseMap<BasicBlock *, ColorVector> &handlers)
+        : F(F), layout(F.getDataLayout()), DT(DT), LI(LI), nullBox(nullBox), handlers(handlers)
     {
     }
 
@@ -406,9 +426,37 @@ class Web
             }
         }
 
+        // a box holds no pointer of the web: what is carried of it would be a pointer that is no more
+        for (auto *box : boxes)
+        {
+            for (auto &write : box->writes)
+            {
+                auto *held = dyn_cast<Instruction>(write.store->getValueOperand());
+                if (held && (nodes.count(held) || any_of(boxes, [&](Box *other) { return other->entry == held; })))
+                {
+                    return false;
+                }
+            }
+        }
+
         if (escapes.empty())
         {
             return true;
+        }
+
+        // A box is made in a block of code put before the instruction it goes to: not inside a handler, whose calls
+        // say which handler they are in, and not on the way into one
+        for (auto &escape : escapes)
+        {
+            auto *user = cast<Instruction>(escape.use->getUser());
+            auto *phi = dyn_cast<PHINode>(user);
+            auto *block = phi ? phi->getIncomingBlock(*escape.use) : user->getParent();
+            auto colors = handlers.find(block);
+            if (block->isEHPad() || (phi && !isa<BranchInst>(block->getTerminator()))
+                || (colors != handlers.end() && (colors->second.size() != 1 || colors->second.front() != &F.getEntryBlock())))
+            {
+                return false;
+            }
         }
 
         // to make a box where the variable goes on: every offset one of them writes, as wide as the widest written there
@@ -477,7 +525,7 @@ class Web
                 own.stored.push_back(PHINode::Create(IntegerType::get(F.getContext(), size * 8), count, "", at));
             }
 
-            if (!storedKeys.empty())
+            if (!escapes.empty())
             {
                 own.bytes = PHINode::Create(boxes.front()->call->getArgOperand(0)->getType(), count, "", at);
             }
@@ -660,7 +708,7 @@ class Web
                 result.stored.push_back(either(whenTrue.stored[field], whenFalse.stored[field]));
             }
 
-            if (!storedKeys.empty())
+            if (!escapes.empty())
             {
                 result.bytes = either(whenTrue.bytes, whenFalse.bytes);
             }
@@ -704,7 +752,7 @@ class Web
                 result.stored.push_back(stored ? as(stored, type, builder) : Constant::getNullValue(type));
             }
 
-            if (!storedKeys.empty())
+            if (!escapes.empty())
             {
                 result.bytes = box->call->getArgOperand(0);
             }
@@ -724,7 +772,7 @@ class Web
                 result.stored.push_back(PoisonValue::get(IntegerType::get(F.getContext(), size * 8)));
             }
 
-            if (!storedKeys.empty())
+            if (!escapes.empty())
             {
                 result.bytes = PoisonValue::get(boxes.front()->call->getArgOperand(0)->getType());
             }
@@ -816,6 +864,12 @@ PreservedAnalyses ts::CarriedBoxPass::run(Function &F, FunctionAnalysisManager &
     auto &DT = FAM.getResult<DominatorTreeAnalysis>(F);
     auto &LI = FAM.getResult<LoopAnalysis>(F);
 
+    DenseMap<BasicBlock *, ColorVector> handlers;
+    if (F.hasPersonalityFn() && isScopedEHPersonality(classifyEHPersonality(F.getPersonalityFn())))
+    {
+        handlers = colorEHFunclets(F);
+    }
+
     auto changed = false;
     SmallPtrSet<Box *, 8> seen;
     for (auto &box : all)
@@ -825,7 +879,7 @@ PreservedAnalyses ts::CarriedBoxPass::run(Function &F, FunctionAnalysisManager &
             continue;
         }
 
-        Web web(F, DT, LI, nullBox);
+        Web web(F, DT, LI, nullBox, handlers);
         if (web.collect(box.get(), byEntry, seen) && web.analyse())
         {
             web.change();

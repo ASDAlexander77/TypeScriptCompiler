@@ -226,7 +226,9 @@ class Web
     {
         auto *address = dyn_cast<GetElementPtrInst>(to);
         auto *block = address ? dyn_cast<CallInst>(address->getPointerOperand()) : nullptr;
+        // (not in a handler: a call there says which handler it is in, and the block made larger is a call more)
         if (!block || !block->getCalledFunction() || block->getCalledFunction()->getName() != TEXT_ALLOC || block->arg_size() != 1
+            || block->hasOperandBundles() || block->getParent()->isEHPad()
             || !loop.contains(block->getParent()) || constantOffset(layout, address) != HEADER_BYTES)
         {
             return nullptr;
