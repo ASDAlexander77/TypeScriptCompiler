@@ -882,20 +882,56 @@ export function createHost(options = {})
 
         return new RegExp(source, plain);
     };
+    // What is made of a text, kept for the next search of the same one: a loop of exec, a match, a split search one text
+    // from one place after another, and each search made its characters of all its bytes again and counted the bytes
+    // before every place it told (a test of 3000 matches in a text ran for 20 seconds, over the limit on a runner).
+    // `byteAt`: the byte each UTF-16 unit of `characters` starts at; `unitAt`: the unit each byte is of. Neither of an
+    // ASCII text, where they are the same number.
+    let searched = { text: null };
+    const searchedText = (text) =>
+    {
+        if (searched.text === text) return searched;
+        const characters = fromUtf8(text);
+        let byteAt = null, unitAt = null;
+        if (characters !== null && characters.length !== text.length)
+        {
+            byteAt = new Uint32Array(characters.length + 1);
+            unitAt = new Uint32Array(text.length + 1);
+            let byte = 0;
+            for (let unit = 0; unit < characters.length;)
+            {
+                const code = characters.codePointAt(unit);
+                const units = code > 0xffff ? 2 : 1, bytes = code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+                for (let k = 0; k < units; k++) byteAt[unit + k] = byte;
+                for (let k = 0; k < bytes; k++) unitAt[byte + k] = unit;
+                unit += units;
+                byte += bytes;
+            }
+
+            byteAt[characters.length] = byte;
+            unitAt[text.length] = characters.length;
+        }
+
+        return (searched = { text, characters, byteAt, unitAt, patterns: new Map() });
+    };
     const searchFrom = (expr, flags, s, position) =>
     {
         const from = N(position), text = readLatin1(s);
-        const source = fromUtf8(readLatin1(expr)), characters = fromUtf8(text);
+        const kept = searchedText(text);
+        const source = fromUtf8(readLatin1(expr)), characters = kept.characters;
         if (source !== null && characters !== null)
         {
             // (from inside a character: the next one)
             let start = from;
             while (start < text.length && (text.charCodeAt(start) & 0xc0) === 0x80) start++;
-            const re = characterRegExp(source, readStr(flags), characters);
-            re.lastIndex = fromUtf8(text.slice(0, start)).length;
+            const flagsText = readStr(flags), patternKey = flagsText + "/" + source;
+            let re = kept.patterns.get(patternKey);
+            if (!re) kept.patterns.set(patternKey, re = characterRegExp(source, flagsText, characters));
+            start = Math.min(start, text.length);
+            re.lastIndex = kept.unitAt ? kept.unitAt[start] : start;
             const found = re.exec(characters);
             if (!found) return null;
-            const place = (at) => toUtf8(characters.slice(0, at)).length - from;
+            const place = (at) => (kept.byteAt ? kept.byteAt[at] : at) - from;
             const m = Array.from(found, (part) => part === undefined ? undefined : toUtf8(part));
             m.index = place(found.index);
             m.indices = found.indices.map((at) => at && [place(at[0]), place(at[1])]);
