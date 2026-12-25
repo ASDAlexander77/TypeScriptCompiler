@@ -3128,11 +3128,20 @@ if (WIN32)
         tslang_add_test(NAME test-jit-00dllimport_named_winapi-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00dllimport_named_winapi.ts")
         tslang_add_test(NAME test-compile-00dllimport_named_winapi-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00dllimport_named_winapi.ts")
     endforeach()
-    # the program's code page is UTF-8, as its strings are: under the JIT tslang's, in a program its own (#2483)
+    # the program's code page is UTF-8, as its strings are (#2483): under the JIT tslang's, in a program its own,
+    # which the driver gives it (exe-utf8-code-page.cmake; test-runner links its programs without a manifest)
     foreach(mm gc rc none own)
         tslang_add_test(NAME test-jit-00utf8_code_page-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00utf8_code_page.ts")
-        tslang_add_test(NAME test-compile-00utf8_code_page-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00utf8_code_page.ts")
     endforeach()
+    add_test(NAME test-compile-exe-utf8-code-page
+             COMMAND ${CMAKE_COMMAND}
+                     "-DTSLANG=$<TARGET_FILE:tslang>"
+                     "-DTESTS_DIR=${PROJECT_SOURCE_DIR}/test/tester/tests"
+                     "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/exe-utf8-code-page"
+                     "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
+                     "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                     "-DGC_LIB=${TEST_GC_LIBDIR}"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/exe-utf8-code-page.cmake")
 elseif (CMAKE_SYSTEM_NAME STREQUAL "Linux")
     tslang_add_test(NAME test-compile-export-import-os-suffix COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/import_os_suffix.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/export_os_suffix.linux.ts")
     # `@dllimport("name") declare function`: its library is loaded before the function is looked up (#2484)
