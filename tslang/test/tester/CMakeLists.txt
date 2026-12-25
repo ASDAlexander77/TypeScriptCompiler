@@ -12624,6 +12624,12 @@ add_test(NAME test-whole-number-kept-ir
                  "-DMODELS=gc,rc,none,own"
                  "-DSHAPES=hashMasked|not|fmul,hashSigned|not|fmul,hashUnsigned|not|fmul,mixed|not|fmul,mixed|not|fsub,hashInexact|must|fmul,scaleByNumber|not|fptosi,sumByNumber|not|fptosi,even|not|frem,odd|not|frem,isMinusOne|not|frem,threeOfFour|not|frem,byMinusTwo|not|frem,countEven|not|frem,half|must|frem,ofThree|must|frem"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
+# -mm=rc: a value read from a field is held across a call that assigns the field (#2492). (Under own the read is a
+# borrow the call may end: a compile error.)
+foreach(mm gc rc none)
+    tslang_add_test(NAME test-jit-00rc_read_before_call-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00rc_read_before_call.ts")
+    tslang_add_test(NAME test-compile-00rc_read_before_call-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00rc_read_before_call.ts")
+endforeach()
 # A function with a `try` is inlined (#2489). Windows only: there it was kept out of line, and elsewhere the handlers
 # are landing pads, whose size the inliner weighs in its own way.
 if(WIN32)
