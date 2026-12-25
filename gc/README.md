@@ -59,9 +59,15 @@ behaviour.
 | `a.slice(10, 500)` 500K times | 270 | 177 |
 | `a.concat(a)` of 100 numbers 500K times | 165 | 117 |
 
+The loader reports a module unloaded before it takes its pages away, so a module so reported is
+remembered until a search sees its image gone, and until then the search is made every time.
+
 `test/late_module` checks what the patch must keep: objects held only by the data of a module
 loaded after the collector started stay alive over a thousand collections, are freed once the
-module is unloaded, and are kept again when it is loaded once more. Build it against an installed
+module is unloaded, and are kept again when it is loaded once more; and a collection made between
+the loader's report of an unload and the unmapping leaves no root that names the pages taken away
+(without the list of modules being unloaded the program faults at the next collection, again and
+again). Build it against an installed
 collector and run `late.exe` beside `latedll.dll`:
 
 ```
