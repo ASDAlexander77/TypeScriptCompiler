@@ -12625,6 +12625,16 @@ foreach(mm gc rc none own)
         tslang_add_test(NAME test-compile-${name}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${name}.ts")
     endforeach()
 endforeach()
+# an array spread into a literal or pushed: room made once, elements stored in it (#2479; -mm=own keeps its pushes)
+foreach(mm gc rc none)
+    tslang_add_test(NAME test-jit-00array_spread_room-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_spread_room.ts")
+    tslang_add_test(NAME test-compile-00array_spread_room-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_spread_room.ts")
+endforeach()
+add_test(NAME test-array-spread-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00array_spread_ir.ts"
+                 "-DMODELS=gc,rc,none" "-DSHAPES=copied|must|load <[0-9]+ x double>,copied|not|realloc,joined|must|load <[0-9]+ x double>"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
 # --fast-math leaves the routine that finds a number's digits as it is: its division and its products are exact (#2470)
 foreach(mm gc rc none own)
     add_test(NAME test-jit-opt-${mm}-number-text-fast-math

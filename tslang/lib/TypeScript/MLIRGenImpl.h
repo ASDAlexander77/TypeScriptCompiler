@@ -14860,7 +14860,10 @@ class MLIRGenImpl
                 // ...through the array the place holds after the growth: one that held null holds a header of its
                 // own now (GitHub #1152)
                 mlir::Value grownArray;
-                heldArray = mlirGenGrowArrayForWrite(location, elementRefOp, genContext, &grownArray);
+                if (!storeWithinArrayLength)
+                {
+                    heldArray = mlirGenGrowArrayForWrite(location, elementRefOp, genContext, &grownArray);
+                }
 
                 auto *storeElementRef = builder.clone(*elementRefOp);
                 if (grownArray)
@@ -23324,6 +23327,15 @@ class MLIRGenImpl
     ValueOrLogicalResult mlirGen(ts::NoSubstitutionTemplateLiteral noSubstitutionTemplateLiteral,
                                  const GenContext &genContext);
 
+    // Whether an array's elements are stored in the room made for them at once, not pushed one by one
+    // (mlirGenAppendArrayByEachElement).
+    // Not under -mm=own: the array a spread makes is known to its inference by the pushes that fill it - what owns the
+    // new array, the copy of each string, the second owner of an object it refuses (20773) - and stays filled by them.
+    bool appendArrayInPlace()
+    {
+        return compileOptions.memoryModel != MemoryModelOwn;
+    }
+
     ValueOrLogicalResult mlirGenAppendArrayByEachElement(mlir::Location location, mlir::Value arrayDest, mlir::Value arraySrc,
                                             const GenContext &outerContext)
     {
@@ -23367,6 +23379,53 @@ class MLIRGenImpl
 
         auto _src_array_ident = nf.createIdentifier(S(".src_array"));
         auto _dst_array_ident = nf.createIdentifier(S(".dst_array"));
+
+        // An array: the room for all its elements is made once, then each is stored in its place (#2479). Pushed one by
+        // one the block grew by doubling - `[...a]` of 1000 elements allocated and copied ten times - and each push
+        // looked whether there is room, so the loop was not the block copy it is now. (A string or an iterator gives
+        // no length to make room by: those are pushed.)
+        if (isa<mlir_ts::ArrayType>(arraySrc.getType()) && appendArrayInPlace())
+        {
+            auto _n_ident = nf.createIdentifier(S(".n"));
+            auto _base_ident = nf.createIdentifier(S(".base"));
+            auto _k_ident = nf.createIdentifier(S(".k"));
+            auto lengthOf = [&](Identifier array) {
+                return nf.createPropertyAccessExpression(array, nf.createIdentifier(S(LENGTH_FIELD_NAME)));
+            };
+
+            NodeArray<ts::Statement> statements;
+
+            NodeArray<VariableDeclaration> sizes;
+            sizes.push_back(nf.createVariableDeclaration(_n_ident, undefined, undefined, lengthOf(_src_array_ident)));
+            sizes.push_back(nf.createVariableDeclaration(_base_ident, undefined, undefined, lengthOf(_dst_array_ident)));
+            statements.push_back(nf.createVariableStatement(undefined, nf.createVariableDeclarationList(sizes, NodeFlags::Const)));
+
+            statements.push_back(nf.createExpressionStatement(nf.createBinaryExpression(
+                lengthOf(_dst_array_ident), nf.createToken(SyntaxKind::EqualsToken),
+                nf.createBinaryExpression(_base_ident, nf.createToken(SyntaxKind::PlusToken), _n_ident))));
+
+            NodeArray<VariableDeclaration> counters;
+            counters.push_back(nf.createVariableDeclaration(_k_ident, undefined, undefined, nf.createNumericLiteral(S("0"))));
+            auto store = nf.createBinaryExpression(
+                nf.createElementAccessExpression(
+                    _dst_array_ident, nf.createBinaryExpression(_base_ident, nf.createToken(SyntaxKind::PlusToken), _k_ident)),
+                nf.createToken(SyntaxKind::EqualsToken), nf.createElementAccessExpression(_src_array_ident, _k_ident));
+            statements.push_back(nf.createForStatement(
+                nf.createVariableDeclarationList(counters, NodeFlags::Let),
+                nf.createBinaryExpression(_k_ident, nf.createToken(SyntaxKind::LessThanToken), _n_ident),
+                nf.createPrefixUnaryExpression(nf.createToken(SyntaxKind::PlusPlusToken), _k_ident),
+                nf.createExpressionStatement(store)));
+
+            auto copyBlock = nf.createBlock(statements, false);
+            LLVM_DEBUG(printDebug(copyBlock););
+
+            MLIRValueGuard<bool> withinGuard(storeWithinArrayLength);
+            storeWithinArrayLength = true;
+            auto result = mlirGen(copyBlock, genContext);
+            EXIT_IF_FAILED(result)
+            releaseScopeOwnedVars(location, loopOwnedVars);
+            return result;
+        }
 
         auto _push_ident = nf.createIdentifier(S("push"));
 
@@ -28378,6 +28437,9 @@ class MLIRGenImpl
     bool inFrozenWriteCheck = false;
     // the next for...of made walks a string's bytes (mlirGenAppendArrayByEachElement), not its characters
     bool forOfStringBytes = false;
+    // an element stored where the array is known to have room for it, by an index known not to be negative (the copy
+    // of a spread's elements, mlirGenAppendArrayByEachElement): no growth, no check of the index
+    bool storeWithinArrayLength = false;
 
     // a call of the default library's frozen-object registry (`__object_freeze(o)`, `__object_is_frozen(o)`) with the object
     // as an Opaque; none where the library has no such function (#1787)
