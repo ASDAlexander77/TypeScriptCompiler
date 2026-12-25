@@ -47,6 +47,34 @@ Time of a loop of short-lived allocations, Windows, ms (best of nine):
 | 6M objects beside 300K kept ones | 115 | 115 | 104 |
 | tree of 4M nodes, built and walked | 138 | 135 | 126 |
 
+**0003 - Windows: module data is looked for only after a module change.** At the start of every
+collection the roots of the loaded modules were dropped and found again by asking `VirtualQuery`
+about every region of the address space. The loader now tells when a module is loaded or unloaded
+(`LdrRegisterDllNotification`), and the search is made only then (#2478). With
+`GC_SEARCH_MODULES_ALWAYS` set in the environment it is made at every collection, the released
+behaviour.
+
+| Program, 0001 and 0002 against all three, ms | Before | With 0003 |
+| --- | --- | --- |
+| `a.slice(10, 500)` 500K times | 270 | 177 |
+| `a.concat(a)` of 100 numbers 500K times | 165 | 117 |
+
+The loader reports a module unloaded before it takes its pages away, so a module so reported is
+remembered until a search sees its image gone, and until then the search is made every time.
+
+`test/late_module` checks what the patch must keep: objects held only by the data of a module
+loaded after the collector started stay alive over a thousand collections, are freed once the
+module is unloaded, and are kept again when it is loaded once more; and a collection made between
+the loader's report of an unload and the unmapping leaves no root that names the pages taken away
+(without the list of modules being unloaded the program faults at the next collection, again and
+again). Build it against an installed
+collector and run `late.exe` beside `latedll.dll`:
+
+```
+cmake -S gc/test/late_module -B <build> -DGCINST=<the collector's install folder>
+cmake --build <build> --config Release
+```
+
 ## A new patch, a new release
 
 Change the files of a copy of the release, and write the difference with paths from the release's

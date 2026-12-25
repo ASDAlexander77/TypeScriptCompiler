@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.19)
+project(t C)
+set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreaded)
+add_library(latedll SHARED dll.c)
+add_executable(late main.c)
+target_include_directories(late PRIVATE ${GCINST}/include)
+target_link_libraries(late PRIVATE ${GCINST}/lib/gc.lib)
+target_compile_definitions(late PRIVATE GC_THREADS GC_NOT_DLL)

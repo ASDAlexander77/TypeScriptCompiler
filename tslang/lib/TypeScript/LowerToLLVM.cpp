@@ -374,7 +374,12 @@ class ParseIntOpLowering : public TsLlvmPattern<mlir_ts::ParseIntOp>
 // reads one. `whole` (Number(s), +s, a cast): white space around it is skipped, "" is 0, and anything left
 // over is NaN (`Number("12px")`). Else (parseFloat): the longest number at its start, NaN where there is none
 // (`parseFloat("abc")`; strtod gave 0 for both). A null string is NaN, or 0 when whole (Number(null)). The
-// reading itself is strtod's (hexadecimal, "Infinity").
+// reading itself is strtod's (hexadecimal, "Infinity", an exponent, more than 15 digits).
+//
+// The numbers most strings hold, a sign, up to 15 digits and a point among them ("42", "-3.25", "0.001"), are read here
+// (#2480): the digits as an integer, divided by the power of ten of those after the point. Both are below 2^53, so
+// each is exactly a double and the one division rounds as strtod does: the same double, a fifth of the time (strtod
+// takes the locale, and its lock, on each call).
 static LLVM::LLVMFuncOp getOrCreateStringToNumberRoutine(Operation *op, ConversionPatternRewriter &rewriter,
                                                         const TypeConverter *typeConverter, CompileOptions &compileOptions)
 {
@@ -441,6 +446,14 @@ static LLVM::LLVMFuncOp getOrCreateStringToNumberRoutine(Operation *op, Conversi
     auto *returnValueBlock = newBlock({f64Ty});
     auto *trailBlock = newBlock({ptrTy, f64Ty});
     auto *strtodBlock = newBlock();
+    auto *plainBlock = newBlock();
+    auto *wholeDigitBlock = newBlock({ptrTy, rewriter.getI64Type(), rewriter.getI64Type()});
+    auto *wholeNextBlock = newBlock();
+    auto *wholeEndBlock = newBlock();
+    auto *fractionDigitBlock = newBlock({ptrTy, rewriter.getI64Type(), rewriter.getI64Type(), rewriter.getI64Type()});
+    auto *fractionNextBlock = newBlock();
+    auto *plainEndBlock = newBlock({ptrTy, rewriter.getI64Type(), rewriter.getI64Type(), rewriter.getI64Type()});
+    auto *plainValueBlock = newBlock();
     auto *radixBlock = newBlock();
     auto *radixReadBlock = newBlock();
     auto *trailNextBlock = newBlock();
@@ -485,7 +498,89 @@ static LLVM::LLVMFuncOp getOrCreateStringToNumberRoutine(Operation *op, Conversi
     mlir::Value radixPrefix = rewriter.create<LLVM::AndOp>(
         noLoc, icmp(LLVM::ICmpPredicate::eq, pChar, clh.createI8ConstantOf('0')), rewriter.create<LLVM::OrOp>(noLoc, isBinary, isOctal));
     radixPrefix = rewriter.create<LLVM::AndOp>(noLoc, radixPrefix, whole);
-    rewriter.create<LLVM::CondBrOp>(noLoc, radixPrefix, radixBlock, strtodBlock);
+    rewriter.create<LLVM::CondBrOp>(noLoc, radixPrefix, radixBlock, plainBlock);
+
+    // a sign, digits, a point, digits
+    {
+        auto i64 = rewriter.getI64Type();
+        rewriter.setInsertionPointToEnd(plainBlock);
+        auto ten = clh.createI64ConstantOf(10);
+        auto one = clh.createI64ConstantOf(1);
+        // the digit a character is, and whether it is one
+        auto digitOf = [&](mlir::Value c, mlir::Value &isDigit) -> mlir::Value {
+            mlir::Value digit = rewriter.create<LLVM::SubOp>(noLoc, c, clh.createI8ConstantOf('0'));
+            isDigit = icmp(LLVM::ICmpPredicate::ult, digit, clh.createI8ConstantOf(10));
+            return rewriter.create<LLVM::ZExtOp>(noLoc, i64, digit);
+        };
+        auto appended = [&](mlir::Value digits, mlir::Value digit) -> mlir::Value {
+            mlir::Value shifted = rewriter.create<LLVM::MulOp>(noLoc, digits, ten);
+            return rewriter.create<LLVM::AddOp>(noLoc, shifted, digit);
+        };
+
+        auto isNegative = icmp(LLVM::ICmpPredicate::eq, pChar, clh.createI8ConstantOf('-'));
+        mlir::Value isSigned = rewriter.create<LLVM::OrOp>(noLoc, isNegative,
+                                                           icmp(LLVM::ICmpPredicate::eq, pChar, clh.createI8ConstantOf('+')));
+        mlir::Value firstDigitAt = rewriter.create<LLVM::SelectOp>(noLoc, isSigned, next(p), p);
+        auto zero = clh.createI64ConstantOf(0);
+        rewriter.create<LLVM::BrOp>(noLoc, ValueRange{firstDigitAt, zero, zero}, wholeDigitBlock);
+
+        // (digits, and how many: more than 15 are no longer exact, and are left to strtod below - the integer may have
+        // wrapped by then, and is not used)
+        rewriter.setInsertionPointToEnd(wholeDigitBlock);
+        mlir::Value at = wholeDigitBlock->getArgument(0);
+        mlir::Value digits = wholeDigitBlock->getArgument(1);
+        mlir::Value count = wholeDigitBlock->getArgument(2);
+        auto wholeChar = charAt(at);
+        mlir::Value isDigit;
+        auto digit = digitOf(wholeChar, isDigit);
+        rewriter.create<LLVM::CondBrOp>(noLoc, isDigit, wholeNextBlock, wholeEndBlock);
+
+        rewriter.setInsertionPointToEnd(wholeNextBlock);
+        mlir::Value nextCount = rewriter.create<LLVM::AddOp>(noLoc, count, one);
+        rewriter.create<LLVM::BrOp>(noLoc, ValueRange{next(at), appended(digits, digit), nextCount}, wholeDigitBlock);
+
+        rewriter.setInsertionPointToEnd(wholeEndBlock);
+        rewriter.create<LLVM::CondBrOp>(noLoc, icmp(LLVM::ICmpPredicate::eq, wholeChar, clh.createI8ConstantOf('.')),
+                                        fractionDigitBlock, ValueRange{next(at), digits, count, one},
+                                        plainEndBlock, ValueRange{at, digits, count, one});
+
+        // (the power of ten of the digits after the point, beside them)
+        rewriter.setInsertionPointToEnd(fractionDigitBlock);
+        at = fractionDigitBlock->getArgument(0);
+        digits = fractionDigitBlock->getArgument(1);
+        count = fractionDigitBlock->getArgument(2);
+        mlir::Value scale = fractionDigitBlock->getArgument(3);
+        digit = digitOf(charAt(at), isDigit);
+        rewriter.create<LLVM::CondBrOp>(noLoc, isDigit, fractionNextBlock, ValueRange{}, plainEndBlock,
+                                        ValueRange{at, digits, count, scale});
+
+        rewriter.setInsertionPointToEnd(fractionNextBlock);
+        nextCount = rewriter.create<LLVM::AddOp>(noLoc, count, one);
+        mlir::Value nextScale = rewriter.create<LLVM::MulOp>(noLoc, scale, ten);
+        rewriter.create<LLVM::BrOp>(noLoc, ValueRange{next(at), appended(digits, digit), nextCount, nextScale},
+                                    fractionDigitBlock);
+
+        // no digit ("abc", "Infinity", "."), too many, or more of a number after them ("1e5", "0x10"): strtod's
+        rewriter.setInsertionPointToEnd(plainEndBlock);
+        at = plainEndBlock->getArgument(0);
+        digits = plainEndBlock->getArgument(1);
+        count = plainEndBlock->getArgument(2);
+        scale = plainEndBlock->getArgument(3);
+        mlir::Value lowerNext = rewriter.create<LLVM::OrOp>(noLoc, charAt(at), clh.createI8ConstantOf(0x20));
+        mlir::Value notPlain = rewriter.create<LLVM::OrOp>(noLoc, icmp(LLVM::ICmpPredicate::eq, count, zero),
+                                                           icmp(LLVM::ICmpPredicate::ugt, count, clh.createI64ConstantOf(15)));
+        notPlain = rewriter.create<LLVM::OrOp>(noLoc, notPlain, icmp(LLVM::ICmpPredicate::eq, lowerNext, clh.createI8ConstantOf('e')));
+        notPlain = rewriter.create<LLVM::OrOp>(noLoc, notPlain, icmp(LLVM::ICmpPredicate::eq, lowerNext, clh.createI8ConstantOf('x')));
+        rewriter.create<LLVM::CondBrOp>(noLoc, notPlain, strtodBlock, plainValueBlock);
+
+        rewriter.setInsertionPointToEnd(plainValueBlock);
+        mlir::Value digitsValue = rewriter.create<LLVM::UIToFPOp>(noLoc, f64Ty, digits);
+        mlir::Value scaleValue = rewriter.create<LLVM::UIToFPOp>(noLoc, f64Ty, scale);
+        mlir::Value plain = rewriter.create<LLVM::FDivOp>(noLoc, digitsValue, scaleValue);
+        mlir::Value negated = rewriter.create<LLVM::FNegOp>(noLoc, plain);
+        plain = rewriter.create<LLVM::SelectOp>(noLoc, isNegative, negated, plain);
+        rewriter.create<LLVM::CondBrOp>(noLoc, whole, trailBlock, ValueRange{at, plain}, returnValueBlock, ValueRange{plain});
+    }
 
     // a digit must follow the prefix (strtoull would take white space and a sign there)
     rewriter.setInsertionPointToEnd(radixBlock);

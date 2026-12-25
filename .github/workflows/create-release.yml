@@ -289,7 +289,7 @@ jobs:
         working-directory: ${{github.workspace}}/TypeScriptCompilerDefaultLib
         env:
           TOOL_PATH: ${{github.workspace}}/__build/tslang/msbuild/x64/release/bin
-          GC_LIB_PATH: ${{github.workspace}}/__build/gc/msbuild/x64/release/${{ env.BUILD_TYPE }}
+          GC_LIB_PATH: ${{github.workspace}}/3rdParty/gc/x64/release/lib
           # the DLL build links Boehm from gc.dll (one collector per process)
           GC_SHARED_LIB_PATH: ${{github.workspace}}/3rdParty/gcdll/x64/release/lib
           LLVM_LIB_PATH: ${{github.workspace}}/3rdParty/llvm/x64/release/lib
@@ -439,7 +439,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path .\gcdll_stage\gcdll | Out-Null
           Copy-Item -Path ..\3rdParty\gcdll\x64\release\lib\gc.lib, ..\3rdParty\gcdll\x64\release\bin\gc.dll -Destination .\gcdll_stage\gcdll -ErrorAction Stop
           Get-ChildItem -Path ..\3rdParty\llvm\x64\release\lib\clang -Directory | ForEach-Object { $dest = ".\resourcedir_stage\lib\clang\$($_.Name)"; New-Item -ItemType Directory -Force -Path $dest | Out-Null; Copy-Item -Path (Join-Path $_.FullName "include") -Destination $dest -Recurse -ErrorAction Stop }
-          Get-ChildItem -Path .\tslang\msbuild\x64\release\bin\tslang.exe, .\tslang\msbuild\x64\release\bin\tsbindgen.exe, .\tslang\msbuild\x64\release\bin\TypeScriptRuntime.dll, .\tslang\msbuild\x64\release\bin\gc.dll, .\gc\msbuild\x64\release\${{ env.BUILD_TYPE }}\gc.lib, .\tslang\msbuild\x64\release\lib\TypeScriptAsyncRuntime.lib, .\tslang\msbuild\x64\release\lib\TypeScriptMimalloc.lib, ..\3rdParty\llvm\x64\release\bin\wasm-ld.exe, ..\TypeScriptCompilerDefaultLib\__build, .\gcdll_stage, .\resourcedir_stage, .\android_stage | Compress-Archive -DestinationPath ..\${{ env.ASSET_NAME }}-windows-x64.zip
+          Get-ChildItem -Path .\tslang\msbuild\x64\release\bin\tslang.exe, .\tslang\msbuild\x64\release\bin\tsbindgen.exe, .\tslang\msbuild\x64\release\bin\TypeScriptRuntime.dll, .\tslang\msbuild\x64\release\bin\gc.dll, ..\3rdParty\gc\x64\release\lib\gc.lib, .\tslang\msbuild\x64\release\lib\TypeScriptAsyncRuntime.lib, .\tslang\msbuild\x64\release\lib\TypeScriptMimalloc.lib, ..\3rdParty\llvm\x64\release\bin\wasm-ld.exe, ..\TypeScriptCompilerDefaultLib\__build, .\gcdll_stage, .\resourcedir_stage, .\android_stage | Compress-Archive -DestinationPath ..\${{ env.ASSET_NAME }}-windows-x64.zip
         shell: pwsh
 
       - name: Archive Zip of Windows Asset
@@ -675,7 +675,7 @@ jobs:
         shell: sh
         env:
           TOOL_PATH: ${{github.workspace}}/__build/tslang/ninja/release/bin
-          GC_LIB_PATH: ${{github.workspace}}/__build/gc/ninja/release
+          GC_LIB_PATH: ${{github.workspace}}/3rdParty/gc/release/lib
           LLVM_LIB_PATH: ${{github.workspace}}/3rdParty/llvm/release/lib
           TSLANG_LIB_PATH: ${{github.workspace}}/__build/tslang/ninja/release/lib
         run: chmod +x ./build.sh ./scripts/*.sh; ./build.sh
@@ -741,7 +741,7 @@ jobs:
           cp ./tslang/ninja/release/bin/tslang ./__stage/
           cp ./tslang/ninja/release/bin/tsbindgen ./__stage/
           cp ./tslang/ninja/release/lib/libTypeScriptRuntime.so ./__stage/
-          cp ./gc/ninja/release/libgc.a ./__stage/
+          cp ../3rdParty/gc/release/lib/libgc.a ./__stage/
           cp ./tslang/ninja/release/lib/libTypeScriptAsyncRuntime.a ./__stage/
           cp ./tslang/ninja/release/lib/libTypeScriptMimalloc.a ./__stage/
           # not the LLVM package's, which needs libxml2.so.2 (not on Ubuntu 26.04): build-wasm-ld.yml's

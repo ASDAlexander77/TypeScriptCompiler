@@ -12620,11 +12620,21 @@ add_test(NAME test-one-line-no-helpers-defaultlib
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/no-helpers-mlir.cmake")
 set_tests_properties(test-one-line-no-helpers-defaultlib PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
 foreach(mm gc rc none own)
-    foreach(name 00string_length_once 00string_length_changes 00string_stored_length 00c_text_pointer 00cpp_text_parameter 00number_text 00number_text_long 00class_value_no_warning 00closure_outer_loop_counter 00own_borrows_object 00own_borrows_object_script)
+    foreach(name 00string_length_once 00string_length_changes 00string_stored_length 00c_text_pointer 00cpp_text_parameter 00number_text 00number_text_long 00class_value_no_warning 00closure_outer_loop_counter 00own_borrows_object 00own_borrows_object_script 00number_text_plain 00char_to_number_assigned)
         tslang_add_test(NAME test-jit-${name}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${name}.ts")
         tslang_add_test(NAME test-compile-${name}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${name}.ts")
     endforeach()
 endforeach()
+# an array spread into a literal or pushed: room made once, elements stored in it (#2479; -mm=own keeps its pushes)
+foreach(mm gc rc none)
+    tslang_add_test(NAME test-jit-00array_spread_room-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_spread_room.ts")
+    tslang_add_test(NAME test-compile-00array_spread_room-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_spread_room.ts")
+endforeach()
+add_test(NAME test-array-spread-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00array_spread_ir.ts"
+                 "-DMODELS=gc,rc,none" "-DSHAPES=copied|must|load <[0-9]+ x double>,joined|must|load <[0-9]+ x double>"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
 # --fast-math leaves the routine that finds a number's digits as it is: its division and its products are exact (#2470)
 foreach(mm gc rc none own)
     add_test(NAME test-jit-opt-${mm}-number-text-fast-math
