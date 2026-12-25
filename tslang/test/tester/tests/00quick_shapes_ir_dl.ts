@@ -2,6 +2,9 @@
 export function low(a: int, b: int): int { return Math.imul(a, b); }
 export function zeros(a: int): int { return Math.clz32(a); }
 export function whole(a: number): number { return Math.floor(a) + Math.ceil(a) + Math.trunc(a) + Math.round(a) + Math.abs(a) + Math.sqrt(a); }
+// what the library calls C for is the intrinsic `**` is: a square is a multiplication (#2490)
+export function square(a: number): number { return Math.pow(a, 2); }
+export function waves(a: number): number { return Math.sin(a) + Math.cos(a) + Math.exp(a) + Math.log(a) + Math.pow(a, 1.5); }
 export function tests(a: number): boolean { return Number.isInteger(a) || Number.isNaN(a) || isNaN(a) || !isFinite(a) || !Number.isFinite(a); }
 export function hash(text: string): int {
     let h = 0;
@@ -53,6 +56,7 @@ function filled() {
 filled();
 assert(low(-1, 5) == -5 && zeros(1) == 31);
 assert(whole(4) == 22 && tests(5) && !tests(5.5));
+assert(square(3) == 9 && square(-1.5) == 2.25 && waves(1) == Math.sin(1) + Math.cos(1) + Math.E + 1);
 assert(hash("ab") == 3105);
 assert(countSpaces("a b c d e f g h i j k l m n o p q r s t") == 19);
 print("done.");

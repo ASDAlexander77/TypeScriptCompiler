@@ -12609,7 +12609,7 @@ add_test(NAME test-quick-shapes-defaultlib-ir
          COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
                  "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00quick_shapes_ir_dl.ts"
                  "-DMODELS=gc,rc,none,own"
-                 "-DSHAPES=low|not|@Math,zeros|not|@Math,whole|not|@Math,tests|not|call i1,hash|not|fptosi,countSpaces|must|<[0-9]+ x i8>,fillBytes|must|mul <[0-9]+ x i8>,fillKnown|must|mul <[0-9]+ x i8>"
+                 "-DSHAPES=low|not|@Math,zeros|not|@Math,whole|not|@Math,square|not|@Math,square|not|pow,square|must|fmul,waves|not|@Math,tests|not|call i1,hash|not|fptosi,countSpaces|must|<[0-9]+ x i8>,fillBytes|must|mul <[0-9]+ x i8>,fillKnown|must|mul <[0-9]+ x i8>"
                  -DREQUIRES_DEFAULT_LIB=ON
                  "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build,${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
