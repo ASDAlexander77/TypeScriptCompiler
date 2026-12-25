@@ -19,6 +19,7 @@ add_llvm_library(TypeScriptArrayLoopPass
   IntegerSumPass.cpp
   LibraryMathPass.cpp
   LoopObjectPass.cpp
+  NarrowStoredValuePass.cpp
 
   ADDITIONAL_HEADER_DIRS
 

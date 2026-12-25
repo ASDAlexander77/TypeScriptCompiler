@@ -12540,7 +12540,7 @@ add_test(NAME test-string-length-ir
 # numbers (#2444), a short copy (#2446), the library's Math functions (#2448), boxes of `any` nothing keeps (#2451: under
 # own they stay), a remainder of integers (#2447), a class told by its table (#2449), an object a loop carries (#2453), no
 # memory for the elements of `[]` (#2452)
-set(quick_shapes "rank|not|@[a-z]*cmp,appendShort|must|store i16")
+set(quick_shapes "rank|not|@[a-z]*cmp,figure|must|switch i8,figure|not|load i32,appendShort|must|store i16")
 string(APPEND quick_shapes ",seventh|not|frem,seventh|not|fmod,tenth|must|srem,tenth|must|llvm.fabs,isD|not|call,isD|not|character_texts")
 string(APPEND quick_shapes ",chain|not|alloc,chain|not|load,isSquare|must|vtbl,none|not|i64 8[)]")
 foreach(quick_shapes_case "ir;gc,rc,none;${quick_shapes},sumBoxes|not|alloc,summed|not|alloca" "ir-own;own;${quick_shapes}" "ir-gc;gc;three|must|GC_malloc_atomic")
@@ -12576,7 +12576,7 @@ add_test(NAME test-quick-shapes-defaultlib-ir
          COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
                  "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00quick_shapes_ir_dl.ts"
                  "-DMODELS=gc,rc,none,own"
-                 "-DSHAPES=low|not|@Math,zeros|not|@Math,whole|not|@Math,tests|not|call i1,hash|not|fptosi,countSpaces|must|<[0-9]+ x i8>"
+                 "-DSHAPES=low|not|@Math,zeros|not|@Math,whole|not|@Math,tests|not|call i1,hash|not|fptosi,countSpaces|must|<[0-9]+ x i8>,fillBytes|must|mul <[0-9]+ x i8>,fillKnown|must|mul <[0-9]+ x i8>"
                  -DREQUIRES_DEFAULT_LIB=ON
                  "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build,${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
