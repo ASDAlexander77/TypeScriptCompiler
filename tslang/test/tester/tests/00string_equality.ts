@@ -163,4 +163,50 @@ x.push(1);
 y.push(2);
 assert(x[0] == 1 && y[0] == 2 && x.length == 1);
 
+// a literal of two characters is compared byte by byte, and a `switch` over such cases is one switch over the first
+// byte (#2467): the text itself, a shorter one, a longer one that starts with it, and an empty one
+type Figure = { kind: "sq"; s: number } | { kind: "re"; w: number; h: number } | { kind: "sx"; s: number };
+function figureArea(f: Figure): number {
+    switch (f.kind) {
+        case "sq": return f.s * f.s;
+        case "re": return f.w * f.h;
+        case "sx": return -f.s;
+    }
+}
+
+assert(figureArea({ kind: "sq", s: 3 }) == 9 && figureArea({ kind: "re", w: 2, h: 5 }) == 10 && figureArea({ kind: "sx", s: 4 }) == -4);
+
+function two(text: string): int {
+    switch (text) {
+        case "sq": return 1;
+        case "re": return 2;
+        case "s": return 3;
+        case "sqr": return 4;
+        case "": return 5;
+        case "rf": return 6;
+    }
+
+    return 0;
+}
+
+assert(two(join("s", "q")) == 1 && two(join("r", "e")) == 2 && two(join("s", "")) == 3 && two(join("sq", "r")) == 4);
+assert(two(join("", "")) == 5 && two(join("r", "f")) == 6 && two(join("q", "s")) == 0 && two(join("sq", "rt")) == 0);
+assert(two(join("S", "q")) == 0 && two(join("r", "")) == 0 && two(join("re", "re")) == 0);
+assert(join("o", "k") == "ok" && join("o", "") != "ok" && join("ok", "k") != "ok" && join("", "") != "ok" && "ok" == join("o", "k"));
+// (longer than its text is the text up to its end)
+function stretchedTwo() {
+    let stretched = "o";
+    stretched += "k";
+    stretched.length = 30;
+    assert(stretched == "ok" && two(stretched) == 0);
+    let stretchedCase = "s";
+    stretchedCase += "q";
+    stretchedCase.length = 30;
+    assert(two(stretchedCase) == 1);
+}
+
+stretchedTwo();
+const twoOrNone: string | null = join("n", "o");
+assert(twoOrNone === "no" && none !== "no" && missing !== "no");
+
 print("done.");

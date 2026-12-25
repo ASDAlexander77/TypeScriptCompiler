@@ -659,6 +659,45 @@ class LLVMCodeHelperBase
 
             rewriter.setInsertionPointToStart(entryBlock);
             auto argument = entryBlock->getArgument(0);
+            if (literal.size() == 2)
+            {
+                // Two characters, the `kind` of many a union: one byte after another up to the NUL, each read only when
+                // those before it are the literal's, so the stored length is not asked. LLVM makes one switch over the
+                // first byte of the cases of a `switch` (#2467: the length and two words for each case took 13-17% longer
+                // than the strcmp it replaced, which LLVM had made this of)
+                auto bytes = literal.str();
+                bytes.push_back('\0');
+                auto falseValue = rewriter.create<LLVM::ConstantOp>(noLoc, boolType, rewriter.getIntegerAttr(boolType, 0));
+                auto *block = entryBlock;
+                for (size_t index = 0; index < bytes.size(); index++)
+                {
+                    rewriter.setInsertionPointToEnd(block);
+                    mlir::Value address = argument;
+                    if (index > 0)
+                    {
+                        address = rewriter.create<LLVM::GEPOp>(noLoc, ptrType, th.getI8Type(), argument,
+                                                               ArrayRef<LLVM::GEPArg>{(int32_t)index});
+                    }
+
+                    auto byte = rewriter.create<LLVM::LoadOp>(noLoc, th.getI8Type(), address, /*alignment=*/1);
+                    auto expected = rewriter.create<LLVM::ConstantOp>(
+                        noLoc, th.getI8Type(), rewriter.getIntegerAttr(th.getI8Type(), mlir::APInt(8, (uint8_t)bytes[index])));
+                    mlir::Value same = rewriter.create<LLVM::ICmpOp>(noLoc, LLVM::ICmpPredicate::eq, byte, expected);
+                    if (index + 1 == bytes.size())
+                    {
+                        rewriter.create<LLVM::BrOp>(noLoc, ValueRange{same}, resultBlock);
+                        break;
+                    }
+
+                    // (textBlock is the second byte's; the third gets one of its own)
+                    auto *next = index == 0 ? textBlock : rewriter.createBlock(resultBlock);
+                    rewriter.setInsertionPointToEnd(block);
+                    rewriter.create<LLVM::CondBrOp>(noLoc, same, next, ValueRange{}, resultBlock, ValueRange{falseValue});
+                    block = next;
+                }
+            }
+            else
+            {
             auto length = loadStringLength(noLoc, argument);
             auto expectedLength =
                 rewriter.create<LLVM::ConstantOp>(noLoc, length.getType(), rewriter.getIntegerAttr(length.getType(), literal.size()));
@@ -702,6 +741,7 @@ class LLVMCodeHelperBase
             auto zero = rewriter.create<LLVM::ConstantOp>(noLoc, wordType, rewriter.getIntegerAttr(wordType, 0));
             mlir::Value isEqual = rewriter.create<LLVM::ICmpOp>(noLoc, LLVM::ICmpPredicate::eq, different, zero);
             rewriter.create<LLVM::BrOp>(noLoc, ValueRange{isEqual}, resultBlock);
+            }
 
             rewriter.setInsertionPointToStart(resultBlock);
             rewriter.create<LLVM::ReturnOp>(noLoc, ValueRange{resultBlock->getArgument(0)});
