@@ -17517,6 +17517,38 @@ class MLIRGenImpl
             });
     }
 
+    // `a + 1` of an `any` (#2489): where `a` holds a `number` - what it mostly does beside one - the two are added
+    // as numbers, with no box made for the written one and one test of what `a` is. Anything else `a` holds goes
+    // the way of two `any`s (mlirGenAnyPlusAny), the written number boxed there.
+    ValueOrLogicalResult mlirGenAnyPlusNumber(mlir::Location location, mlir::Value anyValue, mlir::Value number, bool numberIsLeft,
+                                              const GenContext &genContext)
+    {
+        auto typeOfValue = builder.create<mlir_ts::TypeOfAnyOp>(location, getStringType(), anyValue);
+        auto typeNameConst = builder.create<mlir_ts::ConstantOp>(location, getStringType(), builder.getStringAttr("number"));
+        mlir::Value holdsNumber = builder.create<mlir_ts::StringCompareOp>(location, getBooleanType(), typeOfValue, typeNameConst,
+                                                                           builder.getI32IntegerAttr((int)SyntaxKind::EqualsEqualsToken));
+        MLIRCodeLogicHelper mclh(builder, location, compileOptions);
+        return mclh.conditionalValue(
+            holdsNumber,
+            [&]() -> ValueOrLogicalResult {
+                CAST_A(held, location, getNumberType(), anyValue, genContext);
+                CAST_A(written, location, getNumberType(), number, genContext);
+                auto sum = binaryOpLogic(location, SyntaxKind::PlusToken, numberIsLeft ? written : held, numberIsLeft ? held : written,
+                                         genContext);
+                if (!sum)
+                {
+                    return mlir::failure();
+                }
+
+                return cast(location, getAnyType(), sum, genContext);
+            },
+            [&](mlir::Type) -> ValueOrLogicalResult {
+                CAST_A(numberAny, location, getAnyType(), number, genContext);
+                return mlirGenAnyPlusAny(location, numberIsLeft ? numberAny : anyValue, numberIsLeft ? anyValue : numberAny, genContext,
+                                         true);
+            });
+    }
+
     mlir::LogicalResult adjustTypesForBinaryOp(mlir::Location location, SyntaxKind opCode, mlir::Value &leftExpressionValue,
                                                mlir::Value &rightExpressionValue, const GenContext &genContext)
     {

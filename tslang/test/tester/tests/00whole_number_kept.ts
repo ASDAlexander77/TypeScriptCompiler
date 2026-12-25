@@ -153,7 +153,26 @@ function values(): number[] {
     return r;
 }
 
+// the remainder tests of numbers that are no 32-bit whole numbers (#2498): the short way is not theirs
+export function remainderBits(x: number): number {
+    let b = 0;
+    if (x % 2 == 0) b += 1;
+    if (x % 2 == 1) b += 2;
+    if (x % 2 == -1) b += 4;
+    if (x % 4 == 0) b += 8;
+    if (x % 8 == 3) b += 16;
+    if (x % 8 == -5) b += 32;
+    if (x % 2147483648 == 0) b += 64;
+    if (x % 2 != 0) b += 128;
+    if (x % 16 != -15) b += 256;
+    return b;
+}
 function main() {
+    const edges: number[] = [0, -0, 1, -1, 2, -2, 3, -3, 4, -5, 11, -15, 0.5, -0.5, 2.5, 2147483647, 2147483648, -2147483648, -2147483649, 2147483650, 4294967296, 4294967299, -4294967301, 3000000000, 9007199254740992, 9007199254740991, -9007199254740991, 1e300, -1e300, 9223372036854775808, 18446744073709551616, 5e-324, NaN, Infinity, -Infinity];
+    let tested = "";
+    for (let i = 0; i < edges.length; i++) tested += remainderBits(edges[i]) + ",";
+    // (Node's answer)
+    assert(tested == "329,329,386,388,257,257,402,388,265,420,402,132,384,384,384,386,329,329,388,257,329,402,420,265,329,386,132,329,329,329,329,384,384,384,384,", "remainder tests at the edges");
     // (Node's answers)
     const expected: number[] = [3155120, -1501560585, 3680874815, 7025, 4559951, 80.5, 56, 1660.5, 850.5, 0, 5, 4, 4, 703, 180001147, 150, 20];
     const r = values();

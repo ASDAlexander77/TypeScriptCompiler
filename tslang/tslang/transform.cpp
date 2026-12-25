@@ -73,6 +73,8 @@
 #include "TypeScript/Pass/InstanceOfPass.h"
 #include "TypeScript/Pass/LoopObjectPass.h"
 #include "TypeScript/Pass/IntegerRemainderPass.h"
+#include "TypeScript/Pass/CarriedBoxPass.h"
+#include "TypeScript/Pass/CarriedTextPass.h"
 #include "TypeScript/Pass/IntegerSumPass.h"
 #include "TypeScript/Pass/LibraryMathPass.h"
 #include "TypeScript/Pass/FastReductionsPass.h"
@@ -1526,13 +1528,28 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
         });
 
         // after a function's callees are inlined into it
-        pb.registerScalarOptimizerLateEPCallback([](llvm::FunctionPassManager &fpm, llvm::OptimizationLevel level) {
+        // (a box nobody frees: the collector's, or with no memory management. A counted or owned one is released through
+        // the variable that carries it, and would be made only to be freed)
+        auto boxesStay = compileOptions.memoryModel == MemoryModelGC || compileOptions.memoryModel == MemoryModelNone;
+        // (a text has no count of who holds it under the collector only)
+        auto collected = compileOptions.memoryModel == MemoryModelGC;
+        pb.registerScalarOptimizerLateEPCallback([boxesStay, collected](llvm::FunctionPassManager &fpm, llvm::OptimizationLevel level) {
             if (level != llvm::OptimizationLevel::O2 && level != llvm::OptimizationLevel::O3)
             {
                 return;
             }
 
+            if (boxesStay)
+            {
+                fpm.addPass(ts::CarriedBoxPass());
+            }
+
             fpm.addPass(ts::LoopObjectPass());
+            if (collected)
+            {
+                fpm.addPass(ts::CarriedTextPass());
+            }
+
             fpm.addPass(UnfoldSelectOverPhiPass());
             fpm.addPass(llvm::JumpThreadingPass());
         });

@@ -12637,7 +12637,7 @@ add_test(NAME test-whole-number-kept-ir
          COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
                  "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00whole_number_kept.ts"
                  "-DMODELS=gc,rc,none,own"
-                 "-DSHAPES=hashMasked|not|fmul,hashSigned|not|fmul,hashUnsigned|not|fmul,mixed|not|fmul,mixed|not|fsub,hashInexact|must|fmul,scaleByNumber|not|fptosi,sumByNumber|not|fptosi,even|not|frem,odd|not|frem,isMinusOne|not|frem,threeOfFour|not|frem,byMinusTwo|not|frem,countEven|not|frem,half|must|frem,ofThree|must|frem"
+                 "-DSHAPES=hashMasked|not|fmul,hashSigned|not|fmul,hashUnsigned|not|fmul,mixed|not|fmul,mixed|not|fsub,hashInexact|must|fmul,remainderBits|must|fptosi double %[0-9]+ to i32,remainderBits|not|frem,scaleByNumber|not|fptosi,sumByNumber|not|fptosi,even|not|frem,odd|not|frem,isMinusOne|not|frem,threeOfFour|not|frem,byMinusTwo|not|frem,countEven|not|frem,half|must|frem,ofThree|must|frem"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
 # An `any` local that only holds numbers is a `number` (#2489): no box in its loop; one that anything else may see
 # stays an `any`
@@ -12646,6 +12646,22 @@ add_test(NAME test-any-local-numbers-ir
                  "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00any_local_numbers.ts"
                  "-DMODELS=gc,rc,none,own"
                  "-DSHAPES=carried|not|@td_,worked|not|@td_,halved|not|@td_,pastInt|not|@td_,negative|not|@td_,texted|must|@td_"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
+# A text carried round a loop and appended to in each pass, under the collector (#2494): grown in the room of its
+# block where nothing else holds it; left as it is where a text of a pass before is read or kept
+add_test(NAME test-text-carried-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00text_carried.ts"
+                 "-DMODELS=gc"
+                 "-DSHAPES=viaMethod|must|text[.]room,withCall|must|text[.]room,sometimes|must|text[.]room,eitherWay|must|text[.]room,nested|must|text[.]room,itself|must|text[.]room,lengths|must|text[.]room,untilLong|must|text[.]room,more|must|text[.]room,readBefore|not|text[.]room,heldOver|not|text[.]room,kept|not|text[.]room"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
+# An `any` from a parameter carried through a loop (#2489): what its box is made of is carried, and no box is made in
+# the loop (the collector's boxes, and with no memory management)
+add_test(NAME test-any-carried-box-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00any_carried_box.ts"
+                 "-DMODELS=gc,none"
+                 "-DSHAPES=flipped|not|malloc,nested|must|carried[.]own,added|must|carried[.]own,addedLeft|must|carried[.]own,joined|must|carried[.]own,kept|must|carried[.]own,stored|must|carried[.]own,turned|must|carried[.]own"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
 # A count kept in a `number` (#2495) is counted in an integer where the passes of its loops are known; a count that
 # may leave 2^53, goes by a fraction, or is read inside a loop of no known length stays a double
@@ -12671,7 +12687,7 @@ if(WIN32)
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
 endif()
 foreach(mm gc rc none own)
-    foreach(name 00string_equality 00integer_sum 00quick_shapes_ir 00integer_remainder 00character_text 00instance_of_table 00loop_object 00whole_number_kept 00inline_with_handlers 00number_count 00any_local_numbers)
+    foreach(name 00string_equality 00integer_sum 00quick_shapes_ir 00integer_remainder 00character_text 00instance_of_table 00loop_object 00whole_number_kept 00inline_with_handlers 00number_count 00any_local_numbers 00any_carried_box 00text_carried)
         tslang_add_test(NAME test-jit-${name}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${name}.ts")
         tslang_add_test(NAME test-compile-${name}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${name}.ts")
     endforeach()

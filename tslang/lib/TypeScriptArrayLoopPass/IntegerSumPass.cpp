@@ -17,6 +17,7 @@
 #include "llvm/IR/PatternMatch.h"
 #include "llvm/IR/ValueHandle.h"
 #include "llvm/Support/MathExtras.h"
+#include "llvm/Transforms/Utils/BasicBlockUtils.h"
 #include "llvm/Transforms/Utils/Local.h"
 
 #include <algorithm>
@@ -857,7 +858,8 @@ std::optional<Remainder> remainderOf(Value *number)
     return Remainder{of, divisor.getZExtValue()};
 }
 
-bool testRemainders(Function &function)
+// (`split`: a test was given two ways, so the function's blocks are not what they were)
+bool testRemainders(Function &function, bool &split)
 {
     SmallVector<std::pair<FCmpInst *, Remainder>, 4> tests;
     for (auto &instruction : instructions(function))
@@ -902,35 +904,57 @@ bool testRemainders(Function &function)
         }
         else
         {
-            // Below 2^63, x as an integer (any value for a NaN, which is equal to no integer): a whole number when
-            // the integer is x, and its remainder has the sign of x and the low bits of its size. From 2^63 on every
-            // double is a multiple of the divisor, an infinity has no remainder.
-            auto *size = builder.CreateUnaryIntrinsic(Intrinsic::fabs, of);
-            auto *large = builder.CreateFCmpOGE(size, ConstantFP::get(of->getType(), 0x1p63));
-            auto *integer = builder.CreateFreeze(builder.CreateFPToSI(of, int64));
-            auto *isWhole = builder.CreateFCmpOEQ(builder.CreateSIToFP(integer, of->getType()), of);
-            auto *mask = ConstantInt::get(int64, remainder.by - 1);
             auto want = wanted.getExtValue();
-            Value *low;
-            if (want == 0)
-            {
-                low = builder.CreateICmpEQ(builder.CreateAnd(integer, mask), ConstantInt::get(int64, 0));
-            }
-            else if (want > 0)
-            {
-                low = builder.CreateAnd(builder.CreateICmpSGT(integer, ConstantInt::get(int64, 0)),
-                                        builder.CreateICmpEQ(builder.CreateAnd(integer, mask), ConstantInt::get(int64, want)));
-            }
-            else
-            {
-                low = builder.CreateAnd(
-                    builder.CreateICmpSLT(integer, ConstantInt::get(int64, 0)),
-                    builder.CreateICmpEQ(builder.CreateAnd(builder.CreateNeg(integer), mask), ConstantInt::get(int64, -want)));
-            }
+            // the low bits of a whole number, with the sign the remainder has
+            auto lowOf = [&](IRBuilder<> &at, Value *integer) -> Value * {
+                auto *type = integer->getType();
+                auto *mask = ConstantInt::get(type, remainder.by - 1);
+                if (want == 0)
+                {
+                    return at.CreateICmpEQ(at.CreateAnd(integer, mask), ConstantInt::get(type, 0));
+                }
 
-            Value *whenLarge = want == 0 ? builder.CreateFCmpONE(size, ConstantFP::getInfinity(of->getType()))
-                                         : static_cast<Value *>(builder.getFalse());
-            equal = builder.CreateSelect(large, whenLarge, builder.CreateAnd(isWhole, low));
+                if (want > 0)
+                {
+                    return at.CreateAnd(at.CreateICmpSGT(integer, ConstantInt::get(type, 0)),
+                                        at.CreateICmpEQ(at.CreateAnd(integer, mask), ConstantInt::get(type, want)));
+                }
+
+                return at.CreateAnd(at.CreateICmpSLT(integer, ConstantInt::get(type, 0)),
+                                    at.CreateICmpEQ(at.CreateAnd(at.CreateNeg(integer), mask), ConstantInt::get(type, -want)));
+            };
+
+            // The way most numbers go (#2498): x as a 32-bit integer (any value where it is none), which is x when
+            // made a double again - a whole number of 32 bits - and then its low bits. One conversion each way and
+            // a test, where the full test below is some twelve operations.
+            auto *int32 = builder.getInt32Ty();
+            auto *small = builder.CreateFreeze(builder.CreateFPToSI(of, int32));
+            auto *isSmall = builder.CreateFCmpOEQ(builder.CreateSIToFP(small, of->getType()), of);
+            Instruction *whenSmall = nullptr;
+            Instruction *whenNot = nullptr;
+            SplitBlockAndInsertIfThenElse(isSmall, test->getIterator(), &whenSmall, &whenNot);
+            split = true;
+            IRBuilder<> smallBuilder(whenSmall);
+            auto *lowSmall = lowOf(smallBuilder, small);
+
+            // Any other, below 2^63: x as an integer (any value for a NaN, which is equal to no integer): a whole
+            // number when the integer is x, and its remainder has the sign of x and the low bits of its size. From
+            // 2^63 on every double is a multiple of the divisor, an infinity has no remainder.
+            IRBuilder<> wide(whenNot);
+            auto *size = wide.CreateUnaryIntrinsic(Intrinsic::fabs, of);
+            auto *large = wide.CreateFCmpOGE(size, ConstantFP::get(of->getType(), 0x1p63));
+            auto *integer = wide.CreateFreeze(wide.CreateFPToSI(of, int64));
+            auto *isWhole = wide.CreateFCmpOEQ(wide.CreateSIToFP(integer, of->getType()), of);
+            auto *low = lowOf(wide, integer);
+            Value *whenLarge = want == 0 ? wide.CreateFCmpONE(size, ConstantFP::getInfinity(of->getType()))
+                                         : static_cast<Value *>(wide.getFalse());
+            auto *wideEqual = wide.CreateSelect(large, whenLarge, wide.CreateAnd(isWhole, low));
+
+            builder.SetInsertPoint(test);
+            auto *either = builder.CreatePHI(builder.getInt1Ty(), 2);
+            either->addIncoming(lowSmall, whenSmall->getParent());
+            either->addIncoming(wideEqual, whenNot->getParent());
+            equal = either;
         }
 
         test->replaceAllUsesWith(test->getPredicate() == FCmpInst::FCMP_OEQ ? equal : builder.CreateNot(equal));
@@ -946,7 +970,23 @@ bool testRemainders(Function &function)
 
 PreservedAnalyses ts::IntegerSumPass::run(Function &F, FunctionAnalysisManager &FAM)
 {
-    auto changed = testRemainders(F);
+    auto split = false;
+    auto changed = testRemainders(F, split);
+    if (split)
+    {
+        FAM.invalidate(F, PreservedAnalyses::none());
+    }
+
+    // (what is kept when the function is changed)
+    auto kept = [&]() {
+        PreservedAnalyses preserved;
+        if (!split)
+        {
+            preserved.preserveSet<CFGAnalyses>();
+        }
+
+        return preserved;
+    };
 
     // what reads a worked whole number as an integer, or tests it against a constant
     SmallVector<Instruction *, 8> reads;
@@ -982,9 +1022,7 @@ PreservedAnalyses ts::IntegerSumPass::run(Function &F, FunctionAnalysisManager &
             return PreservedAnalyses::all();
         }
 
-        PreservedAnalyses preserved;
-        preserved.preserveSet<CFGAnalyses>();
-        return preserved;
+        return kept();
     }
 
     auto &ac = FAM.getResult<AssumptionAnalysis>(F);
@@ -1124,7 +1162,5 @@ PreservedAnalyses ts::IntegerSumPass::run(Function &F, FunctionAnalysisManager &
     }
 
     // (a value that came round a loop as a double and has no reader left goes with its loop's other dead values)
-    PreservedAnalyses preserved;
-    preserved.preserveSet<CFGAnalyses>();
-    return preserved;
+    return kept();
 }
