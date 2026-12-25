@@ -18,7 +18,9 @@ set(TSLANG_GC_VERSION "8.2.12" CACHE STRING "bdwgc release to build")
 set(TSLANG_GC_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../3rdParty/gc-${TSLANG_GC_VERSION}" CACHE PATH
     "Folder the bdwgc release was unpacked into")
 
-get_filename_component(gc_release "${TSLANG_GC_SOURCE_DIR}" ABSOLUTE)
+# The folder itself, when the path is a link to it: a link would be copied as a link, and the patches
+# would then go onto the release.
+get_filename_component(gc_release "${TSLANG_GC_SOURCE_DIR}" REALPATH)
 if (NOT EXISTS "${gc_release}/CMakeLists.txt")
   message(FATAL_ERROR "bdwgc ${TSLANG_GC_VERSION} is not in ${gc_release}: run prepare_3rdParty, or give -DTSLANG_GC_SOURCE_DIR")
 endif()
@@ -37,7 +39,8 @@ foreach (gc_patch IN LISTS gc_patches)
   get_filename_component(gc_patch_name "${gc_patch}" NAME)
   string(APPEND gc_patch_list "${gc_patch_name} ${gc_patch_hash}\n")
 endforeach()
-set(gc_made_from "bdwgc ${TSLANG_GC_VERSION} from ${gc_release}\n${gc_patch_list}")
+# "copy 2": the way the copy is made; a change of it here makes every copy again.
+set(gc_made_from "copy 2 of bdwgc ${TSLANG_GC_VERSION} from ${gc_release}\n${gc_patch_list}")
 
 set(gc_patched "${CMAKE_CURRENT_BINARY_DIR}/patched/gc-${TSLANG_GC_VERSION}")
 set(gc_stamp "${CMAKE_CURRENT_BINARY_DIR}/patched/gc-${TSLANG_GC_VERSION}.stamp")
@@ -53,26 +56,34 @@ if (NOT gc_stamp_text STREQUAL gc_made_from)
   file(REMOVE "${gc_stamp}")
   file(REMOVE_RECURSE "${gc_patched}")
   file(COPY "${gc_release}/" DESTINATION "${gc_patched}")
+  if (IS_SYMLINK "${gc_patched}" OR NOT EXISTS "${gc_patched}/mark.c")
+    message(FATAL_ERROR "${gc_patched} is not a copy of ${gc_release}")
+  endif()
 
-  # git must not look for a repository above the copy: inside one it reads the paths of a patch
-  # from the repository's top folder, finds none of them under the copy and applies nothing,
-  # without an error. A patch is therefore also checked after it is applied - taking it out again
-  # must be possible.
-  set(gc_git "${CMAKE_COMMAND}" -E env "GIT_CEILING_DIRECTORIES=${CMAKE_CURRENT_BINARY_DIR}/patched"
-      "${GIT_EXECUTABLE}" -c core.autocrlf=false -c core.safecrlf=false)
+  # The copy is made a repository of its own. Inside another one (the build folder is in tslang's)
+  # git reads the paths of a patch from that repository's top folder, finds none of them under the
+  # copy and applies nothing - without an error, and taking the patch out again "works" as well.
+  # So git also has to say what it did: a file it skipped stops the configure.
+  set(gc_git "${GIT_EXECUTABLE}" -c core.autocrlf=false -c core.safecrlf=false)
+  execute_process(COMMAND ${gc_git} init -q
+                  WORKING_DIRECTORY "${gc_patched}"
+                  RESULT_VARIABLE gc_result OUTPUT_VARIABLE gc_output ERROR_VARIABLE gc_output)
+  if (NOT gc_result EQUAL 0)
+    message(FATAL_ERROR "git init in ${gc_patched}:\n${gc_output}")
+  endif()
 
   foreach (gc_patch IN LISTS gc_patches)
     get_filename_component(gc_patch_name "${gc_patch}" NAME)
-    execute_process(COMMAND ${gc_git} apply --whitespace=nowarn "${gc_patch}"
+    execute_process(COMMAND ${gc_git} apply --verbose --whitespace=nowarn "${gc_patch}"
                     WORKING_DIRECTORY "${gc_patched}"
                     RESULT_VARIABLE gc_result OUTPUT_VARIABLE gc_output ERROR_VARIABLE gc_output)
-    if (NOT gc_result EQUAL 0)
+    if (NOT gc_result EQUAL 0 OR gc_output MATCHES "Skipped" OR NOT gc_output MATCHES "Applied patch")
       message(FATAL_ERROR "${gc_patch_name} does not apply to bdwgc ${TSLANG_GC_VERSION}:\n${gc_output}")
     endif()
-    execute_process(COMMAND ${gc_git} apply --reverse --check "${gc_patch}"
+    execute_process(COMMAND ${gc_git} apply --verbose --reverse --check "${gc_patch}"
                     WORKING_DIRECTORY "${gc_patched}"
                     RESULT_VARIABLE gc_result OUTPUT_VARIABLE gc_output ERROR_VARIABLE gc_output)
-    if (NOT gc_result EQUAL 0)
+    if (NOT gc_result EQUAL 0 OR gc_output MATCHES "Skipped")
       message(FATAL_ERROR "${gc_patch_name} was not applied to bdwgc ${TSLANG_GC_VERSION}:\n${gc_output}")
     endif()
     message(STATUS "bdwgc ${TSLANG_GC_VERSION}: applied ${gc_patch_name}")

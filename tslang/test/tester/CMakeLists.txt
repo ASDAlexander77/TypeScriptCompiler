@@ -12637,6 +12637,14 @@ foreach(mm gc rc none own)
 endforeach()
 # compiled only: under the JIT the collector is the runtime DLL's, set up by jitEnableGCThreads
 tslang_add_test(NAME test-compile-00gc_few_collections COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00gc_few_collections.ts")
+# the collector's mark helpers join only when enough is alive (gc/patches, #2468): a heap that grows, shrinks and grows
+# again, as the collector decides, with helpers in every collection (0) and in none
+tslang_add_test(NAME test-compile-00gc_heap_grows_and_shrinks COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00gc_heap_grows_and_shrinks.ts")
+tslang_add_test(NAME test-jit-00gc_heap_grows_and_shrinks COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00gc_heap_grows_and_shrinks.ts")
+foreach(kb 0 99999999)
+    tslang_add_test(NAME test-compile-00gc_heap_grows_and_shrinks-helpers-from-${kb} COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00gc_heap_grows_and_shrinks.ts")
+    set_property(TEST test-compile-00gc_heap_grows_and_shrinks-helpers-from-${kb} APPEND PROPERTY ENVIRONMENT "GC_MARK_HELP_MIN_KB=${kb}")
+endforeach()
 
 # String append builder (docs/superpowers/specs/2026-12-10-string-append-builder-design.md): `s += x` on a local
 # string appends in place; the text every reader sees is as before, in every model
