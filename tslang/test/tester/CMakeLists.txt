@@ -12663,6 +12663,23 @@ add_test(NAME test-any-carried-box-ir
                  "-DMODELS=gc,none"
                  "-DSHAPES=flipped|not|malloc,nested|must|carried[.]own,added|must|carried[.]own,addedLeft|must|carried[.]own,joined|must|carried[.]own,kept|must|carried[.]own,stored|must|carried[.]own,turned|must|carried[.]own"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
+# An `any` kept in a field is carried through its loop as a variable, and so its box is not made on each pass (#2500):
+# where a call may read the field it is stored first; not where the field is read by another name, or with a handler
+# in the loop
+add_test(NAME test-any-field-carried-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00any_field_carried.ts"
+                 "-DMODELS=gc,none,rc"
+                 "-DSHAPES=fieldCounted|must|carried[.]own,fieldNumber|must|carried[.]own,fieldLeft|must|carried[.]own,fieldWritten|must|carried[.]own,fieldFromText|must|carried[.]own,globalCounted|must|carried[.]own,storedSometimes|must|carried[.]own,fieldTwoNames|not|carried[.]own,fieldCaught|not|carried[.]own"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
+# A counted box (-mm=rc) that only the variable holds is not made either (#2500); one that is returned, or stored on
+# every pass, is left as it is
+add_test(NAME test-any-counted-box-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00any_field_carried.ts"
+                 "-DMODELS=rc"
+                 "-DSHAPES=counted|must|carried[.]own,flipped|must|carried[.]own,counted|must|carried[.]lent,countedGiven|not|carried[.]own,storedEach|not|carried[.]own"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
 # A count kept in a `number` (#2495) is counted in an integer where the passes of its loops are known; a count that
 # may leave 2^53, goes by a fraction, or is read inside a loop of no known length stays a double
 add_test(NAME test-number-count-ir
@@ -12687,7 +12704,7 @@ if(WIN32)
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
 endif()
 foreach(mm gc rc none own)
-    foreach(name 00string_equality 00integer_sum 00quick_shapes_ir 00integer_remainder 00character_text 00instance_of_table 00loop_object 00whole_number_kept 00inline_with_handlers 00number_count 00any_local_numbers 00any_carried_box 00text_carried)
+    foreach(name 00string_equality 00integer_sum 00quick_shapes_ir 00integer_remainder 00character_text 00instance_of_table 00loop_object 00whole_number_kept 00inline_with_handlers 00number_count 00any_local_numbers 00any_carried_box 00text_carried 00any_field_carried)
         tslang_add_test(NAME test-jit-${name}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${name}.ts")
         tslang_add_test(NAME test-compile-${name}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${name}.ts")
     endforeach()

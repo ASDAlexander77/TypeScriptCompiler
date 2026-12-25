@@ -17376,9 +17376,108 @@ class MLIRGenImpl
     // any kind (a tuple, an array, a class's, a function): what text it has is not known at run time.
     // The result is an `any`. `besideNumber`: one side is written as a number, and an object on the other is its valueOf's
     // number (`o + 1`, #1902).
+    //
+    // All of that is in a function of its own, made once (`.any_add_rest`, and `.any_add_number_rest` beside a
+    // number): where the `+` is written there is the sum of two numbers and a call of it for anything else (#2500).
+    // Written out at each `+`, a function with one was too long to be inlined where it is called - under rc, where
+    // each handler releases what the function holds, `sum(a: any, b: any) { return a + b; }` stayed a call, with a
+    // box made for each argument and for its result.
     ValueOrLogicalResult mlirGenAnyPlusAny(mlir::Location location, mlir::Value left, mlir::Value right,
-                                           const GenContext &genContext, bool besideNumber = false)
+                                           const GenContext &genContext, bool besideNumber = false, bool restOnly = false)
     {
+        constexpr auto restName = "__any_add_rest";
+        constexpr auto numberRestName = "__any_add_number_rest";
+        // (a helper is named with a "." in place of its "__")
+        auto inside = [&](StringRef helperName) {
+            auto *block = builder.getInsertionBlock();
+            auto *op = block ? block->getParentOp() : nullptr;
+            while (op && !isa<mlir_ts::FuncOp>(op))
+            {
+                op = op->getParentOp();
+            }
+
+            return op && llvm::cast<mlir_ts::FuncOp>(op).getSymName().starts_with(("." + helperName.drop_front(2)).str());
+        };
+
+        auto insideNumberRest = inside(numberRestName);
+        if (insideNumberRest)
+        {
+            besideNumber = true;
+        }
+
+        if (!insideNumberRest && !inside(restName))
+        {
+            auto callRest = [&]() -> ValueOrLogicalResult {
+                StringRef helperName = besideNumber ? numberRestName : restName;
+                auto funcName = ("." + helperName.drop_front(2)).str();
+                auto funcRef = resolveIdentifier(location, funcName, genContext);
+                if (!funcRef)
+                {
+                    std::string src = "function " + helperName.str() + "<T>(a: any, b: any): any {\nreturn a + b;\n}\n";
+                    MLIRLocationGuard vgLoc(overwriteLoc);
+                    overwriteLoc = location;
+                    if (mlir::failed(parsePartialStatements(stows(src))))
+                    {
+                        return mlir::failure();
+                    }
+
+                    funcRef = resolveIdentifier(location, funcName, genContext);
+                    if (!funcRef)
+                    {
+                        return mlir::failure();
+                    }
+                }
+
+                NodeFactory nf(NodeFactoryFlags::None);
+                GenContext restGenContext(genContext);
+                restGenContext.typeAliasMap.insert({".ANY_ADD_T", getAnyType()});
+                SmallVector<mlir::Value, 4> operands{left, right};
+                return mlirGenCallExpression(location, funcRef,
+                                             {nf.createTypeReferenceNode(nf.createIdentifier(S(".ANY_ADD_T")).as<Node>())}, operands,
+                                             restGenContext);
+            };
+
+            if (restOnly)
+            {
+                return callRest();
+            }
+
+            // a number, or the integer a whole number written in the program is boxed as
+            auto holdsNumber = [&](mlir::Value value) -> mlir::Value {
+                auto typeOfValue = builder.create<mlir_ts::TypeOfAnyOp>(location, getStringType(), value);
+                auto isNamed = [&](StringRef typeName) -> mlir::Value {
+                    auto typeNameConst = builder.create<mlir_ts::ConstantOp>(location, getStringType(), builder.getStringAttr(typeName));
+                    return builder.create<mlir_ts::StringCompareOp>(location, getBooleanType(), typeOfValue, typeNameConst,
+                                                                    builder.getI32IntegerAttr((int)SyntaxKind::EqualsEqualsToken));
+                };
+
+                return builder.create<mlir_ts::LogicalBinaryOp>(location, getBooleanType(),
+                                                                builder.getI32IntegerAttr((int)SyntaxKind::BarBarToken),
+                                                                isNamed("number"), isNamed("s32"));
+            };
+
+            MLIRCodeLogicHelper fast(builder, location, compileOptions);
+            return fast.conditionalValue(
+                holdsNumber(left),
+                [&]() {
+                    return fast.conditionalValue(
+                        holdsNumber(right),
+                        [&]() -> ValueOrLogicalResult {
+                            CAST_A(leftNumber, location, getNumberType(), left, genContext);
+                            CAST_A(rightNumber, location, getNumberType(), right, genContext);
+                            auto sum = binaryOpLogic(location, SyntaxKind::PlusToken, leftNumber, rightNumber, genContext);
+                            if (!sum)
+                            {
+                                return mlir::failure();
+                            }
+
+                            return cast(location, getAnyType(), sum, genContext);
+                        },
+                        [&](mlir::Type) { return callRest(); });
+                },
+                [&](mlir::Type) { return callRest(); });
+        }
+
         auto typeIs = [&](mlir::Value value, StringRef typeName) -> mlir::Value {
             auto typeOfValue = builder.create<mlir_ts::TypeOfAnyOp>(location, getStringType(), value);
             auto typeNameConst = builder.create<mlir_ts::ConstantOp>(location, getStringType(), builder.getStringAttr(typeName));
@@ -17545,7 +17644,7 @@ class MLIRGenImpl
             [&](mlir::Type) -> ValueOrLogicalResult {
                 CAST_A(numberAny, location, getAnyType(), number, genContext);
                 return mlirGenAnyPlusAny(location, numberIsLeft ? numberAny : anyValue, numberIsLeft ? anyValue : numberAny, genContext,
-                                         true);
+                                         true, /*restOnly=*/true);
             });
     }
 

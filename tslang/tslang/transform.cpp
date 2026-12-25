@@ -74,6 +74,7 @@
 #include "TypeScript/Pass/LoopObjectPass.h"
 #include "TypeScript/Pass/IntegerRemainderPass.h"
 #include "TypeScript/Pass/CarriedBoxPass.h"
+#include "TypeScript/Pass/CarriedFieldPass.h"
 #include "TypeScript/Pass/CarriedTextPass.h"
 #include "TypeScript/Pass/IntegerSumPass.h"
 #include "TypeScript/Pass/LibraryMathPass.h"
@@ -1528,20 +1529,24 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
         });
 
         // after a function's callees are inlined into it
-        // (a box nobody frees: the collector's, or with no memory management. A counted or owned one is released through
-        // the variable that carries it, and would be made only to be freed)
+        // (a box nobody frees: the collector's, or with no memory management. An owned one is released through the
+        // variable that carries it, and would be made only to be freed)
         auto boxesStay = compileOptions.memoryModel == MemoryModelGC || compileOptions.memoryModel == MemoryModelNone;
         // (a text has no count of who holds it under the collector only)
         auto collected = compileOptions.memoryModel == MemoryModelGC;
-        pb.registerScalarOptimizerLateEPCallback([boxesStay, collected](llvm::FunctionPassManager &fpm, llvm::OptimizationLevel level) {
+        // (a counted one that only the variable holds is not made either, #2500: its count is nobody's to read)
+        auto counted = compileOptions.memoryModel == MemoryModelRC;
+        pb.registerScalarOptimizerLateEPCallback([boxesStay, collected, counted](llvm::FunctionPassManager &fpm, llvm::OptimizationLevel level) {
             if (level != llvm::OptimizationLevel::O2 && level != llvm::OptimizationLevel::O3)
             {
                 return;
             }
 
-            if (boxesStay)
+            if (boxesStay || counted)
             {
-                fpm.addPass(ts::CarriedBoxPass());
+                // (a field that holds an `any` is carried through its loop first, to be a variable for the next)
+                fpm.addPass(ts::CarriedFieldPass());
+                fpm.addPass(ts::CarriedBoxPass(counted));
             }
 
             fpm.addPass(ts::LoopObjectPass());
