@@ -245,8 +245,8 @@ int runMLIRPasses(mlir::MLIRContext &context, llvm::SourceMgr &sourceMgr, mlir::
         // promotion, which could put a concatenation on the stack, where it could not grow. Every model.
         if (!noStringAppendBuilder)
         {
-            pm.nest<mlir::typescript::FuncOp>().addPass(mlir::typescript::createStringAppendBuilderPass());
-            pm.nest<mlir::func::FuncOp>().addPass(mlir::typescript::createStringAppendBuilderPass());
+            pm.nest<mlir::typescript::FuncOp>().addPass(mlir::typescript::createStringAppendBuilderPass(compileOptions.tracksOwnership()));
+            pm.nest<mlir::func::FuncOp>().addPass(mlir::typescript::createStringAppendBuilderPass(compileOptions.tracksOwnership()));
         }
 
         // What this module promises importers about its parameters, whether or not it promotes

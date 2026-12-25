@@ -27,7 +27,8 @@ std::unique_ptr<mlir::Pass> createLowerToLLVMPass(CompileOptions&);
 std::unique_ptr<mlir::Pass> createRelocateConstantPass();
 
 // `s += x` on a non-captured local string appends in place (ts.StringAppend; StringAppendBuilderPass.cpp)
-std::unique_ptr<mlir::Pass> createStringAppendBuilderPass();
+// growsUnique: the memory model counts or owns (rc, own), so a text held once is grown where it is
+std::unique_ptr<mlir::Pass> createStringAppendBuilderPass(bool growsUnique = false);
 
 /// Checks that a slot which takes a reference gives it back on every path out of the function,
 /// unwind paths included. Runs at the affine level, where unwind paths are ordinary CFG edges,

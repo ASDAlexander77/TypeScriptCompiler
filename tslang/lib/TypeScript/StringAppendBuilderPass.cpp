@@ -19,6 +19,7 @@
 
 #include "mlir/Analysis/CFGLoopInfo.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMAttrs.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/Dominance.h"
@@ -339,11 +340,185 @@ static bool matchSite(mlir_ts::StoreOp store, mlir::Value slot, AppendSite &site
     return true;
 }
 
+// ---- a field or a global (#2488) ----
+//
+// `o.name += x`, `K.log += x`, `out += x` (a global): the slot is not the function's own, so what may read or
+// write it is not only its uses. Its builder is kept by the function all the same - the two hidden variables, and
+// for a field a third, the slot the buffer is in - and the capacity goes back to 0 before every operation that is
+// not known to leave the slot alone: a call, a read or a write through a reference that may be the slot, a store
+// to the variable holding the object, anything not listed in `observes`. So the buffer is the builder's only from
+// one append to the next with nothing of that kind between them: a loop that appends, or appends in a row. An
+// append with a call in between copies, as before - but under rc and own, where the append grows a text that has
+// one reference where it is (StringAppendOpLowering). There an append whose value runs a call (`o.text += f(x)`)
+// is taken too: the slot is read before the call, so the append is made only when the slot still holds what was
+// read, and the `+` as written otherwise.
+
+// What an append site's slot is: a field of the object a local variable holds, or of an object that is a value of
+// the function (a parameter, a `const` kept in no variable), or a global.
+struct SlotKey
+{
+    // a field: the variable or the object, the type the object is read as, the field's position
+    mlir::Value variable;
+    mlir::Value object;
+    mlir::Type objectType;
+    int32_t position = -1;
+    // a global (a static field is one): its name
+    mlir::Attribute global;
+
+    bool isGlobal() const
+    {
+        return !!global;
+    }
+
+    bool operator==(const SlotKey &other) const
+    {
+        return variable == other.variable && object == other.object && objectType == other.objectType &&
+               position == other.position && global == other.global;
+    }
+};
+
+static bool isStringSlot(mlir::Value slot)
+{
+    auto refType = mlir::dyn_cast<mlir_ts::RefType>(slot.getType());
+    return refType && mlir::isa<mlir_ts::StringType>(refType.getElementType());
+}
+
+static bool keyOf(mlir::Value slot, SlotKey &key)
+{
+    if (!isStringSlot(slot))
+    {
+        return false;
+    }
+
+    if (auto addressOf = slot.getDefiningOp<mlir_ts::AddressOfOp>())
+    {
+        if (addressOf.getOffset())
+        {
+            return false;
+        }
+
+        key.global = addressOf.getGlobalNameAttr();
+        return true;
+    }
+
+    if (auto propertyRef = slot.getDefiningOp<mlir_ts::PropertyRefOp>())
+    {
+        auto load = propertyRef.getObjectRef().getDefiningOp<mlir_ts::LoadOp>();
+        auto variable = load ? load.getReference().getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
+        if (variable && !variable.getCaptured().value_or(false))
+        {
+            key.variable = variable.getReference();
+        }
+        else
+        {
+            // the value itself: another object each time the operation that gives it runs (`observes`)
+            key.object = propertyRef.getObjectRef();
+        }
+
+        key.objectType = propertyRef.getObjectRef().getType();
+        key.position = propertyRef.getPosition();
+        return true;
+    }
+
+    return false;
+}
+
+// a number, a boolean, a character or a string: an operation on such values runs no code of the program's
+static bool isPlain(mlir::Type type)
+{
+    if (auto literal = mlir::dyn_cast<mlir_ts::LiteralType>(type))
+    {
+        type = literal.getElementType();
+    }
+
+    return type.isIntOrIndexOrFloat() ||
+           mlir::isa<mlir_ts::NumberType, mlir_ts::BooleanType, mlir_ts::CharType, mlir_ts::StringType>(type);
+}
+
+enum class WhichSlot
+{
+    Other,
+    Same,
+    Maybe
+};
+
+// whether the slot `ref` names is `key`'s
+static WhichSlot whichSlot(mlir::Value ref, const SlotKey &key)
+{
+    auto *def = ref.getDefiningOp();
+    if (!def)
+    {
+        return WhichSlot::Maybe;
+    }
+
+    // a local variable, an element of an array
+    if (mlir::isa<mlir_ts::VariableOp, mlir_ts::ParamOp, mlir_ts::ParamOptionalOp, mlir_ts::ElementRefOp>(def))
+    {
+        return WhichSlot::Other;
+    }
+
+    if (auto addressOf = mlir::dyn_cast<mlir_ts::AddressOfOp>(def))
+    {
+        if (!key.isGlobal() || addressOf.getGlobalNameAttr() != key.global)
+        {
+            return WhichSlot::Other;
+        }
+
+        return addressOf.getOffset() ? WhichSlot::Maybe : WhichSlot::Same;
+    }
+
+    if (auto propertyRef = mlir::dyn_cast<mlir_ts::PropertyRefOp>(def))
+    {
+        // a field that holds no string is not a string's slot; a global is not a field
+        if (!isStringSlot(ref) || key.isGlobal())
+        {
+            return WhichSlot::Other;
+        }
+
+        SlotKey other;
+        if (keyOf(ref, other) && other == key)
+        {
+            return WhichSlot::Same;
+        }
+
+        // another field of an object read as the same type; a field at this position, or of an object read as
+        // another type (a base class), may be this very one in an object another variable holds
+        if (propertyRef.getObjectRef().getType() == key.objectType && propertyRef.getPosition() != key.position)
+        {
+            return WhichSlot::Other;
+        }
+
+        return WhichSlot::Maybe;
+    }
+
+    return WhichSlot::Maybe;
+}
+
+// A field's or a global's append site, with its key.
+struct SlotSite
+{
+    SlotKey key;
+    mlir::Value slot;
+    AppendSite site;
+    // something between the read and the `+` may see the slot
+    bool checked = false;
+};
+
 class StringAppendBuilderPass
     : public mlir::PassWrapper<StringAppendBuilderPass, mlir::InterfacePass<mlir::FunctionOpInterface>>
 {
   public:
     MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(StringAppendBuilderPass)
+
+    StringAppendBuilderPass(bool growsUnique = false) : growsUnique(growsUnique)
+    {
+    }
+
+    StringAppendBuilderPass(const StringAppendBuilderPass &other) : PassWrapper(other), growsUnique(other.growsUnique)
+    {
+    }
+
+    bool growsUnique;
 
     llvm::StringRef getArgument() const override
     {
@@ -370,6 +545,445 @@ class StringAppendBuilderPass
         for (auto variable : variables)
         {
             build(variable);
+        }
+
+        buildSlots(function);
+    }
+
+    // Whether `op` may read `key`'s slot and keep what it read, write the slot, or run code that does. Everything
+    // does, but what is listed here.
+    static bool observes(mlir::Operation *op, const SlotKey &key, const llvm::SmallPtrSetImpl<mlir::Operation *> &appends)
+    {
+        // the object made or read again: another one from here on
+        if (key.object && key.object.getDefiningOp() == op)
+        {
+            return true;
+        }
+
+        if (auto load = mlir::dyn_cast<mlir_ts::LoadOp>(op))
+        {
+            switch (whichSlot(load.getReference(), key))
+            {
+            case WhichSlot::Other:
+                return false;
+            case WhichSlot::Maybe:
+                return true;
+            case WhichSlot::Same:
+                break;
+            }
+
+            // a read that keeps nothing: its value goes to a length, a comparison or a print, in its block and
+            // before the next append
+            for (auto *user : load.getResult().getUsers())
+            {
+                auto keepsNothing = mlir::isa<mlir_ts::StringLengthOp, mlir_ts::StringCompareOp, mlir_ts::PrintOp>(user);
+                if (auto logical = mlir::dyn_cast<mlir_ts::LogicalBinaryOp>(user))
+                {
+                    keepsNothing = mlir::isa<mlir_ts::StringType>(logical.getOperand1().getType()) &&
+                                   mlir::isa<mlir_ts::StringType>(logical.getOperand2().getType());
+                }
+
+                if (!keepsNothing || user->getBlock() != op->getBlock() || !op->isBeforeInBlock(user))
+                {
+                    return true;
+                }
+
+                for (auto *between = op->getNextNode(); between != user; between = between->getNextNode())
+                {
+                    if (appends.contains(between))
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        mlir::Value written;
+        if (auto store = mlir::dyn_cast<mlir_ts::StoreOp>(op))
+        {
+            written = store.getReference();
+        }
+        else if (auto releaseSlot = mlir::dyn_cast<mlir_ts::ReleaseSlotOp>(op))
+        {
+            written = releaseSlot.getSlot();
+        }
+        else if (auto retainSlot = mlir::dyn_cast<mlir_ts::RetainSlotOp>(op))
+        {
+            written = retainSlot.getSlot();
+        }
+
+        if (written)
+        {
+            // the variable given another object: its field is another slot from there on
+            return written == key.variable || whichSlot(written, key) != WhichSlot::Other;
+        }
+
+        // a count of a string; of an object it may be the last one, and let go of what the object holds
+        if (mlir::isa<mlir_ts::RetainOp, mlir_ts::ReleaseOp>(op))
+        {
+            return !mlir::isa<mlir_ts::StringType>(op->getOperand(0).getType());
+        }
+
+        if (mlir::isa<mlir_ts::PropertyRefOp, mlir_ts::ElementRefOp, mlir_ts::AddressOfOp, mlir_ts::VariableOp,
+                      mlir_ts::StringConcatOp, mlir_ts::StringLengthOp, mlir_ts::StringCompareOp, mlir_ts::CharToStringOp,
+                      mlir_ts::LengthOfOp, mlir_ts::StringAppendOp, mlir_ts::StringAppendResetOp>(op) ||
+            op->hasTrait<mlir::OpTrait::ConstantLike>())
+        {
+            return false;
+        }
+
+        if (mlir::isa<mlir_ts::CastOp, mlir_ts::DialectCastOp, mlir_ts::ArithmeticBinaryOp, mlir_ts::ArithmeticUnaryOp,
+                      mlir_ts::LogicalBinaryOp, mlir_ts::IncDecOp, mlir_ts::PrintOp>(op))
+        {
+            auto plain = [](mlir::Type type) { return isPlain(type); };
+            return !llvm::all_of(op->getOperandTypes(), plain) || !llvm::all_of(op->getResultTypes(), plain);
+        }
+
+        // the checks of a store into an array: they read no string, and what they throw leaves the function
+        if (auto call = mlir::dyn_cast<mlir_ts::SymbolCallInternalOp>(op))
+        {
+            auto callee = call.getCallee();
+            return !(callee == ".array_index_check" || callee.starts_with(".array_grow"));
+        }
+
+        // a branch; a return is where the buffer is left to others
+        if (op->hasTrait<mlir::OpTrait::IsTerminator>() && op->getNumSuccessors() > 0)
+        {
+            auto name = op->getName().getStringRef();
+            return !(name == "cf.br" || name == "cf.cond_br");
+        }
+
+        return true;
+    }
+
+    void buildSlots(mlir::FunctionOpInterface function)
+    {
+        auto &body = function.getFunctionBody();
+        if (body.empty())
+        {
+            return;
+        }
+
+        // the sites, by slot: an append whose read, `+` and store are in one block of the function's own, with
+        // nothing between the read and the store that may see the slot (`o.name += f()` appends to what was read
+        // before the call)
+        llvm::SmallVector<SlotSite, 2> all;
+        for (auto &block : body)
+        {
+            for (auto &op : block)
+            {
+                auto store = mlir::dyn_cast<mlir_ts::StoreOp>(&op);
+                SlotSite found;
+                if (!store || !keyOf(store.getReference(), found.key))
+                {
+                    continue;
+                }
+
+                found.slot = store.getReference();
+                if (!matchSite(store, found.slot, found.site) || !found.site.partLoads.empty() ||
+                    found.site.load->getBlock() != &block)
+                {
+                    continue;
+                }
+
+                llvm::SmallPtrSet<mlir::Operation *, 1> none;
+                auto seen = false;
+                // the variable's object, read for this append: the variable is not given another one before the
+                // append reads the field
+                if (found.key.variable)
+                {
+                    auto *objectLoad = found.slot.getDefiningOp<mlir_ts::PropertyRefOp>().getObjectRef().getDefiningOp();
+                    if (objectLoad->getBlock() != &block)
+                    {
+                        continue;
+                    }
+
+                    for (auto *between = objectLoad->getNextNode(); between != found.site.load.getOperation();
+                         between = between->getNextNode())
+                    {
+                        seen |= llvm::is_contained(between->getOperands(), found.key.variable) &&
+                                !mlir::isa<mlir_ts::LoadOp>(between);
+                    }
+                }
+
+                auto afterConcat = false;
+                for (auto *between = found.site.load->getNextNode(); between != store.getOperation() && !seen;
+                     between = between->getNextNode())
+                {
+                    if (between == found.site.concat)
+                    {
+                        afterConcat = true;
+                        continue;
+                    }
+
+                    if (llvm::is_contained(found.site.companions, between) || !observes(between, found.key, none))
+                    {
+                        continue;
+                    }
+
+                    // Before the `+`, under rc and own: the append is made if the slot still holds what was read.
+                    // Not where the variable is given another object, nor between the `+` and the store, which
+                    // the append makes one.
+                    auto writesVariable = found.key.variable && llvm::is_contained(between->getOperands(), found.key.variable);
+                    if (!growsUnique || afterConcat || writesVariable)
+                    {
+                        seen = true;
+                    }
+                    else
+                    {
+                        found.checked = true;
+                    }
+                }
+
+                if (!seen)
+                {
+                    all.push_back(std::move(found));
+                }
+            }
+        }
+
+        if (all.empty())
+        {
+            return;
+        }
+
+        llvm::SmallVector<SlotKey> keys;
+        for (auto &found : all)
+        {
+            if (!llvm::is_contained(keys, found.key))
+            {
+                keys.push_back(found.key);
+            }
+        }
+
+        auto *context = function->getContext();
+        mlir::OpBuilder builder(context);
+        auto indexType = builder.getIndexType();
+        auto refIndexType = mlir_ts::RefType::get(indexType);
+
+        struct Builder
+        {
+            mlir::Value lengthSlot;
+            mlir::Value capacitySlot;
+            // a field: where the buffer is, set at each append
+            mlir::Value slotSlot;
+        };
+        llvm::SmallVector<Builder> builders;
+
+        // where the capacity goes back to 0, for every slot, found before anything is changed
+        llvm::SmallVector<std::pair<size_t, mlir::Operation *>> resets;
+        for (auto [index, key] : llvm::enumerate(keys))
+        {
+            llvm::SmallPtrSet<mlir::Operation *, 8> appends;
+            llvm::SmallPtrSet<mlir::Operation *, 32> taken;
+            for (auto &found : all)
+            {
+                if (!(found.key == key))
+                {
+                    continue;
+                }
+
+                appends.insert(found.site.concat);
+                taken.insert(found.site.store);
+                taken.insert(found.site.load);
+                for (auto *companion : found.site.companions)
+                {
+                    taken.insert(companion);
+                }
+            }
+
+            // whether the buffer may be the builder's at the end of `block`, given whether it may be at its start;
+            // with `places`, the operations before which it must stop being
+            auto scan = [&](mlir::Block &block, bool active, llvm::SmallVectorImpl<mlir::Operation *> *places) {
+                for (auto &op : block)
+                {
+                    if (appends.contains(&op))
+                    {
+                        active = true;
+                    }
+                    else if (active && !taken.contains(&op) && observes(&op, key, appends))
+                    {
+                        active = false;
+                        if (places)
+                        {
+                            places->push_back(&op);
+                        }
+                    }
+                }
+
+                return active;
+            };
+
+            llvm::DenseMap<mlir::Block *, bool> activeAtEnd;
+            auto activeAtStart = [&](mlir::Block &block) {
+                return llvm::any_of(block.getPredecessors(), [&](mlir::Block *pred) { return activeAtEnd.lookup(pred); });
+            };
+
+            for (auto changed = true; changed;)
+            {
+                changed = false;
+                for (auto &block : body)
+                {
+                    auto active = scan(block, activeAtStart(block), nullptr);
+                    if (active && !activeAtEnd.lookup(&block))
+                    {
+                        activeAtEnd[&block] = true;
+                        changed = true;
+                    }
+                }
+            }
+
+            llvm::SmallVector<mlir::Operation *> places;
+            for (auto &block : body)
+            {
+                scan(block, activeAtStart(block), &places);
+            }
+
+            for (auto *place : places)
+            {
+                resets.push_back({index, place});
+            }
+        }
+
+        // the hidden variables, at the function's start
+        auto loc = function->getLoc();
+        builder.setInsertionPointToStart(&body.front());
+        auto zero = builder.create<mlir::arith::ConstantIndexOp>(loc, 0);
+        for (auto &key : keys)
+        {
+            Builder made;
+            auto lengthSlot = builder.create<mlir_ts::VariableOp>(loc, refIndexType, zero, builder.getBoolAttr(false), builder.getIndexAttr(0));
+            lengthSlot->setAttr("__string_append_length", builder.getUnitAttr());
+            auto capacitySlot = builder.create<mlir_ts::VariableOp>(loc, refIndexType, zero, builder.getBoolAttr(false), builder.getIndexAttr(0));
+            capacitySlot->setAttr("__string_append_capacity", builder.getUnitAttr());
+            made.lengthSlot = lengthSlot;
+            made.capacitySlot = capacitySlot;
+            if (!key.isGlobal())
+            {
+                auto slotType = mlir_ts::RefType::get(mlir_ts::StringType::get(context));
+                made.slotSlot = builder.create<mlir_ts::VariableOp>(loc, mlir_ts::RefType::get(slotType), mlir::Value(),
+                                                                    builder.getBoolAttr(false), builder.getIndexAttr(0));
+            }
+
+            builders.push_back(made);
+        }
+
+        // the resets: the buffer shrunk when it is mostly spare (ts.StringAppendReset reads the slot only then,
+        // and then an append has set where it is)
+        mlir::Operation *anyGlobalSlot = nullptr;
+        for (auto &[index, place] : resets)
+        {
+            auto &key = keys[index];
+            auto &made = builders[index];
+            builder.setInsertionPoint(place);
+            mlir::Value slot;
+            if (key.isGlobal())
+            {
+                for (auto &found : all)
+                {
+                    if (found.key == key)
+                    {
+                        anyGlobalSlot = found.slot.getDefiningOp();
+                        break;
+                    }
+                }
+
+                slot = builder.clone(*anyGlobalSlot)->getResult(0);
+            }
+            else
+            {
+                slot = builder.create<mlir_ts::LoadOp>(place->getLoc(), mlir_ts::RefType::get(mlir_ts::StringType::get(context)),
+                                                       made.slotSlot);
+            }
+
+            builder.create<mlir_ts::StringAppendResetOp>(place->getLoc(), slot, made.lengthSlot, made.capacitySlot);
+        }
+
+        for (auto &found : all)
+        {
+            auto &made = builders[std::distance(keys.begin(), llvm::find(keys, found.key))];
+            auto &site = found.site;
+            if (found.checked)
+            {
+                // if (slot is what was read) append, else the `+` and the store as written; what was between
+                // them (a part let go) after both
+                auto siteLoc = site.concat->getLoc();
+                auto *before = site.concat->getBlock();
+                builder.setInsertionPoint(site.concat);
+                builder.create<mlir_ts::StoreOp>(siteLoc, zero, made.capacitySlot);
+                auto opaqueType = mlir_ts::OpaqueType::get(context);
+                auto now = builder.create<mlir_ts::LoadOp>(siteLoc, site.load.getResult().getType(), found.slot);
+                auto nowPtr = builder.create<mlir_ts::CastOp>(siteLoc, opaqueType, now);
+                auto readPtr = builder.create<mlir_ts::CastOp>(siteLoc, opaqueType, site.load.getResult());
+                auto same = builder.create<mlir_ts::LogicalBinaryOp>(
+                    siteLoc, mlir_ts::BooleanType::get(context),
+                    builder.getI32IntegerAttr((int)SyntaxKind::EqualsEqualsEqualsToken), nowPtr, readPtr);
+                auto sameI1 = builder.create<mlir_ts::DialectCastOp>(siteLoc, builder.getI1Type(), same);
+
+                auto *written = before->splitBlock(site.concat);
+                auto *after = written->splitBlock(site.store->getNextNode());
+                llvm::SmallVector<mlir::Operation *> between;
+                for (auto *op = site.concat->getNextNode(); op != site.store.getOperation(); op = op->getNextNode())
+                {
+                    if (!llvm::is_contained(site.companions, op))
+                    {
+                        between.push_back(op);
+                    }
+                }
+
+                for (auto *op : llvm::reverse(between))
+                {
+                    op->moveBefore(after, after->begin());
+                }
+
+                auto *appended = new mlir::Block();
+                written->getParent()->getBlocks().insert(written->getIterator(), appended);
+                builder.setInsertionPointToEnd(before);
+                builder.create<mlir::cf::CondBranchOp>(siteLoc, sameI1, appended, written);
+                builder.setInsertionPointToEnd(written);
+                builder.create<mlir::cf::BranchOp>(siteLoc, after);
+
+                builder.setInsertionPointToStart(appended);
+                if (made.slotSlot)
+                {
+                    builder.create<mlir_ts::StoreOp>(siteLoc, found.slot, made.slotSlot);
+                }
+
+                auto append = builder.create<mlir_ts::StringAppendOp>(siteLoc, found.slot, made.lengthSlot, made.capacitySlot, site.parts);
+                append.setReleaseOld(site.releaseOld);
+                append.setRetainNew(site.retainNew);
+                builder.create<mlir::cf::BranchOp>(siteLoc, after);
+                continue;
+            }
+
+            builder.setInsertionPoint(site.concat);
+            if (made.slotSlot)
+            {
+                builder.create<mlir_ts::StoreOp>(site.concat->getLoc(), found.slot, made.slotSlot);
+            }
+
+            auto append = builder.create<mlir_ts::StringAppendOp>(site.concat->getLoc(), found.slot, made.lengthSlot,
+                                                                  made.capacitySlot, site.parts);
+            if (site.releaseOld)
+            {
+                append.setReleaseOld(true);
+            }
+
+            if (site.retainNew)
+            {
+                append.setRetainNew(true);
+            }
+
+            site.store->erase();
+            for (auto *companion : site.companions)
+            {
+                companion->erase();
+            }
+
+            site.concat->erase();
+            site.load->erase();
         }
     }
 
@@ -575,7 +1189,7 @@ class StringAppendBuilderPass
 
 } // namespace
 
-std::unique_ptr<mlir::Pass> mlir_ts::createStringAppendBuilderPass()
+std::unique_ptr<mlir::Pass> mlir_ts::createStringAppendBuilderPass(bool growsUnique)
 {
-    return std::make_unique<StringAppendBuilderPass>();
+    return std::make_unique<StringAppendBuilderPass>(growsUnique);
 }
