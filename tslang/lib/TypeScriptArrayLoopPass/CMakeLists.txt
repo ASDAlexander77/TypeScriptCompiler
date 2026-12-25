@@ -11,6 +11,7 @@ add_llvm_library(TypeScriptArrayLoopPass
   ArrayLoopIntBoundPass.cpp
   ArrayNestAliasPass.cpp
   ArrayRangeCheckFormPass.cpp
+  CarriedBoxPass.cpp
   CharCodeAtPass.cpp
   CharacterTextPass.cpp
   FastReductionsPass.cpp

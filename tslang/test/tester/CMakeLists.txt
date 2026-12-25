@@ -12647,6 +12647,14 @@ add_test(NAME test-any-local-numbers-ir
                  "-DMODELS=gc,rc,none,own"
                  "-DSHAPES=carried|not|@td_,worked|not|@td_,halved|not|@td_,pastInt|not|@td_,negative|not|@td_,texted|must|@td_"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
+# An `any` from a parameter carried through a loop (#2489): what its box is made of is carried, and no box is made in
+# the loop (the collector's boxes, and with no memory management)
+add_test(NAME test-any-carried-box-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00any_carried_box.ts"
+                 "-DMODELS=gc,none"
+                 "-DSHAPES=flipped|not|malloc,nested|must|carried[.]own,added|must|carried[.]own,addedLeft|must|carried[.]own,joined|must|carried[.]own,kept|must|carried[.]own,stored|must|carried[.]own,turned|must|carried[.]own"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
 # A count kept in a `number` (#2495) is counted in an integer where the passes of its loops are known; a count that
 # may leave 2^53, goes by a fraction, or is read inside a loop of no known length stays a double
 add_test(NAME test-number-count-ir
@@ -12671,7 +12679,7 @@ if(WIN32)
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
 endif()
 foreach(mm gc rc none own)
-    foreach(name 00string_equality 00integer_sum 00quick_shapes_ir 00integer_remainder 00character_text 00instance_of_table 00loop_object 00whole_number_kept 00inline_with_handlers 00number_count 00any_local_numbers)
+    foreach(name 00string_equality 00integer_sum 00quick_shapes_ir 00integer_remainder 00character_text 00instance_of_table 00loop_object 00whole_number_kept 00inline_with_handlers 00number_count 00any_local_numbers 00any_carried_box)
         tslang_add_test(NAME test-jit-${name}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${name}.ts")
         tslang_add_test(NAME test-compile-${name}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${name}.ts")
     endforeach()

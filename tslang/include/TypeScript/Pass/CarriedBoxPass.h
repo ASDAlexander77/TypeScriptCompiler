@@ -1,0 +1,26 @@
+#ifndef CARRIED_BOX_PASS__H
+#define CARRIED_BOX_PASS__H
+
+#include "llvm/IR/PassManager.h"
+
+namespace ts
+{
+    // `function add(x: any) { for (...) x = x + 1; return <number>x; }` (#2489): the box of an `any` made in each pass
+    // of a loop and read in the next, through the variable that carries it. The variable is a phi of the boxes and of
+    // what it held before the loop - a parameter's box, a field's - which keeps each box in memory.
+    //
+    // What a box is made of is carried instead: its tag, its data, and whether it is one of the loop's own. A read
+    // through the variable takes the carried value where the box is the loop's own and reads the memory of any other, as
+    // before. Where the variable itself goes somewhere - passed on, returned, stored - the box is made there, from what
+    // is carried. A box that nothing but the variable holds is then not made at all.
+    //
+    // Boxes nobody frees and nobody writes after they are made: an `any`'s under the collector, and with no memory
+    // management. A counted box has its releases as uses and is left as it is.
+    class CarriedBoxPass : public llvm::PassInfoMixin<CarriedBoxPass>
+    {
+      public:
+        llvm::PreservedAnalyses run(llvm::Function &F, llvm::FunctionAnalysisManager &FAM);
+    };
+}
+
+#endif // CARRIED_BOX_PASS__H

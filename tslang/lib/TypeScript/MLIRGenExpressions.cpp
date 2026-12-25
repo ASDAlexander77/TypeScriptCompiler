@@ -2425,21 +2425,37 @@ namespace mlirgen
         // `a + 1` of an `any`: joined or added by what it holds, as two `any`s are - it was read as a number, "a" + 1 gave
         // NaN (#2117)
         auto besideNumber = false;
+        // (the number it is written beside, as it is: where the `any` holds a number the two are added with no box
+        // made for this one, #2489)
+        mlir::Value writtenNumber;
+        auto numberIsLeft = false;
         if (opCode == SyntaxKind::PlusToken && leftExpressionValue && rightExpressionValue)
         {
             auto isNumber = [&](mlir::Type type) { return mth.isNumericType(mth.stripLiteralType(type)); };
             if (isa<mlir_ts::AnyType>(leftExpressionValue.getType()) && isNumber(rightExpressionValue.getType()))
             {
-                CAST_A(rightAny, location, getAnyType(), rightExpressionValue, genContext);
-                rightExpressionValue = rightAny;
+                writtenNumber = rightExpressionValue;
                 besideNumber = true;
             }
             else if (isa<mlir_ts::AnyType>(rightExpressionValue.getType()) && isNumber(leftExpressionValue.getType()))
             {
-                CAST_A(leftAny, location, getAnyType(), leftExpressionValue, genContext);
-                leftExpressionValue = leftAny;
+                writtenNumber = leftExpressionValue;
+                numberIsLeft = true;
                 besideNumber = true;
             }
+        }
+
+        if (besideNumber)
+        {
+            auto anyValue = numberIsLeft ? rightExpressionValue : leftExpressionValue;
+            auto resultAny = mlirGenAnyPlusNumber(location, anyValue, writtenNumber, numberIsLeft, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(resultAny)
+            if (saveResult)
+            {
+                return mlirGenSaveLogicOneItem(location, leftExpressionValueBeforeCast, V(resultAny), genContext);
+            }
+
+            return resultAny;
         }
 
         // `a + b` of two `any`s: a string or a number - or a bigint - known at run time (mlirGenAnyPlusAny)
