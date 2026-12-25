@@ -1423,6 +1423,9 @@ export function createHost(options = {})
             }
             catch (e) { regexError(e); return P(0); }
         },
+        // a RegExp's handle to its compiled program (the library's regexp_program*): none here, as the patterns are
+        // JavaScript's own, so the library gives the source and flags to the functions above
+        regexp_program: (expr, flags) => P(0),
         regexp_free: (cm) => { matches.delete(N(cm)); },
         regexp_free_string: (p) => free(p),
 
