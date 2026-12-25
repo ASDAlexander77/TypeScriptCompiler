@@ -1,0 +1,42 @@
+tslang: Windows, the builder event is set only when a thread waits for it.
+
+Every free list built outside the allocation lock ended with SetEvent, a system
+call, though a thread waits for the event only when a collection starts while a
+list is being built.
+
+diff --git a/win32_threads.c b/win32_threads.c
+index 8465d13..10ce0ee 100644
+--- a/win32_threads.c
++++ b/win32_threads.c
+@@ -2568,6 +2568,13 @@ GC_INNER void GC_get_next_stack(char *start, char *limit,
+     /* mark_mutex and the checked condition (GC_fl_builder_count == 0)    */
+     /* is the only one for which broadcasting on builder_cv is performed. */
+ 
++    /* tslang: the event is set only when a thread waits for it.  Every   */
++    /* free list built outside the allocation lock ends with a notify,    */
++    /* and SetEvent is a system call, made for nothing unless a           */
++    /* collection started while the list was built.  Read and written     */
++    /* with mark_mutex held, as GC_fl_builder_count is.                   */
++    static GC_bool GC_reclaim_awaited = FALSE;
++
+     GC_INNER void GC_wait_for_reclaim(void)
+     {
+       GC_ASSERT(builder_cv != 0);
+@@ -2575,6 +2582,7 @@ GC_INNER void GC_get_next_stack(char *start, char *limit,
+         GC_acquire_mark_lock();
+         if (GC_fl_builder_count == 0)
+           break;
++        GC_reclaim_awaited = TRUE;
+         if (ResetEvent(builder_cv) == FALSE)
+           ABORT("ResetEvent failed");
+         GC_release_mark_lock();
+@@ -2589,6 +2597,9 @@ GC_INNER void GC_get_next_stack(char *start, char *limit,
+       GC_ASSERT(GC_mark_lock_holder == GetCurrentThreadId());
+       GC_ASSERT(builder_cv != 0);
+       GC_ASSERT(GC_fl_builder_count == 0);
++      if (!GC_reclaim_awaited)
++        return;
++      GC_reclaim_awaited = FALSE;
+       if (SetEvent(builder_cv) == FALSE)
+         ABORT("SetEvent failed");
+     }
