@@ -33,7 +33,7 @@ set ABI=%~1
 set ROOT=%~dp0..
 set BUILD_DIR=%ROOT%\__build\gc\android\%ABI%\release
 
-cmake -S "%ROOT%\3rdParty\gc-8.2.12" -B "%BUILD_DIR%" -G Ninja -Wno-dev ^
+cmake -S "%ROOT%\gc" -B "%BUILD_DIR%" -G Ninja -Wno-dev ^
     -DCMAKE_TOOLCHAIN_FILE="%ANDROID_NDK_HOME%\build\cmake\android.toolchain.cmake" ^
     -DANDROID_ABI=%ABI% -DANDROID_PLATFORM=android-29 ^
     -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON ^
