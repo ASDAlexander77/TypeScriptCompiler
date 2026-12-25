@@ -87,6 +87,22 @@ export function stepWin(w: Win, n: int) {
 
 // integer bounds: `i < n` with `n: number` compares `(double)i`, which has no trip count; a copy comparing
 // integers runs for every n where that says the same
+// the length read once, before the loop (#2469): the index has fewer bits than the bound it is compared with
+export function scaleLenLocal(a: number[], k: number) {
+    const n = a.length;
+    for (let i = 0; i < n; i++) {
+        a[i] = a[i] * k;
+    }
+}
+
+// (two past the end: it grows)
+export function scaleLenPast(a: number[], k: number) {
+    const n = a.length + 2;
+    for (let i = 0; i < n; i++) {
+        a[i] = i * k;
+    }
+}
+
 export function scaleNumBound(a: number[], n: number) {
     for (let i = 0; i < n; i++) {
         a[i] = a[i] * 0.5 + 1;
@@ -177,6 +193,20 @@ function main() {
     assert(v[0] == 2 && v[3] == 5 && v.length == 5, "scaleNumBound grows past the end");
     scaleNumBound(v, NaN);
     assert(v[0] == 2 && v.length == 5, "scaleNumBound, NaN: none");
+
+    const l: number[] = [];
+    scaleLenLocal(l, 3);
+    assert(l.length == 0, "scaleLenLocal, none");
+    for (let i = 0; i < 37; i++) l.push(i);
+    scaleLenLocal(l, 3);
+    for (let i = 0; i < 37; i++) assert(l[i] == i * 3, "scaleLenLocal");
+    assert(l.length == 37, "scaleLenLocal, as long");
+    scaleLenPast(l, 2);
+    for (let i = 0; i < 39; i++) assert(l[i] == i * 2, "scaleLenPast");
+    assert(l.length == 39, "scaleLenPast grows past the end");
+    const e: number[] = [];
+    scaleLenPast(e, 5);
+    assert(e.length == 2 && e[1] == 5, "scaleLenPast of none");
 
     const t: number[] = [2, 4, 6, 8];
     scaleNumUpTo(t, 1.5);

@@ -10051,7 +10051,7 @@ add_test(NAME test-array-loop-vectorize-ir
                  "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00array_loop_vectorize.ts"
                  "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}"
                  "-DMODELS=gc,rc,none,own"
-                 "-DVECTOR_FUNCS=scaleInside,stepWin,scaleNum,addNum,addLen,scaleNumBound,scaleWinBound,scaleNumUpTo"
+                 "-DVECTOR_FUNCS=scaleInside,stepWin,scaleNum,addNum,addLen,scaleNumBound,scaleWinBound,scaleNumUpTo,scaleLenLocal"
                  "-DSCALAR_FUNCS=sumInside,sumWin,dotInside"
                  "-DVECTOR_LOOPS=stencilTwice:2,stencilCalls:2"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/array-loop-vectorize-ir.cmake")
@@ -10075,7 +10075,8 @@ add_test(NAME test-array-loop-vectorize-dl-ir
                  "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00array_loop_vectorize_dl.ts"
                  "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}"
                  "-DMODELS=gc,rc,none,own"
-                 "-DVECTOR_FUNCS=scaleLocal,addLenDl"
+                 "-DVECTOR_FUNCS=scaleLocal,addLenDl,scaleLenLocalDl"
+                 "-DVECTOR_INLINED_FUNCS=scaleHeld,scaleHeldLocal"
                  -DDEFAULT_LIB=ON
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/array-loop-vectorize-ir.cmake")
 # Methods no virtual call names leave their classes' vtables (#1339); the program runs in the tests below

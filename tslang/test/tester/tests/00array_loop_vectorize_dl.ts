@@ -19,7 +19,38 @@ export function addLenDl(a: number[], b: number[], c: number[]) {
     }
 }
 
+// the length read once, before the loop (#2469)
+export function scaleLenLocalDl(a: number[], k: number) {
+    const n = a.length;
+    for (let i = 0; i < n; i++) {
+        a[i] = a[i] * k;
+    }
+}
+
+// a loop inlined into a routine with an array to release: the growth unwinds to its cleanup (#2469: on Windows no
+// such loop was copied)
+function scaleBy(d: number[], k: number) { for (let i = 0; i < d.length; i++) d[i] = d[i] * k; }
+function scaleByLocal(d: number[], k: number) { const n = d.length; for (let i = 0; i < n; i++) d[i] = d[i] * k; }
+export function scaleHeld(d: number[], k: number): number {
+    const held: number[] = [k, k + 1];
+    scaleBy(d, k);
+    return held[1];
+}
+
+export function scaleHeldLocal(d: number[], k: number): number {
+    const held: number[] = [k, k + 1];
+    scaleByLocal(d, k);
+    return held[1];
+}
+
 function main() {
+    const l: number[] = [];
+    for (let i = 0; i < 37; i++) l.push(i);
+    scaleLenLocalDl(l, 3);
+    for (let i = 0; i < 37; i++) assert(l[i] == i * 3, "scaleLenLocalDl");
+    assert(l.length == 37, "scaleLenLocalDl, as long");
+    assert(scaleHeld(l, 2) == 3 && scaleHeldLocal(l, 0.5) == 1.5, "scaleHeld");
+    for (let i = 0; i < 37; i++) assert(l[i] == i * 3, "scaleHeld, twice and back");
     assert(scaleLocal(4, 1) == 1 + 2.5, "scaleLocal");
     const a: number[] = [0, 0, 0];
     addLenDl(a, [1, 2, 3], [10, 20, 30]);
