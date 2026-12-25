@@ -12639,6 +12639,14 @@ add_test(NAME test-whole-number-kept-ir
                  "-DMODELS=gc,rc,none,own"
                  "-DSHAPES=hashMasked|not|fmul,hashSigned|not|fmul,hashUnsigned|not|fmul,mixed|not|fmul,mixed|not|fsub,hashInexact|must|fmul,scaleByNumber|not|fptosi,sumByNumber|not|fptosi,even|not|frem,odd|not|frem,isMinusOne|not|frem,threeOfFour|not|frem,byMinusTwo|not|frem,countEven|not|frem,half|must|frem,ofThree|must|frem"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
+# An `any` local that only holds numbers is a `number` (#2489): no box in its loop; one that anything else may see
+# stays an `any`
+add_test(NAME test-any-local-numbers-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00any_local_numbers.ts"
+                 "-DMODELS=gc,rc,none,own"
+                 "-DSHAPES=carried|not|@td_,worked|not|@td_,halved|not|@td_,pastInt|not|@td_,negative|not|@td_,texted|must|@td_"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
 # A count kept in a `number` (#2495) is counted in an integer where the passes of its loops are known; a count that
 # may leave 2^53, goes by a fraction, or is read inside a loop of no known length stays a double
 add_test(NAME test-number-count-ir
@@ -12663,7 +12671,7 @@ if(WIN32)
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
 endif()
 foreach(mm gc rc none own)
-    foreach(name 00string_equality 00integer_sum 00quick_shapes_ir 00integer_remainder 00character_text 00instance_of_table 00loop_object 00whole_number_kept 00inline_with_handlers 00number_count)
+    foreach(name 00string_equality 00integer_sum 00quick_shapes_ir 00integer_remainder 00character_text 00instance_of_table 00loop_object 00whole_number_kept 00inline_with_handlers 00number_count 00any_local_numbers)
         tslang_add_test(NAME test-jit-${name}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${name}.ts")
         tslang_add_test(NAME test-compile-${name}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${name}.ts")
     endforeach()
