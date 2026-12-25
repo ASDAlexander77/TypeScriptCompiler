@@ -847,8 +847,10 @@ class StringAppendBuilderPass
             }
         }
 
-        // the hidden variables, at the function's start
-        auto loc = function->getLoc();
+        // the hidden variables, at the function's start. With the place of the first append: its location is in the
+        // function's own scope, where the function's is not for a generator's `next` (its scope is the generator's,
+        // which LLVM's verifier refuses on an instruction of `next`: "!dbg attachment points at wrong subprogram").
+        auto loc = all.front().slot.getLoc();
         builder.setInsertionPointToStart(&body.front());
         auto zero = builder.create<mlir::arith::ConstantIndexOp>(loc, 0);
         for (auto &key : keys)
