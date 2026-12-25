@@ -197,6 +197,10 @@ bool version(const NumberBound &found, Function &function, LoopInfo &loopInfo, D
                        phi->getIncomingValueForBlock(loop.getLoopLatch()) == step &&
                        (upward ? stepBy->isOne() : stepBy->isMinusOne());
     auto strict = integerPredicate == CmpInst::ICMP_SLT || integerPredicate == CmpInst::ICMP_SGT;
+    // or by more than one (#2487: `i += 2` against `n: number`), against a strict bound
+    auto stride = stepBy && stepBy->getValue().getSignificantBits() <= 11 ? stepBy->getSExtValue() : 0;
+    auto strides = phi && strict && phi->getParent() == loop.getHeader() &&
+                   phi->getIncomingValueForBlock(loop.getLoopLatch()) == step && (upward ? stride > 1 : stride < -1);
 
     IRBuilder<> atCheck(check->getTerminator());
     auto *whole = atCheck.CreateUnaryIntrinsic(roundedUp ? Intrinsic::ceil : Intrinsic::floor, found.bound);
@@ -223,6 +227,20 @@ bool version(const NumberBound &found, Function &function, LoopInfo &loopInfo, D
         roundBound = atCheck.CreateAdd(integerBound, ConstantInt::getSigned(indexType, upward ? 1 : -1),
                                        "number.bound.next", /*HasNUW=*/false, /*HasNSW=*/true);
         roundPredicate = upward ? CmpInst::ICMP_SLT : CmpInst::ICMP_SGT;
+    }
+
+    // A step of k wraps from the last k - 1 values below INT_MAX: the integer copy runs for a bound that leaves
+    // them out, so that an index the latch let in has its next one.
+    if (strides)
+    {
+        auto *indexType = cast<IntegerType>(found.index->getType());
+        fits = atCheck.CreateLogicalAnd(
+            fits,
+            upward ? atCheck.CreateICmpSLE(integerBound,
+                                           ConstantInt::get(indexType, APInt::getSignedMaxValue(bits) - (stride - 1)))
+                   : atCheck.CreateICmpSGE(integerBound,
+                                           ConstantInt::get(indexType, APInt::getSignedMinValue(bits) + (-stride - 1))),
+            "number.bound.inside");
     }
 
     // The integer copy also runs only when the latch would let in the index before the first iteration (the
@@ -258,7 +276,8 @@ bool version(const NumberBound &found, Function &function, LoopInfo &loopInfo, D
     // `p + 1 < m + 1` with m less than INT_MAX (`p - 1 > m`, `p - 1 > m - 1` at the bottom). Said as nsw, the index's
     // other tests - `i < 0` in a window check - fold away, and the loads behind them run on every iteration, where
     // LICM can hoist them; and the loop has a trip count, which grow-check splitting reads.
-    if (entered && towardBound)
+    // (and with a step of k, on `p + k < m` with m no more than INT_MAX - (k - 1))
+    if (entered && (towardBound || strides))
     {
         step->setHasNoSignedWrap(true);
     }

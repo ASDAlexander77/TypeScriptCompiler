@@ -1958,42 +1958,103 @@ class StringAppendOpLowering : public TsLlvmPattern<mlir_ts::StringAppendOp>
         auto zero = constant(0);
         auto fresh = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, capacity, zero);
 
-        // the buffer to append into, the text's length in it and its size (kept here: a ValueRange the branch
-        // builders return must outlive them)
-        SmallVector<mlir::Value, 3> freshValues, grownValues, keptValues;
+        // Where the slot's is the text's one reference (#2488), a text that is not the builder's is grown where it
+        // is in place of being copied: the append that copies would let go of the last reference, and free the
+        // block, at once. So `this.text += x` in a method, whose builder starts anew at each call, does not copy
+        // the text each time. The header word says so: under rc a count of 1 (HEAP_BLOCK_IMMORTAL, a shared block
+        // and a second reference are other values), under own one owner and no extra (0).
+        auto &options = tsLlvmContext->compileOptions;
+        auto growsUnique = op.getReleaseOld() &&
+                           (options.memoryModel == MemoryModelOwn || (options.isRefCounted() && op.getRetainNew()));
+        mlir::Type i1Type = th.getLLVMBoolType();
+        auto flag = [&](bool value) -> mlir::Value { return clh.createI1ConstantOf(value); };
+
+        // the buffer to append into, the text's length in it, its size, and whether the text was copied into it
+        // (kept here: a ValueRange the branch builders return must outlive them)
+        SmallVector<mlir::Value, 4> freshValues, uniqueValues, copiedValues, grownValues, keptValues;
+        auto copied = [&]() -> ValueRange {
+            // a buffer of its own, of just what is needed - a value handed off after every append
+            // (`s += x; f(s)`) costs one copy, as without the builder; growth doubles
+            auto oldText = nullStringAsText(loc, text, rewriter, tch);
+            mlir::Value oldLength = ch.getStringLength(loc, oldText);
+            mlir::Value size = add(add(oldLength, added), constant(1));
+            mlir::Value newBuffer = ch.StringAlloc(size);
+            ch.MemoryCopy(newBuffer, size, oldText, oldLength);
+            // the slot's reference, as the ts.Retain of the `+` result the builder replaced took it
+            if (op.getRetainNew() && options.isRefCounted())
+            {
+                OwnershipRoutineLogic orl(op, rewriter, getTypeConverter(), options);
+                orl.emitRetainValue(mlir_ts::StringType::get(rewriter.getContext()), newBuffer);
+            }
+
+            copiedValues = {newBuffer, oldLength, size, flag(true)};
+            return ValueRange(copiedValues);
+        };
+
+        auto bufferTypes = SmallVector<mlir::Type, 4>{i8PtrTy, llvmIndexType, llvmIndexType, i1Type};
         auto buffer = clh.conditionalBlocksLowering(
-            TypeRange{i8PtrTy, llvmIndexType, llvmIndexType}, fresh,
+            TypeRange(bufferTypes), fresh,
             [&](OpBuilder &, Location) -> ValueRange {
-                // not the builder's: a buffer of its own, of just what is needed - a value handed off after every
-                // append (`s += x; f(s)`) costs one copy, as without the builder; growth doubles
-                auto oldText = nullStringAsText(loc, text, rewriter, tch);
-                mlir::Value oldLength = ch.getStringLength(loc, oldText);
-                mlir::Value size = add(add(oldLength, added), constant(1));
-                mlir::Value newBuffer = ch.StringAlloc(size);
-                ch.MemoryCopy(newBuffer, size, oldText, oldLength);
-                // the slot's reference, as the ts.Retain of the `+` result the builder replaced took it
-                if (op.getRetainNew() && tsLlvmContext->compileOptions.isRefCounted())
+                // not the builder's
+                if (!growsUnique)
                 {
-                    OwnershipRoutineLogic orl(op, rewriter, getTypeConverter(), tsLlvmContext->compileOptions);
-                    orl.emitRetainValue(mlir_ts::StringType::get(rewriter.getContext()), newBuffer);
+                    return copied();
                 }
 
-                freshValues = {newBuffer, oldLength, size};
-                return ValueRange(freshValues);
+                auto isNull = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, text,
+                                                            rewriter.create<LLVM::ZeroOp>(loc, i8PtrTy));
+                SmallVector<mlir::Value, 1> wordValues;
+                mlir::Value isUnique = clh.conditionalBlocksLowering(
+                    TypeRange{i1Type}, isNull,
+                    [&](OpBuilder &, Location) -> ValueRange {
+                        wordValues = {flag(false)};
+                        return ValueRange(wordValues);
+                    },
+                    [&](OpBuilder &, Location) -> ValueRange {
+                        mlir::Value word = rewriter.create<LLVM::LoadOp>(loc, th.getI32Type(), ch.getCountPtr(loc, text));
+                        wordValues = {rewriter.create<LLVM::ICmpOp>(
+                            loc, LLVM::ICmpPredicate::eq, word,
+                            clh.createI32ConstantOf(options.memoryModel == MemoryModelOwn ? 0 : 1))};
+                        return ValueRange(wordValues);
+                    })[0];
+
+                return clh.conditionalBlocksLowering(
+                    TypeRange(bufferTypes), isUnique,
+                    [&](OpBuilder &, Location) -> ValueRange {
+                        // A size that is the same from one append to the next while the text grows a little: the
+                        // needed one rounded up to an eighth of its highest bit, so the allocator is asked to move
+                        // the block once in an eighth of its size, and the spare room is less than what a reset
+                        // gives back.
+                        mlir::Value oldLength = ch.getStringLength(loc, text);
+                        mlir::Value needed = add(add(oldLength, added), constant(1));
+                        auto bits = static_cast<int64_t>(mlir::cast<mlir::IntegerType>(llvmIndexType).getWidth());
+                        mlir::Value leading = rewriter.create<LLVM::CountLeadingZerosOp>(loc, llvmIndexType, needed, false);
+                        mlir::Value shift = rewriter.create<LLVM::SubOp>(loc, llvmIndexType, ValueRange{constant(bits - 1), leading});
+                        mlir::Value top = rewriter.create<LLVM::ShlOp>(loc, llvmIndexType, ValueRange{constant(1), shift});
+                        mlir::Value step = maxOf(rewriter.create<LLVM::LShrOp>(loc, llvmIndexType, ValueRange{top, constant(3)}), constant(16));
+                        mlir::Value size = rewriter.create<LLVM::AndOp>(
+                            loc, llvmIndexType,
+                            ValueRange{add(needed, rewriter.create<LLVM::SubOp>(loc, llvmIndexType, ValueRange{step, constant(1)})),
+                                       rewriter.create<LLVM::SubOp>(loc, llvmIndexType, ValueRange{constant(0), step})});
+                        mlir::Value grown = ch.MemoryRealloc(text, size);
+                        uniqueValues = {grown, oldLength, size, flag(false)};
+                        return ValueRange(uniqueValues);
+                    },
+                    [&](OpBuilder &, Location) -> ValueRange { return copied(); });
             },
             [&](OpBuilder &, Location) -> ValueRange {
                 auto needed = add(add(length, added), constant(1));
                 auto full = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::ugt, needed, capacity);
                 return clh.conditionalBlocksLowering(
-                    TypeRange{i8PtrTy, llvmIndexType, llvmIndexType}, full,
+                    TypeRange(bufferTypes), full,
                     [&](OpBuilder &, Location) -> ValueRange {
                         auto size = maxOf(rewriter.create<LLVM::MulOp>(loc, llvmIndexType, ValueRange{capacity, constant(2)}), needed);
                         mlir::Value grown = ch.MemoryRealloc(text, size);
-                        grownValues = {grown, length, size};
+                        grownValues = {grown, length, size, flag(false)};
                         return ValueRange(grownValues);
                     },
                     [&](OpBuilder &, Location) -> ValueRange {
-                        keptValues = {text, length, capacity};
+                        keptValues = {text, length, capacity, flag(false)};
                         return ValueRange(keptValues);
                     });
             });
@@ -2021,7 +2082,7 @@ class StringAppendOpLowering : public TsLlvmPattern<mlir_ts::StringAppendOp>
         if (op.getReleaseOld() && tsLlvmContext->compileOptions.tracksOwnership())
         {
             clh.conditionalBlocksLowering(
-                fresh,
+                buffer[3],
                 [&](OpBuilder &, Location) -> ValueRange {
                     OwnershipRoutineLogic orl(op, rewriter, getTypeConverter(), tsLlvmContext->compileOptions);
                     orl.emitReleaseSlot(mlir_ts::StringType::get(rewriter.getContext()), slot);
@@ -3993,14 +4054,11 @@ struct FuncOpLowering : public TsLlvmPattern<mlir_ts::FuncOp>
             LLVMRTTIHelperVC rttih(funcOp, rewriter, typeConverter, tsLlvmContext->compileOptions);
             rttih.setPersonality(newFuncOp);
 
-            // Only where Win32ExceptionPass rewrites the function's landing pads into funclets:
-            // that rewrite is per function and is not made to survive the function's body being
-            // copied into another. Itanium landing pads are what LLVM's inliner is written for,
-            // so elsewhere a function is not kept out of line for having a `try` or a `using`.
-            if (tsLlvmContext->compileOptions.isWindows && !isUnboxRest)
-            {
-                funcAttrs.push_back(TS_ATTR("noinline"));
-            }
+            // A function with a `try`, a `using`, or a value to give back when a call throws is inlined as any other
+            // (#2489): on Windows Win32ExceptionPass has made its landing pads funclets before the optimizer runs,
+            // and LLVM's inliner copies funclets as it copies Itanium landing pads. Kept out of line there, a helper
+            // with `any` parameters under rc or own - which gives them back when its `+` throws - was a call and two
+            // boxes for each use.
         }
 
         // copy attributes over

@@ -2,6 +2,8 @@
 
 #include "LoopCopy.h"
 
+#include <map>
+
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
@@ -211,6 +213,9 @@ class LoopGrowChecks
     SmallVector<MemoryLocation, 4> reads;
     // the exits runsToLatch found not taken in range: each branch and its successor that leaves
     SmallVector<std::pair<CondBrInst *, unsigned>, 2> traps;
+    // for an index that counts down: a trap leaves when iv plus `first` is below `second`, so it is not taken while
+    // the lowest index plus `first` is not - counted asks that on entry
+    SmallVector<std::pair<int64_t, APInt>, 2> lowerTraps;
 
     struct Check
     {
@@ -224,6 +229,8 @@ class LoopGrowChecks
         // what the check compares: iv, or iv widened (sign- or zero-extended) to len's type
         const SCEV *index = nullptr;
         bool widened = false;
+        // what iv goes up by each time round, or down (#2487: `i += 2`, `i--`)
+        int64_t step = 1;
     };
 
     static bool isInRangePredicate(ICmpInst::Predicate predicate)
@@ -311,10 +318,12 @@ class LoopGrowChecks
             }
 
             auto *step = dyn_cast<SCEVConstant>(check.iv->getStepRecurrence(se));
-            if (!step || !step->getAPInt().isOne())
+            if (!step || step->getAPInt().isZero() || step->getAPInt().getSignificantBits() > 11)
             {
                 continue;
             }
+
+            check.step = step->getAPInt().getSExtValue();
 
             if (auto *lenRec = dyn_cast<SCEVAddRecExpr>(se.getSCEV(check.len)); lenRec && lenRec->getLoop() == &loop)
             {
@@ -393,6 +402,7 @@ class LoopGrowChecks
     bool runsToLatch(const Check &check)
     {
         traps.clear();
+        lowerTraps.clear();
         SmallVector<BasicBlock *, 4> exiting;
         loop.getExitingBlocks(exiting);
         for (auto *block : exiting)
@@ -479,6 +489,22 @@ class LoopGrowChecks
         }
 
         auto bits = index->getType()->getIntegerBitWidth();
+        if (check.step < 0)
+        {
+            // An index that counts down goes from its first value to its last, the lowest, which only the count
+            // gives: the trap of a negative index, `iv < 0`. It leaves on the values below a constant, and
+            // counted asks on entry that the lowest index is not one of them.
+            auto leaves = ConstantRange::makeExactICmpRegion(predicate, constant->getAPInt());
+            if (leaves.isEmptySet() || leaves.isFullSet() || !leaves.getLower().isMinSignedValue())
+            {
+                return false;
+            }
+
+            lowerTraps.push_back({offset->getAPInt().getSExtValue(), leaves.getUpper()});
+            traps.push_back({branch, trapIndex});
+            return true;
+        }
+
         auto values = ConstantRange::getNonEmpty(se.getSignedRangeMin(index->getStart()), APInt::getSignedMinValue(bits));
         if (!ConstantRange::makeExactICmpRegion(predicate, constant->getAPInt()).intersectWith(values).isEmptySet())
         {
@@ -530,11 +556,6 @@ class LoopGrowChecks
         {
             if (se.getUnsignedRangeMax(count).getActiveBits() >= se.getTypeSizeInBits(ivType))
             {
-                if (assumed.empty())
-                {
-                    return nullptr;
-                }
-
                 // (not known to: asked on entry)
                 wideCount = count;
             }
@@ -547,8 +568,15 @@ class LoopGrowChecks
             return nullptr;
         }
 
+        // (a step of one either way is held in the index's own type; another one in a type of twice the bits)
+        auto byOne = check.step == 1 || check.step == -1;
+        if (!byOne && (!isSigned || ivType->getIntegerBitWidth() > 32))
+        {
+            return nullptr;
+        }
+
         auto *lastIndex = check.iv->evaluateAtIteration(se.getNoopOrZeroExtend(count, ivType), se);
-        auto *last = expand(lastIndex, ivType);
+        auto *last = expand(byOne ? lastIndex : se.getNoopOrZeroExtend(count, ivType), ivType);
         if (!last)
         {
             return nullptr;
@@ -563,18 +591,18 @@ class LoopGrowChecks
         }
 
         Value *assumedHolds = nullptr;
+        Value *wide = nullptr;
+        if (wideCount)
+        {
+            wide = expand(wideCount, wideCount->getType());
+            if (!wide)
+            {
+                return nullptr;
+            }
+        }
+
         if (!assumed.empty())
         {
-            Value *wide = nullptr;
-            if (wideCount)
-            {
-                wide = expand(wideCount, wideCount->getType());
-                if (!wide)
-                {
-                    return nullptr;
-                }
-            }
-
             IRBuilder<> builder(preheader->getTerminator());
             SCEVExpander expander(se, "array.grow");
             for (auto *predicate : assumed)
@@ -583,17 +611,69 @@ class LoopGrowChecks
                 auto *holds = builder.CreateNot(expander.expandCodeForPredicate(predicate, preheader->getTerminator()));
                 assumedHolds = assumedHolds ? builder.CreateAnd(assumedHolds, holds) : holds;
             }
+        }
 
-            if (wide)
-            {
-                auto *wideType = cast<IntegerType>(wide->getType());
-                auto highest = APInt::getSignedMaxValue(ivType->getIntegerBitWidth()).zext(wideType->getBitWidth());
-                assumedHolds = builder.CreateAnd(assumedHolds, builder.CreateICmpULE(wide, ConstantInt::get(wideType, highest)));
-            }
+        if (wide)
+        {
+            IRBuilder<> builder(preheader->getTerminator());
+            auto *wideType = cast<IntegerType>(wide->getType());
+            auto highest = APInt::getSignedMaxValue(ivType->getIntegerBitWidth()).zext(wideType->getBitWidth());
+            auto *fits = builder.CreateICmpULE(wide, ConstantInt::get(wideType, highest));
+            assumedHolds = assumedHolds ? builder.CreateAnd(assumedHolds, fits) : fits;
         }
 
         IRBuilder<> builder(preheader->getTerminator());
-        auto *noWrap = builder.CreateICmp(isSigned ? ICmpInst::ICMP_SLE : ICmpInst::ICMP_ULE, start, last);
+        Value *noWrap;
+        if (check.step == 1)
+        {
+            noWrap = builder.CreateICmp(isSigned ? ICmpInst::ICMP_SLE : ICmpInst::ICMP_ULE, start, last);
+        }
+        else if (check.step == -1)
+        {
+            // Going down by one (#2487): the same the other way - the last index is not above the first exactly
+            // when the difference holds in the index's type - and the first index is the highest. A trap on the
+            // values below a constant is not taken when the last index, the lowest, is not one of them.
+            noWrap = builder.CreateICmp(isSigned ? ICmpInst::ICMP_SLE : ICmpInst::ICMP_ULE, last, start);
+            for (auto &[offset, below] : lowerTraps)
+            {
+                auto overflows = false;
+                auto lowest = below.ssub_ov(APInt(below.getBitWidth(), offset, /*isSigned=*/true), overflows);
+                if (overflows)
+                {
+                    return nullptr;
+                }
+
+                noWrap = builder.CreateAnd(noWrap, builder.CreateICmpSGE(last, ConstantInt::get(ivType, lowest)));
+            }
+
+            last = start;
+        }
+        else
+        {
+            // Another step (#2487): the first index and the last one in a type of twice the bits, where neither the
+            // count times the step nor the sum wraps. The indexes lie between the two, so none wraps when both are
+            // values of the index's type, and the highest - the last going up, the first going down - is the one to
+            // hold against len. (`last` is the count here.)
+            auto bits = ivType->getIntegerBitWidth();
+            auto *wideType = IntegerType::get(ivType->getContext(), bits * 2);
+            auto *first = builder.CreateSExt(start, wideType);
+            auto *end = builder.CreateAdd(
+                first, builder.CreateMul(builder.CreateZExt(last, wideType), ConstantInt::getSigned(wideType, check.step)));
+            auto *lowest = check.step > 0 ? first : end;
+            auto *highest = check.step > 0 ? end : first;
+            noWrap = builder.CreateAnd(
+                builder.CreateICmpSGE(lowest, ConstantInt::get(wideType, APInt::getSignedMinValue(bits).sext(bits * 2))),
+                builder.CreateICmpSLE(highest, ConstantInt::get(wideType, APInt::getSignedMaxValue(bits).sext(bits * 2))));
+            for (auto &[offset, below] : lowerTraps)
+            {
+                noWrap = builder.CreateAnd(noWrap, builder.CreateICmpSGE(
+                                                       builder.CreateAdd(lowest, ConstantInt::getSigned(wideType, offset)),
+                                                       ConstantInt::get(wideType, below.sext(bits * 2))));
+            }
+
+            last = builder.CreateTrunc(highest, ivType);
+        }
+
         if (assumedHolds)
         {
             noWrap = builder.CreateAnd(assumedHolds, noWrap);
@@ -609,6 +689,12 @@ class LoopGrowChecks
     }
 
     // len is a header phi, or its truncation, that the latch compares the next index with
+    //
+    // Or (#2487) len and the latch's bound are each what they were on entry in every iteration in range, and no
+    // phi: read again in every iteration - the length after a store that
+    // may have grown the array, where GVN carried the length's address round the loop and not the length - and
+    // both stay what they were on entry while the loop is in range (collect, readsKept). Then the latch lets in
+    // only indexes below the bound on entry, and they are in range when that bound is no more than len on entry.
     Value *carried(const Check &check)
     {
         auto *lenPhi = dyn_cast<PHINode>(check.len);
@@ -618,12 +704,16 @@ class LoopGrowChecks
             lenPhi = dyn_cast<PHINode>(truncated->getOperand(0));
         }
 
-        if (!lenPhi || lenPhi->getParent() != header)
+        if (lenPhi && lenPhi->getParent() != header)
         {
-            return nullptr;
+            lenPhi = nullptr;
         }
 
-        auto *bound = lenPhi->getIncomingValueForBlock(latch);
+        if (check.step < 1)
+        {
+            // (an index going down is highest first: counted)
+            return nullptr;
+        }
 
         // the latch goes round again on `next latchPredicate bound`
         auto *latchBranch = dyn_cast<CondBrInst>(latch->getTerminator());
@@ -633,7 +723,41 @@ class LoopGrowChecks
             return nullptr;
         }
 
+        Value *bound = nullptr;
+        if (lenPhi)
+        {
+            bound = lenPhi->getIncomingValueForBlock(latch);
+        }
+        else
+        {
+            // the side that is not the index
+            auto isIndex = [&](Value *value) {
+                auto *scev = se.getSCEV(value);
+                if (auto *extended = dyn_cast<SCEVIntegralCastExpr>(scev);
+                    extended && isa<SCEVSignExtendExpr, SCEVZeroExtendExpr>(extended))
+                {
+                    scev = extended->getOperand();
+                }
+
+                auto *rec = dyn_cast<SCEVAddRecExpr>(scev);
+                return rec && rec->getLoop() == &loop;
+            };
+
+            auto firstIsIndex = isIndex(latchCompare->getOperand(0));
+            if (firstIsIndex == isIndex(latchCompare->getOperand(1)))
+            {
+                return nullptr;
+            }
+
+            // (or a bound from before the loop that gives the loop no count: an index that goes up by more than
+            // one, whose next value ScalarEvolution does not know to stay a signed value where a store may grow
+            // the array and not come back)
+            bound = latchCompare->getOperand(firstIsIndex ? 1 : 0);
+        }
+
         auto latchPredicate = latchCompare->getPredicate();
+        // the latch compares a narrower index than the check's (below)
+        auto narrowLatch = false;
         Value *next = nullptr;
         if (latchCompare->getOperand(1) == bound)
         {
@@ -672,7 +796,8 @@ class LoopGrowChecks
             // comparison's kind widens it when len is truncated
             auto *nextIv = check.iv->getPostIncExpr(se);
             const SCEV *nextIndex = nextIv;
-            if (truncated || check.widened)
+            // (a latch that compares in the index's own type - its bound a value from before the loop - widens nothing)
+            if ((truncated || check.widened) && next->getType() != nextIv->getType())
             {
                 auto *wide = next->getType();
                 nextIndex = isSigned ? se.getSignExtendExpr(nextIv, wide) : se.getZeroExtendExpr(nextIv, wide);
@@ -680,7 +805,21 @@ class LoopGrowChecks
 
             if (nextScev != nextIndex)
             {
-                return nullptr;
+                // The loop counts in a wider type than the check's index, which is the count truncated (#2491: a
+                // `number` index made a 64-bit integer, read as an s32 by the store). The count does not wrap, and
+                // starts as a value of the narrower type; under a bound that fits that type (asked on entry, below)
+                // every count the latch lets in is one too, so its truncation is the count itself.
+                auto *wideNext = dyn_cast<SCEVAddRecExpr>(nextScev);
+                auto *ivType = check.iv->getType();
+                auto narrowBits = se.getTypeSizeInBits(ivType);
+                if (!truncated || !isSigned || !wideNext || wideNext->getLoop() != &loop || !wideNext->hasNoSignedWrap() ||
+                    se.getTypeSizeInBits(wideNext->getType()) <= narrowBits ||
+                    se.getTruncateExpr(wideNext, ivType) != nextIv ||
+                    se.getSignedRangeMin(wideNext->getStart())
+                        .slt(APInt::getSignedMinValue(narrowBits).sext(se.getTypeSizeInBits(wideNext->getType()))))
+                {
+                    return nullptr;
+                }
             }
         }
         else
@@ -690,13 +829,61 @@ class LoopGrowChecks
             // the next iteration
             auto strict = isSigned ? ICmpInst::ICMP_SLT : ICmpInst::ICMP_ULT;
             auto nonStrict = isSigned ? ICmpInst::ICMP_SLE : ICmpInst::ICMP_ULE;
-            if (truncated || latchPredicate != strict || check.predicate != nonStrict || nextScev != check.index)
+            if (truncated || latchPredicate != strict || check.predicate != nonStrict)
             {
                 return nullptr;
             }
+
+            if (lenPhi)
+            {
+                if (check.step != 1 || nextScev != check.index)
+                {
+                    return nullptr;
+                }
+            }
+            else
+            {
+                // With len and the bound as they were on entry (#2487, own's `i + 1 <= len` under a latch on
+                // `i + k < n`): the latch lets in a value below the bound, in the index's own type, and the check
+                // of the next iteration holds that value plus one - no more than the bound, so it does not wrap,
+                // and no more than len when the bound is not.
+                auto *nextIv = check.iv->getPostIncExpr(se);
+                if (next->getType() == nextIv->getType())
+                {
+                    if (!se.getMinusSCEV(nextIv, nextScev)->isOne())
+                    {
+                        return nullptr;
+                    }
+                }
+                else
+                {
+                    // The check counts in a wider type than the latch (own's `i + 1` as an i64, which never
+                    // wraps, under a latch on an s32 `i + k`). The latch's value is the check's next one less one
+                    // while it does not wrap, and it does not when the bound leaves its step room below the
+                    // type's highest: a value the latch let in is below the bound, so the next one is a value of
+                    // the type (asked on entry, below).
+                    auto *narrow = dyn_cast<SCEVAddRecExpr>(nextScev);
+                    auto *wideType = nextIv->getType();
+                    if (!narrow || narrow->getLoop() != &loop || !narrow->isAffine() || !isSigned || !traps.empty() ||
+                        se.getTypeSizeInBits(next->getType()) >= se.getTypeSizeInBits(wideType))
+                    {
+                        return nullptr;
+                    }
+
+                    auto *widened = se.getAddRecExpr(se.getSignExtendExpr(narrow->getStart(), wideType),
+                                                     se.getSignExtendExpr(narrow->getStepRecurrence(se), wideType), &loop,
+                                                     SCEV::FlagAnyWrap);
+                    if (!se.getMinusSCEV(nextIv, widened)->isOne())
+                    {
+                        return nullptr;
+                    }
+
+                    narrowLatch = true;
+                }
+            }
         }
 
-        if (!collect(bound) || !readsKept())
+        if (!collect(bound) || (!lenPhi && !collect(check.len)) || !readsKept())
         {
             return nullptr;
         }
@@ -717,13 +904,64 @@ class LoopGrowChecks
 
         // len in the first iteration: the phi's value from the preheader
         IRBuilder<> builder(preheader->getTerminator());
-        Value *lenOnEntry = lenPhi->getIncomingValueForBlock(preheader);
-        if (truncated)
+        Value *lenOnEntry;
+        Value *boundCovered = nullptr;
+        if (lenPhi)
         {
-            lenOnEntry = builder.CreateTrunc(lenOnEntry, ivType);
+            lenOnEntry = lenPhi->getIncomingValueForBlock(preheader);
+            if (truncated)
+            {
+                lenOnEntry = builder.CreateTrunc(lenOnEntry, ivType);
+            }
+        }
+        else
+        {
+            // (the truncation is part of what collect took)
+            lenOnEntry = onEntry(check.len);
+
+            // the bound in the type the check compares in: with a narrower one, the bound fits it (below)
+            auto *boundOnEntry = onEntry(bound);
+            if (boundOnEntry->getType() != lenOnEntry->getType())
+            {
+                auto boundBits = boundOnEntry->getType()->getIntegerBitWidth();
+                if (truncated && boundBits > ivType->getIntegerBitWidth())
+                {
+                    boundOnEntry = builder.CreateTrunc(boundOnEntry, lenOnEntry->getType());
+                }
+                else if (narrowLatch)
+                {
+                    auto narrowBits = boundOnEntry->getType()->getIntegerBitWidth();
+                    auto *roomLeft = builder.CreateICmpSLE(
+                        boundOnEntry,
+                        ConstantInt::get(boundOnEntry->getType(), APInt::getSignedMaxValue(narrowBits) - (check.step - 1)));
+                    boundOnEntry = builder.CreateSExt(boundOnEntry, lenOnEntry->getType());
+                    boundCovered = roomLeft;
+                }
+                else if (check.widened && !truncated && boundBits == ivType->getIntegerBitWidth())
+                {
+                    // (own's check widens the index, and the latch compares it as it is: the bound widened the same)
+                    boundOnEntry = isSigned ? builder.CreateSExt(boundOnEntry, lenOnEntry->getType())
+                                            : builder.CreateZExt(boundOnEntry, lenOnEntry->getType());
+                }
+                else
+                {
+                    return nullptr;
+                }
+            }
+
+            // `next < bound` and `bound <= len`, `next <= bound` and `bound <= len`: the index the latch lets in
+            // is in range
+            auto *covered = builder.CreateICmp(isSigned ? ICmpInst::ICMP_SLE : ICmpInst::ICMP_ULE, boundOnEntry,
+                                               lenOnEntry, "array.bound.covered");
+            boundCovered = boundCovered ? builder.CreateAnd(boundCovered, covered) : covered;
         }
 
         Value *inRange = builder.CreateICmp(check.predicate, start, lenOnEntry, "array.first.in.range");
+        if (boundCovered)
+        {
+            inRange = builder.CreateAnd(inRange, boundCovered);
+        }
+
         if (!traps.empty())
         {
             // A trap is not taken in range while iv does not wrap (trapNotTaken). len on entry bounds the first
@@ -731,7 +969,9 @@ class LoopGrowChecks
             // (`<=`), neither lets in the iteration after the highest, which wraps.
             auto belowWrap = [&](Value *bound) {
                 auto narrowBits = ivType->getIntegerBitWidth();
-                auto highest = APInt::getSignedMaxValue(narrowBits) - (check.predicate == ICmpInst::ICMP_SLE ? 1 : 0);
+                // (and with a step above one, the last one whose next does not wrap)
+                auto highest = APInt::getSignedMaxValue(narrowBits) - (check.predicate == ICmpInst::ICMP_SLE ? 1 : 0) -
+                               (check.step - 1);
                 return builder.CreateICmpSLE(
                     bound, ConstantInt::get(bound->getType(), highest.sext(bound->getType()->getIntegerBitWidth())));
             };
@@ -805,7 +1045,8 @@ class LoopGrowChecks
             if (phi->getParent() == header)
             {
                 SmallPtrSet<PHINode *, 8> visited;
-                if (!keptAlongInRange(phi->getIncomingValueForBlock(latch), phi, visited))
+                if (!keptAlongInRange(phi->getIncomingValueForBlock(latch), phi, visited) &&
+                    !sameAsOnEntry(phi->getIncomingValueForBlock(latch), phi->getIncomingValueForBlock(preheader)))
                 {
                     return false;
                 }
@@ -898,6 +1139,72 @@ class LoopGrowChecks
             }
 
             if (!keptAlongInRange(phi->getIncomingValue(index), headerPhi, visited))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    // A header phi that is not passed on as it came in but computed again on every way round, from values that are
+    // (#2487): the address of an array's length, `&(a ?? empty).length`, that GVN reads again after a growth and
+    // carries round the loop. `inLoop`, what the latch gives the phi, computes operation by operation what
+    // `entry`, the phi's value from the preheader, computed before the loop, and where that one read a value
+    // from before the loop this one reads a header phi that came in with that value and stays it in range.
+    bool sameAsOnEntry(Value *inLoop, Value *entry, unsigned depth = 0)
+    {
+        if (inLoop == entry)
+        {
+            // (entry is from before the loop)
+            return true;
+        }
+
+        auto *instruction = dyn_cast<Instruction>(inLoop);
+        if (depth > 8 || !instruction || !loop.contains(instruction) || outOfRange.count(instruction->getParent()))
+        {
+            return false;
+        }
+
+        if (auto *phi = dyn_cast<PHINode>(instruction))
+        {
+            if (phi->getParent() == header)
+            {
+                SmallPtrSet<PHINode *, 8> visited;
+                return phi->getIncomingValueForBlock(preheader) == entry &&
+                       keptAlongInRange(phi->getIncomingValueForBlock(latch), phi, visited);
+            }
+
+            auto any = false;
+            for (unsigned index = 0; index < phi->getNumIncomingValues(); index++)
+            {
+                if (outOfRange.count(phi->getIncomingBlock(index)))
+                {
+                    continue;
+                }
+
+                if (!sameAsOnEntry(phi->getIncomingValue(index), entry, depth + 1))
+                {
+                    return false;
+                }
+
+                any = true;
+            }
+
+            return any;
+        }
+
+        auto *entryInstruction = dyn_cast<Instruction>(entry);
+        if (!entryInstruction || loop.contains(entryInstruction) || instruction->isIntDivRem() ||
+            !isa<GetElementPtrInst, SelectInst, CmpInst, CastInst, BinaryOperator>(instruction) ||
+            !instruction->isSameOperationAs(entryInstruction))
+        {
+            return false;
+        }
+
+        for (unsigned index = 0; index < instruction->getNumOperands(); index++)
+        {
+            if (!sameAsOnEntry(instruction->getOperand(index), entryInstruction->getOperand(index), depth + 1))
             {
                 return false;
             }
@@ -1225,8 +1532,95 @@ class LoopGrowChecks
 
 } // namespace
 
+// Phis that are one value under two names (#2487): an array kept in a local variable that a growth may write
+// (`.array_grow` is given its address) is read again after each place that may grow it, and the passes before
+// this one leave two phis for it in a loop's header and two more where its ways meet, each pair fed by the other.
+// No one of them is the other to a pass that compares operands, so a loop over the array reads the block through
+// one name and stores through the other, and what the store may alias is not known. Found as value numbering
+// finds them: phis of one block and type are taken to be the same, and a class is split while two of its phis
+// get, from some block, values that are not the same nor of one class.
+bool mergeCongruentPhis(Function &F)
+{
+    SmallVector<PHINode *, 32> phis;
+    DenseMap<PHINode *, unsigned> classOf;
+    unsigned classes = 0;
+    {
+        DenseMap<std::pair<BasicBlock *, Type *>, unsigned> initial;
+        for (auto &block : F)
+        {
+            for (auto &phi : block.phis())
+            {
+                phis.push_back(&phi);
+                classOf[&phi] = initial.try_emplace({&block, phi.getType()}, static_cast<unsigned>(initial.size())).first->second;
+            }
+        }
+
+        classes = static_cast<unsigned>(initial.size());
+    }
+
+    if (classes == phis.size())
+    {
+        return false;
+    }
+
+    // what a phi gets from each block before its own, a phi named by its class
+    auto signatureOf = [&](PHINode *phi) {
+        SmallVector<std::pair<BasicBlock *, uintptr_t>, 4> signature;
+        for (unsigned index = 0; index < phi->getNumIncomingValues(); index++)
+        {
+            auto *value = phi->getIncomingValue(index);
+            auto *incomingPhi = dyn_cast<PHINode>(value);
+            signature.push_back({phi->getIncomingBlock(index),
+                                 incomingPhi ? (static_cast<uintptr_t>(classOf[incomingPhi]) << 1) | 1
+                                             : reinterpret_cast<uintptr_t>(value)});
+        }
+
+        llvm::sort(signature);
+        return signature;
+    };
+
+    for (auto changed = true; changed;)
+    {
+        changed = false;
+        std::map<std::pair<unsigned, SmallVector<std::pair<BasicBlock *, uintptr_t>, 4>>, unsigned> split;
+        DenseMap<PHINode *, unsigned> next;
+        for (auto *phi : phis)
+        {
+            next[phi] = split.try_emplace({classOf[phi], signatureOf(phi)}, static_cast<unsigned>(split.size())).first->second;
+        }
+
+        changed = split.size() != classes;
+        classes = static_cast<unsigned>(split.size());
+        classOf = std::move(next);
+    }
+
+    DenseMap<unsigned, PHINode *> first;
+    auto merged = false;
+    for (auto *phi : phis)
+    {
+        auto [found, isFirst] = first.try_emplace(classOf[phi], phi);
+        if (!isFirst)
+        {
+            phi->replaceAllUsesWith(found->second);
+            phi->eraseFromParent();
+            merged = true;
+        }
+    }
+
+    return merged;
+}
+
 PreservedAnalyses ts::ArrayGrowVersioningPass::run(Function &F, FunctionAnalysisManager &FAM)
 {
+    auto merged = mergeCongruentPhis(F);
+    if (merged)
+    {
+        // (no block changed)
+        auto kept = PreservedAnalyses::none();
+        kept.preserveSet<CFGAnalyses>();
+        FAM.invalidate(F, kept);
+    }
+
     auto &loopInfo = FAM.getResult<LoopAnalysis>(F);
     auto &dt = FAM.getResult<DominatorTreeAnalysis>(F);
     auto &se = FAM.getResult<ScalarEvolutionAnalysis>(F);
@@ -1275,5 +1669,5 @@ PreservedAnalyses ts::ArrayGrowVersioningPass::run(Function &F, FunctionAnalysis
         }
     }
 
-    return changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
+    return changed || merged ? PreservedAnalyses::none() : PreservedAnalyses::all();
 }

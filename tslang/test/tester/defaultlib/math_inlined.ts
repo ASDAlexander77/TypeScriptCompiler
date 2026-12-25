@@ -30,6 +30,34 @@ for (let i = 0; i < values.length; i++) {
 
 check("sqrt", Math.sqrt(9), 3);
 check("sqrt", Math.sqrt(-1), 0 / 0);
+// what the library calls C for (#2490)
+for (let i = 0; i < values.length; i++) {
+    const v = values[i];
+    check("pow 2", Math.pow(v, 2), v * v);
+    check("pow 1", Math.pow(v, 1), v);
+    check("pow 0", Math.pow(v, 0), 1);
+    check("pow -1", Math.pow(v, -1), 1 / v);
+    check("pow as **", Math.pow(v, 3), v ** 3);
+    check("pow half", Math.pow(v, 0.5), v ** 0.5);
+}
+
+check("pow", Math.pow(2, 10), 1024);
+check("pow", Math.pow(2, -2), 0.25);
+check("pow", Math.pow(-8, 1 / 3), 0 / 0);
+check("pow", Math.pow(0, -1), 1 / 0);
+check("sin", Math.sin(0), 0);
+check("sin", Math.sin(-0.0), -0.0);
+check("cos", Math.cos(0), 1);
+check("exp", Math.exp(0), 1);
+check("exp", Math.exp(-1 / 0), 0);
+check("log", Math.log(1), 0);
+check("log", Math.log(0), -1 / 0);
+check("log", Math.log(-1), 0 / 0);
+const angles = [0.5, 1, 2, 3.5, -4];
+let waves = 0;
+for (let i = 0; i < angles.length; i++) waves += Math.sin(angles[i]) * Math.sin(angles[i]) + Math.cos(angles[i]) * Math.cos(angles[i]);
+assert(Math.abs(waves - 5) < 1e-12);
+assert(Math.abs(Math.log(Math.exp(3)) - 3) < 1e-12);
 check("sign", Math.sign(-7.5), -1);
 check("sign", Math.sign(3), 1);
 check("sign", Math.sign(0), 0);

@@ -20,6 +20,11 @@ template <Intrinsic::ID id> Value *unary(IRBuilder<> &builder, ArrayRef<Value *>
     return builder.CreateUnaryIntrinsic(id, args[0]);
 }
 
+template <Intrinsic::ID id> Value *binary(IRBuilder<> &builder, ArrayRef<Value *> args)
+{
+    return builder.CreateBinaryIntrinsic(id, args[0], args[1]);
+}
+
 // JavaScript's ToInt32, as `x | 0` is: the low 32 bits of the whole part; 0 for NaN, the infinities and what no 64 bits hold
 Value *toInt32(IRBuilder<> &builder, Value *number)
 {
@@ -115,6 +120,13 @@ const StringMap<LibraryFunction> &libraryFunctions()
         {"Math.fround", {fround, 1, false}},
         {"Math.imul", {imul, 2, false}},
         {"Math.clz32", {clz32, 1, false}},
+        // what the library calls C for: as the intrinsic `**` is, `Math.pow(x, 2)` is a multiplication, and a call
+        // of constants is folded (#2490)
+        {"Math.pow", {binary<Intrinsic::pow>, 2, false}},
+        {"Math.sin", {unary<Intrinsic::sin>, 1, false}},
+        {"Math.cos", {unary<Intrinsic::cos>, 1, false}},
+        {"Math.exp", {unary<Intrinsic::exp>, 1, false}},
+        {"Math.log", {unary<Intrinsic::log>, 1, false}},
         {"Number.isNaN", {isNaN, 1, true}},
         {"isNaN", {isNaN, 1, true}},
         {"Number.isFinite", {isFinite, 1, true}},

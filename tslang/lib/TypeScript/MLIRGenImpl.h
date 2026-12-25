@@ -4955,9 +4955,15 @@ class MLIRGenImpl
 
         // an exported `const` is stored as a `let` but never assigned: a string literal keeps its literal type, as in
         // TypeScript - `{ kind: KA, method(a) {...} }` for a union told apart by `kind` picks the member it names (TSLANG 193)
+        // And a number or a boolean (#2486), as the `const` of a module's own does: `export const N = 128` read as
+        // an `s32` was loaded from the global in each pass of a loop it bounds, in its module and in an importer's
+        // - a store through the loop's array may be a store to a global that is not constant - so the loop was not
+        // vectorized. With its literal type the value is known where it is read.
         if (variableDeclarationInfo.varClass.exportedConst && variableDeclarationInfo.typeProvided != TypeProvided::Yes)
         {
-            if (auto literalType = dyn_cast<mlir_ts::LiteralType>(type); literalType && isa<mlir_ts::StringType>(literalType.getElementType()))
+            if (auto literalType = dyn_cast<mlir_ts::LiteralType>(type);
+                literalType && isa<mlir_ts::StringType, mlir::IntegerType, mlir::FloatType, mlir_ts::NumberType, mlir_ts::BooleanType>(
+                                   literalType.getElementType()))
             {
                 actualType = type;
             }
@@ -5578,6 +5584,13 @@ class MLIRGenImpl
                     {
                         return mlir::failure();
                     }
+                }
+
+                // (#2486) an exported `const` of a literal is given its value by nothing but its initializer: a
+                // constant, in the module that declares it and in each that imports it
+                if (variableDeclarationInfo.varClass.exportedConst && isa<mlir_ts::LiteralType>(variableDeclarationInfo.type))
+                {
+                    globalOp.setConstant(true);
                 }
 
                 if (variableDeclarationInfo.isUsed)
@@ -27681,6 +27694,16 @@ class MLIRGenImpl
         if (isa<mlir_ts::NeverType>(value->getType()) && !asAddess)
         {
             return builder.create<mlir_ts::UndefOp>(location, value->getType());
+        }
+
+        // A number or a boolean whose type is its value (`const N = 128`, and the exported one, #2486) is that
+        // value where it is read: nothing is loaded, in the module that declares it or in one that imports it - where
+        // the global is another module's and its value is known from the declaration alone.
+        if (auto literalType = dyn_cast<mlir_ts::LiteralType>(value->getType());
+            literalType && !asAddess && !value->getAtomic() && !value->getVolatile() &&
+            isa<mlir::IntegerType, mlir::FloatType, mlir_ts::NumberType, mlir_ts::BooleanType>(literalType.getElementType()))
+        {
+            return builder.create<mlir_ts::ConstantOp>(location, literalType, literalType.getValue());
         }
 
         auto refType = mlir_ts::RefType::get(value->getType());

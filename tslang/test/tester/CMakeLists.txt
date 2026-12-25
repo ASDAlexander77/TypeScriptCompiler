@@ -10079,7 +10079,8 @@ add_test(NAME test-array-loop-vectorize-ir
                  "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00array_loop_vectorize.ts"
                  "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}"
                  "-DMODELS=gc,rc,none,own"
-                 "-DVECTOR_FUNCS=scaleInside,stepWin,scaleNum,addNum,addLen,scaleNumBound,scaleWinBound,scaleNumUpTo,scaleLenLocal"
+                 "-DVECTOR_FUNCS=scaleInside,stepWin,scaleNum,addNum,addLen,scaleNumBound,scaleWinBound,scaleNumUpTo,scaleLenLocal,localLen,localWhile,localCompound,localThree"
+                 "-DVERSIONED_FUNCS=localDown,localStep2,paramDown,paramStep3"
                  "-DSCALAR_FUNCS=sumInside,sumWin,dotInside"
                  "-DVECTOR_LOOPS=stencilTwice:2,stencilCalls:2"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/array-loop-vectorize-ir.cmake")
@@ -10103,7 +10104,8 @@ add_test(NAME test-array-loop-vectorize-dl-ir
                  "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00array_loop_vectorize_dl.ts"
                  "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}"
                  "-DMODELS=gc,rc,none,own"
-                 "-DVECTOR_FUNCS=scaleLocal,addLenDl,scaleLenLocalDl"
+                 "-DVECTOR_FUNCS=scaleLocal,addLenDl,scaleLenLocalDl,localLenDl,localWhileDl,localCompoundDl,localThreeDl"
+                 "-DVERSIONED_FUNCS=localDownDl,localStep2Dl,paramDownDl,paramStep3Dl"
                  "-DVECTOR_INLINED_FUNCS=scaleHeld,scaleHeldLocal"
                  -DDEFAULT_LIB=ON
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/array-loop-vectorize-ir.cmake")
@@ -11436,6 +11438,21 @@ tslang_add_import_tests(import-source-export-const "${import_source_dir}" import
 # "'let' does not have initializer" warning for it
 set_tests_properties(test-compile-shared-import-source-export-const test-jit-shared-import-source-export-const
                      PROPERTIES FAIL_REGULAR_EXPRESSION "does not have initializer|Stack dump|Assertion failed")
+# An exported const of a literal (#2486): a loop it bounds loads nothing in the loop and is vectorized, in the module
+# that declares it and in one that imports it
+tslang_add_test(NAME test-jit-import-source-literal-const COMMAND test-runner -jit "${import_source_dir}/import_literal_const.ts")
+tslang_add_import_tests(import-source-literal-const "${import_source_dir}" import_literal_const literal_const_module)
+foreach(literal_const_case "module;literal_const_module;addHere" "importer;import_literal_const;addImported")
+    list(GET literal_const_case 0 literal_const_name)
+    list(GET literal_const_case 1 literal_const_file)
+    list(GET literal_const_case 2 literal_const_function)
+    add_test(NAME test-import-source-literal-const-${literal_const_name}-ir
+             COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                     "-DFILE=${import_source_dir}/${literal_const_file}.ts"
+                     "-DMODELS=gc,rc,none,own"
+                     "-DSHAPES=${literal_const_function}|must|<[0-9]+ x float>,${literal_const_function}|not|load i32[,] ptr @"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
+endforeach()
 
 # The JIT cache (--emit=jit, on by default): each .ts module imported is an object of its own,
 # loaded beside the program's - imported through two others and initialized first; and a program
@@ -12609,13 +12626,36 @@ add_test(NAME test-quick-shapes-defaultlib-ir
          COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
                  "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00quick_shapes_ir_dl.ts"
                  "-DMODELS=gc,rc,none,own"
-                 "-DSHAPES=low|not|@Math,zeros|not|@Math,whole|not|@Math,tests|not|call i1,hash|not|fptosi,countSpaces|must|<[0-9]+ x i8>,fillBytes|must|mul <[0-9]+ x i8>,fillKnown|must|mul <[0-9]+ x i8>"
+                 "-DSHAPES=low|not|@Math,zeros|not|@Math,whole|not|@Math,square|not|@Math,square|not|pow,square|must|fmul,waves|not|@Math,tests|not|call i1,hash|not|fptosi,countSpaces|must|<[0-9]+ x i8>,fillBytes|must|mul <[0-9]+ x i8>,fillKnown|must|mul <[0-9]+ x i8>"
                  -DREQUIRES_DEFAULT_LIB=ON
                  "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build,${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
 set_tests_properties(test-quick-shapes-defaultlib-ir PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+# A whole number kept in a `number` (#2491): a hash under a mask, a `number` index against an array's length and the
+# remainder by a power of two held against a constant are worked out in integers; what is not exact stays a double
+add_test(NAME test-whole-number-kept-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00whole_number_kept.ts"
+                 "-DMODELS=gc,rc,none,own"
+                 "-DSHAPES=hashMasked|not|fmul,hashSigned|not|fmul,hashUnsigned|not|fmul,mixed|not|fmul,mixed|not|fsub,hashInexact|must|fmul,scaleByNumber|not|fptosi,sumByNumber|not|fptosi,even|not|frem,odd|not|frem,isMinusOne|not|frem,threeOfFour|not|frem,byMinusTwo|not|frem,countEven|not|frem,half|must|frem,ofThree|must|frem"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
+# -mm=rc: a value read from a field is held across a call that assigns the field (#2492). (Under own the read is a
+# borrow the call may end: a compile error.)
+foreach(mm gc rc none)
+    tslang_add_test(NAME test-jit-00rc_read_before_call-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00rc_read_before_call.ts")
+    tslang_add_test(NAME test-compile-00rc_read_before_call-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00rc_read_before_call.ts")
+endforeach()
+# A function with a `try` is inlined (#2489). Windows only: there it was kept out of line, and elsewhere the handlers
+# are landing pads, whose size the inliner weighs in its own way.
+if(WIN32)
+    add_test(NAME test-inline-with-handlers-ir
+             COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                     "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00inline_with_handlers.ts"
+                     "-DMODELS=gc,rc,none,own" "-DSHAPES=doubles|not|checked[(],counts|not|counted[(]"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
+endif()
 foreach(mm gc rc none own)
-    foreach(name 00string_equality 00integer_sum 00quick_shapes_ir 00integer_remainder 00character_text 00instance_of_table 00loop_object)
+    foreach(name 00string_equality 00integer_sum 00quick_shapes_ir 00integer_remainder 00character_text 00instance_of_table 00loop_object 00whole_number_kept 00inline_with_handlers)
         tslang_add_test(NAME test-jit-${name}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${name}.ts")
         tslang_add_test(NAME test-compile-${name}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${name}.ts")
     endforeach()
@@ -12705,6 +12745,14 @@ tslang_add_test(NAME test-jit-00string_append_builder-none COMMAND test-runner -
 tslang_add_test(NAME test-compile-00string_append_builder-none COMMAND test-runner -mm=none "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder.ts")
 tslang_add_test(NAME test-jit-00string_append_builder-own COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder.ts")
 tslang_add_test(NAME test-compile-00string_append_builder-own COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder.ts")
+tslang_add_test(NAME test-jit-00string_append_field-gc COMMAND test-runner -jit -mm=gc "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_field.ts")
+tslang_add_test(NAME test-compile-00string_append_field-gc COMMAND test-runner -mm=gc "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_field.ts")
+tslang_add_test(NAME test-jit-00string_append_field-rc COMMAND test-runner -jit -mm=rc "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_field.ts")
+tslang_add_test(NAME test-compile-00string_append_field-rc COMMAND test-runner -mm=rc "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_field.ts")
+tslang_add_test(NAME test-jit-00string_append_field-none COMMAND test-runner -jit -mm=none "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_field.ts")
+tslang_add_test(NAME test-compile-00string_append_field-none COMMAND test-runner -mm=none "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_field.ts")
+tslang_add_test(NAME test-jit-00string_append_field-own COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_field.ts")
+tslang_add_test(NAME test-compile-00string_append_field-own COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_field.ts")
 tslang_add_test(NAME test-jit-00string_append_builder_async-gc COMMAND test-runner -jit -mm=gc "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder_async.ts")
 tslang_add_test(NAME test-compile-00string_append_builder_async-gc COMMAND test-runner -mm=gc "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder_async.ts")
 tslang_add_test(NAME test-jit-00string_append_builder_async-rc COMMAND test-runner -jit -mm=rc "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder_async.ts")
