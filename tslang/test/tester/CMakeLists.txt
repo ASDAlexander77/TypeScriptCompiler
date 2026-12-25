@@ -12639,6 +12639,14 @@ add_test(NAME test-whole-number-kept-ir
                  "-DMODELS=gc,rc,none,own"
                  "-DSHAPES=hashMasked|not|fmul,hashSigned|not|fmul,hashUnsigned|not|fmul,mixed|not|fmul,mixed|not|fsub,hashInexact|must|fmul,scaleByNumber|not|fptosi,sumByNumber|not|fptosi,even|not|frem,odd|not|frem,isMinusOne|not|frem,threeOfFour|not|frem,byMinusTwo|not|frem,countEven|not|frem,half|must|frem,ofThree|must|frem"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
+# A count kept in a `number` (#2495) is counted in an integer where the passes of its loops are known; a count that
+# may leave 2^53, goes by a fraction, or is read inside a loop of no known length stays a double
+add_test(NAME test-number-count-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00number_count.ts"
+                 "-DMODELS=gc,rc,none,own"
+                 "-DSHAPES=countEven|not|fadd,halvings|not|fadd,upDown|not|fadd,upDownByTwo|not|fadd,upDownByTwo|not|fsub,text|not|fadd,sumOfLengths|not|fadd,pastExact|must|fadd,pastExactDown|must|fadd,pastExactByTwo|must|fadd,bigSteps|must|fadd,byHalves|must|fadd,longestRun|must|fadd"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
 # -mm=rc: a value read from a field is held across a call that assigns the field (#2492). (Under own the read is a
 # borrow the call may end: a compile error.)
 foreach(mm gc rc none)
@@ -12655,7 +12663,7 @@ if(WIN32)
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
 endif()
 foreach(mm gc rc none own)
-    foreach(name 00string_equality 00integer_sum 00quick_shapes_ir 00integer_remainder 00character_text 00instance_of_table 00loop_object 00whole_number_kept 00inline_with_handlers)
+    foreach(name 00string_equality 00integer_sum 00quick_shapes_ir 00integer_remainder 00character_text 00instance_of_table 00loop_object 00whole_number_kept 00inline_with_handlers 00number_count)
         tslang_add_test(NAME test-jit-${name}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${name}.ts")
         tslang_add_test(NAME test-compile-${name}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${name}.ts")
     endforeach()

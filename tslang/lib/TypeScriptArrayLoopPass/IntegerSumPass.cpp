@@ -4,6 +4,9 @@
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Analysis/AssumptionCache.h"
+#include "llvm/Analysis/LoopInfo.h"
+#include "llvm/Analysis/ScalarEvolution.h"
+#include "llvm/Analysis/ScalarEvolutionExpressions.h"
 #include "llvm/Analysis/SimplifyQuery.h"
 #include "llvm/Analysis/ValueTracking.h"
 #include "llvm/IR/ConstantRange.h"
@@ -17,6 +20,7 @@
 #include "llvm/Transforms/Utils/Local.h"
 
 #include <algorithm>
+#include <functional>
 #include <optional>
 
 using namespace llvm;
@@ -41,9 +45,44 @@ struct Bounds
 class WholeNumbers
 {
   public:
-    WholeNumbers(Function &function, AssumptionCache &ac, DominatorTree &dt) : function(function), ac(ac), dt(dt)
+    WholeNumbers(Function &function, FunctionAnalysisManager &fam, AssumptionCache &ac, DominatorTree &dt)
+        : function(function), fam(fam), ac(ac), dt(dt)
     {
     }
+
+    // A count (#2495): `let c: number = 0; ... c++`, `sum += a.length`. A `number` that comes round its loops as
+    // itself, or itself and a whole number more or less, has no bound in its own test, but one in how many times
+    // its sums can run: the passes of the loops they are in, where those are known. Its values, when it is one:
+    // what comes round (`members`) is then known as whole numbers between the bounds.
+    // (The same for a value that comes round with no sum: the most of several, the last one.)
+    bool isCount(PHINode *root)
+    {
+        auto &loops = fam.getResult<LoopAnalysis>(function);
+        if (!root->getType()->isDoubleTy() || !loops.isLoopHeader(root->getParent()) || known.count(root) ||
+            !counting.insert(root).second)
+        {
+            return false;
+        }
+
+        SmallVector<Instruction *, 16> members;
+        auto counted = count(root, loops, members);
+        counting.erase(root);
+        if (!counted)
+        {
+            return false;
+        }
+
+        for (auto *member : members)
+        {
+            known[member] = counted;
+        }
+
+        counts.push_back(std::move(members));
+        return true;
+    }
+
+    // the counts found, each with the values it comes round as
+    SmallVector<SmallVector<Instruction *, 16>, 4> counts;
 
     std::optional<Bounds> boundsOf(Value *number, unsigned depth = 0)
     {
@@ -88,6 +127,7 @@ class WholeNumbers
         {
             auto *whole = PHINode::Create(int64, phi->getNumIncomingValues(), phi->getName() + ".whole", phi->getIterator());
             integers[number] = whole;
+            numbers[whole] = number;
             for (unsigned index = 0; index < phi->getNumIncomingValues(); index++)
             {
                 whole->addIncoming(integerOf(phi->getIncomingValue(index)), phi->getIncomingBlock(index));
@@ -129,6 +169,7 @@ class WholeNumbers
         }
 
         integers[number] = whole;
+        numbers[whole] = number;
         return whole;
     }
 
@@ -180,6 +221,12 @@ class WholeNumbers
                 return std::nullopt;
             }
 
+            // (the integer made here of a whole number, made a double again: `x == Math.trunc(x)` before x is printed)
+            if (auto found = numbers.find(integer); found != numbers.end())
+            {
+                return boundsOf(found->second, depth + 1);
+            }
+
             // (an array's length, and its capacity: no more than 2^32 - 1 and twice that, ArrayLayout)
             if (isHeaderRead(integer))
             {
@@ -215,6 +262,11 @@ class WholeNumbers
             if (auto counted = boundsOfCounter(phi, depth))
             {
                 return counted;
+            }
+
+            if (isCount(phi))
+            {
+                return known[phi];
             }
 
             std::optional<Bounds> all;
@@ -392,7 +444,281 @@ class WholeNumbers
         return std::nullopt;
     }
 
+    static bool isCarrier(Value *value)
+    {
+        auto *instruction = dyn_cast<Instruction>(value);
+        return instruction && instruction->getType()->isDoubleTy() &&
+               (isa<PHINode>(instruction) || isa<SelectInst>(instruction) || instruction->getOpcode() == Instruction::FAdd ||
+                instruction->getOpcode() == Instruction::FSub);
+    }
+
+    // (the values of a carrier that may be the count itself: a select's condition is not one)
+    static iterator_range<User::op_iterator> carried(Instruction *carrier)
+    {
+        return isa<SelectInst>(carrier) ? make_range(carrier->op_begin() + 1, carrier->op_end()) : carrier->operands();
+    }
+
+    std::optional<Bounds> count(PHINode *root, LoopInfo &loops, SmallVectorImpl<Instruction *> &members)
+    {
+        // what the count is made of, and of that what the count comes back to
+        SmallVector<Instruction *, 16> reached{root};
+        SmallPtrSet<Instruction *, 16> seen{root};
+        for (unsigned index = 0; index < reached.size(); index++)
+        {
+            for (auto &operand : carried(reached[index]))
+            {
+                if (isCarrier(operand.get()) && seen.insert(cast<Instruction>(operand.get())).second)
+                {
+                    if (reached.size() >= 48)
+                    {
+                        return std::nullopt;
+                    }
+
+                    reached.push_back(cast<Instruction>(operand.get()));
+                }
+            }
+        }
+
+        SmallPtrSet<Instruction *, 16> in{root};
+        for (auto changed = true; changed;)
+        {
+            changed = false;
+            for (auto *carrier : reached)
+            {
+                if (!in.count(carrier) && any_of(carried(carrier), [&](Use &operand) {
+                        auto *instruction = dyn_cast<Instruction>(operand.get());
+                        return instruction && in.count(instruction);
+                    }))
+                {
+                    in.insert(carrier);
+                    changed = true;
+                }
+            }
+        }
+
+        // (the root is in: it must come back to itself through one of the others)
+        auto isIn = [&](Value *value) {
+            auto *instruction = dyn_cast<Instruction>(value);
+            return instruction && in.count(instruction);
+        };
+        if (none_of(root->incoming_values(), [&](Use &incoming) { return isIn(incoming.get()); }))
+        {
+            return std::nullopt;
+        }
+
+        // the loops the count comes round: each has a value of it that meets in its header
+        SmallPtrSet<Loop *, 4> round;
+        for (auto *carrier : reached)
+        {
+            if (in.count(carrier) && isa<PHINode>(carrier) && loops.isLoopHeader(carrier->getParent()))
+            {
+                round.insert(loops.getLoopFor(carrier->getParent()));
+            }
+        }
+
+        // Nothing comes round but through a header: with the headers' values out, no value of the count is made of
+        // itself (a way round that LoopInfo knows no loop for has no number of passes).
+        SmallPtrSet<Instruction *, 16> done;
+        SmallPtrSet<Instruction *, 16> open;
+        std::function<bool(Instruction *)> isRound = [&](Instruction *carrier) {
+            if (done.count(carrier) || (isa<PHINode>(carrier) && loops.isLoopHeader(carrier->getParent())))
+            {
+                return false;
+            }
+
+            if (!open.insert(carrier).second)
+            {
+                return true;
+            }
+
+            for (auto &operand : carried(carrier))
+            {
+                if (isIn(operand.get()) && isRound(cast<Instruction>(operand.get())))
+                {
+                    return true;
+                }
+            }
+
+            open.erase(carrier);
+            done.insert(carrier);
+            return false;
+        };
+
+        auto &se = fam.getResult<ScalarEvolutionAnalysis>(function);
+        // `for (let i = 0; i < a.length; i++)`: an `int` counter may wrap, so the loop has no most passes. But its one
+        // way out is a test of the counter against what the loop does not change, which says the same again
+        // every 2^32 passes: the loop is left within those, or never. A count read only after such a loop is
+        // read after no more than those passes.
+        SmallPtrSet<Loop *, 4> orNever;
+        auto passesOrNever = [&](Loop *loop) -> std::optional<int64_t> {
+            auto *exiting = loop->getExitingBlock();
+            auto *branch = exiting ? dyn_cast<CondBrInst>(exiting->getTerminator()) : nullptr;
+            auto *test = branch ? dyn_cast<ICmpInst>(branch->getCondition()) : nullptr;
+            if (!test || !test->getOperand(0)->getType()->isIntegerTy())
+            {
+                return std::nullopt;
+            }
+
+            for (unsigned index = 0; index < 2; index++)
+            {
+                auto *counter = se.getSCEV(test->getOperand(index));
+                while (auto *cast = dyn_cast<SCEVCastExpr>(counter))
+                {
+                    counter = cast->getOperand();
+                }
+
+                auto *steps = dyn_cast<SCEVAddRecExpr>(counter);
+                if (steps && steps->getLoop() == loop && steps->isAffine() && isa<SCEVConstant>(steps->getStepRecurrence(se)) &&
+                    se.isLoopInvariant(steps->getStart(), loop) && se.getTypeSizeInBits(steps->getType()) <= 32 &&
+                    se.isLoopInvariant(se.getSCEV(test->getOperand(1 - index)), loop))
+                {
+                    orNever.insert(loop);
+                    return int64_t(1) << se.getTypeSizeInBits(steps->getType());
+                }
+            }
+
+            return std::nullopt;
+        };
+
+        // how many times a block of the count's runs for one entry to the outermost loop the count comes round
+        auto runsOf = [&](BasicBlock *block) -> std::optional<int64_t> {
+            SmallVector<Loop *, 4> around;
+            auto last = 0u;
+            for (auto *loop = loops.getLoopFor(block); loop; loop = loop->getParentLoop())
+            {
+                around.push_back(loop);
+                if (round.count(loop))
+                {
+                    last = around.size();
+                }
+            }
+
+            if (last == 0)
+            {
+                return std::nullopt;
+            }
+
+            int64_t runs = 1;
+            for (auto *loop : make_range(around.begin(), around.begin() + last))
+            {
+                auto *known = dyn_cast<SCEVConstant>(se.getConstantMaxBackedgeTakenCount(loop));
+                auto passes = known && known->getAPInt().getActiveBits() <= 53
+                                  ? std::optional<int64_t>(static_cast<int64_t>(known->getAPInt().getZExtValue()) + 1)
+                                  : passesOrNever(loop);
+                if (!passes || MulOverflow(runs, *passes, runs) || runs > Exact)
+                {
+                    return std::nullopt;
+                }
+            }
+
+            return runs;
+        };
+
+        std::optional<Bounds> first;
+        int64_t down = 0;
+        int64_t up = 0;
+        auto endless = false;
+        for (auto *carrier : reached)
+        {
+            if (!in.count(carrier))
+            {
+                continue;
+            }
+
+            if (isRound(carrier))
+            {
+                return std::nullopt;
+            }
+
+            if (isa<PHINode>(carrier) || isa<SelectInst>(carrier))
+            {
+                // one of several: the count, or a value it starts from
+                for (auto &operand : carried(carrier))
+                {
+                    if (isIn(operand.get()))
+                    {
+                        continue;
+                    }
+
+                    auto from = boundsOf(operand.get(), 1);
+                    if (!from)
+                    {
+                        return std::nullopt;
+                    }
+
+                    first = first ? Bounds{std::min(first->low, from->low), std::max(first->high, from->high)} : *from;
+                }
+
+                continue;
+            }
+
+            // the count and a whole number more (or less), each time this runs
+            auto isSum = carrier->getOpcode() == Instruction::FAdd;
+            auto countFirst = isIn(carrier->getOperand(0));
+            if (isIn(carrier->getOperand(countFirst ? 1 : 0)) || (!isSum && !countFirst))
+            {
+                return std::nullopt;
+            }
+
+            auto step = boundsOf(carrier->getOperand(countFirst ? 1 : 0), 1);
+            if (!step)
+            {
+                return std::nullopt;
+            }
+
+            auto low = isSum ? step->low : -step->high;
+            auto high = isSum ? step->high : -step->low;
+            auto runs = runsOf(carrier->getParent());
+            int64_t most;
+            if (!runs || MulOverflow(std::min<int64_t>(low, 0), *runs, most) || AddOverflow(down, most, down) ||
+                down < -Exact || MulOverflow(std::max<int64_t>(high, 0), *runs, most) || AddOverflow(up, most, up) ||
+                up > Exact)
+            {
+                endless = true;
+            }
+        }
+
+        if (!first)
+        {
+            return std::nullopt;
+        }
+
+        // (read only after a loop that is left within its passes or never)
+        for (auto *carrier : reached)
+        {
+            if (!in.count(carrier) || orNever.empty())
+            {
+                continue;
+            }
+
+            for (auto *user : carrier->users())
+            {
+                auto *reader = dyn_cast<Instruction>(user);
+                if (!reader || (!in.count(reader) && any_of(orNever, [&](Loop *loop) { return loop->contains(reader); })))
+                {
+                    return std::nullopt;
+                }
+            }
+        }
+
+        auto counted = endless ? std::nullopt : inside(first->low + down, first->high + up);
+        if (counted)
+        {
+            for (auto *carrier : reached)
+            {
+                if (in.count(carrier))
+                {
+                    members.push_back(carrier);
+                }
+            }
+        }
+
+        return counted;
+    }
+
     Function &function;
+    FunctionAnalysisManager &fam;
+    SmallPtrSet<PHINode *, 4> counting;
     AssumptionCache &ac;
     DominatorTree &dt;
     DenseMap<Value *, std::optional<Bounds>> known;
@@ -400,6 +726,7 @@ class WholeNumbers
     // (what does not hold is worked out again from each place that asks: no more than this much of it)
     unsigned asked = 0;
     DenseMap<Value *, Value *> integers;
+    DenseMap<Value *, Value *> numbers;
 };
 
 // arithmetic, or a value that comes from two places: what InstCombine does not make an integer by itself
@@ -453,6 +780,12 @@ Value *testOf(WholeNumbers &whole, FCmpInst *test, Value *number, const Bounds &
     if (!constant || constant->isNaN())
     {
         return nullptr;
+    }
+
+    // (`x != x`, the test for a NaN before a number is printed: a whole number is none)
+    if (test->getPredicate() == FCmpInst::FCMP_UNO || test->getPredicate() == FCmpInst::FCMP_ORD)
+    {
+        return ConstantInt::getBool(test->getContext(), test->getPredicate() == FCmpInst::FCMP_ORD);
     }
 
     auto predicate = integerPredicateOf(numberFirst ? test->getPredicate() : test->getSwappedPredicate());
@@ -617,6 +950,8 @@ PreservedAnalyses ts::IntegerSumPass::run(Function &F, FunctionAnalysisManager &
 
     // what reads a worked whole number as an integer, or tests it against a constant
     SmallVector<Instruction *, 8> reads;
+    // a `number` that comes round a loop
+    SmallVector<PHINode *, 8> rounds;
     for (auto &instruction : instructions(F))
     {
         if ((isa<FPToSIInst>(instruction) || isa<FPToUIInst>(instruction)) && instruction.getType()->isIntegerTy() &&
@@ -630,9 +965,17 @@ PreservedAnalyses ts::IntegerSumPass::run(Function &F, FunctionAnalysisManager &
         {
             reads.push_back(&instruction);
         }
+        else if (auto *phi = dyn_cast<PHINode>(&instruction); phi && phi->getType()->isDoubleTy() &&
+                                                              any_of(phi->incoming_values(), [](Use &incoming) {
+                                                                  auto *from = dyn_cast<Instruction>(incoming.get());
+                                                                  return from && isWorked(from);
+                                                              }))
+        {
+            rounds.push_back(phi);
+        }
     }
 
-    if (reads.empty())
+    if (reads.empty() && rounds.empty())
     {
         if (!changed)
         {
@@ -646,25 +989,32 @@ PreservedAnalyses ts::IntegerSumPass::run(Function &F, FunctionAnalysisManager &
 
     auto &ac = FAM.getResult<AssumptionAnalysis>(F);
     auto &dt = FAM.getResult<DominatorTreeAnalysis>(F);
-    WholeNumbers whole(F, ac, dt);
+    WholeNumbers whole(F, FAM, ac, dt);
     SmallVector<WeakTrackingVH, 8> dead;
-    for (auto *read : reads)
-    {
+    SmallPtrSet<Instruction *, 8> taken;
+    auto read = [&](Instruction *read) {
         if (auto *test = dyn_cast<FCmpInst>(read); test && !isa<ConstantFP>(test->getOperand(0)) && !isa<ConstantFP>(test->getOperand(1)))
         {
             // two whole numbers, one of them worked: `i < a.length` of a `number` i
             auto left = whole.boundsOf(test->getOperand(0));
             auto right = left ? whole.boundsOf(test->getOperand(1)) : std::nullopt;
             auto predicate = right ? integerPredicateOf(test->getPredicate()) : std::nullopt;
-            if (predicate)
+            if (right && (test->getPredicate() == FCmpInst::FCMP_UNO || test->getPredicate() == FCmpInst::FCMP_ORD))
+            {
+                test->replaceAllUsesWith(ConstantInt::getBool(test->getContext(), test->getPredicate() == FCmpInst::FCMP_ORD));
+                dead.push_back(test);
+                taken.insert(test);
+            }
+            else if (predicate)
             {
                 IRBuilder<> builder(test);
                 test->replaceAllUsesWith(
                     builder.CreateICmp(*predicate, whole.integerOf(test->getOperand(0)), whole.integerOf(test->getOperand(1))));
                 dead.push_back(test);
+                taken.insert(test);
             }
 
-            continue;
+            return;
         }
 
         if (auto *test = dyn_cast<FCmpInst>(read))
@@ -673,7 +1023,7 @@ PreservedAnalyses ts::IntegerSumPass::run(Function &F, FunctionAnalysisManager &
             auto *number = test->getOperand(numberFirst ? 0 : 1);
             if (!isWorked(number) || !isa<ConstantFP>(test->getOperand(numberFirst ? 1 : 0)))
             {
-                continue;
+                return;
             }
 
             auto bounds = whole.boundsOf(number);
@@ -682,9 +1032,10 @@ PreservedAnalyses ts::IntegerSumPass::run(Function &F, FunctionAnalysisManager &
             {
                 test->replaceAllUsesWith(integerTest);
                 dead.push_back(test);
+                taken.insert(test);
             }
 
-            continue;
+            return;
         }
 
         auto *number = read->getOperand(0);
@@ -692,12 +1043,71 @@ PreservedAnalyses ts::IntegerSumPass::run(Function &F, FunctionAnalysisManager &
         // (an unsigned integer of a negative number is no value: left as it is)
         if (!bounds || (isa<FPToUIInst>(read) && bounds->low < 0))
         {
-            continue;
+            return;
         }
 
         IRBuilder<> builder(read);
         read->replaceAllUsesWith(builder.CreateTrunc(whole.integerOf(number), read->getType()));
         dead.push_back(read);
+        taken.insert(read);
+    };
+
+    for (auto *one : reads)
+    {
+        read(one);
+    }
+
+    // The counts, after the tests: a loop of a `number` counter has its passes counted once its test is one of
+    // integers. A count is kept as an integer, and is a double where something else reads it.
+    for (auto *root : rounds)
+    {
+        whole.boundsOf(root);
+    }
+
+    auto counted = !whole.counts.empty();
+    // (by index: no count is found while these are rewritten, but a bound may be asked)
+    for (unsigned index = 0; index < whole.counts.size(); index++)
+    {
+        auto members = whole.counts[index];
+        SmallPtrSet<Instruction *, 16> in(members.begin(), members.end());
+        for (auto *member : members)
+        {
+            SmallVector<Use *, 8> uses;
+            for (auto &use : member->uses())
+            {
+                auto *user = dyn_cast<Instruction>(use.getUser());
+                if (user && !in.count(user) && !taken.count(user))
+                {
+                    uses.push_back(&use);
+                }
+            }
+
+            for (auto *use : uses)
+            {
+                auto *user = cast<Instruction>(use->getUser());
+                // (a test or an integer of it is read as one below)
+                if (isa<FCmpInst>(user) || isa<FPToSIInst>(user) || isa<FPToUIInst>(user))
+                {
+                    continue;
+                }
+
+                auto *phi = dyn_cast<PHINode>(user);
+                IRBuilder<> builder(phi ? phi->getIncomingBlock(*use)->getTerminator() : user);
+                use->set(builder.CreateSIToFP(whole.integerOf(member), member->getType()));
+                changed = true;
+            }
+        }
+    }
+
+    if (counted)
+    {
+        for (auto *one : reads)
+        {
+            if (!taken.count(one))
+            {
+                read(one);
+            }
+        }
     }
 
     for (auto &read : dead)
