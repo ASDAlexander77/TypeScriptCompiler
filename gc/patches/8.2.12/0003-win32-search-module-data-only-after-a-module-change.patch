@@ -1,0 +1,108 @@
+tslang: Windows, the data segments of the loaded modules are looked for again
+only after a module was loaded or unloaded.
+
+At the start of every collection the roots of the loaded modules were dropped
+and found again by asking VirtualQuery about every region of the address space
+(GC_register_dynamic_libraries). In a program that allocates in a small heap,
+and so collects often, that was a third of its time. The loader is now asked to
+tell when the set of modules changes (LdrRegisterDllNotification, registered in
+GC_init), and the search is made only then. Where the loader cannot be asked, or
+with GC_SEARCH_MODULES_ALWAYS set in the environment, it is made every time, as
+before.
+
+diff --git a/include/private/gc_priv.h b/include/private/gc_priv.h
+index 84e00fc..8346f5b 100644
+--- a/include/private/gc_priv.h
++++ b/include/private/gc_priv.h
+@@ -2152,6 +2152,9 @@ GC_INNER void GC_exclude_static_roots_inner(void *start, void *finish);
+                 /* Add dynamic library data sections to the root set. */
+ #endif
+ GC_INNER void GC_cond_register_dynamic_libraries(void);
++#if defined(MSWIN32) && !defined(MSWINCE) && !defined(MSWIN_XBOX1)
++  GC_INNER void GC_watch_modules(void); /* tslang, see mark_rts.c */
++#endif
+                 /* Remove and reregister dynamic libraries if we're     */
+                 /* configured to do that at each GC.                    */
+ 
+diff --git a/mark_rts.c b/mark_rts.c
+index 6f137c0..7c65a71 100644
+--- a/mark_rts.c
++++ b/mark_rts.c
+@@ -859,11 +859,63 @@ STATIC void GC_push_current_stack(ptr_t cold_gc_frame,
+ 
+ GC_INNER void (*GC_push_typed_structures)(void) = 0;
+ 
++#if defined(MSWIN32) && !defined(MSWINCE) && !defined(MSWIN_XBOX1)
++  /* tslang: the data segments of the loaded modules are looked for     */
++  /* again only after a module was loaded or unloaded.  The search,     */
++  /* GC_register_dynamic_libraries, asks VirtualQuery about every       */
++  /* region of the address space, and was made at the start of every    */
++  /* collection: a third of the time of a program that allocates in a   */
++  /* small heap.  A module's writable image pages stay where they are   */
++  /* while it is loaded, so the roots found last time are still right.  */
++  /* The loader tells when the set of modules changes                   */
++  /* (LdrRegisterDllNotification); where it cannot be asked to, the     */
++  /* search is made every time, as before.                              */
++  static volatile LONG GC_modules_changed = 1;
++  static int GC_modules_watched = 0; /* 1: the loader notifies; -1: it does not */
++
++  static VOID CALLBACK GC_module_notification(ULONG reason, const void *data,
++                                              void *context)
++  {
++    (void)reason;
++    (void)data;
++    (void)context;
++    (void)InterlockedExchange(&GC_modules_changed, 1);
++  }
++
++  /* Called once, from GC_init: it takes the loader's lock, which a     */
++  /* stopped thread may hold during a collection.                       */
++  GC_INNER void GC_watch_modules(void)
++  {
++    typedef VOID (CALLBACK *notify_fn)(ULONG, const void *, void *);
++    typedef LONG (NTAPI *register_fn)(ULONG, notify_fn, void *, void **);
++    HMODULE ntdll;
++    register_fn reg = 0;
++    void *cookie = NULL;
++
++    if (GC_modules_watched != 0) return;
++    GC_modules_watched = -1;
++    if (GETENV("GC_SEARCH_MODULES_ALWAYS") != NULL) return;
++    ntdll = GetModuleHandleA("ntdll.dll");
++    if (ntdll != NULL)
++      reg = (register_fn)(word)GetProcAddress(ntdll,
++                                            "LdrRegisterDllNotification");
++    if (reg != 0 && reg(0, GC_module_notification, NULL, &cookie) == 0)
++      GC_modules_watched = 1;
++  }
++#endif
++
+ GC_INNER void GC_cond_register_dynamic_libraries(void)
+ {
+ # if (defined(DYNAMIC_LOADING) && !defined(MSWIN_XBOX1)) \
+      || defined(CYGWIN32) || defined(MSWIN32) || defined(MSWINCE) \
+      || defined(PCR)
++#   if defined(MSWIN32) && !defined(MSWINCE) && !defined(MSWIN_XBOX1)
++      /* The flag is taken before the search: a module loaded while it  */
++      /* runs sets it again.                                            */
++      if (GC_modules_watched > 0 && !GC_no_dls
++          && InterlockedExchange(&GC_modules_changed, 0) == 0)
++        return;
++#   endif
+     GC_remove_tmp_roots();
+     if (!GC_no_dls) GC_register_dynamic_libraries();
+ # else
+diff --git a/misc.c b/misc.c
+index c827d9b..08f838c 100644
+--- a/misc.c
++++ b/misc.c
+@@ -1034,6 +1034,9 @@ GC_API void GC_CALL GC_init(void)
+     GC_setpagesize();
+ #   ifdef MSWIN32
+       GC_init_win32();
++#     if !defined(MSWINCE) && !defined(MSWIN_XBOX1)
++        GC_watch_modules(); /* tslang, see mark_rts.c */
++#     endif
+ #   endif
+ #   ifdef GC_READ_ENV_FILE
+       GC_envfile_init();
