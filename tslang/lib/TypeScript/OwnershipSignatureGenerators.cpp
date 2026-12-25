@@ -660,6 +660,17 @@ namespace own_signature
                 continue;
             }
 
+            // ...or a value of its own (TSLANG 2476): an object it makes that reads an argument where the argument
+            // is, by an address the object does not own (`new View(<Opaque>s, s.length)`, the default library's
+            // `exec`, whose result reads the searched text). Nothing in the body shows that, so the signature is
+            // taken at its word: it only holds the callers to more. The result has to be the caller's to own,
+            // as the bound's other half says (OWN_FRESH_RESULT_ATTR_NAME on each call): not a borrow of an
+            // argument, nor a record of borrows, which `@lends` says.
+            auto local = factsLocal.find(funcOp);
+            auto ownResult = funcOp.getFunctionType().getNumResults() == 1 && local != factsLocal.end() &&
+                             local->second.borrows.empty() && !local->second.record && !local->second.itself;
+            auto makes = false;
+
             llvm::SmallVector<int32_t> found;
             auto forwards = true;
             for (auto value : returnedValues(funcOp))
@@ -673,6 +684,12 @@ namespace own_signature
                 auto known = call ? calleesOf.find(call) : calleesOf.end();
                 if (known == calleesOf.end())
                 {
+                    if (ownResult)
+                    {
+                        makes = true;
+                        continue;
+                    }
+
                     forwards = false;
                     break;
                 }
@@ -686,6 +703,13 @@ namespace own_signature
 
                 if (bounded.empty())
                 {
+                    // a call that bounds nothing: a constructor's, or a function's that makes the object
+                    if (ownResult)
+                    {
+                        makes = true;
+                        continue;
+                    }
+
                     forwards = false;
                     break;
                 }
@@ -704,6 +728,16 @@ namespace own_signature
                     {
                         found.push_back(param);
                     }
+                }
+            }
+
+            if (forwards && makes)
+            {
+                // what it forwards is within what it says, or the two differ (20861)
+                auto says = declared(funcOp, OWN_DECLARED_BORROWS_ATTR_NAME);
+                if (llvm::all_of(found, [&](int32_t param) { return llvm::is_contained(says, param); }))
+                {
+                    found.assign(says.begin(), says.end());
                 }
             }
 

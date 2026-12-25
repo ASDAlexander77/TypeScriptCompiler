@@ -4634,6 +4634,10 @@ add_test(NAME test-compile-shared-import-own-markers-outlives
          COMMAND test-runner -shared -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/import_own_markers_outlives.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/export_own_markers.ts")
 set_tests_properties(test-compile-shared-import-own-markers-outlives PROPERTIES PASS_REGULAR_EXPRESSION "borrows its generator's arguments (and )?cannot be stored, returned or captured"
                                                                               FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+add_test(NAME test-compile-shared-import-own-markers-view-outlives
+         COMMAND test-runner -shared -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/import_own_markers_view_outlives.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/export_own_markers.ts")
+set_tests_properties(test-compile-shared-import-own-markers-view-outlives PROPERTIES PASS_REGULAR_EXPRESSION "borrows the arguments it was made from (and )?cannot be stored, returned or captured"
+                                                                                   FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
 add_test(NAME test-compile-shared-import-own-markers-lent-outlives
          COMMAND test-runner -shared -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/import_own_markers_lent_outlives.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/export_own_markers.ts")
 set_tests_properties(test-compile-shared-import-own-markers-lent-outlives PROPERTIES PASS_REGULAR_EXPRESSION "borrows a call's result but is used here after it may be released or overwritten"
@@ -10711,8 +10715,12 @@ set(own_error_cases
     "own_err_override_imported_class|:5:60: error: '[^']*' is a parameter, kept here, but -mm=own cannot make the callers of 'Der[.]keep' give it up"
     "own_err_string_kept_param_known|:12:11: error: '[^']*' is used here after its value was moved"
     "own_err_keeps_mismatch|'@keeps' of 'Pair.constructor' names 'a', but its body keeps 'b'"
-    "own_err_borrows_not_generator|'@borrows' of 'copyOf' names 'w', but it neither makes a generator whose state borrows its arguments nor returns one"
-    "own_err_borrows_mixed_return|'@borrows' of 'pick' names 'w', but it neither makes a generator whose state borrows its arguments nor returns one"
+    "own_err_borrows_not_generator|'@borrows' of 'lengthOf' names 'w', but it returns neither a generator whose state borrows its arguments nor a value of its own"
+    "own_err_borrows_mixed_return|'@borrows' of 'pick' names 'w', but it returns neither a generator whose state borrows its arguments nor a value of its own"
+    "own_err_borrows_object_returned|:11:33: error: a value that borrows the arguments it was made from cannot be stored, returned or captured"
+    "own_err_borrows_object_stored|:17:5: error: a value that borrows the arguments it was made from cannot be stored, returned or captured"
+    "own_err_borrows_object_captured|:15:12: error: 'v' borrows the arguments it was made from and cannot be stored, returned or captured"
+    "own_err_borrows_object_text_replaced|:16:11: error: 'v' is used here after the value it borrows is released or overwritten"
     "own_err_marker_unknown_param|'@keeps' names 'd', which is not a parameter of this function"
     "own_err_callback_assigns_receiver|:17:5: error: '[^']*' is lent to 'Bag[.]forEach', which may run a closure that gives '[^']*' a new value"
     "own_err_interface_arg_assigned_in_call|:27:11: error: '[^']*' is lent to 'f', but is given a new value before the call takes it"
@@ -12612,7 +12620,7 @@ add_test(NAME test-one-line-no-helpers-defaultlib
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/no-helpers-mlir.cmake")
 set_tests_properties(test-one-line-no-helpers-defaultlib PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
 foreach(mm gc rc none own)
-    foreach(name 00string_length_once 00string_length_changes 00string_stored_length 00c_text_pointer 00cpp_text_parameter 00number_text 00number_text_long 00class_value_no_warning 00closure_outer_loop_counter)
+    foreach(name 00string_length_once 00string_length_changes 00string_stored_length 00c_text_pointer 00cpp_text_parameter 00number_text 00number_text_long 00class_value_no_warning 00closure_outer_loop_counter 00own_borrows_object 00own_borrows_object_script)
         tslang_add_test(NAME test-jit-${name}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${name}.ts")
         tslang_add_test(NAME test-compile-${name}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${name}.ts")
     endforeach()

@@ -1,15 +1,15 @@
-// -mm=own rejects: `@borrows` on a function that neither makes a generator over its argument nor
-// returns one.
+// -mm=own rejects: `@borrows` on a function that returns neither a generator over its argument nor a value
+// of its own that could read it.
 class Word {
     constructor(public text: string) {}
 }
 
 @borrows("w")
-export function copyOf(w: Word) {
-    return new Word(w.text + "");
+export function lengthOf(w: Word) {
+    return w.text.length;
 }
 
 function main() {
     const w = new Word("abc");
-    print(copyOf(w).text);
+    print(lengthOf(w));
 }

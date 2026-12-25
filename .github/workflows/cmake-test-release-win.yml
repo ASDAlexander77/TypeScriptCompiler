@@ -479,7 +479,9 @@ jobs:
         xcopy /E /H /C /I /Y ".\3rdParty\libatomic_ops-$env:LIBATOMIC_OPS_VERSION" ".\3rdParty\gc-$env:GC_VERSION\libatomic_ops" | Out-Null
         foreach ($kind in @(@{dir='gc'; shared='OFF'}, @{dir='gcdll'; shared='ON'})) {
           $build = "__build/$($kind.dir)/msbuild/x64/release"
-          cmake -S gc "-DTSLANG_GC_VERSION=$env:GC_VERSION" -B $build -G "Visual Studio 18 2026" -A x64 -Wno-dev "-DCMAKE_INSTALL_PREFIX=$ws/3rdParty/$($kind.dir)/x64/release" "-DBUILD_SHARED_LIBS=$($kind.shared)" -Denable_threads=ON -Denable_cplusplus=OFF -Denable_docs=OFF -DCMAKE_POLICY_DEFAULT_CMP0091=NEW -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+          # --fresh: a build tree kept from a run of a branch that still configured the collector's own
+          # sources is for another source directory, and cmake refuses it
+          cmake --fresh -S gc "-DTSLANG_GC_VERSION=$env:GC_VERSION" -B $build -G "Visual Studio 18 2026" -A x64 -Wno-dev "-DCMAKE_INSTALL_PREFIX=$ws/3rdParty/$($kind.dir)/x64/release" "-DBUILD_SHARED_LIBS=$($kind.shared)" -Denable_threads=ON -Denable_cplusplus=OFF -Denable_docs=OFF -DCMAKE_POLICY_DEFAULT_CMP0091=NEW -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cmake --build $build --config $env:BUILD_TYPE -j $env:JOBS; if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cmake --install $build --config $env:BUILD_TYPE; if ($LASTEXITCODE) { exit $LASTEXITCODE }

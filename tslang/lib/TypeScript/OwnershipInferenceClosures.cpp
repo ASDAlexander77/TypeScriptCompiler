@@ -1362,7 +1362,9 @@ namespace own_inference
                     root = rootOf(object);
                 }
 
-                if (isImmortalGlobalRead(root))
+                // ...or a string literal, in read-only data: `const m = /\d+/.exec("a1")` at the top of a script
+                // (TSLANG 2476)
+                if (isImmortalGlobalRead(root) || isImmortalLiteral(args[index]))
                 {
                     immortals++;
                     return true;
@@ -1407,7 +1409,23 @@ namespace own_inference
             llvm::SmallVector<mlir::Operation *> uses;
             if (auto *kept = boundedUses(call->getResult(0), uses, storedInState))
             {
-                reportPlaceBorrowEscapes(kept, name, "its generator's arguments");
+                // an object of a class is no generator: one a function made that reads its argument (TSLANG 2476)
+                std::function<bool(mlir::Type)> isObject = [&](mlir::Type type) {
+                    if (auto optionalType = mlir::dyn_cast<mlir_ts::OptionalType>(type))
+                    {
+                        return isObject(optionalType.getElementType());
+                    }
+
+                    if (auto unionType = mlir::dyn_cast<mlir_ts::UnionType>(type))
+                    {
+                        return llvm::any_of(unionType.getTypes(), isObject);
+                    }
+
+                    return mlir::isa<mlir_ts::ClassType>(type);
+                };
+                reportPlaceBorrowEscapes(kept, name,
+                                         isObject(call->getResult(0).getType()) ? "the arguments it was made from"
+                                                                                : "its generator's arguments");
                 return;
             }
             for (auto index : bounded.asArrayRef())
@@ -1653,6 +1671,14 @@ namespace own_inference
         {
             auto value = values.pop_back_val();
             if (!seen.insert(value).second)
+            {
+                continue;
+            }
+
+            // a number read out of the result (`v.length` of an object that reads its argument, TSLANG 2476) is
+            // a copy: it borrows nothing, wherever it goes
+            if (auto type = value.getType();
+                type.isIntOrIndexOrFloat() || mlir::isa<mlir_ts::NumberType, mlir_ts::BooleanType, mlir_ts::CharType>(type))
             {
                 continue;
             }

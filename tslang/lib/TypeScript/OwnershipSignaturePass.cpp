@@ -1663,7 +1663,7 @@ namespace own_signature
                 {
                     funcOp.emitError() << TSLANG_CODE(20860) << ("'@" BORROWS_DECORATOR "' of '")
                         << funcOp.getSymName() << "' names " << describeParams(funcOp, says)
-                        << ", but it neither makes a generator whose state borrows its arguments nor returns one";
+                        << ", but it returns neither a generator whose state borrows its arguments nor a value of its own";
                     signalPassFailure();
                 }
                 else if (llvm::ArrayRef<int32_t>(found->second) != says)
