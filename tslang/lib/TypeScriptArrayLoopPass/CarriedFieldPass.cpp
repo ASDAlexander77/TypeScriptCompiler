@@ -331,6 +331,7 @@ class Promotion
         auto *callee = call->getCalledFunction();
         auto kind = call->getFnAttr(Attribute::AllocKind);
         if ((kind.isValid() && (kind.getAllocKind() & AllocFnKind::Alloc) != AllocFnKind::Unknown)
+            || (kind.isValid() && (kind.getAllocKind() & AllocFnKind::Free) != AllocFnKind::Unknown)
             || (callee && callee->getName() == BLOCK_FREE))
         {
             return true;

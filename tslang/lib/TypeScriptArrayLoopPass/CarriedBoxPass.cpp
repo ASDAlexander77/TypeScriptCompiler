@@ -50,6 +50,16 @@ constexpr auto BLOCK_FREE = "__tslang_heap_free";
 // and `+` of two (mlirGenAnyPlusAny)
 constexpr StringRef LENDERS[] = {".unbox", ".any_add"};
 
+// Frees a block: `__tslang_heap_free` where the program has a heap of its own, the C library's `free` elsewhere
+// (Linux), both declared as what frees
+bool isBlockFree(const CallBase *call)
+{
+    auto kind = call->getFnAttr(Attribute::AllocKind);
+    auto *callee = call->getCalledFunction();
+    return (kind.isValid() && (kind.getAllocKind() & AllocFnKind::Free) != AllocFnKind::Unknown)
+           || (callee && callee->getName() == BLOCK_FREE);
+}
+
 StringRef calleeName(const CallBase *call)
 {
     auto *callee = call->getCalledFunction();
@@ -467,7 +477,7 @@ class Web
                             }
 
                             auto *call = dyn_cast<CallBase>(reader);
-                            return offset == BLOCK_OFFSET && call && call->isArgOperand(&addressUse) && calleeName(call) == BLOCK_FREE;
+                            return offset == BLOCK_OFFSET && call && call->isArgOperand(&addressUse) && isBlockFree(call);
                         });
                         if (!isCounting)
                         {
