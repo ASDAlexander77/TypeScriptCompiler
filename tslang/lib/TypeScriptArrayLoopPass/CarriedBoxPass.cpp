@@ -35,6 +35,8 @@ constexpr auto TYPE_DESCRIPTOR = "td_";
 
 // A counted box (-mm=rc): the `any` is the address 8 bytes into its block, and the count of who holds it is the 4 bytes
 // before that. A count of -1 is a block that is never freed: taking a reference and giving one up leave it as it is.
+// An owned box (-mm=own) is the same block with 0 there while it has its one owner, who frees it; -1 is never freed
+// there either, and any other value is for OWN_RELEASE to look at.
 constexpr int64_t COUNTED_ENTRY = 8;
 constexpr int64_t COUNT_OFFSET = -4;
 constexpr int64_t BLOCK_OFFSET = -COUNTED_ENTRY;
@@ -44,6 +46,7 @@ constexpr auto NEVER_FREED_BOX = ".carried_any_box";
 // the functions that take a reference to an `any` and give one up, what releases a box's value, what frees its block
 constexpr auto RETAIN = "tsret";
 constexpr auto RELEASE = "tsrel";
+constexpr auto OWN_RELEASE = "__tslang_own_release_slow";
 constexpr auto VALUE_RELEASE = "__tslang_call_release";
 constexpr auto BLOCK_FREE = "__tslang_heap_free";
 // The helpers that read an `any` they are lent and keep no pointer to its box: the number of one (castPrimitiveTypeFromAny),
@@ -267,8 +270,9 @@ class Web
     GlobalVariable *nullBox;
     // the handler each block of code is part of, where the function has handlers that are functions of their own
     const DenseMap<BasicBlock *, ColorVector> &handlers;
-    // boxes with a count of who holds them
+    // boxes with a count of who holds them, or (`owned` too) with one owner
     bool counted;
+    bool owned;
 
     SmallVector<Box *, 4> boxes;
     SmallSetVector<Instruction *, 16> nodes;
@@ -291,8 +295,8 @@ class Web
 
   public:
     Web(Function &F, DominatorTree &DT, LoopInfo &LI, GlobalVariable *nullBox, const DenseMap<BasicBlock *, ColorVector> &handlers,
-        bool counted)
-        : F(F), layout(F.getDataLayout()), DT(DT), LI(LI), nullBox(nullBox), handlers(handlers), counted(counted)
+        bool counted, bool owned)
+        : F(F), layout(F.getDataLayout()), DT(DT), LI(LI), nullBox(nullBox), handlers(handlers), counted(counted || owned), owned(owned)
     {
     }
 
@@ -378,8 +382,8 @@ class Web
             {
                 auto count = find_if(box->writes, [&](const Write &write) { return write.offset == COUNT_OFFSET; });
                 auto *one = count == box->writes.end() ? nullptr : dyn_cast<ConstantInt>(count->store->getValueOperand());
-                if (box->entryOffset != COUNTED_ENTRY || box->bytes != boxes.front()->bytes || !one || !one->isOne()
-                    || !one->getType()->isIntegerTy(32))
+                if (box->entryOffset != COUNTED_ENTRY || box->bytes != boxes.front()->bytes || !one
+                    || one->getValue() != (owned ? 0 : 1) || !one->getType()->isIntegerTy(32))
                 {
                     return false;
                 }
@@ -443,7 +447,7 @@ class Web
                     if (auto *call = dyn_cast<CallBase>(user))
                     {
                         auto name = calleeName(call);
-                        if (call->isArgOperand(&use) && (name.starts_with(RETAIN) || name.starts_with(RELEASE)))
+                        if (call->isArgOperand(&use) && (name.starts_with(RETAIN) || name.starts_with(RELEASE) || name == OWN_RELEASE))
                         {
                             countings.push_back({&use, node, 0});
                             continue;
@@ -1056,6 +1060,7 @@ class Web
 PreservedAnalyses ts::CarriedBoxPass::run(Function &F, FunctionAnalysisManager &FAM)
 {
     auto counted = this->counted;
+    auto owned = this->owned;
     auto *nullBox = F.getParent()->getNamedGlobal(NULL_BOX);
     if (!nullBox || !nullBox->isConstant() || !nullBox->hasInitializer() || !nullBox->getInitializer()->isNullValue()
         || F.getDataLayout().getTypeAllocSize(nullBox->getValueType()).getFixedValue() < NULL_BOX_BYTES)
@@ -1101,7 +1106,7 @@ PreservedAnalyses ts::CarriedBoxPass::run(Function &F, FunctionAnalysisManager &
             continue;
         }
 
-        Web web(F, DT, LI, nullBox, handlers, counted);
+        Web web(F, DT, LI, nullBox, handlers, counted, owned);
         if (web.collect(box.get(), byEntry, seen) && web.analyse())
         {
             web.change();

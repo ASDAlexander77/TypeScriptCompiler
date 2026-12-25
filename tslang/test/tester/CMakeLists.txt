@@ -12680,6 +12680,14 @@ add_test(NAME test-any-counted-box-ir
                  "-DMODELS=rc"
                  "-DSHAPES=counted|must|carried[.]own,flipped|must|carried[.]own,counted|must|carried[.]lent,countedGiven|not|carried[.]own,storedEach|not|carried[.]own"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
+# An owned box (-mm=own, #2502) is carried as a counted one is, a field too, and the short part of the helper for a
+# number of an `any` is inlined: the loop has no call of it
+add_test(NAME test-any-owned-box-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00any_field_carried.ts"
+                 "-DMODELS=own"
+                 "-DSHAPES=counted|must|carried[.]own,flipped|must|carried[.]own,counted|not|@.[.]unbox_s<,fieldCounted|must|carried[.]own,fieldNumber|must|carried[.]own,fieldLeft|must|carried[.]own,fieldWritten|must|carried[.]own,fieldFromText|must|carried[.]own,globalCounted|must|carried[.]own,fieldTwoNames|not|carried[.]own,fieldCaught|not|carried[.]own,countedGiven|not|carried[.]own"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
 # A count kept in a `number` (#2495) is counted in an integer where the passes of its loops are known; a count that
 # may leave 2^53, goes by a fraction, or is read inside a loop of no known length stays a double
 add_test(NAME test-number-count-ir

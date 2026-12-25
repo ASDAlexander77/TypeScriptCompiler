@@ -23,12 +23,16 @@ namespace ts
     // instead, which they leave as it is, and the box is not made. Lent to a helper that reads it and keeps no
     // pointer to it (the number of an `any`, `+` of two), it is a box on the stack for as long as the call. One that
     // goes anywhere else - returned, stored, passed on - is left as it is.
+    //
+    // An owned box (`owned`, -mm=own, #2502) is the same with its owner's mark in place of a count: giving it up
+    // frees it, which is done to the block that is never freed instead.
     class CarriedBoxPass : public llvm::PassInfoMixin<CarriedBoxPass>
     {
         bool counted;
+        bool owned;
 
       public:
-        explicit CarriedBoxPass(bool counted = false) : counted(counted)
+        explicit CarriedBoxPass(bool counted = false, bool owned = false) : counted(counted), owned(owned)
         {
         }
 

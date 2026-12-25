@@ -315,6 +315,14 @@ struct TypeScriptInlinerInterface : public mlir::DialectInlinerInterface
         // an array's growth stays a call here, wherever it is: in what a @kernel (gpuLaunch) runs, directly or through
         // the functions it calls, it becomes a trap on the GPU (tslang/gpu.cpp), which the growth's allocation,
         // inlined, could not. It is the rare path of a write; LLVM's inliner still decides for the CPU's code
+        // (the long part of the helper for a number of an `any`, castPrimitiveTypeFromAny: the short part that calls it
+        // is what is inlined, by LLVM. Inlined into it here - as it was under own, #2502 - the helper is long again)
+        if (auto callableFunc = dyn_cast<mlir_ts::FuncOp>(callable);
+            callableFunc && callableFunc.getName().starts_with(".unbox") && callableFunc.getName().contains(UNBOX_REST_SUFFIX "<"))
+        {
+            return false;
+        }
+
         if (auto callableFunc = dyn_cast<mlir_ts::FuncOp>(callable); callableFunc && (callableFunc.getName().starts_with(".array_grow.") ||
                              // (and what the GPU's copy drops the calls of, in a program with kernels:
                              // mlirGenArrayIndexCheck. Elsewhere inlined here, which a loop's vectorizing needs)
