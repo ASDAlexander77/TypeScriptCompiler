@@ -12605,10 +12605,21 @@ add_test(NAME test-string-length-defaultlib-ir
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/string-length-ir.cmake")
 set_tests_properties(test-string-length-defaultlib-ir PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
 foreach(mm gc rc none own)
-    foreach(name 00string_length_once 00string_length_changes 00string_stored_length 00c_text_pointer 00cpp_text_parameter 00number_text 00class_value_no_warning)
+    foreach(name 00string_length_once 00string_length_changes 00string_stored_length 00c_text_pointer 00cpp_text_parameter 00number_text 00number_text_long 00class_value_no_warning)
         tslang_add_test(NAME test-jit-${name}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${name}.ts")
         tslang_add_test(NAME test-compile-${name}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${name}.ts")
     endforeach()
+endforeach()
+# --fast-math leaves the routine that finds a number's digits as it is: its division and its products are exact (#2470)
+foreach(mm gc rc none own)
+    add_test(NAME test-jit-opt-${mm}-number-text-fast-math
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --opt --opt_level=3 --no-default-lib -mm=${mm} --fast-math
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/tests/00number_text_fast_math.ts")
+    set_tests_properties(test-jit-opt-${mm}-number-text-fast-math
+                         PROPERTIES PASS_REGULAR_EXPRESSION "done\\."
+                                    FAIL_REGULAR_EXPRESSION "assert|error:|Stack dump|PLEASE submit")
+    tslang_add_test(NAME test-compile-${mm}-number-text-literals COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00number_text_fast_math.ts")
 endforeach()
 # a function with a `string` parameter given to C, and a `string` variable C writes a pointer into; not the `Ref<char>` ones
 add_test(NAME test-compile-c-text-warning

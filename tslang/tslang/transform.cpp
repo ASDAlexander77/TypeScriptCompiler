@@ -1382,6 +1382,13 @@ static void applyFastMathFlags(llvm::Module &m)
             continue;
         }
 
+        // a number's digits are found by exact arithmetic: a division that rounds as reading the text does, a product
+        // kept as a sum of two doubles (ConvertLogic.h). Reordered or contracted it gives other digits
+        if (func.getName().starts_with("__ts_number_to_string"))
+        {
+            continue;
+        }
+
         // backend (SelectionDAG/GlobalISel) counterparts of the IR flags
         func.addFnAttr("unsafe-fp-math", "true");
         func.addFnAttr("no-signed-zeros-fp-math", "true");
