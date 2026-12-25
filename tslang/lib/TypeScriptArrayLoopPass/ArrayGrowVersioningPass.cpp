@@ -805,7 +805,21 @@ class LoopGrowChecks
 
             if (nextScev != nextIndex)
             {
-                return nullptr;
+                // The loop counts in a wider type than the check's index, which is the count truncated (#2491: a
+                // `number` index made a 64-bit integer, read as an s32 by the store). The count does not wrap, and
+                // starts as a value of the narrower type; under a bound that fits that type (asked on entry, below)
+                // every count the latch lets in is one too, so its truncation is the count itself.
+                auto *wideNext = dyn_cast<SCEVAddRecExpr>(nextScev);
+                auto *ivType = check.iv->getType();
+                auto narrowBits = se.getTypeSizeInBits(ivType);
+                if (!truncated || !isSigned || !wideNext || wideNext->getLoop() != &loop || !wideNext->hasNoSignedWrap() ||
+                    se.getTypeSizeInBits(wideNext->getType()) <= narrowBits ||
+                    se.getTruncateExpr(wideNext, ivType) != nextIv ||
+                    se.getSignedRangeMin(wideNext->getStart())
+                        .slt(APInt::getSignedMinValue(narrowBits).sext(se.getTypeSizeInBits(wideNext->getType()))))
+                {
+                    return nullptr;
+                }
             }
         }
         else
