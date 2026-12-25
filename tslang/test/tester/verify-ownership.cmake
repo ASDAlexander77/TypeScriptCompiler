@@ -83,6 +83,8 @@ set(not_compilable_alone
     00string_length_ir_dl.ts
     00array_data_kinds_dl.ts
     00quick_shapes_ir_dl.ts
+    # (the default library: console.log)
+    00one_line_no_helpers_dl.ts
     00string_searches_dl.ts
     # asks the collector how often it ran, which rc does not have (test-compile-00gc_few_collections)
     00gc_few_collections.ts
