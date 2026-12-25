@@ -1,7 +1,7 @@
 # Array loops LLVM can vectorize (GitHub #1144 part b): the optimized IR of 00array_loop_vectorize.ts, under each
 # memory model in MODELS. Each function in VECTOR_FUNCS must hold a vector of double or float; each in
 # SCALAR_FUNCS (floating-point sums, which keep JavaScript's order) must hold none, and must be vectorized with
-# --fast-reductions. Each in VECTOR_INLINED_FUNCS holds the loop of a function inlined into it, which must be a vector. With --no-alias-tags the IR carries no TBAA at all.
+# --fast-reductions. Each in VERSIONED_FUNCS has a loop copied for when its stores stay inside the array. Each in VECTOR_INLINED_FUNCS holds the loop of a function inlined into it, which must be a vector. With --no-alias-tags the IR carries no TBAA at all.
 cmake_minimum_required(VERSION 3.17.3)
 
 foreach(var TSLANG FILE WORK_DIR MODELS)
@@ -11,7 +11,7 @@ foreach(var TSLANG FILE WORK_DIR MODELS)
 endforeach()
 
 # comma-separated on the command line, as add_test splits a CMake list into arguments
-foreach(var MODELS VECTOR_FUNCS SCALAR_FUNCS VECTOR_LOOPS VECTOR_INLINED_FUNCS)
+foreach(var MODELS VECTOR_FUNCS SCALAR_FUNCS VECTOR_LOOPS VECTOR_INLINED_FUNCS VERSIONED_FUNCS)
     string(REPLACE "," ";" ${var} "${${var}}")
 endforeach()
 
@@ -97,6 +97,14 @@ foreach(mm ${MODELS})
         # slot is not dead where the split copy's stopping path uses it
         if(DEFAULT_LIB AND body MATCHES "llvm\\.lifetime")
             string(APPEND failures "-mm=${mm}: `${name}` keeps a lifetime marker of a split loop's slot\n")
+        endif()
+    endforeach()
+    # a loop copied for when its stores stay inside the array, and not a vector (an index that goes down, or up by
+    # two, #2487): the copy that may grow the array keeps the pass's name, and the other calls nothing
+    foreach(name ${VERSIONED_FUNCS})
+        function_body("${ir}" ${name} body)
+        if(NOT body MATCHES "[.]grows[0-9]*:")
+            string(APPEND failures "-mm=${mm}: the loop of `${name}` has no copy without growth:\n${body}\n\n")
         endif()
     endforeach()
     # a function with a loop of another inlined into it (it multiplies): a vector where the loop is. Its other slots

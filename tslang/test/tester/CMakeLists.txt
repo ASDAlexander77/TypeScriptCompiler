@@ -10079,7 +10079,8 @@ add_test(NAME test-array-loop-vectorize-ir
                  "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00array_loop_vectorize.ts"
                  "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}"
                  "-DMODELS=gc,rc,none,own"
-                 "-DVECTOR_FUNCS=scaleInside,stepWin,scaleNum,addNum,addLen,scaleNumBound,scaleWinBound,scaleNumUpTo,scaleLenLocal"
+                 "-DVECTOR_FUNCS=scaleInside,stepWin,scaleNum,addNum,addLen,scaleNumBound,scaleWinBound,scaleNumUpTo,scaleLenLocal,localLen,localWhile,localCompound,localThree"
+                 "-DVERSIONED_FUNCS=localDown,localStep2,paramDown,paramStep3"
                  "-DSCALAR_FUNCS=sumInside,sumWin,dotInside"
                  "-DVECTOR_LOOPS=stencilTwice:2,stencilCalls:2"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/array-loop-vectorize-ir.cmake")
@@ -10103,7 +10104,8 @@ add_test(NAME test-array-loop-vectorize-dl-ir
                  "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00array_loop_vectorize_dl.ts"
                  "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}"
                  "-DMODELS=gc,rc,none,own"
-                 "-DVECTOR_FUNCS=scaleLocal,addLenDl,scaleLenLocalDl"
+                 "-DVECTOR_FUNCS=scaleLocal,addLenDl,scaleLenLocalDl,localLenDl,localWhileDl,localCompoundDl,localThreeDl"
+                 "-DVERSIONED_FUNCS=localDownDl,localStep2Dl,paramDownDl,paramStep3Dl"
                  "-DVECTOR_INLINED_FUNCS=scaleHeld,scaleHeldLocal"
                  -DDEFAULT_LIB=ON
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/array-loop-vectorize-ir.cmake")

@@ -158,7 +158,146 @@ export function sumWin(w: Win, n: int): number {
     return s;
 }
 
+// A local array whose length the loop's test reads (#2487). A store may grow the array and move it, so the
+// array is read again after each one, and the loop has its array - and with the library, its length - under two
+// names. Each loop is copied, the copy with no growth for when the stores stay inside the array.
+function filled(n: number): number[] {
+    const d: number[] = [];
+    for (let i = 0; i < n; i++) d.push(i);
+    return d;
+}
+
+export function localLen(n: number, reps: number): number {
+    const d = filled(n);
+    for (let r = 0; r < reps; r++) {
+        for (let i = 0; i < d.length; i++) d[i] = d[i] * 2;
+    }
+
+    return d[1] + d[d.length - 1];
+}
+
+export function localWhile(n: number, reps: number): number {
+    const d = filled(n);
+    for (let r = 0; r < reps; r++) {
+        let i = 0;
+        while (i < d.length) {
+            d[i] = d[i] * 2;
+            i++;
+        }
+    }
+
+    return d[1] + d[d.length - 1];
+}
+
+export function localCompound(n: number, reps: number): number {
+    const d = filled(n);
+    for (let r = 0; r < reps; r++) {
+        for (let i = 0; i < d.length; i++) d[i] += 0.5;
+    }
+
+    return d[1] + d[d.length - 1];
+}
+
+export function localThree(n: number, reps: number): number {
+    const a = filled(n), b = filled(n), o = filled(n);
+    for (let r = 0; r < reps; r++) {
+        for (let i = 0; i < o.length; i++) o[i] = a[i] + b[i] * 0.5;
+    }
+
+    return o[1] + o[o.length - 1];
+}
+
+// an index that goes down, and one that goes up by two: copied, the highest index held against the length
+export function localDown(n: number, reps: number): number {
+    const d = filled(n);
+    for (let r = 0; r < reps; r++) {
+        for (let i = d.length - 1; i >= 0; i--) d[i] = d[i] * 2;
+    }
+
+    return d[1] + d[d.length - 1];
+}
+
+export function localStep2(n: number, reps: number): number {
+    const d = filled(n);
+    for (let r = 0; r < reps; r++) {
+        for (let i = 0; i < d.length; i += 2) d[i] = d[i] * 2;
+    }
+
+    return d[1] + d[2] + d[d.length - 1];
+}
+
+// (an index that starts from a `number` is a `number`: not copied)
+export function paramDown(d: number[], from: int) {
+    for (let i = from; i >= 0; i--) d[i] = i + 0.5;
+}
+
+export function paramStep3(d: number[], n: number) {
+    for (let i = 1; i < n; i += 3) d[i] = i + 0.25;
+}
+
+// (these leave the array: every store past its end grows it)
+function growsDown(n: number): number {
+    const d: number[] = [7, 7, 7];
+    for (let i = n; i >= 0; i--) d[i] = i;
+    return d.length * 1000 + d[n] + d[0] + d[1];
+}
+
+function growsStep2(n: number): number {
+    const d: number[] = [7, 7, 7];
+    for (let i = 0; i < n; i += 2) d[i] = i + 1;
+    return d.length * 1000 + d[0] * 100 + d[1] * 10 + d[2];
+}
+
+function growsWhile(n: number): number {
+    const d: number[] = [7, 7, 7];
+    let i = 0;
+    while (i <= d.length && i < n) {
+        d[i] = i;
+        i++;
+    }
+
+    return d.length * 1000 + d[d.length - 1];
+}
+
+function localLoops() {
+    assert(localLen(37, 3) == 8 + 36 * 8, "localLen");
+    assert(localLen(2, 1) == 4, "localLen, two");
+    assert(localWhile(37, 2) == 4 + 36 * 4, "localWhile");
+    assert(localCompound(37, 4) == 3 + 38, "localCompound");
+    assert(localThree(37, 2) == 1.5 + 54, "localThree");
+    assert(localDown(37, 3) == 8 + 36 * 8, "localDown");
+    assert(localDown(2, 1) == 4, "localDown, two");
+    assert(localStep2(37, 3) == 1 + 16 + 36 * 8, "localStep2");
+    assert(localStep2(38, 1) == 1 + 4 + 37, "localStep2, the last one not written");
+
+    const p: number[] = [9, 9, 9, 9, 9];
+    paramDown(p, 3);
+    assert(p[0] == 0.5 && p[3] == 3.5 && p[4] == 9 && p.length == 5, "paramDown inside");
+    paramDown(p, 4);
+    assert(p[4] == 4.5 && p.length == 5, "paramDown, from the last");
+    paramDown(p, 6);
+    assert(p[6] == 6.5 && p[5] == 5.5 && p.length == 7, "paramDown grows");
+    paramDown(p, -1);
+    assert(p[0] == 0.5 && p.length == 7, "paramDown, no round");
+
+    const q: number[] = [9, 9, 9, 9, 9, 9, 9, 9];
+    paramStep3(q, 8);
+    assert(q[1] == 1.25 && q[4] == 4.25 && q[7] == 7.25 && q[2] == 9 && q[0] == 9 && q.length == 8, "paramStep3 inside");
+    paramStep3(q, 12);
+    assert(q[10] == 10.25 && q.length == 11, "paramStep3 grows");
+    paramStep3(q, 1);
+    assert(q[1] == 1.25 && q.length == 11, "paramStep3, no round");
+
+    assert(growsDown(5) == 6000 + 5 + 0 + 1, "growsDown");
+    assert(growsDown(2) == 3000 + 2 + 0 + 1, "growsDown, inside");
+    assert(growsStep2(7) == 7000 + 100 + 70 + 3, "growsStep2");
+    assert(growsStep2(3) == 3000 + 100 + 70 + 3, "growsStep2, inside");
+    assert(growsWhile(6) == 6000 + 5, "growsWhile");
+    assert(growsWhile(2) == 3000 + 7, "growsWhile, inside");
+}
+
 function main() {
+    localLoops();
     // 2 elements before the window; n past the window's end reads 0 and writes nothing there
     const w = new Win(66, 2);
     stepWin(w, 70);
