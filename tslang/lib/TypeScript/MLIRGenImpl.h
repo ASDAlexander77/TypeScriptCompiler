@@ -14699,7 +14699,10 @@ class MLIRGenImpl
 
         if (leftExpressionValue.getType() != rightExpressionValue.getType())
         {
-            if (isa<mlir_ts::CharType>(rightExpressionValue.getType()))
+            // (a character given to a number is its code, as it is for a variable declared with it, `const c: int = s[i]`:
+            // made a string first, an int read the digit the text spells (`n = "42"[0]` was 4, not 52) and a `u8` took
+            // a byte of the string's address, #2482)
+            if (isa<mlir_ts::CharType>(rightExpressionValue.getType()) && !mth.isNumericType(mth.stripOptionalType(placeType)))
             {
                 CAST(rightExpressionValue, location, getStringType(), rightExpressionValue, genContext);
             }
