@@ -113,6 +113,35 @@ its last bits from the program's order, from one CPU to another, and between `--
 executable. Only those sums change: a product summed keeps its order, and nothing else gets
 `--fast-math`'s freedoms (contraction into FMA, reciprocals, approximate math functions).
 
+## The CPU a program is compiled for
+
+A compiled program (`--emit=exe`, `obj`, `dll`) runs on any 64-bit x86 CPU: it uses SSE2 and nothing later.
+`--mcpu` names a newer one, and the loops then use what it has - vectors of four doubles, `popcnt`, `roundpd`,
+fused multiply-add:
+
+```
+tslang --emit=exe --opt --opt_level=3 --mcpu=x86-64-v3 app.ts -o app.exe
+```
+
+| `--mcpu` | runs on |
+|---|---|
+| `x86-64` (the default) | every 64-bit x86 CPU |
+| `x86-64-v2` | SSE4.2 and `popcnt`: 2009 and later |
+| `x86-64-v3` | AVX2, BMI2, FMA: Intel from 2013 (Haswell), AMD from 2015 |
+| `x86-64-v4` | AVX-512 |
+| `native` | the machine that compiles |
+
+A program built for a newer CPU stops with an illegal instruction on an older one. `--mattr=+avx2,+popcnt` adds
+single features; `--mcpu=help` lists the names. `--emit=jit` compiles for the machine it runs on, with no option.
+
+What it is worth, 4096 elements, ms (Node 26 beside it):
+
+| loop | default | `x86-64-v3` | Node |
+|---|---|---|---|
+| bits counted, `while (x != 0) { x &= x - 1; t++; }` | 158.8 | 1.0 | 100.4 |
+| `o[i] = Math.trunc(a[i] * 3)` | 26.5 | 14.0 | 32.9 |
+| `o[i] = Math.round(a[i] * 3)` | 65.4 | 23.3 | 71.6 |
+
 ## Building a string
 
 A string's length is in front of its text, so `s.length` is a read (#2424). It shares the 8 bytes every heap
