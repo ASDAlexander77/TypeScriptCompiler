@@ -20145,6 +20145,15 @@ class MLIRGenImpl
 
 
     ValueOrLogicalResult mlirGen(CallExpression callExpression, const GenContext &genContext);
+
+    // `a.filter(x => x > 0).map(x => x * 2).reduce((s, x) => s + x, 0)` as one loop over `a` (#2558): no array is
+    // made for what filter keeps or for what map gives. See fusedArrayChain.
+    bool fusedArrayChain(CallExpression callExpression, const GenContext &genContext, ValueOrLogicalResult &result);
+    // an expression that changes nothing and calls nothing but Math; its names are added to `names`
+    static bool readsOnly(Node node, SmallVectorImpl<std::string> &names);
+    // (while the type of the chain is asked for, the way it was compiled before)
+    bool fusingArrayChain = false;
+    int fusedArrayChains = 0;
     // mlirGen(CallExpression) after its `new Array(n).fill(v)` hint (#1980)
     ValueOrLogicalResult mlirGenCallExpressionBody(CallExpression callExpression, const GenContext &genContext);
     bool isOwnPrototype(NodeArray<Expression> arguments, const GenContext &genContext);

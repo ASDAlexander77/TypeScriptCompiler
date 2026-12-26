@@ -6103,11 +6103,390 @@ namespace mlirgen
         return mlirGen(direct, genContext);
     }
 
+    bool MLIRGenImpl::readsOnly(Node node, SmallVectorImpl<std::string> &names)
+    {
+        if (!node)
+        {
+            return false;
+        }
+
+        switch ((SyntaxKind)node)
+        {
+        case SyntaxKind::Identifier:
+            names.push_back(MLIRHelper::getName(node.as<Identifier>()));
+            return true;
+        case SyntaxKind::NumericLiteral:
+        case SyntaxKind::StringLiteral:
+        case SyntaxKind::NoSubstitutionTemplateLiteral:
+        case SyntaxKind::TrueKeyword:
+        case SyntaxKind::FalseKeyword:
+        case SyntaxKind::NullKeyword:
+        case SyntaxKind::ThisKeyword:
+            return true;
+        case SyntaxKind::ParenthesizedExpression:
+            return readsOnly(node.as<ParenthesizedExpression>()->expression, names);
+        case SyntaxKind::NonNullExpression:
+            return readsOnly(node.as<NonNullExpression>()->expression, names);
+        case SyntaxKind::AsExpression:
+            return readsOnly(node.as<AsExpression>()->expression, names);
+        case SyntaxKind::TypeOfExpression:
+            return readsOnly(node.as<TypeOfExpression>()->expression, names);
+        case SyntaxKind::PrefixUnaryExpression:
+        {
+            auto unary = node.as<PrefixUnaryExpression>();
+            return (SyntaxKind)unary->_operator != SyntaxKind::PlusPlusToken && (SyntaxKind)unary->_operator != SyntaxKind::MinusMinusToken &&
+                   readsOnly(unary->operand, names);
+        }
+        case SyntaxKind::BinaryExpression:
+        {
+            auto binary = node.as<BinaryExpression>();
+            auto op = (SyntaxKind)binary->operatorToken;
+            return !(op >= SyntaxKind::FirstAssignment && op <= SyntaxKind::LastAssignment) && readsOnly(binary->left, names) &&
+                   readsOnly(binary->right, names);
+        }
+        case SyntaxKind::ConditionalExpression:
+        {
+            auto conditional = node.as<ConditionalExpression>();
+            return readsOnly(conditional->condition, names) && readsOnly(conditional->whenTrue, names) &&
+                   readsOnly(conditional->whenFalse, names);
+        }
+        case SyntaxKind::PropertyAccessExpression:
+            // (the name after the dot is no variable)
+            return readsOnly(node.as<PropertyAccessExpression>()->expression, names);
+        case SyntaxKind::ElementAccessExpression:
+        {
+            auto element = node.as<ElementAccessExpression>();
+            return readsOnly(element->expression, names) && readsOnly(element->argumentExpression, names);
+        }
+        case SyntaxKind::CallExpression:
+        {
+            // Math.abs(x), Math.max(a, b): nothing else is called
+            auto call = node.as<CallExpression>();
+            if (call->expression != SyntaxKind::PropertyAccessExpression)
+            {
+                return false;
+            }
+
+            auto callee = call->expression.as<PropertyAccessExpression>();
+            if (callee->expression != SyntaxKind::Identifier || MLIRHelper::getName(callee->expression.as<Identifier>()) != "Math")
+            {
+                return false;
+            }
+
+            names.push_back("Math");
+            for (auto &argument : call->arguments)
+            {
+                if (!readsOnly(argument, names))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+        default:
+            return false;
+        }
+    }
+
+    // `a.filter(f).map(g).reduce(h, first)` (#2558), any number of filters and maps in front of the reduce. The
+    // library made an array of what the filter kept and another of what the map gave, to add the second up: three
+    // loops and two arrays for each time the line ran - and under -mm=none, where nothing is given back, fresh
+    // memory each time (45 ms for a line that takes 14 under gc, Node 22).
+    //
+    // The line is one loop when the functions are written in place, as arrows of one expression (two parameters
+    // for the reduce, one for the others) that only read: no call but of Math, no assignment. Then nothing can tell
+    // whether all of the filter ran before the first of the map or each element went through the three in turn, and
+    //
+    //     let acc: V = first;
+    //     for (const e of a) { const x = e; if (!(x > 0)) continue; const y = x * 2; acc = acc + y; }
+    //
+    // is the same value, the additions in the same order. Each value has the type the library's functions give it:
+    // the element type of what `a.filter(f)`, `a.filter(f).map(g)` are, and what the whole line is for `acc`.
+    // Only over an array (a typed array's map keeps its element type, a class has methods of its own), and only for
+    // a number or a boolean as the result.
+    bool MLIRGenImpl::fusedArrayChain(CallExpression callExpression, const GenContext &genContext, ValueOrLogicalResult &result)
+    {
+        struct Stage
+        {
+            bool filter;
+            ArrowFunction arrow;
+            CallExpression call;
+        };
+
+        auto methodCall = [](CallExpression call, std::string &name) -> Expression {
+            if (call->expression != SyntaxKind::PropertyAccessExpression || call->questionDotToken || call->typeArguments.size() > 0)
+            {
+                return undefined;
+            }
+
+            auto access = call->expression.as<PropertyAccessExpression>();
+            if (access->questionDotToken || access->name != SyntaxKind::Identifier)
+            {
+                return undefined;
+            }
+
+            name = MLIRHelper::getName(access->name.as<Identifier>());
+            return access->expression.as<Expression>();
+        };
+
+        // an arrow of one expression over `count` plain parameters, that only reads
+        auto plainArrow = [&](Expression argument, size_t count, SmallVectorImpl<std::string> &names) -> ArrowFunction {
+            if (argument != SyntaxKind::ArrowFunction)
+            {
+                return undefined;
+            }
+
+            auto arrow = argument.as<ArrowFunction>();
+            if (arrow->parameters.size() != count || arrow->typeParameters.size() > 0 || !arrow->body ||
+                arrow->body == SyntaxKind::Block || hasModifier(arrow, SyntaxKind::AsyncKeyword) || arrow->asteriskToken)
+            {
+                return undefined;
+            }
+
+            for (auto &parameter : arrow->parameters)
+            {
+                if (parameter->name != SyntaxKind::Identifier || parameter->initializer || parameter->dotDotDotToken ||
+                    parameter->questionToken)
+                {
+                    return undefined;
+                }
+            }
+
+            return readsOnly(arrow->body, names) ? arrow : ArrowFunction(undefined);
+        };
+
+        if (fusingArrayChain || !genContext.funcOp || genContext.funcOp == genContext.rootStatementsFuncOp ||
+            genContext.allocateVarsOutsideOfOperation || genContext.allocateVarsInContextThis)
+        {
+            return false;
+        }
+
+        std::string name;
+        auto receiver = methodCall(callExpression, name);
+        if (!receiver || name != "reduce" || callExpression->arguments.size() != 2)
+        {
+            return false;
+        }
+
+        SmallVector<std::string> firstNames;
+        SmallVector<SmallVector<std::string>, 4> stageNames;
+        stageNames.emplace_back();
+        auto reduceArrow = plainArrow(callExpression->arguments[0], 2, stageNames.back());
+        if (!reduceArrow || !readsOnly(callExpression->arguments[1], firstNames))
+        {
+            return false;
+        }
+
+        // the filters and maps in front, the first of them last
+        SmallVector<Stage, 4> stages;
+        while (receiver == SyntaxKind::CallExpression)
+        {
+            auto call = receiver.as<CallExpression>();
+            std::string stageName;
+            auto inner = methodCall(call, stageName);
+            if (!inner || (stageName != "filter" && stageName != "map") || call->arguments.size() != 1)
+            {
+                break;
+            }
+
+            stageNames.emplace_back();
+            auto arrow = plainArrow(call->arguments[0], 1, stageNames.back());
+            if (!arrow)
+            {
+                stageNames.pop_back();
+                break;
+            }
+
+            stages.push_back({stageName == "filter", arrow, call});
+            receiver = inner;
+        }
+
+        if (stages.empty())
+        {
+            return false;
+        }
+
+        std::reverse(stages.begin(), stages.end());
+        std::reverse(stageNames.begin() + 1, stageNames.end());
+        // (now: stageNames[0] the reduce's, stageNames[k + 1] those of stages[k])
+
+        // Each function is compiled inside the ones in front of it: a name it reads from outside must not be a
+        // parameter of one of those (`a.filter(n => n > 0).map(v => v * n)`, with another n outside)
+        auto parameterNames = [](ArrowFunction arrow) {
+            SmallVector<std::string, 2> names;
+            for (auto &parameter : arrow->parameters)
+            {
+                names.push_back(MLIRHelper::getName(parameter->name.as<Identifier>()));
+            }
+
+            return names;
+        };
+
+        SmallVector<std::string> inFront;
+        auto hides = [&](ArrowFunction arrow, SmallVectorImpl<std::string> &read) {
+            auto own = parameterNames(arrow);
+            return llvm::any_of(read, [&](const std::string &name) {
+                return !llvm::is_contained(own, name) && llvm::is_contained(inFront, name);
+            });
+        };
+
+        for (size_t index = 0; index < stages.size(); index++)
+        {
+            if (hides(stages[index].arrow, stageNames[index + 1]))
+            {
+                return false;
+            }
+
+            for (auto &parameter : parameterNames(stages[index].arrow))
+            {
+                inFront.push_back(parameter);
+            }
+        }
+
+        if (hides(reduceArrow, stageNames[0]))
+        {
+            return false;
+        }
+
+        // the types, as the library's functions give them
+        auto elementOf = [&](Expression expression) -> mlir::Type {
+            auto arrayType = dyn_cast_if_present<mlir_ts::ArrayType>(evaluate(expression, genContext));
+            return arrayType ? arrayType.getElementType() : mlir::Type();
+        };
+
+        mlir::Type resultType;
+        SmallVector<mlir::Type, 4> valueTypes;
+        {
+            MLIRValueGuard<bool> guard(fusingArrayChain);
+            fusingArrayChain = true;
+            valueTypes.push_back(elementOf(receiver));
+            for (auto &stage : stages)
+            {
+                valueTypes.push_back(valueTypes.back() ? elementOf(stage.call.as<Expression>()) : mlir::Type());
+            }
+
+            if (llvm::any_of(valueTypes, [](mlir::Type type) { return !type; }))
+            {
+                return false;
+            }
+
+            resultType = evaluate(callExpression.as<Expression>(), genContext);
+        }
+
+        if (!resultType || !isa<mlir_ts::NumberType, mlir_ts::BooleanType, mlir::IntegerType, mlir::FloatType>(resultType))
+        {
+            return false;
+        }
+
+        for (size_t index = 0; index < stages.size(); index++)
+        {
+            // (a filter keeps the type it is given)
+            if (stages[index].filter && valueTypes[index + 1] != valueTypes[index])
+            {
+                return false;
+            }
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        auto placed = [&](auto node) {
+            node->pos = callExpression->pos;
+            node->_end = callExpression->_end;
+            return node;
+        };
+
+        auto chain = std::to_string(fusedArrayChains++);
+        GenContext chainGenContext(genContext);
+        auto typeName = [&](mlir::Type type, StringRef kind) {
+            auto alias = (".FUSED_" + kind + chain).str();
+            chainGenContext.typeAliasMap.insert({alias, type});
+            return placed(nf.createTypeReferenceNode(placed(nf.createIdentifier(stows(alias))))).template as<TypeNode>();
+        };
+
+        auto ident = [&](const std::string &identifier) { return placed(nf.createIdentifier(stows(identifier))); };
+        auto declare = [&](Identifier variable, TypeNode type, Expression initializer, NodeFlags flags) {
+            NodeArray<VariableDeclaration> declarations;
+            declarations.push_back(placed(nf.createVariableDeclaration(variable, undefined, type, initializer)));
+            return placed(nf.createVariableStatement(undefined, placed(nf.createVariableDeclarationList(declarations, flags))))
+                .template as<Statement>();
+        };
+
+        // a parameter as the function declared it, or of the type the library would call it with
+        auto parameter = [&](ArrowFunction arrow, size_t index, TypeNode type, Expression value) {
+            auto declaration = arrow->parameters[index];
+            return declare(declaration->name.as<Identifier>(), declaration->type ? declaration->type : type, value, NodeFlags::Const);
+        };
+
+        auto accName = ".fused_acc" + chain;
+        auto valueName = [&](size_t index) { return ".fused_v" + chain + "_" + std::to_string(index); };
+
+        // the innermost block: acc = h(acc, value)
+        NodeArray<Statement> statements;
+        statements.push_back(parameter(reduceArrow, 0, typeName(resultType, "V"), ident(accName)));
+        statements.push_back(parameter(reduceArrow, 1, typeName(valueTypes.back(), "T" + std::to_string(stages.size())),
+                                       ident(valueName(stages.size()))));
+        statements.push_back(placed(nf.createExpressionStatement(placed(nf.createBinaryExpression(
+            ident(accName), nf.createToken(SyntaxKind::EqualsToken), reduceArrow->body.as<Expression>())))));
+        auto block = placed(nf.createBlock(statements, true));
+
+        // around it the maps and filters, the last of them first
+        for (auto index = stages.size(); index-- > 0;)
+        {
+            auto &stage = stages[index];
+            NodeArray<Statement> outer;
+            outer.push_back(parameter(stage.arrow, 0, typeName(valueTypes[index], "T" + std::to_string(index)), ident(valueName(index))));
+            auto body = stage.arrow->body.as<Expression>();
+            if (stage.filter)
+            {
+                auto dropped = placed(nf.createPrefixUnaryExpression(nf.createToken(SyntaxKind::ExclamationToken),
+                                                                     placed(nf.createParenthesizedExpression(body))));
+                outer.push_back(placed(nf.createIfStatement(dropped, placed(nf.createContinueStatement(Identifier(undefined))), undefined)));
+                outer.push_back(declare(ident(valueName(index + 1)), typeName(valueTypes[index + 1], "F" + std::to_string(index)),
+                                        ident(valueName(index)), NodeFlags::Const));
+            }
+            else
+            {
+                outer.push_back(declare(ident(valueName(index + 1)), typeName(valueTypes[index + 1], "M" + std::to_string(index)), body,
+                                        NodeFlags::Const));
+            }
+
+            outer.push_back(block);
+            block = placed(nf.createBlock(outer, true));
+        }
+
+        auto first = declare(ident(accName), typeName(resultType, "A"), callExpression->arguments[1], NodeFlags::Let);
+        if (failed(mlirGen(first, chainGenContext)))
+        {
+            result = mlir::failure();
+            return true;
+        }
+
+        NodeArray<VariableDeclaration> loopVariables;
+        loopVariables.push_back(placed(nf.createVariableDeclaration(ident(valueName(0)))));
+        auto loop = placed(nf.createForOfStatement(undefined, placed(nf.createVariableDeclarationList(loopVariables, NodeFlags::Const)),
+                                                   receiver, block));
+        loop->parent = callExpression->parent;
+        if (failed(mlirGen(loop.template as<Statement>(), chainGenContext)))
+        {
+            result = mlir::failure();
+            return true;
+        }
+
+        result = mlirGen(ident(accName).template as<Expression>(), chainGenContext);
+        return true;
+    }
+
     ValueOrLogicalResult MLIRGenImpl::mlirGen(CallExpression callExpression, const GenContext &genContext)
     {
         if (auto givenClass = staticCallGivenClass(callExpression, genContext))
         {
             return mlirGen(givenClass, genContext);
+        }
+
+        ValueOrLogicalResult fused(mlir::failure());
+        if (fusedArrayChain(callExpression, genContext, fused))
+        {
+            return fused;
         }
 
         auto callExpr = callExpression->expression.as<Expression>();
