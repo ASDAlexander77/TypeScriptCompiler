@@ -12872,6 +12872,17 @@ add_test(NAME test-number-to-int-defaultlib-ir
                  "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build,${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
 set_tests_properties(test-number-to-int-defaultlib-ir PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+# a Float32Array element read is a number; one operation stored back stays a float vector, a chain is doubles,
+# a chain of f32 values stays floats (#2553)
+add_test(NAME test-float32-element-reads-defaultlib-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00float32_element_reads_dl.ts"
+                 "-DMODELS=gc,rc,none,own"
+                 "-DSHAPES=single|must|fmul <4 x float>,single|not|x double>,chain|must|fmul <[0-9]+ x double>,chainOfFloats|must|fmul <4 x float>,chainOfFloats|not|x double>"
+                 -DREQUIRES_DEFAULT_LIB=ON
+                 "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build,${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
+set_tests_properties(test-float32-element-reads-defaultlib-ir PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
 # a view's store, array and data read once in front of a loop whose index is not its counter (#2548)
 add_test(NAME test-held-object-loads-defaultlib-ir
          COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>

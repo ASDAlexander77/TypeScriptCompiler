@@ -14579,6 +14579,9 @@ class MLIRGenImpl
             return mlir::failure();
         }
 
+        // (an element of a Float32Array, read as a number: the place is the element)
+        leftExpressionValue = elementReadSource(leftExpressionValue);
+
         // `x[k] = v` (and `+=`, `++`) of `x: any`: written through the adapter of the type of the value it holds,
         // as it was read (mlirGenAnyKey). The read a plain `=` made is not needed.
         auto leftDefiningOp = leftExpressionValue.getDefiningOp();
@@ -19459,6 +19462,28 @@ class MLIRGenImpl
 
     mlir::Value ClassIndexAccess(ClassInfo::TypePtr classInfo,
             mlir::Location location, mlir::Value thisValue, mlir::Value argument, bool isSuperClass, mlir_ts::AccessLevel accessingFromLevel, const GenContext &genContext);
+
+    // An element of a Float32Array read is a number, as in JavaScript: what is worked out with it is in double
+    // precision and only the store rounds to a float (#2553, a ruling). A value declared `f32` stays one. The read
+    // is the accessor (which an assignment to the element looks for) under a cast; elementReadSource gives the
+    // accessor back.
+    mlir::Value elementReadAsNumber(mlir::Location location, ClassInfo::TypePtr classInfo, mlir::Value element)
+    {
+        auto floatType = element ? dyn_cast<mlir::FloatType>(element.getType()) : mlir::FloatType();
+        if (!floatType || floatType.getWidth() != 32 || !classInfo->fullName.contains("TypedArray<"))
+        {
+            return element;
+        }
+
+        return builder.create<mlir_ts::CastOp>(location, getNumberType(), element);
+    }
+
+    static mlir::Value elementReadSource(mlir::Value value)
+    {
+        auto castOp = value ? value.getDefiningOp<mlir_ts::CastOp>() : mlir_ts::CastOp();
+        auto *source = castOp ? castOp.getIn().getDefiningOp() : nullptr;
+        return source && mlir::isa<mlir_ts::ThisIndexAccessorOp, mlir_ts::ThisIndirectIndexAccessorOp>(source) ? castOp.getIn() : value;
+    }
 
     mlir::Value ClassBaseClassAccess(ClassInfo::TypePtr classInfo, ClassInfo::TypePtr baseClass, int index,
             mlir::Location location, mlir::Value thisValue, StringRef name, mlir::Value argument, mlir_ts::AccessLevel accessingFromLevel, const GenContext &genContext,
