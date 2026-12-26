@@ -8390,6 +8390,17 @@ namespace mlirgen
                     EXIT_IF_FAILED_OR_NO_VALUE(symbolValue)
                     return mlirGenSymbolMember(location, V(symbolValue), "toString", genContext);
                 }
+
+                // `n.toString()` of a number or an integer, in base 10: the text `"" + n` makes, by the same code. It
+                // was a call of the library's `__Number.toString(radix?)`, for an integer after a conversion to a
+                // number, and twice the time (#2563)
+                auto numericType = objectType ? mth.stripLiteralType(objectType) : objectType;
+                if (numericType && (isa<mlir_ts::NumberType>(numericType) || isa<mlir::IntegerType>(numericType)))
+                {
+                    auto numericValue = mlirGen(access->expression.as<Expression>(), genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(numericValue)
+                    return cast(location, getStringType(), V(numericValue), genContext);
+                }
             }
 
             // `Number.isNaN(x)` / `Number.isFinite(x)` of an `any` or `unknown`: false for what is not a number, as in

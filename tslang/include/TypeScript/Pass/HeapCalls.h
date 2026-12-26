@@ -2,6 +2,7 @@
 #define TYPESCRIPT_PASS_HEAPCALLS_H_
 
 #include "llvm/IR/Attributes.h"
+#include "llvm/IR/Constants.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/InstrTypes.h"
 
@@ -41,6 +42,60 @@ inline bool isBlockFree(const llvm::CallBase &call)
 inline bool isBlockAlloc(const llvm::CallBase &call)
 {
     return hasHeapKind(call, llvm::AllocFnKind::Alloc);
+}
+
+// The bytes of the block a call makes, where they are a constant: from `allocsize` where the declaration has it,
+// and otherwise by the shape every allocator used here has - one size (malloc, GC_malloc, GC_malloc_atomic,
+// __tslang_heap_alloc) or a count and a size (calloc, __tslang_heap_calloc).
+inline bool constantBlockSize(const llvm::CallBase &call, uint64_t &bytes)
+{
+    if (!isBlockAlloc(call) || hasHeapKind(call, llvm::AllocFnKind::Aligned))
+    {
+        return false;
+    }
+
+    auto constantArg = [&](unsigned index, uint64_t &value) {
+        auto *constant = index < call.arg_size() ? llvm::dyn_cast<llvm::ConstantInt>(call.getArgOperand(index)) : nullptr;
+        if (!constant || constant->getValue().getActiveBits() > 32)
+        {
+            return false;
+        }
+
+        value = constant->getZExtValue();
+        return true;
+    };
+
+    uint64_t first = 0, second = 1;
+    auto sizeAttr = call.getFnAttr(llvm::Attribute::AllocSize);
+    if (sizeAttr.isValid())
+    {
+        auto [sizeArg, countArg] = sizeAttr.getAllocSizeArgs();
+        if (!constantArg(sizeArg, first) || (countArg && !constantArg(*countArg, second)))
+        {
+            return false;
+        }
+    }
+    else if (call.arg_size() == 1)
+    {
+        if (!constantArg(0, first))
+        {
+            return false;
+        }
+    }
+    else if (call.arg_size() == 2)
+    {
+        if (!constantArg(0, first) || !constantArg(1, second))
+        {
+            return false;
+        }
+    }
+    else
+    {
+        return false;
+    }
+
+    bytes = first * second;
+    return true;
 }
 
 } // namespace typescript

@@ -93,6 +93,7 @@
 #include "TypeScript/Pass/ScaledIndexWindowPass.h"
 #include "TypeScript/Pass/ConvergingIndexPass.h"
 #include "TypeScript/Pass/ConstructorFieldsPass.h"
+#include "TypeScript/Pass/LocalBlockPass.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
 #include "llvm/Transforms/Utils/CallPromotionUtils.h"
 #include "llvm/Analysis/InstructionSimplify.h"
@@ -143,6 +144,23 @@ extern cl::opt<bool> stackPromotionReport;
 extern cl::opt<bool> ownReport;
 
 mlir::TimingScope &compileTiming();
+
+// LocalBlockPass, and SROA for a function it changed
+struct LocalBlocksPass : llvm::PassInfoMixin<LocalBlocksPass>
+{
+    llvm::PreservedAnalyses run(llvm::Function &F, llvm::FunctionAnalysisManager &AM)
+    {
+        auto preserved = ts::LocalBlockPass().run(F, AM);
+        if (preserved.areAllPreserved())
+        {
+            return preserved;
+        }
+
+        AM.invalidate(F, preserved);
+        preserved.intersect(llvm::SROAPass(llvm::SROAOptions::PreserveCFG).run(F, AM));
+        return preserved;
+    }
+};
 
 namespace
 {
@@ -1745,6 +1763,9 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
 
             fpm.addPass(UnfoldSelectOverPhiPass());
             fpm.addPass(llvm::JumpThreadingPass());
+            // what was inlined into the function is in it now: a small block only it reads goes on the stack
+            // (#2563), and SROA then takes apart the ones read by fields
+            fpm.addPass(LocalBlocksPass());
         });
 
         // Just before the loop vectorizer: a loop whose body is in range only part of the time - a typed array's
