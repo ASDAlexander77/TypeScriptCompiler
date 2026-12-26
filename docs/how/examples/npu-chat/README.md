@@ -118,8 +118,8 @@ and stops.) A prompt's tokens share a reading of the weights, 8 at a time.
 | the question above, RTX 5080 | weights | reads 49 tokens | writes a token |
 |---|---|---|---|
 | `--gpu` | 538 MB | 4 to 5 ms | 1.7 ms |
-| `--gpu-f16` | 269 MB | 10 to 11 ms | 1.4 ms |
-| `--gpu-q4` | 84 MB | 10 to 11 ms | 1.4 ms |
+| `--gpu-f16` | 269 MB | 9 to 10 ms | 1.4 ms |
+| `--gpu-q4` | 84 MB | 9 to 10 ms | 1.3 ms |
 
 In `f16` it writes the same 81 tokens as in `f32`. In 4 bits it writes
 another answer, as llama.cpp does with this model in Q4_0.
