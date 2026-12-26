@@ -31,6 +31,7 @@ add_llvm_library(TypeScriptArrayLoopPass
   LoopObjectPass.cpp
   NarrowStoredValuePass.cpp
   NumberToIntPass.cpp
+  ScaledIndexWindowPass.cpp
   SearchLoopCounterPass.cpp
 
   ADDITIONAL_HEADER_DIRS

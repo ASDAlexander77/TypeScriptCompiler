@@ -9,6 +9,9 @@
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/Metadata.h"
 #include "llvm/IR/Module.h"
+#include "llvm/Transforms/Utils/LoopSimplify.h"
+#include "llvm/Transforms/Utils/LoopUtils.h"
+#include "llvm/Transforms/Utils/BasicBlockUtils.h"
 
 using namespace llvm;
 
@@ -125,6 +128,13 @@ PreservedAnalyses ts::HeldObjectLoadsPass::run(Function &F, FunctionAnalysisMana
         auto *preheader = loop->getLoopPreheader();
         if (!preheader)
         {
+            // (a loop entered straight from a test - a copy another pass made - gets a block of its own in front)
+            preheader = InsertPreheaderForLoop(loop, &DT, &LI, nullptr, /*PreserveLCSSA=*/false);
+            changed |= preheader != nullptr;
+        }
+
+        if (!preheader)
+        {
             continue;
         }
 
@@ -157,6 +167,8 @@ PreservedAnalyses ts::HeldObjectLoadsPass::run(Function &F, FunctionAnalysisMana
         }
 
         auto *at = preheader->getTerminator();
+        SmallVector<BasicBlock *, 4> exiting;
+        loop->getExitingBlocks(exiting);
         for (auto again = true; again;)
         {
             again = false;
@@ -189,7 +201,10 @@ PreservedAnalyses ts::HeldObjectLoadsPass::run(Function &F, FunctionAnalysisMana
 
                 IRBuilder<> builder(at);
                 Value *from = nullptr;
-                if (isThere(base, end, isObjectField(load), at, DT, DL))
+                // (a read every round comes to before it can leave the loop is made in the first round anyway:
+                // the loop calls nothing, so nothing stops it on the way there)
+                auto everyRound = all_of(exiting, [&](BasicBlock *block) { return DT.dominates(load->getParent(), block); });
+                if (everyRound || isThere(base, end, isObjectField(load), at, DT, DL))
                 {
                     from = base;
                 }
@@ -219,7 +234,9 @@ PreservedAnalyses ts::HeldObjectLoadsPass::run(Function &F, FunctionAnalysisMana
         return PreservedAnalyses::all();
     }
 
+    // (a preheader may have been made: the tree and the loops are kept up to date, nothing else is promised)
     PreservedAnalyses preserved;
-    preserved.preserveSet<CFGAnalyses>();
+    preserved.preserve<DominatorTreeAnalysis>();
+    preserved.preserve<LoopAnalysis>();
     return preserved;
 }
