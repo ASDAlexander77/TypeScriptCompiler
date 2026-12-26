@@ -12649,6 +12649,19 @@ function __gpu_sort_T(__a: T[]) {
             return 1;
         }
 
+        // a union fits as the member that fits worst: `const n = c ? 1 : 4096` is `1 | 4096`, an int either way,
+        // and `new Uint8Array(n)` found no constructor for it (#2511)
+        if (auto unionType = dyn_cast<mlir_ts::UnionType>(baseType))
+        {
+            auto worst = unionType.getTypes().empty() ? 0 : 3;
+            for (auto member : unionType.getTypes())
+            {
+                worst = std::min(worst, overloadArgumentFit(location, member, paramType));
+            }
+
+            return worst;
+        }
+
         return 0;
     }
 
