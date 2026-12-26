@@ -1125,7 +1125,100 @@ struct RcReadPairPass : llvm::PassInfoMixin<RcReadPairPass>
             }
         }
 
+        // The variable of `for (const p of ps)` over an array of objects (#2549): the element is stored in the
+        // variable's slot, the slot retained (`__tslang_retain_block_slot(slot)`), and released where the body ends
+        // (`tsrel_<type>(slot)`). The array holds the element all the while where nothing between calls anything
+        // that may let go of a reference: the pair is two counts for each element, and goes. Only where the slot
+        // has no other retain or release (a `break`'s, an unwinding's), which would then release what was not
+        // retained.
+        for (auto changed = true; changed;)
+        {
+            changed = false;
+            for (auto &inst : llvm::make_early_inc_range(llvm::instructions(func)))
+            {
+                auto *retain = llvm::dyn_cast<llvm::CallInst>(&inst);
+                auto *callee = retain ? retain->getCalledFunction() : nullptr;
+                if (!callee || callee->getName() != "__tslang_retain_block_slot" || retain->arg_size() != 1)
+                {
+                    continue;
+                }
+
+                auto *slot = llvm::dyn_cast<llvm::AllocaInst>(retain->getArgOperand(0));
+                auto *stored = llvm::dyn_cast_or_null<llvm::StoreInst>(retain->getPrevNode());
+                if (!slot || !stored || stored->getPointerOperand() != slot || !isHeldElsewhere(stored->getValueOperand()))
+                {
+                    continue;
+                }
+
+                if (auto *release = slotReleaseOf(retain, slot))
+                {
+                    release->eraseFromParent();
+                    retain->eraseFromParent();
+                    changed = erased = true;
+                    break;
+                }
+            }
+        }
+
         return erased ? llvm::PreservedAnalyses::none() : llvm::PreservedAnalyses::all();
+    }
+
+    // the one release of the slot `retain` retained, on the one way there is to it; null when something on that way
+    // may release or writes the slot, or when the slot is retained or released anywhere else
+    static llvm::Instruction *slotReleaseOf(llvm::CallInst *retain, llvm::AllocaInst *slot)
+    {
+        llvm::Instruction *release = nullptr;
+        for (auto *inst = retain->getNextNode(); inst && !release;)
+        {
+            auto *call = llvm::dyn_cast<llvm::CallInst>(inst);
+            if (RcPairEliminationPass::isCountCall(*inst, "tsrel_"))
+            {
+                if (call->getArgOperand(0) != slot)
+                {
+                    return nullptr;
+                }
+
+                release = inst;
+                break;
+            }
+
+            if (auto *branch = llvm::dyn_cast<llvm::BranchInst>(inst))
+            {
+                auto *next = branch->getParent()->getUniqueSuccessor();
+                if (!next || next->getUniquePredecessor() != branch->getParent())
+                {
+                    return nullptr;
+                }
+
+                inst = &next->front();
+                continue;
+            }
+
+            auto *store = llvm::dyn_cast<llvm::StoreInst>(inst);
+            if (inst->isTerminator() || (call && !call->onlyReadsMemory()) || (store && store->getPointerOperand() == slot))
+            {
+                return nullptr;
+            }
+
+            inst = inst->getNextNode();
+        }
+
+        if (!release)
+        {
+            return nullptr;
+        }
+
+        for (auto *user : slot->users())
+        {
+            auto *load = llvm::dyn_cast<llvm::LoadInst>(user);
+            auto *store = llvm::dyn_cast<llvm::StoreInst>(user);
+            if (user != retain && user != release && !load && !(store && store->getPointerOperand() == slot))
+            {
+                return nullptr;
+            }
+        }
+
+        return release;
     }
 };
 

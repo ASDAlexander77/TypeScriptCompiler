@@ -12872,6 +12872,18 @@ add_test(NAME test-number-to-int-defaultlib-ir
                  "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build,${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
 set_tests_properties(test-number-to-int-defaultlib-ir PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+# -mm=rc: for...of over an array of objects borrows the element (#2549)
+add_test(NAME test-rc-for-of-borrow-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00rc_for_of_borrow.ts"
+                 "-DMODELS=rc"
+                 "-DSHAPES=sumOf|not|atomicrmw,sumOfBoth|not|atomicrmw"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
+# (not own: it refuses a borrowed element kept in a variable, which the test does on purpose)
+foreach(mm gc rc none)
+    tslang_add_test(NAME test-jit-00rc_for_of_borrow-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00rc_for_of_borrow.ts")
+    tslang_add_test(NAME test-compile-00rc_for_of_borrow-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00rc_for_of_borrow.ts")
+endforeach()
 # Math.floor/ceil/trunc kept as numbers: a vector of them is converted, not a call for each element (#2547)
 add_test(NAME test-rounding-defaultlib-ir
          COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
