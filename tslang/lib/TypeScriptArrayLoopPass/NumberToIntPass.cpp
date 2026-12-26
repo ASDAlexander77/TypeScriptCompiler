@@ -444,6 +444,24 @@ Value *wrapOf(IRBuilder<> &builder, Value *number)
 
 PreservedAnalyses ts::NumberWrapPass::run(Function &F, FunctionAnalysisManager &FAM)
 {
+    return writeOut(F) ? PreservedAnalyses::none() : PreservedAnalyses::all();
+}
+
+void ts::NumberWrapPass::writeOut(Module &module)
+{
+    for (auto &function : module)
+    {
+        writeOut(function);
+    }
+
+    if (auto *declared = module.getFunction(Name); declared && declared->use_empty())
+    {
+        declared->eraseFromParent();
+    }
+}
+
+bool ts::NumberWrapPass::writeOut(Function &F)
+{
     SmallVector<CallInst *, 8> calls;
     for (auto &instruction : instructions(F))
     {
@@ -503,5 +521,5 @@ PreservedAnalyses ts::NumberWrapPass::run(Function &F, FunctionAnalysisManager &
         call->eraseFromParent();
     }
 
-    return calls.empty() ? PreservedAnalyses::all() : PreservedAnalyses::none();
+    return !calls.empty();
 }

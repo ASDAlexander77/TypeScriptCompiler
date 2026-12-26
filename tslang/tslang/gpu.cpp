@@ -37,6 +37,8 @@
 // kernel that waits at gpuBarrier it does nothing, guardBarrierKernels).
 // A kernel that calls anything not in the program (the GC, the C library) is refused here, by name.
 
+#include "TypeScript/Pass/NumberToIntPass.h"
+
 #include "llvm/ADT/PostOrderIterator.h"
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/IR/Dominators.h"
@@ -5033,6 +5035,9 @@ llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &
                                                                   bool owned)
 {
     auto device = llvm::CloneModule(hostModule);
+    // (a number of 2^63 or more made an integer, #2532: a call in the host's module until its optimizer is done;
+    // a kernel has the arithmetic itself)
+    ts::NumberWrapPass::writeOut(*device);
 
     // nothing of the host's: its constructors, what it keeps alive, its debug info, its comdats
     for (auto name : {"llvm.global_ctors", "llvm.global_dtors", "llvm.used", "llvm.compiler.used"})

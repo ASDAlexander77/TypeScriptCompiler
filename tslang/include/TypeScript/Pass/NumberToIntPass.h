@@ -43,6 +43,10 @@ namespace ts
         // what the optimizer may know of the call: it reads its argument and nothing else
         static void declare(llvm::Module &module);
 
+        // the calls of a function written out; of a whole module, for one that leaves before the pass runs (a GPU's)
+        static bool writeOut(llvm::Function &F);
+        static void writeOut(llvm::Module &module);
+
         llvm::PreservedAnalyses run(llvm::Function &F, llvm::FunctionAnalysisManager &FAM);
 
         static bool isRequired()
