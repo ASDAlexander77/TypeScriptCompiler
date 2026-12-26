@@ -104,7 +104,8 @@ one go, however long it is.
 `--gpu` keeps the weights in `f32`, `--gpu-f16` in `f16`, and `--gpu-q4` in ggml's Q4_0, the simplest of llama.cpp's
 4-bit formats: 32 weights share a scale, and each is a number of 0 to 15. The packed numbers are ggml's own, bit for
 bit. `gpuMatMul` takes neither, so `matrix.ts` has kernels for them: a warp of 32 threads is a row of the weights, and
-its lanes read neighbours. A prompt's tokens share a reading of the weights, 8 at a time.
+its lanes read neighbours. (So they need warps of 32, as NVIDIA's GPUs have: on Intel's, of 16, the program says so
+and stops.) A prompt's tokens share a reading of the weights, 8 at a time.
 
 | the question above, RTX 5080 | weights | reads 49 tokens | writes a token |
 |---|---|---|---|

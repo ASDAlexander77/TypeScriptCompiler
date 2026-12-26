@@ -115,6 +115,21 @@ function wordsOfFourBits(c: int, row: int, y: float[], bits: int[], scales: floa
     y[row * columns + c] = (((v >> (((j & 3) << 3) + ((j >> 4) << 2))) & 15) - 8) as float * scales[block];
 }
 
+@kernel
+function lanes(i: int, size: int[]) {
+    size[i] = gpuWarpSize();
+}
+
+// the kernels above take a warp for a row, of 32 threads: an Intel GPU's have 16, and would give parts of the sums
+function needs32Lanes() {
+    const size: int[] = [0];
+    gpuLaunch(lanes, 1, size);
+    if (size[0] != 32) {
+        print("weights in f16 or q4_0 need a GPU with warps of 32 threads, and this one's have", size[0]);
+        process.exit(1);
+    }
+}
+
 export class Matrix {
     private f32s: GpuArray<float>;
     private f16s: GpuArray<f16>;
@@ -124,6 +139,7 @@ export class Matrix {
 
     // rows one array after another, of `columns` numbers; kind "f32", "f16" or "q4_0"
     constructor(w: Weights, names: string[], private columns: int, private kind: string) {
+        if (kind != "f32") needs32Lanes();
         const all: f32[][] = [];
         let n = 0;
         for (const name of names) {
