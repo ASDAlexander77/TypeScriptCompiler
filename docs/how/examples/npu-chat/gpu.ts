@@ -14,23 +14,30 @@ const qkvWidth = width + 2 * kvWidth;
 
 // (in kernels: every constant a `float`, as a number beside one makes the step 64 bits)
 
-// a block is a row of 576 numbers, 9 of them each thread's: divided by the root of their mean square, times the weights
-@kernel({ block: 64 })
+// a block is a row of 576 numbers, 8 of them each thread's: divided by the root of their mean square, times the weights
+@kernel({ block: 72 })
 function normalize(i: int, y: float[], x: float[], weights: float[], from: int) {
-    const parts = gpuShared<float>(64);
-    const t = gpuThreadIndex(), row = gpuBlockIndex() * 576;
+    const parts = gpuShared<float>(72);
+    const t = gpuThreadIndex(), to = gpuBlockIndex() * 576 + t * 8, at = from * 576 + to, w = t * 8;
     const mean: float = 0.001736111111, least: float = 0.00001, one: float = 1;
-    let sum: float = 0;
-    for (let j = t * 9; j < t * 9 + 9; j++) sum += x[from * 576 + row + j] * x[from * 576 + row + j];
-    parts[t] = sum;
+    const a: float = x[at], b: float = x[at + 1], c: float = x[at + 2], d: float = x[at + 3];
+    const e: float = x[at + 4], f: float = x[at + 5], g: float = x[at + 6], h: float = x[at + 7];
+    parts[t] = a * a + b * b + c * c + d * d + e * e + f * f + g * g + h * h;
     gpuBarrier();
-    for (let s = 32; s > 0; s = s >> 1) {
-        if (t < s) parts[t] = parts[t] + parts[t + s];
+    for (let s = 64; s > 0; s = s >> 1) {
+        if (t < s && t + s < 72) parts[t] = parts[t] + parts[t + s];
         gpuBarrier();
     }
     const root: float = Math.sqrt(parts[0] * mean + least);
     const scale: float = one / root;
-    for (let j = t * 9; j < t * 9 + 9; j++) y[row + j] = x[from * 576 + row + j] * scale * weights[j];
+    y[to] = a * scale * weights[w];
+    y[to + 1] = b * scale * weights[w + 1];
+    y[to + 2] = c * scale * weights[w + 2];
+    y[to + 3] = d * scale * weights[w + 3];
+    y[to + 4] = e * scale * weights[w + 4];
+    y[to + 5] = f * scale * weights[w + 5];
+    y[to + 6] = g * scale * weights[w + 6];
+    y[to + 7] = h * scale * weights[w + 7];
 }
 
 // a token's queries, keys and values, side by side in qkv: the first two are turned by its place, a number of a head's
@@ -40,7 +47,7 @@ function place(c: int, row: int, q: float[], keys: float[], values: float[], qkv
     at: int) {
     const here = row * 960 + c, spot = at + row, j = c & 63;
     if (c >= 768) {
-        values[(((c - 768) >> 6) * 256 + spot) * 64 + j] = qkv[here];
+        values[(c - 768) * 256 + spot] = qkv[here];
         return;
     }
     const turn = spot * 32 + (j & 31);
@@ -49,6 +56,15 @@ function place(c: int, row: int, q: float[], keys: float[], values: float[], qkv
     else v = qkv[here] * cos[turn] + qkv[here - 32] * sin[turn];
     if (c < 576) q[row * 576 + c] = v;
     else keys[(((c - 576) >> 6) * 256 + spot) * 64 + j] = v;
+}
+
+// 8 numbers times 8 others: all read before the first is used, so the GPU's memory is waited for once, not 8 times
+function eightOf(x: float[], i: int, y: float[], j: int): float {
+    const a: float = y[j], b: float = y[j + 1], c: float = y[j + 2], d: float = y[j + 3];
+    const e: float = y[j + 4], f: float = y[j + 5], g: float = y[j + 6], h: float = y[j + 7];
+    const p: float = x[i], q: float = x[i + 1], r: float = x[i + 2], s: float = x[i + 3];
+    const t: float = x[i + 4], u: float = x[i + 5], v: float = x[i + 6], w: float = x[i + 7];
+    return a * p + b * q + c * r + d * s + e * t + f * u + g * v + h * w;
 }
 
 // a block is a head of a token: a thread for each token up to it, and then 4 for each number of the result
@@ -61,7 +77,7 @@ function attend(t: int, head: int, row: int, y: float[], q: float[], keys: float
     let score: float = -3.0e38;
     if (t <= last) {
         let sum: float = 0;
-        for (let i = 0; i < 64; i++) sum += q[mine + i] * keys[(group + t) * 64 + i];
+        for (let i = 0; i < 64; i += 8) sum += eightOf(q, mine + i, keys, (group + t) * 64 + i);
         score = sum * eighth;
     }
     parts[t] = score;
@@ -85,7 +101,14 @@ function attend(t: int, head: int, row: int, y: float[], q: float[], keys: float
     gpuBarrier();
     const number = t & 63, start = t & 192;
     let sum: float = 0;
-    for (let p = start; p < start + 64 && p <= last; p++) sum += shares[p] * values[(group + p) * 64 + number];
+    for (let p = start; p < start + 64 && p <= last; p += 8) {
+        const from = ((group >> 2) + number) * 256 + p;
+        const a: float = values[from], b: float = values[from + 1], c: float = values[from + 2];
+        const d: float = values[from + 3], e: float = values[from + 4], f: float = values[from + 5];
+        const g: float = values[from + 6], h: float = values[from + 7];
+        sum += shares[p] * a + shares[p + 1] * b + shares[p + 2] * c + shares[p + 3] * d;
+        sum += shares[p + 4] * e + shares[p + 5] * f + shares[p + 6] * g + shares[p + 7] * h;
+    }
     parts[t] = sum;
     gpuBarrier();
     if (t < 64) {
@@ -97,7 +120,8 @@ function attend(t: int, head: int, row: int, y: float[], q: float[], keys: float
 @kernel
 function gated(c: int, row: int, y: float[], x: float[], columns: int) {
     const one: float = 1, gate: float = x[row * columns * 2 + c];
-    const open: float = one + Math.exp(-gate);
+    const power: float = Math.exp(-gate);
+    const open: float = one + power;
     const share: float = gate / open;
     y[row * columns + c] = share * x[row * columns * 2 + columns + c];
 }
@@ -173,18 +197,18 @@ export class GpuModel {
         gpuWrite(this.tokens, tokens, 0);
         this.words.pick(x, this.tokens, rows);
         for (const l of this.layer) {
-            gpuLaunch(normalize, rows * 64, n, x, l.norm1, 0);
+            gpuLaunch(normalize, rows * 72, n, x, l.norm1, 0);
             l.qkv.multiply(qkv, n, rows, qkvWidth, false);
             gpuLaunch(place, [qkvWidth, rows], q, l.keys, l.values, qkv, this.cos, this.sin, at);
             gpuLaunch(attend, [gpuPlaces, heads, rows], y, q, l.keys, l.values, at);
             l.o.multiply(x, y, rows, width, true);
 
-            gpuLaunch(normalize, rows * 64, n, x, l.norm2, 0);
+            gpuLaunch(normalize, rows * 72, n, x, l.norm2, 0);
             l.gateUp.multiply(both, n, rows, 2 * inner, false);
             gpuLaunch(gated, [inner, rows], a, both, inner);
             l.down.multiply(x, a, rows, width, true);
         }
-        gpuLaunch(normalize, 64, n, x, this.norm, rows - 1);
+        gpuLaunch(normalize, 72, n, x, this.norm, rows - 1);
         this.words.multiply(this.likely, n, 1, vocab, false);
         gpuRead(this.likely, this.logits);
     }

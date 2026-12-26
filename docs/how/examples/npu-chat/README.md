@@ -8,7 +8,7 @@ GPU, by TypeScript alone.
 > chat smollm2 "What is the capital of France?" --npu --gpu
 The capital of France is Paris.
 NPU: read 37 tokens in 84 ms, wrote 7 in 122 ms, 17.4 ms a token
-GPU, f32: read 37 tokens in 4 ms, wrote 7 in 20 ms, 2.9 ms a token; it would have written 7 of them
+GPU, f32: read 37 tokens in 4 ms, wrote 7 in 13 ms, 1.9 ms a token; it would have written 7 of them
 ```
 
 It is a small model: it writes fluent text, and is often wrong or repeats itself.
@@ -56,9 +56,9 @@ For "Explain in a few sentences why the sky is blue, and why it is red at sunset
 
 | | reads 49 tokens | writes a token |
 |---|---|---|
-| RTX 5080 | 5 to 6 ms | 2.9 ms |
+| RTX 5080 | 4 to 5 ms | 1.7 ms |
 | the 285K's NPU | 65 to 98 ms | 17 ms |
-| the 285K's integrated GPU (`TSLANG_GPU=level-zero`) | 438 ms | 37 ms |
+| the 285K's integrated GPU (`TSLANG_GPU=level-zero`) | 421 ms | 32 ms |
 | the 285K's CPU, one thread | 2500 to 2700 ms | 54 to 58 ms |
 
 The RTX 5080 and the integrated GPU write the same 81 tokens, and the CPU would have written all 81 of the RTX 5080's. The
@@ -97,7 +97,15 @@ one go, however long it is.
   With small kernels, starting them is a large part of the time.
 - **Attention in blocks.** A block of 256 threads is one head of one token. A thread each scores an earlier token, then
   they add up in shared memory, and then 4 threads each work out one of the head's 64 numbers.
-- **No 64-bit steps.** A number written in a kernel is a `number`, so the constants are `float`s of their own first.
+- **Many reads before a sum.** A model's weights, keys and values do not fit the GPU's caches, and a thread that adds
+  up `a[i] * b[i]` waits for the memory once for each number. The kernels read 8 numbers into constants and then add
+  them up: one wait. That alone took attention from 0.9 ms of a token to 0.4.
+- **Neighbours side by side.** The keys are kept token by token, as a thread reads one token's 64. The values are kept
+  number by number, as a thread reads one number of 64 tokens.
+- **Timed in place.** A kernel launched again and again finds its numbers in the cache, and looked twice as fast as in
+  a token. Leaving it out of the token, and taking the difference, shows what it costs.
+- **No 64-bit steps.** A number written in a kernel is a `number`, so the constants are `float`s of their own first,
+  and so is what `Math.exp` gives: `1 + Math.exp(x)` is computed in 64 bits.
 
 ### Weights in 16 and 4 bits
 
@@ -109,13 +117,14 @@ and stops.) A prompt's tokens share a reading of the weights, 8 at a time.
 
 | the question above, RTX 5080 | weights | reads 49 tokens | writes a token |
 |---|---|---|---|
-| `--gpu` | 538 MB | 5 to 6 ms | 3.0 ms |
-| `--gpu-f16` | 269 MB | 11 to 12 ms | 3.1 ms |
-| `--gpu-q4` | 84 MB | 11 to 12 ms | 2.9 ms |
+| `--gpu` | 538 MB | 4 to 5 ms | 1.7 ms |
+| `--gpu-f16` | 269 MB | 10 to 11 ms | 1.4 ms |
+| `--gpu-q4` | 84 MB | 10 to 11 ms | 1.4 ms |
 
-(Timed together, on a PC with other work.) In `f16` it writes the same 81 tokens as in `f32`. In 4 bits it writes
+In `f16` it writes the same 81 tokens as in `f32`. In 4 bits it writes
 another answer, as llama.cpp does with this model in Q4_0.
 
-Fewer bytes make this model little faster, as a token's time is mostly that of starting its 273 pieces of work: one
-costs 8 to 9 us on Windows, a kernel of one line too. llama.cpp (1.4 ms a token in `f32`) records them once as a CUDA
-graph and starts them all with one call; without its graphs it takes 3.8 to 4 ms.
+A token is 273 launches, and starting one costs the CPU 8 to 9 us on Windows, a kernel of one line too. The runtime
+replays launches that repeat as CUDA graphs ([gpu.md](../../../gpu.md#launches-that-repeat)); with
+`TSLANG_GPU_GRAPHS=0`, or a tslang without them, a token takes 2.3 ms in `f32`. llama.cpp replays them too, and on the
+same GPU writes a token in 1.4 ms in `f32` and 1.1 in F16, and in 1.0 in Q4_0.
