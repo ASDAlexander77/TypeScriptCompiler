@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <limits>
 #include <optional>
 
 using namespace llvm;
@@ -234,6 +235,12 @@ class WholeNumbers
                 return Bounds{0, int64_t(1) << 34};
             }
 
+            // (a length and a counter added up, `(a.length + i) / 2`: no range of its own, but one of its parts)
+            if (auto sum = boundsOfSum(integer); sum && (sum->low >= 0 || isa<SIToFPInst>(instruction)))
+            {
+                return inside(sum->low, sum->high);
+            }
+
             auto isSigned = isa<SIToFPInst>(instruction);
             // (with what its bits are known to be: an integer under a mask, `& 0xffffff`, through the loop it comes round)
             SimplifyQuery query(function.getDataLayout(), &dt, &ac, instruction);
@@ -366,6 +373,55 @@ class WholeNumbers
         return phi && depth < 3 && all_of(phi->incoming_values(), [&](Use &incoming) {
             return incoming.get() == phi || isHeaderRead(incoming.get(), depth + 1);
         });
+    }
+
+    // a 64-bit sum or difference of lengths, integers of 32 bits made wider, and constants: it cannot leave 64 bits
+    static std::optional<Bounds> boundsOfSum(Value *integer, unsigned depth = 0)
+    {
+        if (!integer->getType()->isIntegerTy(64) || depth > 4)
+        {
+            return std::nullopt;
+        }
+
+        if (auto *constant = dyn_cast<ConstantInt>(integer))
+        {
+            auto value = constant->getSExtValue();
+            return value >= -Exact && value <= Exact ? std::optional<Bounds>(Bounds{value, value}) : std::nullopt;
+        }
+
+        if (isHeaderRead(integer))
+        {
+            return Bounds{0, int64_t(1) << 34};
+        }
+
+        if (auto *wider = dyn_cast<CastInst>(integer); wider && (isa<SExtInst>(wider) || isa<ZExtInst>(wider)))
+        {
+            auto bits = wider->getSrcTy()->getScalarSizeInBits();
+            if (bits > 32 || !wider->getSrcTy()->isIntegerTy())
+            {
+                return std::nullopt;
+            }
+
+            return isa<SExtInst>(wider) ? Bounds{-(int64_t(1) << (bits - 1)), (int64_t(1) << (bits - 1)) - 1}
+                                        : Bounds{0, (int64_t(1) << bits) - 1};
+        }
+
+        // (not the top of the search: an integer alone is left to its known range)
+        auto *sum = dyn_cast<BinaryOperator>(integer);
+        if (!sum || (sum->getOpcode() != Instruction::Add && sum->getOpcode() != Instruction::Sub))
+        {
+            return std::nullopt;
+        }
+
+        auto left = boundsOfSum(sum->getOperand(0), depth + 1);
+        auto right = left ? boundsOfSum(sum->getOperand(1), depth + 1) : std::nullopt;
+        if (!right)
+        {
+            return std::nullopt;
+        }
+
+        return sum->getOpcode() == Instruction::Add ? inside(left->low + right->low, left->high + right->high)
+                                                    : inside(left->low - right->high, left->high - right->low);
     }
 
     // `for (let i: number = 0; i < a.length; i++)` (#2491): a `number` that goes up by a whole step each time round
@@ -745,6 +801,51 @@ bool isWorked(Value *number)
            match(instruction, m_FAbs(m_Value()));
 }
 
+// `(a / 10) | 0`, `(lo + hi) / 2 | 0` (#2531): a number divided by a whole constant that is not 0 - or multiplied by
+// one over a power of two, which is how a division by one is written by then.
+struct Quotient
+{
+    Value *of = nullptr;
+    int64_t by = 0;
+};
+
+std::optional<Quotient> quotientOf(Value *number)
+{
+    Value *of = nullptr;
+    const APFloat *by = nullptr;
+    if (!number->getType()->isDoubleTy())
+    {
+        return std::nullopt;
+    }
+
+    APFloat divisor(0.0);
+    if (match(number, m_FDiv(m_Value(of), m_APFloat(by))))
+    {
+        divisor = *by;
+    }
+    else if (!match(number, m_FMul(m_Value(of), m_APFloat(by))) || !by->getExactInverse(&divisor))
+    {
+        return std::nullopt;
+    }
+
+    APSInt whole(64, /*isUnsigned=*/false);
+    bool isExact = false;
+    if (divisor.convertToInteger(whole, APFloat::rmTowardZero, &isExact) != APFloat::opOK || whole.isZero() ||
+        whole.getExtValue() > (int64_t(1) << 31) || whole.getExtValue() < -(int64_t(1) << 31))
+    {
+        return std::nullopt;
+    }
+
+    return Quotient{of, whole.getExtValue()};
+}
+
+// the quotient itself, or its size: what is tested before it is made an integer
+std::optional<Quotient> sizedQuotientOf(Value *number)
+{
+    Value *of = nullptr;
+    return match(number, m_FAbs(m_Value(of))) ? quotientOf(of) : quotientOf(number);
+}
+
 // (a whole number is no NaN: the ordered and the unordered test say the same)
 std::optional<ICmpInst::Predicate> integerPredicateOf(FCmpInst::Predicate predicate)
 {
@@ -995,13 +1096,15 @@ PreservedAnalyses ts::IntegerSumPass::run(Function &F, FunctionAnalysisManager &
     for (auto &instruction : instructions(F))
     {
         if ((isa<FPToSIInst>(instruction) || isa<FPToUIInst>(instruction)) && instruction.getType()->isIntegerTy() &&
-            instruction.getType()->getIntegerBitWidth() <= 64 && isWorked(instruction.getOperand(0)))
+            instruction.getType()->getIntegerBitWidth() <= 64 &&
+            (isWorked(instruction.getOperand(0)) || quotientOf(instruction.getOperand(0))))
         {
             reads.push_back(&instruction);
         }
         else if (auto *test = dyn_cast<FCmpInst>(&instruction);
                  test && test->getOperand(0)->getType()->isDoubleTy() &&
-                 (isWorked(test->getOperand(0)) || isWorked(test->getOperand(1))))
+                 (isWorked(test->getOperand(0)) || isWorked(test->getOperand(1)) ||
+                  (isa<ConstantFP>(test->getOperand(1)) && sizedQuotientOf(test->getOperand(0)))))
         {
             reads.push_back(&instruction);
         }
@@ -1055,6 +1158,26 @@ PreservedAnalyses ts::IntegerSumPass::run(Function &F, FunctionAnalysisManager &
             return;
         }
 
+        // The size of a quotient of a whole number, held below 2^63 before the quotient is made an integer: the
+        // quotient is no further from 0 than the whole number, and no NaN.
+        if (auto *test = dyn_cast<FCmpInst>(read); test && isa<ConstantFP>(test->getOperand(1)))
+        {
+            if (auto quotient = sizedQuotientOf(test->getOperand(0)))
+            {
+                auto bounds = whole.boundsOf(quotient->of);
+                auto &limit = cast<ConstantFP>(test->getOperand(1))->getValueAPF();
+                if (bounds && test->getPredicate() == FCmpInst::FCMP_OLT && !limit.isNaN() &&
+                    limit > APFloat(static_cast<double>(std::max(bounds->high, -bounds->low))))
+                {
+                    test->replaceAllUsesWith(ConstantInt::getTrue(test->getContext()));
+                    dead.push_back(test);
+                    taken.insert(test);
+                }
+
+                return;
+            }
+        }
+
         if (auto *test = dyn_cast<FCmpInst>(read))
         {
             auto numberFirst = isWorked(test->getOperand(0)) && isa<ConstantFP>(test->getOperand(1));
@@ -1077,6 +1200,43 @@ PreservedAnalyses ts::IntegerSumPass::run(Function &F, FunctionAnalysisManager &
         }
 
         auto *number = read->getOperand(0);
+        // The quotient of a whole number by a whole constant, cut to an integer: the integers' quotient. The double
+        // is the nearest to the true one, which - when not whole - is 1/divisor or more from a whole number, and
+        // that is further than a double of this size is from the true one: inside 2^52, nothing rounds across.
+        if (auto quotient = quotientOf(number))
+        {
+            auto bounds = whole.boundsOf(quotient->of);
+            if (!bounds || bounds->low < -(Exact >> 1) || bounds->high > (Exact >> 1) ||
+                (isa<FPToUIInst>(read) && (bounds->low < 0 || quotient->by < 0)))
+            {
+                return;
+            }
+
+            IRBuilder<> builder(read);
+            auto *dividend = whole.integerOf(quotient->of);
+            Value *result = nullptr;
+            // (in 32 bits where both are: a multiplication and a shift there, and one a loop is vectorized with)
+            auto fits = [](int64_t value) {
+                return value >= std::numeric_limits<int32_t>::min() && value <= std::numeric_limits<int32_t>::max();
+            };
+            if (fits(bounds->low) && fits(bounds->high) && fits(quotient->by) &&
+                !(quotient->by == -1 && bounds->low == std::numeric_limits<int32_t>::min()))
+            {
+                auto *narrow = builder.CreateSDiv(builder.CreateTrunc(dividend, builder.getInt32Ty()),
+                                                  builder.getInt32(static_cast<uint32_t>(quotient->by)));
+                result = builder.CreateSExt(narrow, builder.getInt64Ty());
+            }
+            else
+            {
+                result = builder.CreateSDiv(dividend, builder.getInt64(static_cast<uint64_t>(quotient->by)));
+            }
+
+            read->replaceAllUsesWith(builder.CreateTrunc(result, read->getType()));
+            dead.push_back(read);
+            taken.insert(read);
+            return;
+        }
+
         auto bounds = whole.boundsOf(number);
         // (an unsigned integer of a negative number is no value: left as it is)
         if (!bounds || (isa<FPToUIInst>(read) && bounds->low < 0))

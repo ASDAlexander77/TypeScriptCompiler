@@ -12813,8 +12813,25 @@ add_test(NAME test-whole-addend-ir
                  "-DMODELS=gc,rc,none,own"
                  "-DSHAPES=orZero|must|addend[.]is[.]whole = ,intSum|must|addend[.]is[.]whole = ,orZeroFrom|must|addend[.]is[.]whole = ,orZeroLess|must|addend[.]is[.]whole = ,lessOrZero|must|addend[.]is[.]whole = ,orZeroHigh|must|addend[.]is[.]whole = "
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
+# a number made a 32-bit integer in a loop (#2530): a vector of them converted at once, one by one when one does not fit;
+# (a / 10) | 0 of whole numbers (#2531): the integers' quotient
+add_test(NAME test-number-to-int-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00number_to_int.ts"
+                 "-DMODELS=gc,rc,none,own"
+                 "-DSHAPES=xorAll|must|integers = phi,sumOfParts|must|integers = phi,wholeInto|must|integers = phi,byTen|must|sdiv i32,byTen|not|fdiv,byMinusThree|must|sdiv i32,byTwo|must|sdiv i32,byTwo|not|fmul,byLarge|must|sdiv i32,wideByThree|must|div i64,middle|must|sdiv i64,middle|not|sitofp,quotients|not|fdiv,halfOfNumber|must|fmul"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
+add_test(NAME test-number-to-int-defaultlib-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00number_to_int_dl.ts"
+                 "-DMODELS=gc,rc,none,own"
+                 "-DSHAPES=wholeOf|must|integers = phi,scaled|must|integers = phi,floors|must|integers = phi,floors|not|llvm[.]floor[.]v,ceils|must|integers = phi,bytes|must|integers = phi,lowBytes|must|integers = phi,xorFloors|must|integers = phi,xorCeils|must|integers = phi,xorTruncs|must|integers = phi,tenths|must|sdiv <,tenths|not|fdiv"
+                 -DREQUIRES_DEFAULT_LIB=ON
+                 "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build,${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
+set_tests_properties(test-number-to-int-defaultlib-ir PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
 foreach(mm gc rc none own)
-    foreach(name 00string_equality 00integer_sum 00whole_addend_sum 00carried_select 00counters_meet 00stepped_pairs 00quick_shapes_ir 00integer_remainder 00character_text 00instance_of_table 00loop_object 00whole_number_kept 00inline_with_handlers 00number_count 00any_local_numbers 00any_carried_box 00text_carried 00any_field_carried 00any_argument_boxes)
+    foreach(name 00string_equality 00integer_sum 00whole_addend_sum 00carried_select 00counters_meet 00stepped_pairs 00number_to_int 00quick_shapes_ir 00integer_remainder 00character_text 00instance_of_table 00loop_object 00whole_number_kept 00inline_with_handlers 00number_count 00any_local_numbers 00any_carried_box 00text_carried 00any_field_carried 00any_argument_boxes)
         tslang_add_test(NAME test-jit-${name}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${name}.ts")
         tslang_add_test(NAME test-compile-${name}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${name}.ts")
     endforeach()
