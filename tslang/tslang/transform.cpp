@@ -441,6 +441,23 @@ static std::optional<llvm::OptimizationLevel> mapToLevel(unsigned optLevel, unsi
     return std::nullopt;
 }
 
+// `__tslang_call_release(routine, storage)` calls a release routine by its address (OwnershipRoutineLogic.h), and
+// no routine keeps the address of the storage it is given: it reads what is there and gives that up. LLVM cannot
+// see it through the indirect call, so the box whose value is given up this way counted as known to the whole
+// program from then on - around a loop, before as well. A stored owner's mark or tag of such a box was then read
+// again from memory after any call, and a box that is only filled and freed stayed (#2504).
+static void applyReleaseHelperFacts(llvm::Module &m)
+{
+    auto *helper = m.getFunction("__tslang_call_release");
+    if (!helper || helper->isDeclaration() || helper->arg_size() != 2 || !helper->getArg(1)->getType()->isPointerTy())
+    {
+        return;
+    }
+
+    helper->removeParamAttr(1, llvm::Attribute::Captures);
+    helper->addParamAttr(1, llvm::Attribute::getWithCaptureInfo(m.getContext(), llvm::CaptureInfo::none()));
+}
+
 // A C math function has two results: its value, and `errno` when the argument is out of its
 // domain. TypeScript has no `errno` (`Math.sqrt(-1)` is NaN and nothing else), so a call of one,
 // whether the default library's or a program's own `declare function sqrt(v: number): number`,
@@ -1433,6 +1450,7 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
 
         applyNoMathErrno(*m);
         applyBorrowedParams(*m);
+        applyReleaseHelperFacts(*m);
 
         if (compileOptions.isExecutable)
         {

@@ -12688,6 +12688,13 @@ add_test(NAME test-any-owned-box-ir
                  "-DMODELS=own"
                  "-DSHAPES=counted|must|carried[.]own,flipped|must|carried[.]own,counted|not|@.[.]unbox_s<,fieldCounted|must|carried[.]own,fieldNumber|must|carried[.]own,fieldLeft|must|carried[.]own,fieldWritten|must|carried[.]own,fieldFromText|must|carried[.]own,globalCounted|must|carried[.]own,fieldTwoNames|not|carried[.]own,fieldCaught|not|carried[.]own,countedGiven|not|carried[.]own"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
+# The boxes of `any` arguments and of an `any` result are gone once the callee is inlined, under own as well (#2504)
+add_test(NAME test-any-argument-boxes-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00any_argument_boxes.ts"
+                 "-DMODELS=own"
+                 "-DSHAPES=callFirst|not|malloc,callTwice|not|malloc"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
 # A count kept in a `number` (#2495) is counted in an integer where the passes of its loops are known; a count that
 # may leave 2^53, goes by a fraction, or is read inside a loop of no known length stays a double
 add_test(NAME test-number-count-ir
@@ -12712,7 +12719,7 @@ if(WIN32)
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
 endif()
 foreach(mm gc rc none own)
-    foreach(name 00string_equality 00integer_sum 00quick_shapes_ir 00integer_remainder 00character_text 00instance_of_table 00loop_object 00whole_number_kept 00inline_with_handlers 00number_count 00any_local_numbers 00any_carried_box 00text_carried 00any_field_carried)
+    foreach(name 00string_equality 00integer_sum 00quick_shapes_ir 00integer_remainder 00character_text 00instance_of_table 00loop_object 00whole_number_kept 00inline_with_handlers 00number_count 00any_local_numbers 00any_carried_box 00text_carried 00any_field_carried 00any_argument_boxes)
         tslang_add_test(NAME test-jit-${name}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${name}.ts")
         tslang_add_test(NAME test-compile-${name}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${name}.ts")
     endforeach()
