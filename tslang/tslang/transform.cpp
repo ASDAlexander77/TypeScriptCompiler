@@ -144,6 +144,65 @@ extern cl::opt<bool> ownReport;
 
 mlir::TimingScope &compileTiming();
 
+namespace
+{
+// The passes for an index that is computed, as one: the clean-up after them (SimplifyCFG, InstCombine) is run only
+// for a function they changed. Run for every function it made a select of the branch in `if (a[i] > m) m = a[i]`
+// before CarriedSelectPass had seen it, and a maximum was no longer vectorized.
+class ComputedIndexPass : public llvm::PassInfoMixin<ComputedIndexPass>
+{
+  public:
+    ComputedIndexPass(bool held) : held(held)
+    {
+    }
+
+    llvm::PreservedAnalyses run(llvm::Function &F, llvm::FunctionAnalysisManager &FAM)
+    {
+        auto any = false;
+        auto ran = [&](auto pass) {
+            auto preserved = pass.run(F, FAM);
+            if (preserved.areAllPreserved())
+            {
+                return false;
+            }
+
+            FAM.invalidate(F, preserved);
+            any = true;
+            return true;
+        };
+
+        ran(ts::HeldObjectLoadsPass(held));
+        // an index that is the counter times a constant: a copy of the loop without its window tests, for a count
+        // that keeps it inside
+        if (ran(ts::ScaledIndexWindowPass()))
+        {
+            ran(llvm::SimplifyCFGPass());
+            ran(llvm::InstCombinePass());
+            // (once more: without its test against 0 an index's count is read in every round, so it can be read
+            // in front of the loop under own and none too, and the test against it goes the same way)
+            ran(ts::HeldObjectLoadsPass(held));
+            if (ran(ts::ScaledIndexWindowPass()))
+            {
+                ran(llvm::SimplifyCFGPass());
+                ran(llvm::InstCombinePass());
+            }
+        }
+
+        // a binary search: the middle of two values that close in on each other stays between them
+        if (ran(ts::ConvergingIndexPass()))
+        {
+            ran(llvm::SimplifyCFGPass());
+            ran(llvm::InstCombinePass());
+        }
+
+        return any ? llvm::PreservedAnalyses::none() : llvm::PreservedAnalyses::all();
+    }
+
+  private:
+    bool held;
+};
+} // namespace
+
 int runMLIRPasses(mlir::MLIRContext &context, llvm::SourceMgr &sourceMgr, mlir::OwningOpRef<mlir::ModuleOp> &module, CompileOptions &compileOptions)
 {
     mlir::SmallVector<std::unique_ptr<mlir::Diagnostic>> postponedMessages;
@@ -1782,21 +1841,9 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
             fpm.addPass(ts::ArrayNestAliasPass());
             fpm.addPass(llvm::createFunctionToLoopPassAdaptor(llvm::LICMPass(llvm::LICMOptions()), /*UseMemorySSA=*/true));
             // a view's store, array and data pointer behind a window test that stays (an index that is not the
-            // counter): read once in front of the loop (#2548)
-            fpm.addPass(ts::HeldObjectLoadsPass(held));
-            // an index that is the counter times a constant: a copy of the loop without its window tests, for
-            // a count that keeps it inside (#2556)
-            fpm.addPass(ts::ScaledIndexWindowPass());
-            fpm.addPass(llvm::SimplifyCFGPass());
-            fpm.addPass(llvm::InstCombinePass());
-            // (once more: without its test against 0 an index's count is read in every round, so it can be read
-            // in front of the loop under own and none too, and the test against it goes the same way)
-            fpm.addPass(ts::HeldObjectLoadsPass(held));
-            fpm.addPass(ts::ScaledIndexWindowPass());
-            // a binary search: the middle of two values that close in on each other stays between them (#2556)
-            fpm.addPass(ts::ConvergingIndexPass());
-            fpm.addPass(llvm::SimplifyCFGPass());
-            fpm.addPass(llvm::InstCombinePass());
+            // counter): read once in front of the loop (#2548); then the loops whose index is the counter times a
+            // constant, or the middle of a binary search, without their window tests (#2556)
+            fpm.addPass(ComputedIndexPass(held));
             // a maximum, a minimum, a sum under a test: off the select on the value that comes round (#2517)
             fpm.addPass(ts::CarriedSelectPass());
             // `s = (s + a[i]) | 0` over numbers: the sum comes round as an integer, a whole element is added as one (#2516)
