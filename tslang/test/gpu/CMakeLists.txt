@@ -43,6 +43,14 @@ if ("NVPTX" IN_LIST LLVM_TARGETS_TO_BUILD)
     set_tests_properties(test-gpu-compile-shared-nvidia PROPERTIES
                          PASS_REGULAR_EXPRESSION "\\.shared \\.align 16 \\.b8 __gpu_shared_[0-9A-F]+\\[2048\\].*barrier\\.sync"
                          FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}" TIMEOUT 120)
+    # its read in a loop has the array's data pointer in a register: not read again right before the element (#2539)
+    add_test(NAME test-gpu-compile-barrier-reads
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib --gpu-arch=sm_75
+                     "${gpu_compile_dir}/barrier_reads.ts" -o -)
+    set_tests_properties(test-gpu-compile-barrier-reads PROPERTIES
+                         PASS_REGULAR_EXPRESSION "\\.entry __gpu_sums"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|ld\\.global\\.b64[^al]*add\\.s64[^al]*ld\\.b32"
+                         TIMEOUT 120)
     # kernels on 2D and 3D grids: an entry each, the extents passed first, and an array only read still not
     # copied back (b, 0x10000 over 4), and one written at y * w + x not copied in when w is the grid's width (a:
     # 0x400000 | 0x800000, w's argv slot 4 + 1 in bits 24-30)
