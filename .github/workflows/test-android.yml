@@ -8,6 +8,11 @@ name: Test - Android (emulator)
 # create-release.yml calls it with the package it has just built (package: artifact). A pull request
 # that changes the runner, and a manual run, test the latest published release's package, with that
 # release's tester tests.
+#
+# A manual run given run_id tests the Windows package that run of create-release.yml built
+# (its artifact, kept one day) with this branch's tests: a release whose Android tests failed is
+# tried again from the branch that fixes them, and nothing is published.
+#   gh workflow run test-android.yml --ref <branch> -f run_id=<run> -f defaultlib_sha=<the run's "Default Library commit">
 
 on:
   workflow_call:
@@ -27,6 +32,15 @@ on:
       - 'tslang/test/suites.mjs'
       # not this file: a change to the .github folder triggers no CI (workflow_dispatch tries it)
   workflow_dispatch:
+    inputs:
+      run_id:
+        description: "a run of create-release.yml: test its tslang-windows-asset with this branch's tests (empty: the latest published release's package and tests)"
+        type: string
+        default: ''
+      defaultlib_sha:
+        description: "with run_id: the TypeScriptCompilerDefaultLib commit that run built its default library from (its job Pick the Default Library commit)"
+        type: string
+        default: ''
 
 jobs:
   build:
@@ -62,8 +76,20 @@ jobs:
         with:
           name: tslang-windows-asset
 
+      # the tests stay this branch's: the package is this branch's compiler, or close to it
+      - name: Download the package (another run's)
+        if: inputs.package != 'artifact' && inputs.run_id
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          if ($env:RUN_ID -notmatch '^\d+$') { Write-Error "run_id is a run's number, not '$env:RUN_ID'"; exit 1 }
+          gh run download $env:RUN_ID --repo ${{ github.repository }} --name tslang-windows-asset
+          if ($LASTEXITCODE -ne 0) { Write-Error "run $env:RUN_ID has no tslang-windows-asset (kept one day)"; exit 1 }
+
       - name: Download the package (the latest release's)
-        if: inputs.package != 'artifact'
+        if: inputs.package != 'artifact' && !inputs.run_id
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
