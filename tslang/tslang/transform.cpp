@@ -86,6 +86,7 @@
 #include "TypeScript/Pass/LibraryMathPass.h"
 #include "TypeScript/Pass/FastReductionsPass.h"
 #include "TypeScript/Pass/NarrowStoredValuePass.h"
+#include "TypeScript/Pass/NumberToIntPass.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
 #include "llvm/Transforms/Utils/CallPromotionUtils.h"
 #include "llvm/Analysis/InstructionSimplify.h"
@@ -1669,6 +1670,18 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
             fpm.addPass(ts::CarriedSelectPass());
             // `s = (s + a[i]) | 0` over numbers: the sum comes round as an integer, a whole element is added as one (#2516)
             fpm.addPass(ts::WholeAddendPass());
+            // a number made a 32-bit integer in a loop: a call the vectorizer has vector forms of (#2530)
+            fpm.addPass(ts::NumberToIntPass());
+        });
+        pb.registerVectorizerEndEPCallback([](llvm::FunctionPassManager &fpm, llvm::OptimizationLevel level) {
+            if (level != llvm::OptimizationLevel::O2 && level != llvm::OptimizationLevel::O3)
+            {
+                return;
+            }
+
+            // the calls written out: 32-bit conversions of whole vectors, the 64-bit one where not vectorized
+            fpm.addPass(ts::NumberToIntPass(/*expand=*/true));
+            fpm.addPass(llvm::InstCombinePass());
         });
         // --sanitize=address: as clang does it, after the optimizer, at -O0 too (the O0 pipeline runs these
         // callbacks), over every function given the attribute below
