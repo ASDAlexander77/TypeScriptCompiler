@@ -942,8 +942,8 @@ namespace mlirgen
 
         // an integer (`1..toString()`: an integer literal is an s32) has the members a number has: the default
         // library declares them on `number`. A member `number` has not got either is reported for the integer.
-        // (`xs.length.toString()`: a length is an index, #2286)
-        if (!value && isa<mlir::IntegerType, mlir::IndexType>(objectValue.getType()))
+        // (`xs.length.toString()`: a length is an index, #2286; `x.toFixed(2)` of an f32, f16 or f64, #2540)
+        if (!value && isa<mlir::IntegerType, mlir::IndexType, mlir::FloatType>(objectValue.getType()))
         {
             auto numberValue = builder.create<mlir_ts::CastOp>(location, getNumberType(), objectValue);
             if (evaluateProperty(location, numberValue, name.str(), genContext))
