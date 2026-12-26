@@ -1,4 +1,5 @@
 #include "TypeScript/Pass/CarriedFieldPass.h"
+#include "TypeScript/Pass/HeapCalls.h"
 
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
@@ -24,8 +25,6 @@ constexpr auto NULL_BOX = ".null_any_box";
 constexpr int64_t TAG_OFFSET = 8;
 // a type's descriptor, which holds its name
 constexpr auto TYPE_DESCRIPTOR = "td_";
-// frees a block: it reads and writes no field
-constexpr auto BLOCK_FREE = "__tslang_heap_free";
 constexpr unsigned MAX_STEPS = 16;
 constexpr unsigned MAX_SLOTS = 4;
 
@@ -327,12 +326,8 @@ class Promotion
             return true;
         }
 
-        // makes a block or frees one
-        auto *callee = call->getCalledFunction();
-        auto kind = call->getFnAttr(Attribute::AllocKind);
-        if ((kind.isValid() && (kind.getAllocKind() & AllocFnKind::Alloc) != AllocFnKind::Unknown)
-            || (kind.isValid() && (kind.getAllocKind() & AllocFnKind::Free) != AllocFnKind::Unknown)
-            || (callee && callee->getName() == BLOCK_FREE))
+        // makes a block or frees one: it reads and writes no field
+        if (typescript::isBlockAlloc(*call) || typescript::isBlockFree(*call))
         {
             return true;
         }
@@ -383,8 +378,7 @@ class Promotion
     bool isTagOfNew(Value *pointer)
     {
         auto *call = dyn_cast<CallBase>(getUnderlyingObject(pointer));
-        auto kind = call ? call->getFnAttr(Attribute::AllocKind) : Attribute();
-        if (!kind.isValid() || (kind.getAllocKind() & AllocFnKind::Alloc) == AllocFnKind::Unknown)
+        if (!call || !typescript::isBlockAlloc(*call))
         {
             return false;
         }

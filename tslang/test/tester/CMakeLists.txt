@@ -12715,7 +12715,7 @@ if(WIN32)
     add_test(NAME test-inline-with-handlers-ir
              COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
                      "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00inline_with_handlers.ts"
-                     "-DMODELS=gc,rc,none,own" "-DSHAPES=doubles|not|checked[(],counts|not|counted[(]"
+                     "-DMODELS=gc,rc,none,own" "-DSHAPES=doubles|not|checked[(],counts|not|counted[(]" -DHOST_ONLY=ON
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
 endif()
 foreach(mm gc rc none own)

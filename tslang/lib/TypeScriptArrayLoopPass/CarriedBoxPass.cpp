@@ -1,4 +1,5 @@
 #include "TypeScript/Pass/CarriedBoxPass.h"
+#include "TypeScript/Pass/HeapCalls.h"
 
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/SetVector.h"
@@ -48,20 +49,9 @@ constexpr auto RETAIN = "tsret";
 constexpr auto RELEASE = "tsrel";
 constexpr auto OWN_RELEASE = "__tslang_own_release_slow";
 constexpr auto VALUE_RELEASE = "__tslang_call_release";
-constexpr auto BLOCK_FREE = "__tslang_heap_free";
 // The helpers that read an `any` they are lent and keep no pointer to its box: the number of one (castPrimitiveTypeFromAny),
 // and `+` of two (mlirGenAnyPlusAny)
 constexpr StringRef LENDERS[] = {".unbox", ".any_add"};
-
-// Frees a block: `__tslang_heap_free` where the program has a heap of its own, the C library's `free` elsewhere
-// (Linux), both declared as what frees
-bool isBlockFree(const CallBase *call)
-{
-    auto kind = call->getFnAttr(Attribute::AllocKind);
-    auto *callee = call->getCalledFunction();
-    return (kind.isValid() && (kind.getAllocKind() & AllocFnKind::Free) != AllocFnKind::Unknown)
-           || (callee && callee->getName() == BLOCK_FREE);
-}
 
 StringRef calleeName(const CallBase *call)
 {
@@ -104,8 +94,7 @@ std::unique_ptr<Box> boxOf(const DataLayout &layout, CallInst *call)
         return nullptr;
     }
 
-    auto kind = call->getFnAttr(Attribute::AllocKind);
-    if (!kind.isValid() || (kind.getAllocKind() & AllocFnKind::Alloc) == AllocFnKind::Unknown)
+    if (!typescript::isBlockAlloc(*call))
     {
         return nullptr;
     }
@@ -481,7 +470,7 @@ class Web
                             }
 
                             auto *call = dyn_cast<CallBase>(reader);
-                            return offset == BLOCK_OFFSET && call && call->isArgOperand(&addressUse) && isBlockFree(call);
+                            return offset == BLOCK_OFFSET && call && call->isArgOperand(&addressUse) && typescript::isBlockFree(*call);
                         });
                         if (!isCounting)
                         {
