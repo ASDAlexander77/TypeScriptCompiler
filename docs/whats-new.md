@@ -1,5 +1,7 @@
 # What's new
 
+- A kernel that waits at `gpuBarrier` or uses its warp (`gpuShuffleDown`) reads arrays faster in a loop: 1.5 times for a
+  matrix * vector product with a warp a row, on NVIDIA (#2539).
 - On NVIDIA's GPUs, launches that repeat are replayed as CUDA graphs: a loop of small kernels takes 1 to 2 us a launch,
   not 9, and the SmolLM2 example writes a token in 2.3 ms, not 2.9 ([gpu.md](gpu.md#launches-that-repeat)).
 - A string holds its length, in front of its text (#2424): `s.length` is a read, and a parser that asks for it at every
