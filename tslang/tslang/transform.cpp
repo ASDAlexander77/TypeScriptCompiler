@@ -53,6 +53,7 @@
 #include "llvm/CodeGen/CommandFlags.h"
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/Target/TargetMachine.h"
+#include "llvm/MC/MCSubtargetInfo.h"
 #include "llvm/Passes/OptimizationLevel.h"
 #include "llvm/Passes/PassBuilder.h"
 #include "llvm/Transforms/Instrumentation/AddressSanitizer.h"
@@ -87,6 +88,8 @@
 #include "TypeScript/Pass/FastReductionsPass.h"
 #include "TypeScript/Pass/NarrowStoredValuePass.h"
 #include "TypeScript/Pass/NumberToIntPass.h"
+#include "TypeScript/Pass/HeldObjectLoadsPass.h"
+#include "TypeScript/Pass/SearchLoopCounterPass.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
 #include "llvm/Transforms/Utils/CallPromotionUtils.h"
 #include "llvm/Analysis/InstructionSimplify.h"
@@ -1124,7 +1127,100 @@ struct RcReadPairPass : llvm::PassInfoMixin<RcReadPairPass>
             }
         }
 
+        // The variable of `for (const p of ps)` over an array of objects (#2549): the element is stored in the
+        // variable's slot, the slot retained (`__tslang_retain_block_slot(slot)`), and released where the body ends
+        // (`tsrel_<type>(slot)`). The array holds the element all the while where nothing between calls anything
+        // that may let go of a reference: the pair is two counts for each element, and goes. Only where the slot
+        // has no other retain or release (a `break`'s, an unwinding's), which would then release what was not
+        // retained.
+        for (auto changed = true; changed;)
+        {
+            changed = false;
+            for (auto &inst : llvm::make_early_inc_range(llvm::instructions(func)))
+            {
+                auto *retain = llvm::dyn_cast<llvm::CallInst>(&inst);
+                auto *callee = retain ? retain->getCalledFunction() : nullptr;
+                if (!callee || callee->getName() != "__tslang_retain_block_slot" || retain->arg_size() != 1)
+                {
+                    continue;
+                }
+
+                auto *slot = llvm::dyn_cast<llvm::AllocaInst>(retain->getArgOperand(0));
+                auto *stored = llvm::dyn_cast_or_null<llvm::StoreInst>(retain->getPrevNode());
+                if (!slot || !stored || stored->getPointerOperand() != slot || !isHeldElsewhere(stored->getValueOperand()))
+                {
+                    continue;
+                }
+
+                if (auto *release = slotReleaseOf(retain, slot))
+                {
+                    release->eraseFromParent();
+                    retain->eraseFromParent();
+                    changed = erased = true;
+                    break;
+                }
+            }
+        }
+
         return erased ? llvm::PreservedAnalyses::none() : llvm::PreservedAnalyses::all();
+    }
+
+    // the one release of the slot `retain` retained, on the one way there is to it; null when something on that way
+    // may release or writes the slot, or when the slot is retained or released anywhere else
+    static llvm::Instruction *slotReleaseOf(llvm::CallInst *retain, llvm::AllocaInst *slot)
+    {
+        llvm::Instruction *release = nullptr;
+        for (auto *inst = retain->getNextNode(); inst && !release;)
+        {
+            auto *call = llvm::dyn_cast<llvm::CallInst>(inst);
+            if (RcPairEliminationPass::isCountCall(*inst, "tsrel_"))
+            {
+                if (call->getArgOperand(0) != slot)
+                {
+                    return nullptr;
+                }
+
+                release = inst;
+                break;
+            }
+
+            if (auto *branch = llvm::dyn_cast<llvm::BranchInst>(inst))
+            {
+                auto *next = branch->getParent()->getUniqueSuccessor();
+                if (!next || next->getUniquePredecessor() != branch->getParent())
+                {
+                    return nullptr;
+                }
+
+                inst = &next->front();
+                continue;
+            }
+
+            auto *store = llvm::dyn_cast<llvm::StoreInst>(inst);
+            if (inst->isTerminator() || (call && !call->onlyReadsMemory()) || (store && store->getPointerOperand() == slot))
+            {
+                return nullptr;
+            }
+
+            inst = inst->getNextNode();
+        }
+
+        if (!release)
+        {
+            return nullptr;
+        }
+
+        for (auto *user : slot->users())
+        {
+            auto *load = llvm::dyn_cast<llvm::LoadInst>(user);
+            auto *store = llvm::dyn_cast<llvm::StoreInst>(user);
+            if (user != retain && user != release && !load && !(store && store->getPointerOperand() == slot))
+            {
+                return nullptr;
+            }
+        }
+
+        return release;
     }
 };
 
@@ -1612,7 +1708,9 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
             }
         });
         auto fastReductions = compileOptions.fastReductions;
-        pb.registerVectorizerStartEPCallback([loopSplitting, fastReductions](llvm::FunctionPassManager &fpm, llvm::OptimizationLevel level) {
+        pb.registerVectorizerStartEPCallback([loopSplitting, fastReductions,
+                                              held = compileOptions.memoryModel == MemoryModelGC ||
+                                                     compileOptions.memoryModel == MemoryModelRC](llvm::FunctionPassManager &fpm, llvm::OptimizationLevel level) {
             if (level != llvm::OptimizationLevel::O2 && level != llvm::OptimizationLevel::O3)
             {
                 return;
@@ -1640,6 +1738,9 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
             fpm.addPass(ts::CountersMeetPass());
             // a step above one under an s32 bound: a copy where it does not wrap, which has a count (#2525)
             fpm.addPass(ts::CounterStepRoomPass());
+            // a loop that leaves when it has what it looks for, counted in an s32 against a 64-bit length: a copy
+            // with a 64-bit counter for a length the s32 reaches (#2550)
+            fpm.addPass(ts::SearchLoopCounterPass());
             // a loop whose element writes may grow the array: when the array is long enough on entry, a copy
             // with no growth, which the pass makes itself
             fpm.addPass(ts::ArrayGrowVersioningPass());
@@ -1666,6 +1767,9 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
             // registers across the outer loop (#1845)
             fpm.addPass(ts::ArrayNestAliasPass());
             fpm.addPass(llvm::createFunctionToLoopPassAdaptor(llvm::LICMPass(llvm::LICMOptions()), /*UseMemorySSA=*/true));
+            // a view's store, array and data pointer behind a window test that stays (an index that is not the
+            // counter): read once in front of the loop (#2548)
+            fpm.addPass(ts::HeldObjectLoadsPass(held));
             // a maximum, a minimum, a sum under a test: off the select on the value that comes round (#2517)
             fpm.addPass(ts::CarriedSelectPass());
             // `s = (s + a[i]) | 0` over numbers: the sum comes round as an integer, a whole element is added as one (#2516)
@@ -1770,6 +1874,13 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
         else
             mpm.addPass(pb.buildPerModuleDefaultPipeline(*ol));
         mpm.addPass(llvm::createModuleToFunctionPassAdaptor(ts::NumberWrapPass()));
+        // Math.trunc/floor/ceil kept as numbers where the target has no instruction for them: x86-64 before SSE4.1,
+        // the default CPU (#2547). With --mcpu or --mattr naming a newer one they stay the instruction.
+        if (*ol != llvm::OptimizationLevel::O0 && triple.isX86() && effectiveTargetMachine
+            && !effectiveTargetMachine->getMCSubtargetInfo().checkFeatures("+sse4.1"))
+        {
+            mpm.addPass(llvm::createModuleToFunctionPassAdaptor(ts::RoundingPass()));
+        }
 
         if (compileOptions.isWasm && *ol != llvm::OptimizationLevel::O0)
         {

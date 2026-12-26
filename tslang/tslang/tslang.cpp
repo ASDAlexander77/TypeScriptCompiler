@@ -787,6 +787,30 @@ int main(int argc, char **argv)
     cl::HideUnrelatedOptions({&TypeScriptCompilerCategory, &TypeScriptCompilerDebugCategory, &TypeScriptCompilerBuildCategory, &ObjOrAssemblyCategory});
     HideUnrelatedOptionsButVisibleForHidden(cl::SubCommand::getTopLevel());
 
+    // --mcpu and --mattr are LLVM's own options and were hidden with the rest of them: shown, with what they are
+    // for here (#2551)
+    {
+        auto &registered = cl::getRegisteredOptions();
+        if (auto found = registered.find("mcpu"); found != registered.end())
+        {
+            found->second->setHiddenFlag(cl::NotHidden);
+            found->second->addCategory(TypeScriptCompilerCategory);
+            found->second->setDescription(
+                "The CPU to compile for: x86-64 (the default: any 64-bit x86), x86-64-v2, x86-64-v3 (AVX2, 2013 "
+                "and later), x86-64-v4, native (this machine's), or a CPU's name (--mcpu=help). A newer one lets "
+                "loops use wider vectors and instructions such as popcnt and roundpd; the program then runs only "
+                "on such CPUs. --emit=jit compiles for this machine's CPU by default");
+        }
+
+        if (auto found = registered.find("mattr"); found != registered.end())
+        {
+            found->second->setHiddenFlag(cl::NotHidden);
+            found->second->addCategory(TypeScriptCompilerCategory);
+            found->second->setDescription("CPU features to add or leave out, beside --mcpu: +avx2,+popcnt,-sse4.1 "
+                                          "(--mattr=help)");
+        }
+    }
+
     // Register the Target and CPU printer for --version.
     cl::AddExtraVersionPrinter(llvm::sys::printDefaultTargetAndDetectedCPU);
     // Register the target printer for --version.

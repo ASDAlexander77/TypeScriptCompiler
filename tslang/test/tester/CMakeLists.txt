@@ -6608,6 +6608,27 @@ foreach(float_members_mm gc rc own)
     endforeach()
 endforeach()
 
+# Two integers of 8 or 16 bits are numbers to an operator (#2546)
+foreach(narrow_integers_mm gc rc own)
+    foreach(narrow_integers_mode jit compile)
+        add_test(NAME test-${narrow_integers_mode}-${narrow_integers_mm}-defaultlib-narrow-integers
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DMODE=${narrow_integers_mode}"
+                         "-DMM=${narrow_integers_mm}"
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DTSLANG_BIN=${CMAKE_BINARY_DIR}/bin"
+                         "-DTEST=${CMAKE_CURRENT_SOURCE_DIR}/defaultlib/narrow_integers.ts"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/narrow-integers-${narrow_integers_mm}-${narrow_integers_mode}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DLLVM_LIB=${defaultlib_collector_llvm_lib}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         "-DOPT=${defaultlib_collector_opt}"
+                         "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
+        set_tests_properties(test-${narrow_integers_mode}-${narrow_integers_mm}-defaultlib-narrow-integers PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    endforeach()
+endforeach()
+
 # Everyday programs compared with Node (3): fills, JSON.parse to an interface, overloads, Promise.any (#1797-#1815)
 foreach(hunt3_mm gc rc)
     foreach(hunt3_mode jit compile)
@@ -12851,8 +12872,55 @@ add_test(NAME test-number-to-int-defaultlib-ir
                  "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build,${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
 set_tests_properties(test-number-to-int-defaultlib-ir PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+# a view's store, array and data read once in front of a loop whose index is not its counter (#2548)
+add_test(NAME test-held-object-loads-defaultlib-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00held_object_loads_dl.ts"
+                 "-DMODELS=gc,rc"
+                 "-DSHAPES=search|must|__ts_zero_block,interleave|must|__ts_zero_block,bins|must|__ts_zero_block"
+                 -DREQUIRES_DEFAULT_LIB=ON
+                 "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build,${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
+add_test(NAME test-held-object-loads-defaultlib-run
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00held_object_loads_dl.ts"
+                 "-DMODELS=none,own"
+                 "-DSHAPES=search|not|__ts_zero_block"
+                 -DREQUIRES_DEFAULT_LIB=ON
+                 "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build,${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
+set_tests_properties(test-held-object-loads-defaultlib-ir test-held-object-loads-defaultlib-run PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+# a search loop's counter is 64 bits where the length is one an s32 reaches (#2550)
+add_test(NAME test-search-loop-counter-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00search_loop_counter.ts"
+                 "-DMODELS=gc,rc,none,own"
+                 "-DSHAPES=firstAbove|must|search[.]counter[.]room,firstAbove|must|add nuw nsw i64,allAbove|must|search[.]counter[.]room"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
+# -mm=rc: for...of over an array of objects borrows the element (#2549)
+add_test(NAME test-rc-for-of-borrow-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00rc_for_of_borrow.ts"
+                 "-DMODELS=rc"
+                 "-DSHAPES=sumOf|not|atomicrmw,sumOfBoth|not|atomicrmw"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
+# (not own: it refuses a borrowed element kept in a variable, which the test does on purpose)
+foreach(mm gc rc none)
+    tslang_add_test(NAME test-jit-00rc_for_of_borrow-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00rc_for_of_borrow.ts")
+    tslang_add_test(NAME test-compile-00rc_for_of_borrow-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00rc_for_of_borrow.ts")
+endforeach()
+# Math.floor/ceil/trunc kept as numbers: a vector of them is converted, not a call for each element (#2547)
+add_test(NAME test-rounding-defaultlib-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00rounding_dl.ts"
+                 "-DMODELS=gc,rc,none,own"
+                 "-DSHAPES=floors|must|fptosi <2 x double>,ceils|must|fptosi <2 x double>,truncs|must|fptosi <2 x double>,floorsOfNumbers|must|fptosi <2 x double>,truncsOfFloats|must|fptosi <4 x float>,rounds|must|llvm[.]floor[.]v2f64,rounds|not|fptosi <2 x double>"
+                 -DREQUIRES_DEFAULT_LIB=ON
+                 "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build,${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
+set_tests_properties(test-rounding-defaultlib-ir PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
 foreach(mm gc rc none own)
-    foreach(name 00string_equality 00integer_sum 00whole_addend_sum 00carried_select 00counters_meet 00stepped_pairs 00number_to_int 00quick_shapes_ir 00integer_remainder 00character_text 00instance_of_table 00loop_object 00whole_number_kept 00inline_with_handlers 00number_count 00any_local_numbers 00any_carried_box 00text_carried 00any_field_carried 00any_argument_boxes)
+    foreach(name 00string_equality 00search_loop_counter 00integer_sum 00whole_addend_sum 00carried_select 00counters_meet 00stepped_pairs 00number_to_int 00quick_shapes_ir 00integer_remainder 00character_text 00instance_of_table 00loop_object 00whole_number_kept 00inline_with_handlers 00number_count 00any_local_numbers 00any_carried_box 00text_carried 00any_field_carried 00any_argument_boxes)
         tslang_add_test(NAME test-jit-${name}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${name}.ts")
         tslang_add_test(NAME test-compile-${name}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${name}.ts")
     endforeach()

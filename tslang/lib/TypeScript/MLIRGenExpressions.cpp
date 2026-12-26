@@ -1262,6 +1262,14 @@ namespace mlirgen
             }
         }
 
+        // `-a[0]`, `~a[0]` of a byte: of the s32 it is as a number (#2546: -200 was 56)
+        if ((opCode == SyntaxKind::MinusToken || opCode == SyntaxKind::TildeToken || opCode == SyntaxKind::PlusToken)
+            && isNarrowInteger(expressionValue.getType()))
+        {
+            CAST(expressionValue, location, mlir::IntegerType::get(builder.getContext(), 32, mlir::IntegerType::Signed),
+                 expressionValue, genContext);
+        }
+
         switch (opCode)
         {
         case SyntaxKind::ExclamationToken:
