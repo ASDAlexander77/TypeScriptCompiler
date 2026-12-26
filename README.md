@@ -15,7 +15,7 @@ them on the fly via a built-in JIT — no Node.js or JavaScript runtime required
 **Targets:** Windows, Linux, Android (`arm64-v8a`, `armeabi-v7a`, `x86_64`), WebAssembly (`wasm32`, `wasm64`).
 
 **Accelerators:** the same TypeScript runs on **NVIDIA, AMD and Intel GPUs** and on the **Intel NPU** (AI Boost), with no
-SDK, CUDA or OpenVINO to install: a language model downloaded from Hugging Face writes a token in 2.9 ms on an RTX 5080,
+SDK, CUDA or OpenVINO to install: a language model downloaded from Hugging Face writes a token in 1.7 ms on an RTX 5080,
 and matrix products reach 35 TFLOPS, in the range of cuBLAS. See [GPU and NPU](#gpu-kernels).
 
 ## Contents
@@ -104,6 +104,23 @@ Written with every object in an `Rc` (a `shared_ptr` in C++), as code that share
 the interface ray tracer takes 500 ms in Rust and 834 ms in C++. The details, the machines and the
 other models are in [Performance](docs/performance.md).
 
+Loops over arrays and typed arrays are vectorized, and run ahead of Node.js 26 on most forms (`-mm=gc`, one
+Windows PC, 4096 elements 20,000 times, ms):
+
+| loop | tslang | Node |
+| --- | --- | --- |
+| `o[i] = a[i] + b[i] * r`, Float64Array | 18 | 42 |
+| sum of an Int32Array | 4 | 30 |
+| `if (a[i] > m) m = a[i]` | 10 | 22 |
+| `o[i] = Math.floor(a[i])` into an Int32Array | 19 | 49 |
+| in-place reverse of `number[]` | 11 | 15 |
+| `a.filter(x => x > 0).map(x => x * 2).reduce((s, x) => s + x, 0)` | 3 | 20 |
+| `some` + `every` over `number[]` | 31 | 33 |
+| binary search in an Int32Array | 38 | 26 |
+
+`--mcpu=native` lets them use the wider vectors of the PC they are compiled on. More in
+[Performance](docs/performance.md).
+
 ## GPU kernels
 
 A function marked `@gpu` or `@kernel` runs on the GPU, one thread per index, on NVIDIA, AMD and Intel GPUs,
@@ -141,7 +158,7 @@ What a kernel and the GPU library can do:
 | --- | --- |
 | `gpuMatMul`, `float` 4096³ | 31 to 35 TFLOPS (cuBLAS: 27 to 42) |
 | The interface ray tracer, one thread per pixel (`rtbench_gpu.ts`), 512x512 | 1.4 ms (the same code on the CPU: 256 ms) |
-| [SmolLM2-135M](docs/how/examples/npu-chat/README.md), a chat model from Hugging Face, in `f32` | 2.9 ms a token |
+| [SmolLM2-135M](docs/how/examples/npu-chat/README.md), a chat model from Hugging Face, in `f32` | 1.7 ms a token |
 
 On an RX 7900 XTX `gpuMatMul` does 18 to 20 TFLOPS, and it runs on Intel's integrated GPUs too. See
 [GPU kernels](docs/gpu.md) for all of it.
@@ -187,9 +204,9 @@ The capital of France is Paris.
 
 | | reads 49 tokens | writes a token |
 | --- | --- | --- |
-| RTX 5080 | 5 to 6 ms | 2.9 ms |
+| RTX 5080 | 4 to 5 ms | 1.7 ms |
 | the 285K's NPU | 65 to 98 ms | 17 ms |
-| the 285K's integrated GPU | 438 ms | 37 ms |
+| the 285K's integrated GPU | 421 ms | 32 ms |
 | the 285K's CPU, one thread | 2500 to 2700 ms | 54 to 58 ms |
 
 On the 285K the NPU does `f16` 4096³ products at 2.2 TFLOPS, 8 to 10 times the integrated GPU's `float` products,

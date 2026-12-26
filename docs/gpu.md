@@ -890,7 +890,7 @@ gpuMatMul(c, a, b, m, n, k, { accumulate: true });            // c += a·b     (
 - `-mm=gc` and `-mm=rc`, as `gpuLaunch`.
 
 A whole model made of these products and four kernels: [a language model downloaded from Hugging
-Face](how/examples/npu-chat/README.md), which writes a token in 2.9 ms on an RTX 5080, beside the same on the NPU.
+Face](how/examples/npu-chat/README.md), which writes a token in 1.7 ms on an RTX 5080, beside the same on the NPU.
 
 The kernels are written in LLVM IR by `tslang/tslang/gpumatmul/generate.py`, run by hand, and checked in as one
 file that tslang carries; tslang links them into a program that calls `gpuMatMul`. Each block of 8 x 8 threads

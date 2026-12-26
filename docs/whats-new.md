@@ -1,5 +1,29 @@
 # What's new
 
+- Loops over arrays and typed arrays are vectorized in many more forms, and are ahead of Node on most: sums, maximums,
+  `Math.max` and clamps, stencils, loops that count down or go two elements at a time, a number made an integer
+  (`| 0`, `Math.floor`), `some` and `every`. `o[i] = a[i] + b[i] * r` over Float64Arrays: 78 ms -> 18 (Node 42); the
+  sum of an Int32Array: 28 ms -> 4 (Node 30) (#2510-#2531, #2546-#2558). `--mcpu=native` gives them wider vectors
+  ([performance.md](performance.md#the-cpu-a-program-is-compiled-for)).
+- `a.filter(x => x > 0).map(x => x * 2).reduce((s, x) => s + x, 0)` is one loop with no array made on the way, when the
+  functions are arrows of one expression that only read: 14 ms -> 3 (Node 20), and 49 -> 3 under `-mm=none` (#2558).
+- **A `Float32Array` element is a `number` where it is read**, as in JavaScript: `f[i]`, `for...of`, the callbacks of
+  its methods, `find` and `at`. `f[i] * f[i]` was rounded to single precision. An explicit `f32` keeps the arithmetic in
+  floats (#2553, #2560).
+- **Two integers of 8 or 16 bits are 32-bit integers to an operator**: `(a[i] + b[i]) >> 1` of bytes no longer wraps
+  at 256 (#2546). A `number` of 2^63 or more made an integer wraps modulo 2^32, as in JavaScript (#2532).
+- An `any` that holds numbers is not boxed on each pass of a loop, in a local, a field or through a small function:
+  `x = x + 1` six million times, 123 ms -> 4 (#2489, #2500-#2504).
+- `o.name += "ab"` in a loop grows the text in place, also through a method and with a call between: 50,000 appends,
+  1.3 s -> 1 ms (#2488, #2494).
+- A count or a hash kept in a `number` is worked out in an integer while it stays whole and inside 2^53 (#2491,
+  #2495); `Math.pow(x, 2)`, `sin`, `cos`, `exp` and `log` are inlined (#2490).
+- Regular expressions run on an engine of the library's own in place of `std::regex`: a pattern with groups on a short
+  text 101 ns -> 35, a search of 11 KB with no match 95 us -> 19.
+- Windows: UTF-8 is the code page of `tslang.exe` and of the programs it makes (#2483). `@dllimport("name")` on a
+  function loads the library it names (#2484).
+- An `f32`, `f16` or `f64` has the members a number has: `x.toFixed(2)` (#2540). `gpuArray` works in a file that
+  launches no kernel itself (#2535). The SmolLM2 example writes a token in 1.7 ms in `f32` and 1.2 in `f16` or Q4_0.
 - A kernel that waits at `gpuBarrier` or uses its warp (`gpuShuffleDown`) reads arrays faster in a loop: 1.5 times for a
   matrix * vector product with a warp a row, on NVIDIA (#2539).
 - On NVIDIA's GPUs, launches that repeat are replayed as CUDA graphs: a loop of small kernels takes 1 to 2 us a launch,
