@@ -12753,8 +12753,15 @@ if(WIN32)
                      "-DMODELS=gc,rc,none,own" "-DSHAPES=doubles|not|checked[(],counts|not|counted[(]" -DHOST_ONLY=ON
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
 endif()
+# `s = (s + a[i]) | 0` over a number[] (#2516): a whole element is added as an integer
+add_test(NAME test-whole-addend-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00whole_addend_sum.ts"
+                 "-DMODELS=gc,rc,none,own"
+                 "-DSHAPES=orZero|must|addend[.]is[.]whole = ,intSum|must|addend[.]is[.]whole = ,orZeroFrom|must|addend[.]is[.]whole = ,orZeroLess|must|addend[.]is[.]whole = ,lessOrZero|must|addend[.]is[.]whole = ,orZeroHigh|must|addend[.]is[.]whole = "
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
 foreach(mm gc rc none own)
-    foreach(name 00string_equality 00integer_sum 00quick_shapes_ir 00integer_remainder 00character_text 00instance_of_table 00loop_object 00whole_number_kept 00inline_with_handlers 00number_count 00any_local_numbers 00any_carried_box 00text_carried 00any_field_carried 00any_argument_boxes)
+    foreach(name 00string_equality 00integer_sum 00whole_addend_sum 00quick_shapes_ir 00integer_remainder 00character_text 00instance_of_table 00loop_object 00whole_number_kept 00inline_with_handlers 00number_count 00any_local_numbers 00any_carried_box 00text_carried 00any_field_carried 00any_argument_boxes)
         tslang_add_test(NAME test-jit-${name}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${name}.ts")
         tslang_add_test(NAME test-compile-${name}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${name}.ts")
     endforeach()

@@ -79,6 +79,7 @@
 #include "TypeScript/Pass/CarriedFieldPass.h"
 #include "TypeScript/Pass/CarriedTextPass.h"
 #include "TypeScript/Pass/IntegerSumPass.h"
+#include "TypeScript/Pass/WholeAddendPass.h"
 #include "TypeScript/Pass/LibraryMathPass.h"
 #include "TypeScript/Pass/FastReductionsPass.h"
 #include "TypeScript/Pass/NarrowStoredValuePass.h"
@@ -1657,6 +1658,8 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
             // registers across the outer loop (#1845)
             fpm.addPass(ts::ArrayNestAliasPass());
             fpm.addPass(llvm::createFunctionToLoopPassAdaptor(llvm::LICMPass(llvm::LICMOptions()), /*UseMemorySSA=*/true));
+            // `s = (s + a[i]) | 0` over numbers: the sum comes round as an integer, a whole element is added as one (#2516)
+            fpm.addPass(ts::WholeAddendPass());
         });
         // --sanitize=address: as clang does it, after the optimizer, at -O0 too (the O0 pipeline runs these
         // callbacks), over every function given the attribute below
