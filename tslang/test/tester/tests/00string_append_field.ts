@@ -253,7 +253,9 @@ function main() {
     o = new Named();
     valueFromCall(o, 4);
     assert(o.name == "<0><1><2><3>", "a call in the value appended");
-    assert(manyMethodCalls(20000) == 200000 + 200, "many calls of a method that appends");
+    // 4000 calls, not more: under -mm=none nothing is freed and each call of the method makes the text anew, so the
+    // memory used grows with the square of the count (20000 calls took 2 GB, the limit of the Android test runner)
+    assert(manyMethodCalls(4000) == 40000 + 40, "many calls of a method that appends");
 
     emit("a");
     emit("b");
@@ -261,7 +263,7 @@ function main() {
     assert(globals(3) == "abggg|abggg!|a;b;sss", "a global read before the next append");
 
     assert(literal() == "llll4", "a field of an object literal");
-    assert(long(new Named(), 20000) == 200000 + 200, "a long text");
+    assert(long(new Named(), 4000) == 40000 + 40, "a long text");
     assert(thrown(new Named()) == "tttc", "an append in a try");
 
     print("done.");
