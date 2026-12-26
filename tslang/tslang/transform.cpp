@@ -1645,6 +1645,9 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
             fpm.addPass(ts::ArrayLoopEntryPass(/*remove=*/true));
             fpm.addPass(llvm::SimplifyCFGPass());
             fpm.addPass(llvm::InstCombinePass());
+            // (a test of two checks, `0 <= i + 1 && i + 1 < length`, is `true && true` after the split: a constant
+            // only once InstCombine has folded it, and the vectorizer wants the store unconditional)
+            fpm.addPass(llvm::SimplifyCFGPass());
             // the copy's preheader computes again what the loop's entry already had (the array's header, read
             // through the empty-array select): one value, or a header phi of the two looks loop-variant
             fpm.addPass(llvm::EarlyCSEPass(/*UseMemorySSA=*/true));

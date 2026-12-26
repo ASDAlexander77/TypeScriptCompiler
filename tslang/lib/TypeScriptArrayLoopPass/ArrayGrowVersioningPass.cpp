@@ -803,7 +803,30 @@ class LoopGrowChecks
                 nextIndex = isSigned ? se.getSignExtendExpr(nextIv, wide) : se.getZeroExtendExpr(nextIv, wide);
             }
 
-            if (nextScev != nextIndex)
+            // The check compares the count in a wider type than the latch does (#2518: a step of two, where
+            // IndVarSimplify widens the counter for the element's address and for the check, and leaves the latch
+            // on its truncation against the s32 bound). The wide count does not wrap and starts as a value of the
+            // narrow type with its step's room below that type's highest; under a bound with the same room (asked
+            // on entry, below) a count the latch let in is below the bound, the next one is a value of the narrow
+            // type, and the latch's comparison of its truncation says what the wide one would.
+            auto *narrowNext = dyn_cast<SCEVAddRecExpr>(nextScev);
+            if (nextScev != nextIndex && !lenPhi && !truncated && !check.widened && isSigned && traps.empty() && narrowNext &&
+                narrowNext->getLoop() == &loop && narrowNext->isAffine() && check.iv->hasNoSignedWrap() && check.step > 0 &&
+                se.getTypeSizeInBits(next->getType()) < se.getTypeSizeInBits(nextIv->getType()) &&
+                se.getTruncateExpr(nextIv, next->getType()) == nextScev)
+            {
+                auto narrowBits = se.getTypeSizeInBits(next->getType());
+                auto wideBits = se.getTypeSizeInBits(nextIv->getType());
+                auto firstRange = se.getSignedRange(check.iv->getStart());
+                if (firstRange.getSignedMin().isNegative() ||
+                    firstRange.getSignedMax().sgt((APInt::getSignedMaxValue(narrowBits) - check.step).sext(wideBits)))
+                {
+                    return nullptr;
+                }
+
+                narrowLatch = true;
+            }
+            else if (nextScev != nextIndex)
             {
                 // The loop counts in a wider type than the check's index, which is the count truncated (#2491: a
                 // `number` index made a 64-bit integer, read as an s32 by the store). The count does not wrap, and

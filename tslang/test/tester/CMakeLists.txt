@@ -10130,7 +10130,7 @@ add_test(NAME test-array-loop-vectorize-typed-local-ir
                  "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}"
                  "-DMODELS=gc,rc,none,own"
                  "-DVECTOR_FUNCS=scaleLocalF32"
-                 "-DVECTOR_INLINED_FUNCS=mulFilled,mulFilledPast,stencilFilled,stencilOf,stencilOfLength"
+                 "-DVECTOR_INLINED_FUNCS=mulFilled,mulFilledPast,stencilFilled,stencilOf,stencilOfLength,stencilDown,halfDown"
                  "-DSPLIT_FUNCS=sameBytes"
                  -DDEFAULT_LIB=ON
                  -DREQUIRES_DEFAULT_LIB=ON
