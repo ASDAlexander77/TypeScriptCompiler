@@ -44,6 +44,7 @@
 #include <stdlib.h>
 #include <string.h>
 #ifndef _WIN32
+#include <pthread.h>
 #include <time.h>
 #endif
 
@@ -296,6 +297,14 @@ static struct
     GpuResult (*cuEventRecord)(void *, void *);
     GpuResult (*cuEventSynchronize)(void *);
     GpuResult (*cuStreamCreate)(void **, unsigned);
+    // optional: launches that repeat, replayed as a graph (cudaReplay)
+    GpuResult (*cuGraphCreate)(void **, unsigned);
+    GpuResult (*cuGraphAddKernelNode)(void **, void *, void *const *, size_t, const void *);
+    GpuResult (*cuGraphInstantiate)(void **, void *, unsigned);
+    GpuResult (*cuGraphExecKernelNodeSetParams)(void *, void *, const void *);
+    GpuResult (*cuGraphLaunch)(void *, void *);
+    GpuResult (*cuGraphDestroy)(void *);
+    GpuResult (*cuGraphExecDestroy)(void *);
     void *events[4]; // copies from the GPU: 0 and 1; to it: 2 and 3
     void *copyStream; // copies to the GPU (NULL: the default stream)
     void *ctx;
@@ -313,7 +322,325 @@ static void *cudaLoadModule(const void *code, size_t size, char *log, size_t log
 }
 static GpuResult cudaGetFunction(void **fn, void *module, const char *name) { return cu.cuModuleGetFunction(fn, module, name); }
 static GpuResult cudaAlloc(GpuPtr *ptr, size_t bytes) { return cu.cuMemAlloc(ptr, bytes); }
-static GpuResult cudaFree(GpuPtr ptr) { return cu.cuMemFree(ptr); }
+
+// ---- launches that repeat: CUDA graphs
+//
+// Starting a kernel costs the CPU 5 to 9 us, whatever the kernel does, and a program of small kernels spends most of its
+// time on that (a language model's token is some 270 launches). CUDA starts any number of them at once as a graph, made
+// of them beforehand. So the launches between two uses of the GPU of another kind (a copy, a wait, freeing memory) are
+// remembered as a run, and a run seen twice before is held back the third time while it is the same, launch by launch,
+// and started as one graph when its last launch comes. The same are the kernels, their blocks and their grids; the
+// arguments may differ, and are changed in the graph.
+//
+// Nothing the program sees changes: every other use of the driver starts what is held back first (cudaRunEnds), in order,
+// and so does a launch that is not the one expected. A run ends as well after CUDA_RUN_MAX launches, so that the GPU
+// works on one graph while the CPU goes through the launches of the next (a language model's token took 2.4 to 2.9 ms as
+// one graph of 273, and 2.2 as graphs of 64; 2.8 with none), and where the program did something else for a while
+// (CUDA_RUN_PAUSE). TSLANG_GPU_GRAPHS=0 starts each launch by itself.
+#define CUDA_RUN_MIN 8     // launches; a shorter run is not worth a graph
+#define CUDA_RUN_MAX 64
+#define CUDA_RUN_ARGS 24   // a launch with more arguments is not held back
+#define CUDA_RUN_PAUSE 0.2 // ms
+#define CUDA_RUNS 64       // remembered, the one used longest ago forgotten first
+
+typedef struct
+{
+    void *fn;
+    unsigned grid[3];
+    unsigned block[3];
+    int count;
+    unsigned wide; // a bit for each argument of 8 bytes, not 4
+    int64_t args[CUDA_RUN_ARGS];
+} CudaLaunch;
+
+typedef struct
+{
+    CudaLaunch *launches;
+    int count;
+    int seen;
+    int pauses; // times on end the program stopped in the middle of it
+    int noGraph;
+    void *graph;
+    void *exec;
+    void **nodes;
+    unsigned long long used;
+} CudaRun;
+
+// CUDA_KERNEL_NODE_PARAMS_v2
+typedef struct
+{
+    void *fn;
+    unsigned grid[3];
+    unsigned block[3];
+    unsigned sharedBytes;
+    void **params;
+    void **extra;
+    void *kernel;
+    void *ctx;
+} CudaNode;
+
+static double gpuNow(void);
+
+static CudaRun cudaRuns[CUDA_RUNS];
+static CudaLaunch *cudaNow; // the run being made
+static int cudaNowCount;
+static int cudaHeld;         // all of it is held back
+static CudaRun *cudaFollows; // as it is so far this run
+static double cudaLast;      // when the last launch was done
+static unsigned long long cudaRunClock;
+static long long cudaReplays, cudaReplayed;
+
+#ifdef _WIN32
+static SRWLOCK cudaRunLock = SRWLOCK_INIT;
+static void cudaLock(void) { AcquireSRWLockExclusive(&cudaRunLock); }
+static void cudaUnlock(void) { ReleaseSRWLockExclusive(&cudaRunLock); }
+#else
+static pthread_mutex_t cudaRunLock = PTHREAD_MUTEX_INITIALIZER;
+static void cudaLock(void) { pthread_mutex_lock(&cudaRunLock); }
+static void cudaUnlock(void) { pthread_mutex_unlock(&cudaRunLock); }
+#endif
+
+static int cudaGraphs(void)
+{
+    static int on = -1;
+    if (on < 0)
+    {
+        const char *value = getenv("TSLANG_GPU_GRAPHS");
+        on = !(value && strcmp(value, "0") == 0) && cu.cuGraphCreate && cu.cuGraphAddKernelNode && cu.cuGraphInstantiate &&
+             cu.cuGraphExecKernelNodeSetParams && cu.cuGraphLaunch && cu.cuGraphDestroy && cu.cuGraphExecDestroy;
+    }
+    return on;
+}
+
+static int cudaSameKernel(const CudaLaunch *a, const CudaLaunch *b)
+{
+    return a->fn == b->fn && a->count == b->count && a->wide == b->wide && memcmp(a->grid, b->grid, sizeof(a->grid)) == 0 &&
+           memcmp(a->block, b->block, sizeof(a->block)) == 0;
+}
+
+// the run starts with the launches made so far
+static int cudaStartsSo(const CudaRun *run)
+{
+    if (run->count < cudaNowCount)
+        return 0;
+    // (from the last: runs that differ most often do so there)
+    for (int i = cudaNowCount - 1; i >= 0; i--)
+        if (!cudaSameKernel(&run->launches[i], &cudaNow[i]))
+            return 0;
+    return 1;
+}
+
+static GpuResult cudaStart(CudaLaunch *launch)
+{
+    void *params[CUDA_RUN_ARGS];
+    for (int k = 0; k < launch->count; k++)
+        params[k] = &launch->args[k];
+    return cu.cuLaunchKernel(launch->fn, launch->grid[0], launch->grid[1], launch->grid[2], launch->block[0],
+                             launch->block[1], launch->block[2], 0, NULL, params, NULL);
+}
+
+static void cudaNodeOf(CudaNode *node, void **params, CudaLaunch *launch)
+{
+    memset(node, 0, sizeof(*node));
+    node->fn = launch->fn;
+    memcpy(node->grid, launch->grid, sizeof(node->grid));
+    memcpy(node->block, launch->block, sizeof(node->block));
+    for (int k = 0; k < launch->count; k++)
+        params[k] = &launch->args[k];
+    node->params = params;
+}
+
+static void cudaForget(CudaRun *run)
+{
+    // (it may still be running)
+    if (run->exec)
+    {
+        cu.cuCtxSynchronize();
+        cu.cuGraphExecDestroy(run->exec);
+    }
+    if (run->graph)
+        cu.cuGraphDestroy(run->graph);
+    free(run->nodes);
+    free(run->launches);
+    memset(run, 0, sizeof(*run));
+}
+
+// the run's graph, of the launches held back; 0 when it cannot be made
+static int cudaMakeGraph(CudaRun *run)
+{
+    void *params[CUDA_RUN_ARGS];
+    CudaNode node;
+    memcpy(run->launches, cudaNow, (size_t)run->count * sizeof(CudaLaunch));
+    run->nodes = (void **)calloc((size_t)run->count, sizeof(void *));
+    GpuResult r = run->nodes ? cu.cuGraphCreate(&run->graph, 0) : 1;
+    // each after the one before it, as in the queue
+    for (int i = 0; r == 0 && i < run->count; i++)
+    {
+        cudaNodeOf(&node, params, &run->launches[i]);
+        r = cu.cuGraphAddKernelNode(&run->nodes[i], run->graph, i ? &run->nodes[i - 1] : NULL, i ? 1 : 0, &node);
+    }
+    if (r == 0)
+        r = cu.cuGraphInstantiate(&run->exec, run->graph, 0);
+    if (r == 0)
+        return 1;
+    run->noGraph = 1;
+    if (run->graph)
+        cu.cuGraphDestroy(run->graph);
+    run->graph = run->exec = NULL;
+    return 0;
+}
+
+// the launches held back, one by one
+static GpuResult cudaStartHeld(void)
+{
+    GpuResult r = 0;
+    for (int i = 0; r == 0 && cudaHeld && i < cudaNowCount; i++)
+        r = cudaStart(&cudaNow[i]);
+    cudaHeld = 0;
+    return r;
+}
+
+// the launches held back, which are the whole of this run
+static GpuResult cudaReplay(CudaRun *run)
+{
+    run->used = ++cudaRunClock;
+    run->pauses = 0;
+    if (!run->exec && !cudaMakeGraph(run))
+        return cudaStartHeld();
+    for (int i = 0; i < run->count; i++)
+    {
+        if (memcmp(run->launches[i].args, cudaNow[i].args, (size_t)cudaNow[i].count * sizeof(int64_t)) == 0)
+            continue;
+        void *params[CUDA_RUN_ARGS];
+        CudaNode node;
+        run->launches[i] = cudaNow[i];
+        cudaNodeOf(&node, params, &run->launches[i]);
+        // (a graph that is running keeps the arguments it was started with)
+        if (cu.cuGraphExecKernelNodeSetParams(run->exec, run->nodes[i], &node) != 0)
+        {
+            run->noGraph = 1;
+            return cudaStartHeld();
+        }
+    }
+    cudaHeld = 0;
+    cudaReplays++;
+    cudaReplayed += run->count;
+    return cu.cuGraphLaunch(run->exec, NULL);
+}
+
+static int cudaReady(const CudaRun *run) { return run->launches && run->seen >= 2 && !run->noGraph; }
+
+// the run as it is so far is over, and what is held back of it started
+static GpuResult cudaRunEnds(void)
+{
+    if (cudaNowCount == 0)
+        return 0;
+    GpuResult r = 0;
+    CudaRun *same = NULL, *oldest = &cudaRuns[0];
+    for (int i = 0; i < CUDA_RUNS; i++)
+    {
+        CudaRun *run = &cudaRuns[i];
+        if (!same && run->launches && run->count == cudaNowCount && cudaStartsSo(run))
+            same = run;
+        if (run->used < oldest->used)
+            oldest = run;
+    }
+    if (cudaHeld && same && cudaReady(same))
+        r = cudaReplay(same);
+    else
+    {
+        r = cudaStartHeld();
+        if (same)
+        {
+            same->seen++;
+            same->used = ++cudaRunClock;
+        }
+        else if (cudaNowCount >= CUDA_RUN_MIN)
+        {
+            cudaForget(oldest);
+            oldest->launches = (CudaLaunch *)malloc((size_t)cudaNowCount * sizeof(CudaLaunch));
+            if (oldest->launches)
+            {
+                memcpy(oldest->launches, cudaNow, (size_t)cudaNowCount * sizeof(CudaLaunch));
+                oldest->count = cudaNowCount;
+                oldest->seen = 1;
+                oldest->used = ++cudaRunClock;
+            }
+        }
+    }
+    cudaNowCount = 0;
+    cudaHeld = 0;
+    cudaFollows = NULL;
+    return r;
+}
+
+static GpuResult cudaRunEndsLocked(void)
+{
+    cudaLock();
+    GpuResult r = cudaRunEnds();
+    cudaUnlock();
+    return r;
+}
+
+static GpuResult cudaRunLaunch(const CudaLaunch *launch)
+{
+    GpuResult r = 0;
+    if (cudaNowCount > 0 && gpuNow() - cudaLast > CUDA_RUN_PAUSE)
+    {
+        // the GPU could have worked: a run that this happens to each time is not held back again (now and then it is only
+        // the system that ran something else)
+        if (cudaHeld && cudaFollows && ++cudaFollows->pauses >= 3)
+            cudaFollows->noGraph = 1;
+        if ((r = cudaRunEnds()) != 0)
+            return r;
+    }
+    if (!cudaNow && !(cudaNow = (CudaLaunch *)malloc(CUDA_RUN_MAX * sizeof(CudaLaunch))))
+    {
+        CudaLaunch one = *launch;
+        return cudaStart(&one);
+    }
+    cudaNow[cudaNowCount++] = *launch;
+
+    if (cudaNowCount == 1 || cudaHeld)
+    {
+        // the longest of the runs that start so; when it ends sooner, cudaRunEnds finds the shorter one
+        if (!cudaFollows || cudaFollows->count < cudaNowCount ||
+            !cudaSameKernel(&cudaFollows->launches[cudaNowCount - 1], &cudaNow[cudaNowCount - 1]))
+        {
+            cudaFollows = NULL;
+            for (int i = 0; i < CUDA_RUNS; i++)
+                if (cudaReady(&cudaRuns[i]) && (!cudaFollows || cudaRuns[i].count > cudaFollows->count) &&
+                    cudaStartsSo(&cudaRuns[i]))
+                    cudaFollows = &cudaRuns[i];
+        }
+        if (cudaFollows)
+        {
+            cudaHeld = 1;
+            if (cudaNowCount == cudaFollows->count)
+            {
+                r = cudaReplay(cudaFollows);
+                cudaNowCount = 0;
+                cudaFollows = NULL;
+            }
+            return r;
+        }
+        if (cudaHeld)
+            r = cudaStartHeld(); // this one with them
+        else
+            r = cudaStart(&cudaNow[cudaNowCount - 1]);
+    }
+    else
+        r = cudaStart(&cudaNow[cudaNowCount - 1]);
+    if (r == 0 && cudaNowCount == CUDA_RUN_MAX)
+        r = cudaRunEnds();
+    return r;
+}
+
+static GpuResult cudaFree(GpuPtr ptr)
+{
+    GpuResult r = cudaRunEndsLocked();
+    return r != 0 ? r : cu.cuMemFree(ptr);
+}
 static GpuResult cudaToHostAsync(void *dst, GpuPtr src, size_t bytes) { return cu.cuMemcpyDtoHAsync(dst, src, bytes, NULL); }
 static GpuResult cudaToDeviceAsync(GpuPtr dst, const void *src, size_t bytes)
 {
@@ -325,12 +652,18 @@ static GpuResult cudaWaitMark(int slot, int in) { return cu.cuEventSynchronize(c
 static GpuStaging cudaStaging = {NULL, cudaToHostAsync, cudaToDeviceAsync, cudaMark, cudaWaitMark, NULL, 0};
 static GpuResult cudaToDevice(GpuPtr dst, const void *src, size_t bytes)
 {
+    GpuResult r = cudaRunEndsLocked();
+    if (r != 0)
+        return r;
     if (bytes >= GPU_STAGE_MIN && gpuStaging(&cudaStaging))
         return gpuStagedToDevice(&cudaStaging, dst, src, bytes);
     return cu.cuMemcpyHtoD(dst, src, bytes);
 }
 static GpuResult cudaToHost(void *dst, GpuPtr src, size_t bytes)
 {
+    GpuResult r = cudaRunEndsLocked();
+    if (r != 0)
+        return r;
     if (bytes >= GPU_STAGE_MIN && gpuStaging(&cudaStaging))
         return gpuStagedToHost(&cudaStaging, dst, src, bytes);
     return cu.cuMemcpyDtoH(dst, src, bytes);
@@ -338,11 +671,35 @@ static GpuResult cudaToHost(void *dst, GpuPtr src, size_t bytes)
 static GpuResult cudaLaunch(void *fn, const unsigned *grid, const unsigned *block, int count, void **params,
                              const size_t *sizes)
 {
-    (void)count;
-    (void)sizes;
+    if (cudaGraphs() && count <= CUDA_RUN_ARGS)
+    {
+        CudaLaunch launch = {0};
+        launch.fn = fn;
+        memcpy(launch.grid, grid, sizeof(launch.grid));
+        memcpy(launch.block, block, sizeof(launch.block));
+        launch.count = count;
+        for (int k = 0; k < count; k++)
+        {
+            if (sizes[k] == 8)
+                launch.wide |= 1u << k;
+            memcpy(&launch.args[k], params[k], sizes[k]);
+        }
+        cudaLock();
+        GpuResult r = cudaRunLaunch(&launch);
+        cudaLast = gpuNow();
+        cudaUnlock();
+        return r;
+    }
+    GpuResult r = cudaRunEndsLocked();
+    if (r != 0)
+        return r;
     return cu.cuLaunchKernel(fn, grid[0], grid[1], grid[2], block[0], block[1], block[2], 0, NULL, params, NULL);
 }
-static GpuResult cudaSynchronize(void) { return cu.cuCtxSynchronize(); }
+static GpuResult cudaSynchronize(void)
+{
+    GpuResult r = cudaRunEndsLocked();
+    return r != 0 ? r : cu.cuCtxSynchronize();
+}
 static const char *cudaErrorText(GpuResult r)
 {
     const char *text = "";
@@ -390,6 +747,15 @@ static GpuDriver *cudaInit(void)
     *(void **)&cu.cuEventRecord = gpuSym(lib, "cuEventRecord");
     *(void **)&cu.cuEventSynchronize = gpuSym(lib, "cuEventSynchronize");
     *(void **)&cu.cuStreamCreate = gpuSym(lib, "cuStreamCreate");
+    *(void **)&cu.cuGraphCreate = gpuSym(lib, "cuGraphCreate");
+    *(void **)&cu.cuGraphAddKernelNode = gpuSym(lib, "cuGraphAddKernelNode_v2");
+    *(void **)&cu.cuGraphInstantiate = gpuSym(lib, "cuGraphInstantiateWithFlags");
+    if (!cu.cuGraphInstantiate)
+        *(void **)&cu.cuGraphInstantiate = gpuSym(lib, "cuGraphInstantiate");
+    *(void **)&cu.cuGraphExecKernelNodeSetParams = gpuSym(lib, "cuGraphExecKernelNodeSetParams_v2");
+    *(void **)&cu.cuGraphLaunch = gpuSym(lib, "cuGraphLaunch");
+    *(void **)&cu.cuGraphDestroy = gpuSym(lib, "cuGraphDestroy");
+    *(void **)&cu.cuGraphExecDestroy = gpuSym(lib, "cuGraphExecDestroy");
     int dev;
     GpuResult r = cu.cuInit(0);
     if (r != 0)
@@ -1213,8 +1579,45 @@ static void gpuVtablesWrite(GpuDriver *driver, void *module, const GpuVtable *vt
         written[writtenCount++] = module;
 }
 
+// the GPU a GpuArray was made on with no table of kernels
+static GpuDriver *gpuArrayDriver = NULL;
+
 static GpuDriver *gpuChoose(const TsGpuImage *images, int32_t imageCount, void **module)
 {
+    // No table: a GpuArray made in a file of the program that launches no kernel itself (#2535). The GPU the
+    // program's kernels run on, when one of them was launched or an array made before; the first GPU there is
+    // otherwise, in the order the kernels' GPU is chosen in.
+    if (!images)
+    {
+        *module = NULL;
+        if (gpuChosenCount > 0)
+            return gpuChosen[0].driver;
+        if (gpuArrayDriver)
+            return gpuArrayDriver;
+
+        char none[4096] = "";
+        char why[512];
+        int kinds[3];
+        int kindCount = gpuDriverOrder(kinds);
+        for (int o = 0; o < kindCount; o++)
+        {
+            GpuDriver *driver = gpuStart(kinds[o]);
+            if (driver)
+            {
+                if (getenv("TSLANG_GPU_VERBOSE"))
+                    fprintf(stderr, "tslang gpu: a GpuArray made on %s, before a kernel is launched\n", driver->name);
+                gpuArrayDriver = driver;
+                return driver;
+            }
+
+            snprintf(why, sizeof(why), "%s: %s", gpuDriverOf(kinds[o])->name, gpuDriverOf(kinds[o])->reason);
+            gpuAppend(none, sizeof(none), why);
+        }
+
+        fprintf(stderr, "tslang gpu: no GPU here to make a GpuArray on\n%s", none);
+        exit(1);
+    }
+
     for (int i = 0; i < gpuChosenCount; i++)
     {
         if (gpuChosen[i].images == images)
@@ -1228,6 +1631,18 @@ static GpuDriver *gpuChoose(const TsGpuImage *images, int32_t imageCount, void *
     char line[512];
     int order[3];
     int orderCount = gpuDriverOrder(order);
+    // (the GPU a GpuArray was made on before any kernel is tried first: its arrays are what the kernels are given)
+    for (int o = 1; gpuArrayDriver && o < orderCount; o++)
+    {
+        if (gpuDriverOf(order[o]) == gpuArrayDriver)
+        {
+            int kind = order[o];
+            for (; o > 0; o--)
+                order[o] = order[o - 1];
+            order[0] = kind;
+            break;
+        }
+    }
     for (int o = 0; o < orderCount; o++)
     {
         int kind = order[o];
@@ -1516,6 +1931,12 @@ static int gpuFinish(void)
 TSLANG_GPU_EXPORT int __tslang_gpu_finish(void)
 {
     int failed = gpuFinish();
+    if (cudaReplays > 0 && getenv("TSLANG_GPU_VERBOSE"))
+    {
+        fflush(stdout);
+        fprintf(stderr, "tslang gpu: %lld launches replayed as %lld graphs\n", cudaReplayed, cudaReplays);
+        cudaReplays = cudaReplayed = 0;
+    }
     gpuProfileSummary();
     return failed;
 }

@@ -1,5 +1,7 @@
 # What's new
 
+- On NVIDIA's GPUs, launches that repeat are replayed as CUDA graphs: a loop of small kernels takes 1 to 2 us a launch,
+  not 9, and the SmolLM2 example writes a token in 2.3 ms, not 2.9 ([gpu.md](gpu.md#launches-that-repeat)).
 - A string holds its length, in front of its text (#2424): `s.length` is a read, and a parser that asks for it at every
   character takes time with the text's length. A 300 KB text took a lexer 0.7-3.8 s and takes 0-6 ms. The text still
   ends with a zero byte, so a `string` goes to a C function as before.

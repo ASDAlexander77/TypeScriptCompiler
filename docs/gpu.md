@@ -1293,7 +1293,9 @@ gpuFree(vel);
   copy, which is the one thing to watch for inside `gpuBatch`.
 - `GpuArray<number>` is a type like any other: a variable, a class's field, a parameter, a closure's capture.
 - It is made on the GPU the program's kernels run on (the first launch's choice, made now if no launch came
-  first), so a program that launches no kernel cannot make one. Under `-mm=own` its owner's
+  first). A file that launches no kernel can make one for a kernel another file launches - `gpuArray` in
+  `main.ts`, `gpuLaunch` in a file it imports: it is made on the GPU a kernel already ran on, or on the first
+  GPU there is, which the kernels then take first. Under `-mm=own` its owner's
   drop gives its GPU memory back, as rc's last reference does.
 - With `TSLANG_GPU_PROFILE=1`, `gpuArray`, `gpuRead` and `gpuWrite` print what they copied, a launch with
   `GpuArray`s only shows `in 0.0 MB` and `out 0.0 MB`, and the GPU memory of collected ones is said when it is
@@ -1334,6 +1336,21 @@ tslang gpu (cuda): running a kernel failed (719 unspecified launch failure)
 
 `TSLANG_GPU_SYNC=1` waits after every launch, so the error comes from the launch that caused it, and so does
 `TSLANG_GPU_PROFILE=1`, which times each kernel.
+
+### Launches that repeat
+
+On NVIDIA's GPUs, launches that do not wait and come again in the same order, as those of a loop's body or a model's
+layers do, are replayed as CUDA graphs: up to 64 of them are started at once, where starting each costs the CPU 7 to 9 us.
+The runtime sees it by itself: the launches between two copies or waits are remembered, and those seen twice are held
+back the third time until the last of them comes (or 64, or something else happens). They are the same when their
+kernels, blocks and grids are; the arguments may differ. The results and the order are those of the launches one by one.
+
+On the RTX 5080, launches of a small kernel in a loop take 1 to 2 us each, not 9, and [a language
+model](how/examples/npu-chat/README.md) writes a token (273 launches) in 2.3 ms, not 2.9. Kernels that take longer than
+their launch gain nothing, and neither does a launch that waits.
+
+`TSLANG_GPU_GRAPHS=0` starts each launch by itself; `TSLANG_GPU_VERBOSE=1` says at the end how many were replayed.
+`tslang/test/gpu/gpu_graphs.ts` compares runs of launches that nearly repeat with the CPU.
 
 ## Numbers on the GPU
 
@@ -1384,6 +1401,6 @@ same output as under `-mm=gc` (61 programs, the `*_own.ts` ones among them), as 
 test suite compiles a kernel for every GPU there is a backend for, and checks the
 errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu_add_arrays.ts`,
 `gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`, `gpu_batch.ts`, `gpu_float.ts`,
-`gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`, `gpu_min_max.ts`, `gpu_array.ts`, `gpu_array_write.ts`, `gpu_array_collect.ts`, `gpu_async.ts`, `gpu_barrier_guard.ts`, `gpu_blocks.ts`, `gpu_typed_arrays.ts`, `gpu_warp.ts`, `gpu_scan.ts`, `gpu_structs.ts`, `gpu_batch_views.ts`,
+`gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`, `gpu_min_max.ts`, `gpu_array.ts`, `gpu_array_write.ts`, `gpu_array_collect.ts`, `gpu_async.ts`, `gpu_graphs.ts`, `gpu_barrier_guard.ts`, `gpu_blocks.ts`, `gpu_typed_arrays.ts`, `gpu_warp.ts`, `gpu_scan.ts`, `gpu_structs.ts`, `gpu_batch_views.ts`,
 `gpu_clamped_half.ts`, `gpu_classes.ts`, `gpu_print.ts`, `gpu_virtual.ts`,
 `gpu_batch_objects.ts`, `gpu_object_types.ts`, `gpu_links.ts`, `gpu_small.ts`, `gpu_fields.ts`, `gpu_object_fields.ts`, `gpu_extremes.ts`, `gpu_random.ts`, `gpu_seed.ts`, `gpu_variables.ts`, `gpu_scan_sort.ts`, `gpu_reduce_repeatable.ts`, `gpu_arrows.ts`, `gpu_objects.ts`, `gpu_small_gaps.ts`, `gpu_callbacks.ts`, `gpu_write_only.ts`, `gpu_helper_arrays.ts`, `gpu_rows.ts`, `gpu_copies.ts`, `gpu_fused.ts`, `gpu_recursion.ts`, `gpu_recursion_deep.ts`, `gpu_batch_callbacks.ts`, and `tslang/benchmarks/raytrace/rtbench_gpu.ts`.

@@ -747,13 +747,21 @@ if (gpu_any_backend)
                              PASS_REGULAR_EXPRESSION "call void @__tslang_gpu_array_write_part\\(ptr [^\n]*, i32 8, i64 [^\n]*, i64 0, i64 9223372036854775807\\).*call void @__tslang_gpu_array_write_part\\(ptr [^\n]*, i32 8, i64 8, i64 2, i64 9223372036854775807\\).*call void @__tslang_gpu_array_write_part\\(ptr [^\n]*, i64 4\\)"
                              FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR|@\"__tslang_gpu_array_" TIMEOUT 120)
     endforeach()
+    # A GpuArray made in a file that launches no kernel (#2535: the kernel is in an imported file, or there is none):
+    # no table of kernels is given, and the runtime takes the GPU the program's kernels run on
+    foreach(gpu_array_no_table array_no_launch array_imported)
+        add_test(NAME test-gpu-compile-${gpu_array_no_table}
+                 COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/${gpu_array_no_table}.ts" -o -)
+        set_tests_properties(test-gpu-compile-${gpu_array_no_table} PROPERTIES
+                             PASS_REGULAR_EXPRESSION "@__tslang_gpu_array_new\\(ptr null, i32 0, "
+                             FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR|@\"__tslang_gpu_array_" TIMEOUT 120)
+    endforeach()
     foreach(gpu_array_error
             "array_write_place|'from' is a number, not a "
             "array_write_count|gpuWrite\\(gpuArray, array\\[, at\\[, from\\[, count\\]\\]\\]\\) takes a GpuArray"
             "array_index|access expression is not applicable to GpuArray<number>"
             "array_element|'k' takes 'number\\[\\]' where a 'GpuArray<f32>' is given"
             "array_cpu_call|a 'GpuArray<number>' lives on the GPU and can't be given for 'number\\[\\]'"
-            "array_no_launch|gpuArray makes an array on the GPU the program's kernels run on, and this program launches none"
             "array_in_kernel|gpuArray is for the CPU's code")
         string(FIND "${gpu_array_error}" "|" gpu_array_sep)
         string(SUBSTRING "${gpu_array_error}" 0 ${gpu_array_sep} gpu_array_name)
