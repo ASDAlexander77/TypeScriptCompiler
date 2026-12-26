@@ -66,6 +66,7 @@
 #include "llvm/Transforms/Scalar/EarlyCSE.h"
 #include "TypeScript/Pass/ArrayGrowVersioningPass.h"
 #include "TypeScript/Pass/ArrayNestAliasPass.h"
+#include "TypeScript/Pass/ArrayLoopEntryPass.h"
 #include "TypeScript/Pass/ArrayLoopIntBoundPass.h"
 #include "TypeScript/Pass/ArrayRangeCheckFormPass.h"
 #include "TypeScript/Pass/CharCodeAtPass.h"
@@ -1621,7 +1622,10 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
             fpm.addPass(llvm::createFunctionToLoopPassAdaptor(llvm::LICMPass(llvm::LICMOptions()), /*UseMemorySSA=*/true));
             // a window check made one `or` branch, in the form IRCE reads
             fpm.addPass(ts::ArrayRangeCheckFormPass());
+            // a counted loop whose entry test is no longer straight above it: what its counter says of the bound
+            fpm.addPass(ts::ArrayLoopEntryPass());
             fpm.addPass(llvm::IRCEPass());
+            fpm.addPass(ts::ArrayLoopEntryPass(/*remove=*/true));
             fpm.addPass(llvm::SimplifyCFGPass());
             fpm.addPass(llvm::InstCombinePass());
             // the copy's preheader computes again what the loop's entry already had (the array's header, read

@@ -8,6 +8,7 @@ set(LLVM_LINK_COMPONENTS
 
 add_llvm_library(TypeScriptArrayLoopPass
   ArrayGrowVersioningPass.cpp
+  ArrayLoopEntryPass.cpp
   ArrayLoopIntBoundPass.cpp
   ArrayNestAliasPass.cpp
   ArrayRangeCheckFormPass.cpp

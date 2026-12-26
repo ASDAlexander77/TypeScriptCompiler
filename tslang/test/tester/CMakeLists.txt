@@ -10130,6 +10130,7 @@ add_test(NAME test-array-loop-vectorize-typed-local-ir
                  "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}"
                  "-DMODELS=gc,rc,none,own"
                  "-DVECTOR_FUNCS=scaleLocalF32"
+                 "-DVECTOR_INLINED_FUNCS=mulFilled,mulFilledPast"
                  -DDEFAULT_LIB=ON
                  -DREQUIRES_DEFAULT_LIB=ON
                  "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build,${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
