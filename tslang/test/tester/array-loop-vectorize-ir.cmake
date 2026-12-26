@@ -103,7 +103,7 @@ foreach(mm ${MODELS})
     # two, #2487): the copy that may grow the array keeps the pass's name, and the other calls nothing
     foreach(name ${VERSIONED_FUNCS})
         function_body("${ir}" ${name} body)
-        if(NOT body MATCHES "[.]grows[0-9]*:")
+        if(NOT body MATCHES "[.]grows[0-9]*:" AND NOT body MATCHES "array[.]in[.]range[.]fr = ")
             string(APPEND failures "-mm=${mm}: the loop of `${name}` has no copy without growth:\n${body}\n\n")
         endif()
     endforeach()

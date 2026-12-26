@@ -67,7 +67,7 @@ class LoopGrowChecks
             return false;
         }
 
-        // one grow check per loop: the in-range side of a second would hold the first's growth
+        // one grow check by itself: the in-range side of a second would hold the first's growth
         for (auto *block : loop.blocks())
         {
             if (!dt.dominates(block, latch))
@@ -81,7 +81,119 @@ class LoopGrowChecks
             }
         }
 
-        return false;
+        return runTogether();
+    }
+
+    // Several grow checks of one loop (#2522: `o[i] = ...; p[i] = ...`, a swap of a[i] and a[j]), none of which
+    // holds by itself because the growth of another is on its in-range side. Together: out of range, to each, is
+    // the out-of-range side of all of them, and the loop for inRange is entered when every one's inRange holds.
+    // Then no iteration goes out of range at any check - by each check's own argument, the first one to do so
+    // would do it with every length and bound as it was on entry, where its inRange says it does not.
+    // A check with no inRange of its own even so is left out, its growth is on the in-range side of the others,
+    // and they are asked again.
+    bool runTogether()
+    {
+        SmallVector<std::pair<CondBrInst *, BasicBlock *>, 4> candidates;
+        for (auto *block : loop.blocks())
+        {
+            auto *branch = dt.dominates(block, latch) ? dyn_cast<CondBrInst>(block->getTerminator()) : nullptr;
+            BasicBlock *growth = nullptr;
+            probe = &growth;
+            if (branch && rewrite(branch) && growth)
+            {
+                candidates.push_back({branch, growth});
+            }
+
+            probe = nullptr;
+        }
+
+        together = true;
+        while (candidates.size() > 1)
+        {
+            otherGrowth.clear();
+            for (auto &candidate : candidates)
+            {
+                for (auto *block : loop.blocks())
+                {
+                    if (dt.dominates(candidate.second, block))
+                    {
+                        otherGrowth.insert(block);
+                    }
+                }
+            }
+
+            established.clear();
+            restoreLatch();
+            auto failed = candidates.size();
+            for (size_t index = 0; index < candidates.size(); index++)
+            {
+                auto before = established.size();
+                if (!rewrite(candidates[index].first) || established.size() == before)
+                {
+                    failed = index;
+                    break;
+                }
+            }
+
+            if (failed == candidates.size())
+            {
+                break;
+            }
+
+            candidates.erase(candidates.begin() + failed);
+        }
+
+        together = false;
+        otherGrowth.clear();
+        if (candidates.size() < 2 || established.size() != candidates.size())
+        {
+            restoreLatch();
+            established.clear();
+            return false;
+        }
+
+        IRBuilder<> inPreheader(preheader->getTerminator());
+        Value *all = nullptr;
+        traps.clear();
+        for (auto &each : established)
+        {
+            all = all ? inPreheader.CreateAnd(all, each.inRange) : each.inRange;
+            for (auto &trap : each.traps)
+            {
+                if (!is_contained(traps, trap))
+                {
+                    traps.push_back(trap);
+                }
+            }
+        }
+
+        // every exit a check left to the others is one of theirs
+        for (auto &each : established)
+        {
+            for (auto *branch : each.trapsOfOthers)
+            {
+                if (none_of(traps, [&](auto &trap) { return trap.first == branch; }))
+                {
+                    restoreLatch();
+                    established.clear();
+                    return false;
+                }
+            }
+        }
+
+        latchRestore.clear();
+        return applyTo(established.front().check, established.front().check.compare, all, /*others=*/true);
+    }
+
+    // a latch that carried gave a narrow comparison for a check that is not versioned after all: as it was
+    void restoreLatch()
+    {
+        for (auto &[branch, condition] : latchRestore)
+        {
+            branch->setCondition(condition);
+        }
+
+        latchRestore.clear();
     }
 
     // the branch in the preheader that apply made, between the loop for inRange and the copy, and inRange
@@ -216,6 +328,13 @@ class LoopGrowChecks
     // for an index that counts down: a trap leaves when iv plus `first` is below `second`, so it is not taken while
     // the lowest index plus `first` is not - counted asks that on entry
     SmallVector<std::pair<int64_t, APInt>, 2> lowerTraps;
+    // runTogether: where rewrite puts a check's out-of-range successor, and stops
+    BasicBlock **probe = nullptr;
+    // runTogether: the out-of-range sides of all the checks it asks, and that rewrite keeps what it finds
+    SmallPtrSet<BasicBlock *, 16> otherGrowth;
+    bool together = false;
+    // the latch's condition before carried wrote a narrow comparison for a check runTogether has not applied yet
+    SmallVector<std::pair<CondBrInst *, Value *>, 2> latchRestore;
 
     struct Check
     {
@@ -232,6 +351,28 @@ class LoopGrowChecks
         // what iv goes up by each time round, or down (#2487: `i += 2`, `i--`)
         int64_t step = 1;
     };
+
+    struct Established
+    {
+        Check check;
+        Value *inRange;
+        SmallVector<std::pair<CondBrInst *, unsigned>, 2> traps;
+        SmallVector<CondBrInst *, 2> trapsOfOthers;
+    };
+    SmallVector<Established, 4> established;
+    // runsToLatch, for runTogether: the exits the check asked about does not answer for
+    SmallVector<CondBrInst *, 2> trapsOfOthers;
+
+    bool found(const Check &check, Value *inRange)
+    {
+        if (!together)
+        {
+            return apply(check, inRange);
+        }
+
+        established.push_back({check, inRange, traps, trapsOfOthers});
+        return true;
+    }
 
     static bool isInRangePredicate(ICmpInst::Predicate predicate)
     {
@@ -360,6 +501,18 @@ class LoopGrowChecks
                 continue;
             }
 
+            if (probe)
+            {
+                // (a side the loop comes back from before its latch: not the rest of the loop below a trap)
+                if (dt.dominates(outOfRangeBlock, latch))
+                {
+                    continue;
+                }
+
+                *probe = outOfRangeBlock;
+                return true;
+            }
+
             outOfRange.clear();
             for (auto *block : loop.blocks())
             {
@@ -369,6 +522,7 @@ class LoopGrowChecks
                 }
             }
 
+            outOfRange.insert(otherGrowth.begin(), otherGrowth.end());
             if (!runsToLatch(check))
             {
                 continue;
@@ -379,14 +533,14 @@ class LoopGrowChecks
             {
                 if (auto *inRange = counted(check))
                 {
-                    return apply(check, inRange);
+                    return found(check, inRange);
                 }
             }
 
             reset();
             if (auto *inRange = carried(check))
             {
-                return apply(check, inRange);
+                return found(check, inRange);
             }
         }
 
@@ -403,13 +557,21 @@ class LoopGrowChecks
     {
         traps.clear();
         lowerTraps.clear();
+        trapsOfOthers.clear();
         SmallVector<BasicBlock *, 4> exiting;
         loop.getExitingBlocks(exiting);
         for (auto *block : exiting)
         {
             if (block != latch && !outOfRange.count(block) && !trapNotTaken(check, block))
             {
-                return false;
+                // (runTogether: a trap on another check's index, which that check answers for)
+                auto *branch = together ? dyn_cast<CondBrInst>(block->getTerminator()) : nullptr;
+                if (!branch)
+                {
+                    return false;
+                }
+
+                trapsOfOthers.push_back(branch);
             }
         }
 
@@ -717,7 +879,17 @@ class LoopGrowChecks
 
         // the latch goes round again on `next latchPredicate bound`
         auto *latchBranch = dyn_cast<CondBrInst>(latch->getTerminator());
-        auto *latchCompare = latchBranch ? dyn_cast<ICmpInst>(latchBranch->getCondition()) : nullptr;
+        auto *latchCondition = latchBranch ? latchBranch->getCondition() : nullptr;
+        for (auto &[branch, condition] : latchRestore)
+        {
+            // (as it was before another check of runTogether's gave it a narrow comparison)
+            if (branch == latchBranch)
+            {
+                latchCondition = condition;
+            }
+        }
+
+        auto *latchCompare = dyn_cast_or_null<ICmpInst>(latchCondition);
         if (!latchCompare)
         {
             return nullptr;
@@ -1040,7 +1212,12 @@ class LoopGrowChecks
                 auto *narrow = latchCompare->getOperand(1) == bound
                                    ? atLatch.CreateICmp(latchCompare->getPredicate(), narrowNext, narrowBound)
                                    : atLatch.CreateICmp(latchCompare->getPredicate(), narrowBound, narrowNext);
-                latchBranch->setCondition(atLatch.CreateSelect(inRange, narrow, latchCompare, "array.latch"));
+                if (together && none_of(latchRestore, [&](auto &kept) { return kept.first == latchBranch; }))
+                {
+                    latchRestore.push_back({latchBranch, latchCompare});
+                }
+
+                latchBranch->setCondition(atLatch.CreateSelect(inRange, narrow, latchBranch->getCondition(), "array.latch"));
             }
         }
 
@@ -1429,7 +1606,8 @@ class LoopGrowChecks
     }
 
     // `compare`: the check's condition, when it holds the branch goes to its in-range successor (inRangeIndex 0)
-    bool applyTo(const Check &check, Value *compare, Value *inRange)
+    // (others: with the rest of what runTogether established, each check's own inRange a part of this one)
+    bool applyTo(const Check &check, Value *compare, Value *inRange, bool others = false)
     {
         // made in the preheader, which stays before both copies of the loop
         IRBuilder<> inPreheader(preheader->getTerminator());
@@ -1452,6 +1630,16 @@ class LoopGrowChecks
         IRBuilder<> atBranch(check.branch);
         check.branch->setCondition(check.inRangeIndex == 0 ? atBranch.CreateOr(inRangeIs(true), compare)
                                                            : atBranch.CreateAnd(inRangeIs(false), compare));
+        if (others)
+        {
+            for (auto &each : drop_begin(established))
+            {
+                IRBuilder<> atOther(each.check.branch);
+                each.check.branch->setCondition(each.check.inRangeIndex == 0
+                                                    ? atOther.CreateOr(inRangeIs(true), each.check.compare)
+                                                    : atOther.CreateAnd(inRangeIs(false), each.check.compare));
+            }
+        }
         for (auto [branch, trapIndex] : traps)
         {
             IRBuilder<> atTrap(branch);
@@ -1500,6 +1688,19 @@ class LoopGrowChecks
         settle(notInRange, false, loop);
         settle(inRange, false, *copy);
         settle(notInRange, true, *copy);
+        if (others)
+        {
+            // what a latch reads of one check's inRange (carried): held in the loop for all of them; in the copy the
+            // comparison as it was, which is right whatever the others let the loop do
+            for (auto &each : established)
+            {
+                if (each.inRange != inRange)
+                {
+                    settle(each.inRange, true, loop);
+                    settle(each.inRange, false, *copy);
+                }
+            }
+        }
 
         const SimplifyQuery query(header->getDataLayout());
         for (auto *user : settled)

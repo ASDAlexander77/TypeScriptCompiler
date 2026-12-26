@@ -10137,6 +10137,39 @@ add_test(NAME test-array-loop-vectorize-typed-local-ir
                  "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build,${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/array-loop-vectorize-ir.cmake")
 set_tests_properties(test-array-loop-vectorize-typed-local-ir PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+# Loops with more than one store that may grow an array (#2522), and steps of two and three under an s32 bound
+# (#2518): versioned, the element-wise ones vectors. Under own a loop of three stores keeps its checks.
+add_test(NAME test-array-two-grow-checks-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00array_two_grow_checks.ts"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}"
+                 "-DMODELS=gc,rc,none"
+                 "-DVECTOR_FUNCS=twoStores,threeStores,twoDown"
+                 "-DVERSIONED_FUNCS=nextToo,swapEnds,mirror,everyOtherUpTo,everyThirdUpTo"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/array-loop-vectorize-ir.cmake")
+add_test(NAME test-array-two-grow-checks-own-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00array_two_grow_checks.ts"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}"
+                 "-DMODELS=own"
+                 "-DVECTOR_FUNCS=twoStores,twoDown"
+                 "-DVERSIONED_FUNCS=nextToo,swapEnds,mirror,everyOtherUpTo,everyThirdUpTo"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/array-loop-vectorize-ir.cmake")
+# (with the default library a negative index throws: a trap of the mirrored index, which its own check answers for)
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/two-grow-checks-dl")
+add_test(NAME test-array-two-grow-checks-dl-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00array_two_grow_checks.ts"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/two-grow-checks-dl"
+                 "-DMODELS=gc,rc,none"
+                 "-DVECTOR_FUNCS=twoStores,threeStores,twoDown"
+                 "-DVERSIONED_FUNCS=nextToo,swapEnds,mirror,everyOtherUpTo,everyThirdUpTo"
+                 -DDEFAULT_LIB=ON
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/array-loop-vectorize-ir.cmake")
+foreach(mm gc rc none own)
+    tslang_add_test(NAME test-compile-${mm}-array-two-grow-checks COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_two_grow_checks.ts")
+    tslang_add_test(NAME test-jit-${mm}-array-two-grow-checks COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_two_grow_checks.ts")
+endforeach()
 foreach(mm gc rc none own)
     tslang_add_test(NAME test-compile-${mm}-array-loop-vectorize-dl COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_loop_vectorize_dl.ts")
     tslang_add_test(NAME test-jit-${mm}-array-loop-vectorize-dl COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_loop_vectorize_dl.ts")
