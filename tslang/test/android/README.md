@@ -41,3 +41,9 @@ Windows, with a Windows package's compiler and Android libraries (the only packa
 them), and runs them on an API 29 x86_64 emulator on Linux. A release runs it against the package
 it has just built (`test_android` in `create-release.yml`); a pull request that changes the runner
 runs it against the latest published release.
+
+A release whose Android tests failed is tried again without a new release: a manual run with
+`run_id` takes the Windows package that run built (its artifact, kept one day) and tests it with
+the tests of the branch it is started from:
+
+    gh workflow run test-android.yml --ref <branch> -f run_id=<run> -f defaultlib_sha=<the run's Default Library commit>
