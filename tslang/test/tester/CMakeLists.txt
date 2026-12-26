@@ -12890,6 +12890,13 @@ add_test(NAME test-held-object-loads-defaultlib-run
                  "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build,${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
 set_tests_properties(test-held-object-loads-defaultlib-ir test-held-object-loads-defaultlib-run PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+# a search loop's counter is 64 bits where the length is one an s32 reaches (#2550)
+add_test(NAME test-search-loop-counter-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00search_loop_counter.ts"
+                 "-DMODELS=gc,rc,none,own"
+                 "-DSHAPES=firstAbove|must|search[.]counter[.]room,firstAbove|must|add nuw nsw i64,allAbove|must|search[.]counter[.]room"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
 # -mm=rc: for...of over an array of objects borrows the element (#2549)
 add_test(NAME test-rc-for-of-borrow-ir
          COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
@@ -12913,7 +12920,7 @@ add_test(NAME test-rounding-defaultlib-ir
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
 set_tests_properties(test-rounding-defaultlib-ir PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
 foreach(mm gc rc none own)
-    foreach(name 00string_equality 00integer_sum 00whole_addend_sum 00carried_select 00counters_meet 00stepped_pairs 00number_to_int 00quick_shapes_ir 00integer_remainder 00character_text 00instance_of_table 00loop_object 00whole_number_kept 00inline_with_handlers 00number_count 00any_local_numbers 00any_carried_box 00text_carried 00any_field_carried 00any_argument_boxes)
+    foreach(name 00string_equality 00search_loop_counter 00integer_sum 00whole_addend_sum 00carried_select 00counters_meet 00stepped_pairs 00number_to_int 00quick_shapes_ir 00integer_remainder 00character_text 00instance_of_table 00loop_object 00whole_number_kept 00inline_with_handlers 00number_count 00any_local_numbers 00any_carried_box 00text_carried 00any_field_carried 00any_argument_boxes)
         tslang_add_test(NAME test-jit-${name}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${name}.ts")
         tslang_add_test(NAME test-compile-${name}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${name}.ts")
     endforeach()

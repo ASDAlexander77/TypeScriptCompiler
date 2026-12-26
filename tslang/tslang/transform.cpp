@@ -89,6 +89,7 @@
 #include "TypeScript/Pass/NarrowStoredValuePass.h"
 #include "TypeScript/Pass/NumberToIntPass.h"
 #include "TypeScript/Pass/HeldObjectLoadsPass.h"
+#include "TypeScript/Pass/SearchLoopCounterPass.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
 #include "llvm/Transforms/Utils/CallPromotionUtils.h"
 #include "llvm/Analysis/InstructionSimplify.h"
@@ -1737,6 +1738,9 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
             fpm.addPass(ts::CountersMeetPass());
             // a step above one under an s32 bound: a copy where it does not wrap, which has a count (#2525)
             fpm.addPass(ts::CounterStepRoomPass());
+            // a loop that leaves when it has what it looks for, counted in an s32 against a 64-bit length: a copy
+            // with a 64-bit counter for a length the s32 reaches (#2550)
+            fpm.addPass(ts::SearchLoopCounterPass());
             // a loop whose element writes may grow the array: when the array is long enough on entry, a copy
             // with no growth, which the pass makes itself
             fpm.addPass(ts::ArrayGrowVersioningPass());
