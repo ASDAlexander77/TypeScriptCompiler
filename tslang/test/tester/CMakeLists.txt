@@ -12758,7 +12758,7 @@ add_test(NAME test-carried-select-ir
          COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
                  "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00carried_select.ts"
                  "-DMODELS=gc,rc,none,own"
-                 "-DSHAPES=highest|must|extreme[.]start,highest|must|vector[.]body:,lowest|must|extreme[.]start,lowest|must|vector[.]body:,highestOrSame|must|extreme[.]start,highestOrSame|must|vector[.]body:,lowestUnder|must|extreme[.]start,lowestUnder|must|vector[.]body:,highestChosen|must|extreme[.]start,highestChosen|must|vector[.]body:,spread|must|extreme[.]start,spread|must|vector[.]body:,notLower|not|extreme[.]start,highestAt|not|extreme[.]start,sumAbove|must|addend[.]or[.]none = ,lessBelow|must|addend[.]or[.]none = "
+                 "-DSHAPES=highest|must|extreme[.]start,highest|must|vector[.]body:,lowest|must|extreme[.]start,lowest|must|vector[.]body:,highestOrSame|must|extreme[.]start,highestOrSame|must|vector[.]body:,lowestUnder|must|extreme[.]start,lowestUnder|must|vector[.]body:,highestChosen|must|extreme[.]start,highestChosen|must|vector[.]body:,spread|must|extreme[.]start,spread|must|vector[.]body:,highMath|must|extreme[.]nan,highMath|must|vector[.]body:,lowMath|must|extreme[.]nan,lowMath|must|vector[.]body:,spreadMath|must|vector[.]body:,notLower|not|extreme[.]start,highestAt|not|extreme[.]start,sumAbove|must|addend[.]or[.]none = ,lessBelow|must|addend[.]or[.]none = "
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
 # `s = (s + a[i]) | 0` over a number[] (#2516): a whole element is added as an integer
 add_test(NAME test-whole-addend-ir
