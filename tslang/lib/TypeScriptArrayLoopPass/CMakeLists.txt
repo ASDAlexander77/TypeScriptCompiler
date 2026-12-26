@@ -19,6 +19,8 @@ add_llvm_library(TypeScriptArrayLoopPass
   CountedStepNoWrapPass.cpp
   WholeAddendPass.cpp
   CarriedSelectPass.cpp
+  ConstructorFieldsPass.cpp
+  ConvergingIndexPass.cpp
   CountersMeetPass.cpp
   CounterStepRoomPass.cpp
   CharacterTextPass.cpp
@@ -31,6 +33,7 @@ add_llvm_library(TypeScriptArrayLoopPass
   LoopObjectPass.cpp
   NarrowStoredValuePass.cpp
   NumberToIntPass.cpp
+  ScaledIndexWindowPass.cpp
   SearchLoopCounterPass.cpp
 
   ADDITIONAL_HEADER_DIRS

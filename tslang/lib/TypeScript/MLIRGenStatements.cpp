@@ -4342,6 +4342,41 @@ namespace mlirgen
             exprValue = V(iterated);
         }
 
+        // `for (const v of floats)` over a Float32Array: v is a number, as an element read is (#2553). The loop is
+        // generated from a copy whose variable says so, where the program gave it no type of its own.
+        if (auto classType = dyn_cast<mlir_ts::ClassType>(exprValue.getType());
+            classType && forOfStatementAST->initializer == SyntaxKind::VariableDeclarationList)
+        {
+            auto classInfo = getClassInfoByFullName(classType.getName().getValue());
+            auto declarationList = forOfStatementAST->initializer.as<VariableDeclarationList>();
+            auto floats = classInfo && classInfo->fullName.contains("TypedArray<") && !classInfo->indexes.empty()
+                          && classInfo->indexes.front().indexSignature
+                          && classInfo->indexes.front().indexSignature.getNumResults() == 1
+                          && dyn_cast<mlir::FloatType>(classInfo->indexes.front().indexSignature.getResult(0))
+                          && dyn_cast<mlir::FloatType>(classInfo->indexes.front().indexSignature.getResult(0)).getWidth() == 32;
+            if (floats && declarationList->declarations.size() == 1 && !declarationList->declarations.front()->type
+                && declarationList->declarations.front()->name == SyntaxKind::Identifier)
+            {
+                NodeFactory nf(NodeFactoryFlags::None);
+                auto declaration = declarationList->declarations.front();
+                auto typed = nf.createVariableDeclaration(declaration->name, undefined,
+                                                          nf.createToken(SyntaxKind::NumberKeyword).as<TypeNode>(), undefined);
+                NodeArray<VariableDeclaration> declarations;
+                declarations.push_back(typed);
+                auto typedList = nf.createVariableDeclarationList(declarations, declarationList->flags);
+                auto typedLoop = nf.createForOfStatement(forOfStatementAST->awaitModifier, typedList, forOfStatementAST->expression,
+                                                         forOfStatementAST->statement);
+                for (auto [node, source] : std::initializer_list<std::pair<Node, Node>>{
+                         {typed, declaration}, {typedList, declarationList}, {typedLoop, forOfStatementAST}})
+                {
+                    node->pos = source->pos;
+                    node->_end = source->_end;
+                }
+
+                forOfStatementAST = typedLoop;
+            }
+        }
+
         auto skip = isArrayOrArrays(exprValue.getType())
                  || isa<mlir_ts::StringType>(exprValue.getType());
         // we need to ignore SYMBOL_ITERATOR for array to use simplier method and do not cause the stackoverflow

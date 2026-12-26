@@ -11,7 +11,8 @@ namespace ts
     // moves nothing that might not be reached (#2548). This pass reads them once in front of the loop.
     //
     // A read is moved where the loop writes nothing that may be it (no call, no store that may alias) and where
-    // reading it early is safe: its object is a local or was read from before the loop on every way to it; or,
+    // reading it early is safe: its object is a local or was read from before the loop on every way to it; or
+    // every round comes to the read before it can leave the loop (#2556); or,
     // with `held`, the read is of a class instance's field, a Shared box's value or an array's header (its alias
     // tag says so, AliasTags.h). Under gc and rc a reference of those kinds is null or an object that is there,
     // whether or not the loop comes to read it - then the read goes through the reference, or through a block of

@@ -14579,6 +14579,9 @@ class MLIRGenImpl
             return mlir::failure();
         }
 
+        // (an element of a Float32Array, read as a number: the place is the element)
+        leftExpressionValue = elementReadSource(leftExpressionValue);
+
         // `x[k] = v` (and `+=`, `++`) of `x: any`: written through the adapter of the type of the value it holds,
         // as it was read (mlirGenAnyKey). The read a plain `=` made is not needed.
         auto leftDefiningOp = leftExpressionValue.getDefiningOp();
@@ -19460,6 +19463,28 @@ class MLIRGenImpl
     mlir::Value ClassIndexAccess(ClassInfo::TypePtr classInfo,
             mlir::Location location, mlir::Value thisValue, mlir::Value argument, bool isSuperClass, mlir_ts::AccessLevel accessingFromLevel, const GenContext &genContext);
 
+    // An element of a Float32Array read is a number, as in JavaScript: what is worked out with it is in double
+    // precision and only the store rounds to a float (#2553, a ruling). A value declared `f32` stays one. The read
+    // is the accessor (which an assignment to the element looks for) under a cast; elementReadSource gives the
+    // accessor back.
+    mlir::Value elementReadAsNumber(mlir::Location location, ClassInfo::TypePtr classInfo, mlir::Value element)
+    {
+        auto floatType = element ? dyn_cast<mlir::FloatType>(element.getType()) : mlir::FloatType();
+        if (!floatType || floatType.getWidth() != 32 || !classInfo->fullName.contains("TypedArray<"))
+        {
+            return element;
+        }
+
+        return builder.create<mlir_ts::CastOp>(location, getNumberType(), element);
+    }
+
+    static mlir::Value elementReadSource(mlir::Value value)
+    {
+        auto castOp = value ? value.getDefiningOp<mlir_ts::CastOp>() : mlir_ts::CastOp();
+        auto *source = castOp ? castOp.getIn().getDefiningOp() : nullptr;
+        return source && mlir::isa<mlir_ts::ThisIndexAccessorOp, mlir_ts::ThisIndirectIndexAccessorOp>(source) ? castOp.getIn() : value;
+    }
+
     mlir::Value ClassBaseClassAccess(ClassInfo::TypePtr classInfo, ClassInfo::TypePtr baseClass, int index,
             mlir::Location location, mlir::Value thisValue, StringRef name, mlir::Value argument, mlir_ts::AccessLevel accessingFromLevel, const GenContext &genContext,
             bool finalReceiver = false);
@@ -20120,6 +20145,15 @@ class MLIRGenImpl
 
 
     ValueOrLogicalResult mlirGen(CallExpression callExpression, const GenContext &genContext);
+
+    // `a.filter(x => x > 0).map(x => x * 2).reduce((s, x) => s + x, 0)` as one loop over `a` (#2558): no array is
+    // made for what filter keeps or for what map gives. See fusedArrayChain.
+    bool fusedArrayChain(CallExpression callExpression, const GenContext &genContext, ValueOrLogicalResult &result);
+    // an expression that changes nothing and calls nothing but Math; its names are added to `names`
+    static bool readsOnly(Node node, SmallVectorImpl<std::string> &names);
+    // (while the type of the chain is asked for, the way it was compiled before)
+    bool fusingArrayChain = false;
+    int fusedArrayChains = 0;
     // mlirGen(CallExpression) after its `new Array(n).fill(v)` hint (#1980)
     ValueOrLogicalResult mlirGenCallExpressionBody(CallExpression callExpression, const GenContext &genContext);
     bool isOwnPrototype(NodeArray<Expression> arguments, const GenContext &genContext);

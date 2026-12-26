@@ -1650,7 +1650,7 @@ namespace mlirgen
 
             auto thisIndirectIndexAccessorOp = builder.create<mlir_ts::ThisIndirectIndexAccessorOp>(
                 location, indexResultType, effectiveThisValue, V(result), getterValue, setterValue, mlir::Value());
-            return thisIndirectIndexAccessorOp.getResult(0);
+            return elementReadAsNumber(location, classInfo, thisIndirectIndexAccessorOp.getResult(0));
         }
 
         auto thisIndexAccessorOp = builder.create<mlir_ts::ThisIndexAccessorOp>(
@@ -1660,7 +1660,7 @@ namespace mlirgen
             setFunc ? mlir::FlatSymbolRefAttr::get(builder.getContext(), setFunc.name)
                         : mlir::FlatSymbolRefAttr{},
             mlir::Value());
-        return thisIndexAccessorOp.getResult(0);
+        return elementReadAsNumber(location, classInfo, thisIndexAccessorOp.getResult(0));
     }
 
     mlir::Value MLIRGenImpl::ClassBaseClassAccess(ClassInfo::TypePtr classInfo, ClassInfo::TypePtr baseClass, int index,
