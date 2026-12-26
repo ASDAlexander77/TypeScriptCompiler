@@ -79,8 +79,11 @@ function fourBitsOne(i: int, y: float[], x: float[], bits: int[], scales: float[
     let sum: float = 0;
     if (row < outs) {
         const from = row * ints;
-        for (let w = lane; w < ints; w += 32)
-            sum += eight(bits[from + w], x, ((w >> 2) << 5) + ((w & 3) << 2)) * scales[(from + w) >> 2];
+        for (let w = lane; w < ints; w += 32) {
+            // (the scale with the weights: read after the sum, it is waited for again)
+            const v = bits[from + w], scale: float = scales[(from + w) >> 2];
+            sum += eight(v, x, ((w >> 2) << 5) + ((w & 3) << 2)) * scale;
+        }
     }
     for (let d = 16; d > 0; d = d >> 1) sum += gpuShuffleDown(sum, d);
     if (lane == 0 && row < outs) y[row] = add != 0 ? y[row] + sum : sum;
