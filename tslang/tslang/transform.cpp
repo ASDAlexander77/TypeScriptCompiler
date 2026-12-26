@@ -1763,10 +1763,13 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
             mpm.addPass(ts::AliasPass(true, compileOptions.sizeBits()));
         }
 
+        // a number of 2^63 or more made an integer (#2532): a call the optimizer knows reads nothing, written out last
+        ts::NumberWrapPass::declare(*m);
         if (*ol == llvm::OptimizationLevel::O0)
             mpm.addPass(pb.buildO0DefaultPipeline(*ol));
         else
             mpm.addPass(pb.buildPerModuleDefaultPipeline(*ol));
+        mpm.addPass(llvm::createModuleToFunctionPassAdaptor(ts::NumberWrapPass()));
 
         if (compileOptions.isWasm && *ol != llvm::OptimizationLevel::O0)
         {

@@ -1,4 +1,5 @@
 #include "TypeScript/Pass/LibraryMathPass.h"
+#include "TypeScript/Pass/NumberToIntPass.h"
 
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringMap.h"
@@ -41,7 +42,11 @@ Value *toInt32(IRBuilder<> &builder, Value *number)
     auto *size = builder.CreateUnaryIntrinsic(Intrinsic::fabs, number);
     auto *held = builder.CreateFCmpOLT(size, ConstantFP::get(number->getType(), 0x1p63));
     auto *whole = builder.CreateTrunc(builder.CreateFPToSI(number, builder.getInt64Ty()), i32);
-    return builder.CreateSelect(held, whole, builder.getInt32(0));
+    // (a number of 2^63 or more wraps round too, #2532)
+    auto *module = builder.GetInsertBlock()->getModule();
+    auto wrap = module->getOrInsertFunction(ts::NumberWrapPass::Name, FunctionType::get(i32, {number->getType()}, false));
+    ts::NumberWrapPass::declare(*module);
+    return builder.CreateSelect(held, whole, builder.CreateCall(wrap, {number}));
 }
 
 Value *imul(IRBuilder<> &builder, ArrayRef<Value *> args)

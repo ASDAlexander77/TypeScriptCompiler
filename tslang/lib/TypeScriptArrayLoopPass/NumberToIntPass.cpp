@@ -113,7 +113,39 @@ Value *exact(IRBuilder<> &builder, const Form &form, Value *number)
     auto *wide = builder.CreateFPToSI(number, builder.getInt64Ty());
     auto *fits = builder.CreateFCmpOLT(builder.CreateUnaryIntrinsic(Intrinsic::fabs, number),
                                        ConstantFP::get(number->getType(), TwoTo63));
-    return builder.CreateSelect(fits, builder.CreateTrunc(wide, builder.getInt32Ty()), builder.getInt32(0));
+    auto *module = builder.GetInsertBlock()->getModule();
+    auto wrap = module->getOrInsertFunction(ts::NumberWrapPass::Name, FunctionType::get(builder.getInt32Ty(), {number->getType()}, false));
+    ts::NumberWrapPass::declare(*module);
+    return builder.CreateSelect(fits, builder.CreateTrunc(wide, builder.getInt32Ty()), builder.CreateCall(wrap, {number}));
+}
+
+// the call that gives a number of 2^63 or more as an integer
+bool isWrapOf(Value *value, Value *number)
+{
+    auto *call = dyn_cast<CallInst>(value);
+    return call && call->getCalledFunction() && call->getCalledFunction()->getName() == ts::NumberWrapPass::Name &&
+           call->getArgOperand(0) == number;
+}
+
+// what is read where the number does not fit, for a part of the 64-bit integer: the same part of the wrapped one
+// (or 0, as a conversion written before #2532 has it)
+bool isOtherSideOf(Value *other, Instruction *part, Value *number)
+{
+    if (match(other, m_Zero()) || match(other, m_PosZeroFP()))
+    {
+        return true;
+    }
+
+    if (isa<TruncInst>(part))
+    {
+        Value *narrowed = nullptr;
+        return part->getType()->isIntegerTy(32) ? isWrapOf(other, number)
+                                                : match(other, m_Trunc(m_Value(narrowed))) && other->getType() == part->getType() &&
+                                                      isWrapOf(narrowed, number);
+    }
+
+    Value *widened = nullptr;
+    return match(other, m_SExt(m_Value(widened))) && other->getType() == part->getType() && isWrapOf(widened, number);
 }
 
 // A conversion found in a loop: the 64-bit integer, and what of it is read under the test of its size
@@ -163,11 +195,25 @@ bool write(Function &function, LoopInfo &loops)
 
         Conversion conversion{wide, wide->getOperand(0), &Forms[0], {}};
         // every read of it: a part of the integer, under the test of the number's size, 0 otherwise
-        auto isRead = [&](User *user, Instruction *value) {
+        auto isRead = [&](User *user, Instruction *value, Instruction *part) {
             auto *read = dyn_cast<SelectInst>(user);
-            return read && read->getTrueValue() == value && read->getCondition() != value &&
-                   (match(read->getFalseValue(), m_Zero()) || match(read->getFalseValue(), m_PosZeroFP())) &&
-                   isSizeTest(read->getCondition(), conversion.number);
+            if (!read || read->getTrueValue() != value || read->getCondition() == value ||
+                !isSizeTest(read->getCondition(), conversion.number))
+            {
+                return false;
+            }
+
+            auto *other = read->getFalseValue();
+            if (value == part)
+            {
+                return isOtherSideOf(other, part, conversion.number);
+            }
+
+            // (the part made a number again or wider: the other side the same way)
+            auto *carried = dyn_cast<CastInst>(other);
+            return match(other, m_Zero()) || match(other, m_PosZeroFP()) ||
+                   (carried && carried->getOpcode() == cast<CastInst>(value)->getOpcode() && carried->getType() == value->getType() &&
+                    isOtherSideOf(carried->getOperand(0), part, conversion.number));
         };
         auto all = true;
         for (auto *user : wide->users())
@@ -182,7 +228,7 @@ bool write(Function &function, LoopInfo &loops)
             // (or the part made a number again, or wider: `o[i] = a[i] | 0` of a number[] - 0 stays 0 through it)
             for (auto *partUser : part->users())
             {
-                if (isRead(partUser, part))
+                if (isRead(partUser, part, part))
                 {
                     conversion.reads.emplace_back(cast<SelectInst>(partUser), part);
                     continue;
@@ -191,7 +237,7 @@ bool write(Function &function, LoopInfo &loops)
                 auto *carried = dyn_cast<CastInst>(partUser);
                 if (!carried || !(isa<SIToFPInst>(carried) || isa<UIToFPInst>(carried) || isa<SExtInst>(carried) ||
                                   isa<ZExtInst>(carried) || isa<TruncInst>(carried)) ||
-                    !all_of(carried->users(), [&](User *user) { return isRead(user, carried); }))
+                    !all_of(carried->users(), [&](User *user) { return isRead(user, carried, part); }))
                 {
                     all = false;
                     break;
@@ -219,7 +265,7 @@ bool write(Function &function, LoopInfo &loops)
         {
             auto id = rounded->getIntrinsicID();
             auto onlyHere = all_of(rounded->users(), [&](User *user) {
-                return user == wide || (match(user, m_FAbs(m_Specific(rounded))) &&
+                return user == wide || isWrapOf(user, rounded) || (match(user, m_FAbs(m_Specific(rounded))) &&
                                         all_of(user->users(), [&](User *test) { return isSizeTest(test, rounded); }));
             });
             if (onlyHere && (id == Intrinsic::floor || id == Intrinsic::ceil || id == Intrinsic::trunc) &&
@@ -359,4 +405,121 @@ PreservedAnalyses ts::NumberToIntPass::run(Function &F, FunctionAnalysisManager 
     PreservedAnalyses preserved;
     preserved.preserveSet<CFGAnalyses>();
     return preserved;
+}
+
+void ts::NumberWrapPass::declare(Module &module)
+{
+    if (auto *function = module.getFunction(Name))
+    {
+        function->setDoesNotThrow();
+        function->setWillReturn();
+        function->setDoesNotAccessMemory();
+        function->setDoesNotFreeMemory();
+        function->setNoSync();
+        function->addFnAttr(Attribute::Speculatable);
+    }
+}
+
+namespace
+{
+
+// The low 32 bits of the whole number a double of 2^63 or more is: its 53 bits moved up by what its exponent
+// says, which leaves nothing in the low 32 from 2^84 on - and for an infinity and a NaN, whose exponent is the largest.
+Value *wrapOf(IRBuilder<> &builder, Value *number)
+{
+    auto *int64 = builder.getInt64Ty();
+    auto *bits = builder.CreateBitCast(number, int64);
+    auto *exponent = builder.CreateAnd(builder.CreateLShr(bits, 52), 0x7ff);
+    // (the number is its 53 bits times 2^(exponent - 1075))
+    auto *shift = builder.CreateSub(exponent, ConstantInt::get(int64, 1075));
+    auto *digits = builder.CreateOr(builder.CreateAnd(bits, (uint64_t(1) << 52) - 1), uint64_t(1) << 52);
+    auto *inside = builder.CreateICmpULT(shift, ConstantInt::get(int64, 32));
+    auto *low = builder.CreateTrunc(builder.CreateShl(digits, builder.CreateSelect(inside, shift, ConstantInt::get(int64, 0))),
+                                    builder.getInt32Ty());
+    low = builder.CreateSelect(inside, low, builder.getInt32(0));
+    return builder.CreateSelect(builder.CreateICmpSLT(bits, ConstantInt::get(int64, 0)), builder.CreateNeg(low), low);
+}
+
+} // namespace
+
+PreservedAnalyses ts::NumberWrapPass::run(Function &F, FunctionAnalysisManager &FAM)
+{
+    return writeOut(F) ? PreservedAnalyses::none() : PreservedAnalyses::all();
+}
+
+void ts::NumberWrapPass::writeOut(Module &module)
+{
+    for (auto &function : module)
+    {
+        writeOut(function);
+    }
+
+    if (auto *declared = module.getFunction(Name); declared && declared->use_empty())
+    {
+        declared->eraseFromParent();
+    }
+}
+
+bool ts::NumberWrapPass::writeOut(Function &F)
+{
+    SmallVector<CallInst *, 8> calls;
+    for (auto &instruction : instructions(F))
+    {
+        auto *call = dyn_cast<CallInst>(&instruction);
+        auto *callee = call ? call->getCalledFunction() : nullptr;
+        if (callee && callee->getName() == Name)
+        {
+            calls.push_back(call);
+        }
+    }
+
+    for (auto *call : calls)
+    {
+        // One side of a choice (as it is, or made narrower or wider on the way), taken when the number does not
+        // fit: worked out only then
+        SmallVector<CastInst *, 2> casts;
+        Instruction *side = call;
+        while (side->hasOneUse() && isa<CastInst>(*side->user_begin()) &&
+               cast<Instruction>(*side->user_begin())->getParent() == call->getParent())
+        {
+            side = cast<Instruction>(*side->user_begin());
+            casts.push_back(cast<CastInst>(side));
+        }
+
+        auto *choice = side->hasOneUse() ? dyn_cast<SelectInst>(*side->user_begin()) : nullptr;
+        if (choice && choice->getFalseValue() == side && choice->getTrueValue() != side && choice->getCondition() != side &&
+            choice->getParent() == call->getParent() && !choice->getType()->isVectorTy() && !F.hasOptNone() && !F.hasMinSize())
+        {
+            auto *before = choice->getParent();
+            auto *large = SplitBlockAndInsertIfThen(BinaryOperator::CreateNot(choice->getCondition(), "", choice->getIterator()),
+                                                    choice->getIterator(), /*Unreachable=*/false,
+                                                    MDBuilder(F.getContext()).createUnlikelyBranchWeights());
+            IRBuilder<> builder(large);
+            builder.SetCurrentDebugLocation(call->getDebugLoc());
+            auto *wrapped = wrapOf(builder, call->getArgOperand(0));
+            for (auto *made : casts)
+            {
+                wrapped = builder.CreateCast(made->getOpcode(), wrapped, made->getType());
+            }
+
+            auto *result = PHINode::Create(choice->getType(), 2, "", choice->getIterator());
+            result->addIncoming(choice->getTrueValue(), before);
+            result->addIncoming(wrapped, large->getParent());
+            choice->replaceAllUsesWith(result);
+            choice->eraseFromParent();
+            for (auto *made : reverse(casts))
+            {
+                made->eraseFromParent();
+            }
+
+            call->eraseFromParent();
+            continue;
+        }
+
+        IRBuilder<> builder(call);
+        call->replaceAllUsesWith(wrapOf(builder, call->getArgOperand(0)));
+        call->eraseFromParent();
+    }
+
+    return !calls.empty();
 }

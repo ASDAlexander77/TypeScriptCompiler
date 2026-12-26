@@ -6,7 +6,7 @@
 namespace ts
 {
     // `x | 0`, `s ^= a[i]`, `ints[i] = numbers[i] * 16`, `t[Math.floor(x)]` (#2530): a `number` made a 32-bit
-    // integer goes through 64 bits - `fptosi double to i64`, cut to 32, and 0 for what is 2^63 or more or no number -
+    // integer goes through 64 bits - `fptosi double to i64`, cut to 32, and another value for what is 2^63 or more or no number -
     // since a number of 2^31 or more wraps round, as in JavaScript. No x86 before AVX-512 converts doubles to 64-bit
     // integers in a vector, so a loop with one in it is not vectorized, or converts its elements one at a time.
     //
@@ -27,6 +27,32 @@ namespace ts
         }
 
         llvm::PreservedAnalyses run(llvm::Function &F, llvm::FunctionAnalysisManager &FAM);
+    };
+
+    // A number of 2^63 or more made a 32-bit integer (#2532) wraps round as every other does: `1e20 | 0` is
+    // 1661992960. `fptosi` has no value for it, so the conversion chooses, by the test of the number's size, a call
+    // of `__ts_number_wrap_to_int32` instead - the low 32 bits of the whole number, worked out of the double's own
+    // bits; 0 for an infinity and a NaN. The call stays one through the optimizer, so the conversion is one shape for
+    // the passes that read it. This pass, the last one at every level, writes the call out: in a block of its own
+    // that only a number that large enters where the call is one side of the choice, in place otherwise.
+    class NumberWrapPass : public llvm::PassInfoMixin<NumberWrapPass>
+    {
+      public:
+        static constexpr const char *Name = "__ts_number_wrap_to_int32";
+
+        // what the optimizer may know of the call: it reads its argument and nothing else
+        static void declare(llvm::Module &module);
+
+        // the calls of a function written out; of a whole module, for one that leaves before the pass runs (a GPU's)
+        static bool writeOut(llvm::Function &F);
+        static void writeOut(llvm::Module &module);
+
+        llvm::PreservedAnalyses run(llvm::Function &F, llvm::FunctionAnalysisManager &FAM);
+
+        static bool isRequired()
+        {
+            return true;
+        }
     };
 }
 

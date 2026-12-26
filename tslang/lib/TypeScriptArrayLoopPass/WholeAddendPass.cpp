@@ -1,4 +1,5 @@
 #include "TypeScript/Pass/WholeAddendPass.h"
+#include "TypeScript/Pass/NumberToIntPass.h"
 
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/Analysis/LoopInfo.h"
@@ -41,7 +42,18 @@ struct CarriedSum
     // (carried a double)
     SIToFPInst *again;
     SelectInst *result;
+    // what the result is when the sum is not inside: 0, or the call that wraps a number of 2^63 or more (#2532)
+    CallInst *wrapped = nullptr;
+    // (carried a double) the result is the integer chosen, made a double after: `sitofp (inside ? narrow : wrapped)`
+    bool wholeResult = false;
 };
+
+// the call that gives a number of 2^63 or more as an integer; null for 0 and for anything else
+CallInst *wrapCall(Value *value)
+{
+    auto *call = dyn_cast<CallInst>(value);
+    return call && call->getCalledFunction() && call->getCalledFunction()->getName() == ts::NumberWrapPass::Name ? call : nullptr;
+}
 
 // a constant that is a whole number of an s32 (-0.0 adds as 0 does)
 std::optional<int32_t> wholeConstant(Value *value)
@@ -117,6 +129,19 @@ std::optional<CarriedSum> carriedSumOf(PHINode *carried, Loop &loop)
         }
 
         auto *result = dyn_cast<SelectInst>(value);
+        // (with the call for a number of 2^63 or more on its other side, the choice is of two integers)
+        if (auto *again = dyn_cast<SIToFPInst>(value); again && isNumber && isa<SelectInst>(again->getOperand(0)))
+        {
+            result = cast<SelectInst>(again->getOperand(0));
+            if (found.again && found.again != again)
+            {
+                return std::nullopt;
+            }
+
+            found.again = again;
+            found.wholeResult = true;
+        }
+
         if (!result || (found.result && found.result != result))
         {
             return std::nullopt;
@@ -138,7 +163,18 @@ std::optional<CarriedSum> carriedSumOf(PHINode *carried, Loop &loop)
         return std::nullopt;
     }
 
-    if (isNumber)
+    if (isNumber && found.wholeResult)
+    {
+        found.wrapped = wrapCall(found.result->getFalseValue());
+        if (!found.wrapped || found.wrapped->getParent() != block || found.again->getParent() != block ||
+            !found.result->getType()->isIntegerTy(32))
+        {
+            return std::nullopt;
+        }
+
+        found.narrow = dyn_cast<Instruction>(found.result->getTrueValue());
+    }
+    else if (isNumber)
     {
         found.again = dyn_cast<SIToFPInst>(found.result->getTrueValue());
         auto zero = wholeConstant(found.result->getFalseValue());
@@ -152,7 +188,8 @@ std::optional<CarriedSum> carriedSumOf(PHINode *carried, Loop &loop)
     }
     else
     {
-        if (!match(found.result->getFalseValue(), m_Zero()))
+        found.wrapped = wrapCall(found.result->getFalseValue());
+        if (!match(found.result->getFalseValue(), m_Zero()) && (!found.wrapped || found.wrapped->getParent() != block))
         {
             return std::nullopt;
         }
@@ -180,6 +217,11 @@ std::optional<CarriedSum> carriedSumOf(PHINode *carried, Loop &loop)
     found.sum = dyn_cast<BinaryOperator>(found.whole->getOperand(0));
     if (!found.sum || found.sum->getParent() != block ||
         (found.sum->getOpcode() != Instruction::FAdd && found.sum->getOpcode() != Instruction::FSub))
+    {
+        return std::nullopt;
+    }
+
+    if (found.wrapped && (found.wrapped->getArgOperand(0) != found.sum || !found.wrapped->hasOneUse()))
     {
         return std::nullopt;
     }
@@ -244,6 +286,11 @@ void rewrite(CarriedSum &found, Loop &loop, DominatorTree &dt, LoopInfo &loopInf
         isPart.insert(found.again);
     }
 
+    if (found.wrapped)
+    {
+        isPart.insert(found.wrapped);
+    }
+
     for (auto &instruction : *block)
     {
         if (isPart.count(&instruction))
@@ -293,8 +340,11 @@ void rewrite(CarriedSum &found, Loop &loop, DominatorTree &dt, LoopInfo &loopInf
     {
         auto *number = new SIToFPInst(carriedWhole, found.carried->getType(), "sum.number", found.sum->getIterator());
         found.sum->replaceUsesOfWith(found.carried, number);
-        IRBuilder<> inSlow(leaveSlow);
-        slowWhole = inSlow.CreateSelect(found.inside, found.narrow, ConstantInt::get(int32Type, 0), "sum.other");
+        if (!found.wholeResult)
+        {
+            IRBuilder<> inSlow(leaveSlow);
+            slowWhole = inSlow.CreateSelect(found.inside, found.narrow, ConstantInt::get(int32Type, 0), "sum.other");
+        }
     }
 
     // fast: the two integers added - in 32 bits what the sum is made, in 64 what it is
@@ -398,6 +448,26 @@ void rewrite(CarriedSum &found, Loop &loop, DominatorTree &dt, LoopInfo &loopInf
     // the result where it is read as a number: the integer made one (the phi that carried it is no reader now)
     found.carried->replaceAllUsesWith(PoisonValue::get(found.carried->getType()));
     found.carried->eraseFromParent();
+    // (the integer chosen stays where a part addend goes, with its double; what else reads it reads what comes round)
+    if (found.wholeResult)
+    {
+        SmallVector<Use *, 4> uses;
+        for (auto &use : found.result->uses())
+        {
+            if (use.getUser() != nextWhole && use.getUser() != found.again)
+            {
+                uses.push_back(&use);
+            }
+        }
+
+        for (auto *use : uses)
+        {
+            use->set(nextWhole);
+        }
+
+        return;
+    }
+
     if (!found.result->use_empty())
     {
         auto *number = new SIToFPInst(nextWhole, found.result->getType(), "sum.result", tail->getFirstNonPHIIt());
