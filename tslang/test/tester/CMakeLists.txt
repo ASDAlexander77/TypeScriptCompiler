@@ -6608,6 +6608,27 @@ foreach(float_members_mm gc rc own)
     endforeach()
 endforeach()
 
+# Two integers of 8 or 16 bits are numbers to an operator (#2546)
+foreach(narrow_integers_mm gc rc own)
+    foreach(narrow_integers_mode jit compile)
+        add_test(NAME test-${narrow_integers_mode}-${narrow_integers_mm}-defaultlib-narrow-integers
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DMODE=${narrow_integers_mode}"
+                         "-DMM=${narrow_integers_mm}"
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DTSLANG_BIN=${CMAKE_BINARY_DIR}/bin"
+                         "-DTEST=${CMAKE_CURRENT_SOURCE_DIR}/defaultlib/narrow_integers.ts"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/narrow-integers-${narrow_integers_mm}-${narrow_integers_mode}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DLLVM_LIB=${defaultlib_collector_llvm_lib}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         "-DOPT=${defaultlib_collector_opt}"
+                         "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
+        set_tests_properties(test-${narrow_integers_mode}-${narrow_integers_mm}-defaultlib-narrow-integers PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    endforeach()
+endforeach()
+
 # Everyday programs compared with Node (3): fills, JSON.parse to an interface, overloads, Promise.any (#1797-#1815)
 foreach(hunt3_mm gc rc)
     foreach(hunt3_mode jit compile)

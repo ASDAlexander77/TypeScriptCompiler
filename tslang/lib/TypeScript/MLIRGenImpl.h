@@ -17648,6 +17648,13 @@ class MLIRGenImpl
             });
     }
 
+    // an integer of 8 or 16 bits (a typed array's element, a u8 or s16 variable): an operator takes it as an s32
+    bool isNarrowInteger(mlir::Type type)
+    {
+        auto intType = dyn_cast<mlir::IntegerType>(mth.stripLiteralType(type));
+        return intType && intType.getWidth() > 1 && intType.getWidth() < 32;
+    }
+
     mlir::LogicalResult adjustTypesForBinaryOp(mlir::Location location, SyntaxKind opCode, mlir::Value &leftExpressionValue,
                                                mlir::Value &rightExpressionValue, const GenContext &genContext)
     {
@@ -17716,6 +17723,40 @@ class MLIRGenImpl
                 || mlir::failed(unboxAny(rightExpressionValue, leftExpressionValue)))
             {
                 return mlir::failure();
+            }
+        }
+
+        // two integers narrower than 32 bits - elements of a Uint8Array, Int8Array, Int16Array, Uint16Array, or u8/s16
+        // variables - are each made an s32 before the operator, as C promotes them and as JavaScript reads the
+        // elements as numbers: `a[0] + b[0]` of the bytes 200 and 100 was 44, and `(a[i] + b[i] + 1) >> 1` half of
+        // that (#2546). Beside a literal or a wider value the operand was widened already. A compound assignment
+        // stores in the element's width, so it is left as it was.
+        if (opCode == SyntaxKind::PlusToken || opCode == SyntaxKind::MinusToken || opCode == SyntaxKind::AsteriskToken
+            || opCode == SyntaxKind::SlashToken || opCode == SyntaxKind::PercentToken
+            || opCode == SyntaxKind::AsteriskAsteriskToken || opCode == SyntaxKind::LessThanLessThanToken
+            || opCode == SyntaxKind::GreaterThanGreaterThanToken
+            || opCode == SyntaxKind::GreaterThanGreaterThanGreaterThanToken || opCode == SyntaxKind::AmpersandToken
+            || opCode == SyntaxKind::BarToken || opCode == SyntaxKind::CaretToken)
+        {
+            if (isNarrowInteger(leftExpressionValue.getType()) && isNarrowInteger(rightExpressionValue.getType()))
+            {
+                // (a product of two 16-bit values without a sign, and a power, can pass an s32: a number then)
+                auto isUnsigned16 = [&](mlir::Value value) {
+                    auto intType = dyn_cast<mlir::IntegerType>(mth.stripLiteralType(value.getType()));
+                    return intType.getWidth() == 16 && intType.isUnsigned();
+                };
+                mlir::Type wide = mlir::IntegerType::get(builder.getContext(), 32, mlir::IntegerType::Signed);
+                if (opCode == SyntaxKind::AsteriskAsteriskToken
+                    || (opCode == SyntaxKind::AsteriskToken
+                        && (isUnsigned16(leftExpressionValue) || isUnsigned16(rightExpressionValue))))
+                {
+                    wide = getNumberType();
+                }
+
+                for (auto *operand : {&leftExpressionValue, &rightExpressionValue})
+                {
+                    CAST(*operand, location, wide, *operand, genContext);
+                }
             }
         }
 
