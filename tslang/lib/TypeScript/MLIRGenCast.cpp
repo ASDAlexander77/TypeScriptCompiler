@@ -9698,8 +9698,13 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         // info, we add "_" extra as scanner append "_" in front of "__";
         auto withObjectValueOf = mlir::isa<mlir_ts::NumberType>(type) && compileOptions.memoryModel != MemoryModelOwn
                                  && unboxObjectValueOfDepth == 0;
+        // (under own, where an object literal's valueOf is not asked, the helper is in two parts as well - see below -
+        // under a name of its own: a cast made inside it makes the helper in one part, #2502)
+        auto inTwoParts = withObjectValueOf
+                          || (mlir::isa<mlir_ts::NumberType>(type) && compileOptions.memoryModel == MemoryModelOwn
+                              && unboxObjectValueOfDepth == 0);
         auto helperName = (valueOfClasses.empty() ? std::string("unbox") : "unbox_vo" + std::to_string(valueOfClasses.size()))
-                          + (withObjectValueOf ? "_o" : "");
+                          + (withObjectValueOf ? "_o" : inTwoParts ? "_s" : "");
         auto funcNameStr = "." + helperName;
         auto funcName = StringRef(funcNameStr);
 
@@ -9715,7 +9720,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         // A number of an `any` is asked for in loops, and the helper that answers for every type is far too long to be
         // inlined there: each `any` a program made and read back was a box on the heap (7 times slower under gc). So the
         // helper called answers for a number and an s32, and leaves the rest to another (`_rest`), never inlined into it
-        auto isSplit = withObjectValueOf;
+        auto isSplit = inTwoParts;
         auto restName = helperName + UNBOX_REST_SUFFIX;
         if (isSplit)
         {
@@ -9995,7 +10000,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         operands.push_back(value);
 
         NodeFactory nf(NodeFactoryFlags::None);
-        unboxObjectValueOfDepth += withObjectValueOf ? 1 : 0;
+        unboxObjectValueOfDepth += isSplit ? 1 : 0;
         auto result = mlirGenCallExpression(
             location,
             funcResult,
@@ -10004,7 +10009,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             },
             operands,
             funcCallGenContext);
-        unboxObjectValueOfDepth -= withObjectValueOf ? 1 : 0;
+        unboxObjectValueOfDepth -= isSplit ? 1 : 0;
         return result;
     }
 
