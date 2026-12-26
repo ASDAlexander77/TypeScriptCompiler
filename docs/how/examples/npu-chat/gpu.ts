@@ -1,10 +1,11 @@
 // SmolLM2-135M on the GPU (model.ts is the same on the CPU), in f32: any number of tokens at once, so a prompt is read
 // in one go, and then one at a time. The weights, the keys and values of the tokens before and all between the layers
 // are GpuArrays, so a token copies its number to the GPU, and back how likely each token is to come next.
-// The products are gpuMatMul's; the rest of a layer is four kernels.
+// The products are matrix.ts's, of weights in f32, f16 or 4 bits; the rest of a layer is four kernels.
 
 import { width, inner, layers, heads, groups, size, vocab } from "./model";
 import { Weights } from "./weights";
+import { Matrix } from "./matrix";
 
 export const gpuPlaces = 256; // tokens at most: a block's threads, one for each in `attend`
 
@@ -12,11 +13,6 @@ const kvWidth = groups * size;
 const qkvWidth = width + 2 * kvWidth;
 
 // (in kernels: every constant a `float`, as a number beside one makes the step 64 bits)
-
-@kernel
-function pick(c: int, row: int, x: float[], words: float[], tokens: int[], columns: int) {
-    x[row * columns + c] = words[tokens[row] * columns + c];
-}
 
 // a block is a row of 576 numbers, 9 of them each thread's: divided by the root of their mean square, times the weights
 @kernel({ block: 64 })
@@ -106,45 +102,31 @@ function gated(c: int, row: int, y: float[], x: float[], columns: int) {
     y[row * columns + c] = share * x[row * columns * 2 + columns + c];
 }
 
-// arrays one after another
-function joined(parts: f32[][]): f32[] {
-    let n = 0;
-    for (const p of parts) n += p.length;
-    const r: f32[] = [];
-    r.length = n;
-    let at = 0;
-    for (const p of parts) {
-        for (let i = 0; i < p.length; i++) r[at + i] = p[i];
-        at += p.length;
-    }
-    return r;
-}
-
 class GpuLayer {
     norm1: GpuArray<float>;
-    qkv: GpuArray<float>;
-    o: GpuArray<float>;
+    qkv: Matrix;
+    o: Matrix;
     norm2: GpuArray<float>;
-    gateUp: GpuArray<float>;
-    down: GpuArray<float>;
+    gateUp: Matrix;
+    down: Matrix;
     keys = gpuArray<float>(groups * gpuPlaces * size);
     values = gpuArray<float>(groups * gpuPlaces * size);
 
-    constructor(w: Weights, i: int) {
+    constructor(w: Weights, i: int, kind: string) {
         const at = "model.layers." + i + ".";
         this.norm1 = gpuArray(w.single(at + "input_layernorm.weight"));
         // (products with the same numbers are one product, of all their rows: fewer launches)
-        this.qkv = gpuArray(joined([w.single(at + "self_attn.q_proj.weight"), w.single(at + "self_attn.k_proj.weight"),
-            w.single(at + "self_attn.v_proj.weight")]));
-        this.o = gpuArray(w.single(at + "self_attn.o_proj.weight"));
+        this.qkv = new Matrix(w, [at + "self_attn.q_proj.weight", at + "self_attn.k_proj.weight",
+            at + "self_attn.v_proj.weight"], width, kind);
+        this.o = new Matrix(w, [at + "self_attn.o_proj.weight"], width, kind);
         this.norm2 = gpuArray(w.single(at + "post_attention_layernorm.weight"));
-        this.gateUp = gpuArray(joined([w.single(at + "mlp.gate_proj.weight"), w.single(at + "mlp.up_proj.weight")]));
-        this.down = gpuArray(w.single(at + "mlp.down_proj.weight"));
+        this.gateUp = new Matrix(w, [at + "mlp.gate_proj.weight", at + "mlp.up_proj.weight"], width, kind);
+        this.down = new Matrix(w, [at + "mlp.down_proj.weight"], inner, kind);
     }
 }
 
 export class GpuModel {
-    private words: GpuArray<float>;
+    private words: Matrix;
     private norm: GpuArray<float>;
     private layer: GpuLayer[] = [];
     private tokens = gpuArray<int>(gpuPlaces);
@@ -161,10 +143,11 @@ export class GpuModel {
     private one: int[] = [0];
     logits: f32[] = [];
 
-    constructor(w: Weights) {
-        this.words = gpuArray(w.single("model.embed_tokens.weight"));
+    // the weights kept as "f32", "f16" or "q4_0"
+    constructor(w: Weights, kind: string) {
+        this.words = new Matrix(w, ["model.embed_tokens.weight"], width, kind);
         this.norm = gpuArray(w.single("model.norm.weight"));
-        for (let i = 0; i < layers; i++) this.layer.push(new GpuLayer(w, i));
+        for (let i = 0; i < layers; i++) this.layer.push(new GpuLayer(w, i, kind));
         const cos: f32[] = [], sin: f32[] = [];
         for (let p = 0; p < gpuPlaces; p++) {
             for (let i = 0; i < size / 2; i++) {
@@ -188,21 +171,21 @@ export class GpuModel {
         const rows = tokens.length;
         const x = this.x, n = this.n, qkv = this.qkv, q = this.q, y = this.y, both = this.both, a = this.a;
         gpuWrite(this.tokens, tokens, 0);
-        gpuLaunch(pick, [width, rows], x, this.words, this.tokens, width);
+        this.words.pick(x, this.tokens, rows);
         for (const l of this.layer) {
             gpuLaunch(normalize, rows * 64, n, x, l.norm1, 0);
-            gpuMatMul(qkv, n, l.qkv, rows, qkvWidth, width, { transposeB: true });
+            l.qkv.multiply(qkv, n, rows, qkvWidth, false);
             gpuLaunch(place, [qkvWidth, rows], q, l.keys, l.values, qkv, this.cos, this.sin, at);
             gpuLaunch(attend, [gpuPlaces, heads, rows], y, q, l.keys, l.values, at);
-            gpuMatMul(x, y, l.o, rows, width, width, { transposeB: true, accumulate: true });
+            l.o.multiply(x, y, rows, width, true);
 
             gpuLaunch(normalize, rows * 64, n, x, l.norm2, 0);
-            gpuMatMul(both, n, l.gateUp, rows, 2 * inner, width, { transposeB: true });
+            l.gateUp.multiply(both, n, rows, 2 * inner, false);
             gpuLaunch(gated, [inner, rows], a, both, inner);
-            gpuMatMul(x, a, l.down, rows, width, inner, { transposeB: true, accumulate: true });
+            l.down.multiply(x, a, rows, width, true);
         }
         gpuLaunch(normalize, 64, n, x, this.norm, rows - 1);
-        gpuMatMul(this.likely, n, this.words, 1, vocab, width, { transposeB: true });
+        this.words.multiply(this.likely, n, 1, vocab, false);
         gpuRead(this.likely, this.logits);
     }
 }
