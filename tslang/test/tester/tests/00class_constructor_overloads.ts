@@ -54,6 +54,26 @@ class C<T> {
     }
 }
 
+// an argument of a union type fits an overload as its worst member does (#2511): `c ? 1 : 4096` is `1 | 4096`,
+// which no constructor took
+class Sized {
+    public count: int = 0;
+    public from = "";
+    constructor(values: int[] = []) { this.count = values.length; this.from = "values"; }
+    constructor(count: int) { this.count = count; this.from = "count"; }
+    constructor(name: string) { this.count = name.length; this.from = "name"; }
+}
+
+function sizedBy(big: boolean) {
+    const n = big ? 4096 : 1;
+    return new Sized(n);
+}
+
+function sizedByName(long: boolean) {
+    const name = long ? "abc" : "z";
+    return new Sized(name);
+}
+
 function main() {
     const c1 = new C<int>(10);
     const c3 = new C<int>(1, 2, 3);
@@ -73,6 +93,10 @@ function main() {
     assert(b0.v == "x" && b0.k == 7);
     assert(b1.v == "q" && b1.k == 7);
     assert(b2.v == "e" && b2.k == 3);
+
+    assert(sizedBy(true).count == 4096 && sizedBy(false).count == 1 && sizedBy(true).from == "count");
+    assert(sizedByName(true).count == 3 && sizedByName(false).count == 1 && sizedByName(false).from == "name");
+    assert(new Sized(c1.n > 5 ? 2 : 3).count == 2);
 
     print("done.");
 }

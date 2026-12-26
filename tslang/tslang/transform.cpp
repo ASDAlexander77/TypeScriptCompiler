@@ -66,6 +66,7 @@
 #include "llvm/Transforms/Scalar/EarlyCSE.h"
 #include "TypeScript/Pass/ArrayGrowVersioningPass.h"
 #include "TypeScript/Pass/ArrayNestAliasPass.h"
+#include "TypeScript/Pass/ArrayLoopEntryPass.h"
 #include "TypeScript/Pass/ArrayLoopIntBoundPass.h"
 #include "TypeScript/Pass/ArrayRangeCheckFormPass.h"
 #include "TypeScript/Pass/CharCodeAtPass.h"
@@ -88,6 +89,8 @@
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/CFG.h"
 #include "llvm/Support/CommandLine.h"
+
+#include <mutex>
 #include "llvm/Support/Path.h"
 #include "llvm/Support/FormatVariadic.h"
 
@@ -1588,6 +1591,18 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
         // carried around a loop is marked reassoc, so the vectorizer may reorder it (off by default); the
         // splitting passes' copies of a loop keep the flags.
         auto loopSplitting = compileOptions.loopSplitting;
+        // IRCE splits a loop when it expects ten or more checks to go; for a loop with a `break` (a search, a
+        // comparison of two arrays) it expects eight, as it takes every way out of a loop for as likely. Such a
+        // loop over an array is split too, unless the command line says otherwise
+        static std::once_flag splittingThresholdSet;
+        std::call_once(splittingThresholdSet, [] {
+            auto &registered = llvm::cl::getRegisteredOptions();
+            if (auto found = registered.find("irce-min-eliminated-checks");
+                found != registered.end() && found->second->getNumOccurrences() == 0)
+            {
+                found->second->addOccurrence(0, "irce-min-eliminated-checks", "4");
+            }
+        });
         auto fastReductions = compileOptions.fastReductions;
         pb.registerVectorizerStartEPCallback([loopSplitting, fastReductions](llvm::FunctionPassManager &fpm, llvm::OptimizationLevel level) {
             if (level != llvm::OptimizationLevel::O2 && level != llvm::OptimizationLevel::O3)
@@ -1621,7 +1636,10 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
             fpm.addPass(llvm::createFunctionToLoopPassAdaptor(llvm::LICMPass(llvm::LICMOptions()), /*UseMemorySSA=*/true));
             // a window check made one `or` branch, in the form IRCE reads
             fpm.addPass(ts::ArrayRangeCheckFormPass());
+            // a counted loop whose entry test is no longer straight above it: what its counter says of the bound
+            fpm.addPass(ts::ArrayLoopEntryPass());
             fpm.addPass(llvm::IRCEPass());
+            fpm.addPass(ts::ArrayLoopEntryPass(/*remove=*/true));
             fpm.addPass(llvm::SimplifyCFGPass());
             fpm.addPass(llvm::InstCombinePass());
             // the copy's preheader computes again what the loop's entry already had (the array's header, read
