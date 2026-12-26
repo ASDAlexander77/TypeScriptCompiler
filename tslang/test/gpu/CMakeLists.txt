@@ -119,6 +119,18 @@ if ("SPIRV" IN_LIST LLVM_TARGETS_TO_BUILD)
                  COMMAND "${TSLANG_SPIRV_VAL}" --target-env opencl2.2 "${CMAKE_CURRENT_BINARY_DIR}/kernel.intel")
         set_tests_properties(test-gpu-spirv-val PROPERTIES FIXTURES_REQUIRED gpu-intel-spirv TIMEOUT 60)
     endif()
+    # Math.min and Math.max: each fmin and fmax of the backend's, which give the other number for a NaN, with the NaN
+    # chosen for it (#2543), in the kernel as the backend gets it
+    add_test(NAME test-gpu-compile-min-max-nan-intel
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib --gpu-arch=intel "${gpu_compile_dir}/min_max.ts" -o -)
+    set_tests_properties(test-gpu-compile-min-max-nan-intel PROPERTIES
+                         ENVIRONMENT "TSLANG_GPU_DUMP=${CMAKE_CURRENT_BINARY_DIR}/min_max_nan"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}" FIXTURES_SETUP gpu-intel-min-max-nan TIMEOUT 120)
+    add_test(NAME test-gpu-min-max-nan-intel
+             COMMAND ${CMAKE_COMMAND} -E cat "${CMAKE_CURRENT_BINARY_DIR}/min_max_nan.intel.ll")
+    set_tests_properties(test-gpu-min-max-nan-intel PROPERTIES
+                         PASS_REGULAR_EXPRESSION "@llvm\\.minimum\\.f64[^\n]*\n[^\n]*fcmp uno[^\n]*\n[^\n]*fadd double[^\n]*\n[^\n]*select i1.*@llvm\\.maximum\\.f64[^\n]*\n[^\n]*fcmp uno[^\n]*\n[^\n]*fadd double[^\n]*\n[^\n]*select i1"
+                         FIXTURES_REQUIRED gpu-intel-min-max-nan TIMEOUT 60)
     # an atomic on 16-bit integers has no SPIR-V form every Intel GPU takes (LLVM's backend would stop the
     # compiler): refused for intel, by name
     add_test(NAME test-gpu-error-atomics16-intel

@@ -6699,6 +6699,26 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared,
                 continue;
             }
 
+            // Math.min and Math.max: the backend makes llvm.minimum and maximum OpenCL's fmin and fmax, which give the
+            // other number for a NaN (#2543). A NaN is chosen for them here, after the optimizer, which could make it
+            // the one operation again
+            for (auto &instruction : llvm::make_early_inc_range(llvm::instructions(function)))
+            {
+                auto call = llvm::dyn_cast<llvm::IntrinsicInst>(&instruction);
+                if (!call || (call->getIntrinsicID() != llvm::Intrinsic::minimum &&
+                              call->getIntrinsicID() != llvm::Intrinsic::maximum))
+                {
+                    continue;
+                }
+
+                auto left = call->getArgOperand(0), right = call->getArgOperand(1);
+                llvm::IRBuilder<> builder(call->getNextNode());
+                auto either = builder.CreateFCmpUNO(left, right);
+                // (a number and a NaN add up to a NaN)
+                auto result = builder.CreateSelect(either, builder.CreateFAdd(left, right), call);
+                call->replaceUsesWithIf(result, [&](llvm::Use &use) { return use.getUser() != result; });
+            }
+
             // OpenCL's SPIR-V selects between vectors by a vector of conditions, not one (which the optimizer
             // makes of vector code: gpuMatMul's kernels' masks): the one condition for each element
             for (auto &instruction : llvm::make_early_inc_range(llvm::instructions(function)))
