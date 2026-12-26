@@ -12872,6 +12872,16 @@ add_test(NAME test-number-to-int-defaultlib-ir
                  "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build,${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
 set_tests_properties(test-number-to-int-defaultlib-ir PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+# Math.floor/ceil/trunc kept as numbers: a vector of them is converted, not a call for each element (#2547)
+add_test(NAME test-rounding-defaultlib-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00rounding_dl.ts"
+                 "-DMODELS=gc,rc,none,own"
+                 "-DSHAPES=floors|must|fptosi <2 x double>,ceils|must|fptosi <2 x double>,truncs|must|fptosi <2 x double>,floorsOfNumbers|must|fptosi <2 x double>,truncsOfFloats|must|fptosi <4 x float>,rounds|must|llvm[.]floor[.]v2f64,rounds|not|fptosi <2 x double>"
+                 -DREQUIRES_DEFAULT_LIB=ON
+                 "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build,${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
+set_tests_properties(test-rounding-defaultlib-ir PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
 foreach(mm gc rc none own)
     foreach(name 00string_equality 00integer_sum 00whole_addend_sum 00carried_select 00counters_meet 00stepped_pairs 00number_to_int 00quick_shapes_ir 00integer_remainder 00character_text 00instance_of_table 00loop_object 00whole_number_kept 00inline_with_handlers 00number_count 00any_local_numbers 00any_carried_box 00text_carried 00any_field_carried 00any_argument_boxes)
         tslang_add_test(NAME test-jit-${name}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${name}.ts")

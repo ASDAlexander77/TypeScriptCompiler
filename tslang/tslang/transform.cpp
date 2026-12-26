@@ -53,6 +53,7 @@
 #include "llvm/CodeGen/CommandFlags.h"
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/Target/TargetMachine.h"
+#include "llvm/MC/MCSubtargetInfo.h"
 #include "llvm/Passes/OptimizationLevel.h"
 #include "llvm/Passes/PassBuilder.h"
 #include "llvm/Transforms/Instrumentation/AddressSanitizer.h"
@@ -1770,6 +1771,13 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
         else
             mpm.addPass(pb.buildPerModuleDefaultPipeline(*ol));
         mpm.addPass(llvm::createModuleToFunctionPassAdaptor(ts::NumberWrapPass()));
+        // Math.trunc/floor/ceil kept as numbers where the target has no instruction for them: x86-64 before SSE4.1,
+        // the default CPU (#2547). With --mcpu or --mattr naming a newer one they stay the instruction.
+        if (*ol != llvm::OptimizationLevel::O0 && triple.isX86() && effectiveTargetMachine
+            && !effectiveTargetMachine->getMCSubtargetInfo().checkFeatures("+sse4.1"))
+        {
+            mpm.addPass(llvm::createModuleToFunctionPassAdaptor(ts::RoundingPass()));
+        }
 
         if (compileOptions.isWasm && *ol != llvm::OptimizationLevel::O0)
         {

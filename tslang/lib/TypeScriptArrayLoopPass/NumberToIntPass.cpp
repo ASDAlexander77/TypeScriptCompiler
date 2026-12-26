@@ -523,3 +523,75 @@ bool ts::NumberWrapPass::writeOut(Function &F)
 
     return !calls.empty();
 }
+
+PreservedAnalyses ts::RoundingPass::run(Function &F, FunctionAnalysisManager &FAM)
+{
+    SmallVector<IntrinsicInst *, 8> calls;
+    for (auto &instruction : instructions(F))
+    {
+        if (auto *call = dyn_cast<IntrinsicInst>(&instruction))
+        {
+            auto id = call->getIntrinsicID();
+            auto *vector = dyn_cast<FixedVectorType>(call->getType());
+            if ((id == Intrinsic::trunc || id == Intrinsic::floor || id == Intrinsic::ceil) && vector
+                && (vector->getElementType()->isDoubleTy() || vector->getElementType()->isFloatTy()))
+            {
+                // Math.round is `floor(x)` and a step where `x - floor(x)` is a half or more: there the call
+                // measured faster than this form (59 against 76 ms), so it stays
+                auto inRound = id == Intrinsic::floor && any_of(call->users(), [&](User *user) {
+                    return match(user, m_FSub(m_Specific(call->getArgOperand(0)), m_Specific(call)));
+                });
+                if (!inRound)
+                {
+                    calls.push_back(call);
+                }
+            }
+        }
+    }
+
+    for (auto *call : calls)
+    {
+        auto *number = call->getArgOperand(0);
+        auto *type = cast<FixedVectorType>(number->getType());
+        auto *one = ConstantFP::get(type, 1.0);
+        auto *zero = ConstantFP::get(type, 0.0);
+
+        IRBuilder<> builder(call);
+        builder.setFastMathFlags(FastMathFlags());
+        auto *size = builder.CreateUnaryIntrinsic(Intrinsic::fabs, number);
+        // (a NaN is not inside)
+        auto *inside = builder.CreateFCmpOLT(size, ConstantFP::get(type, 2147483648.0));
+        auto *all = builder.CreateAndReduce(inside);
+
+        Instruction *fastEnd = nullptr;
+        Instruction *slowEnd = nullptr;
+        SplitBlockAndInsertIfThenElse(all, call->getIterator(), &fastEnd, &slowEnd,
+                                      MDBuilder(F.getContext()).createLikelyBranchWeights());
+        auto *tail = call->getParent();
+
+        IRBuilder<> fast(fastEnd);
+        fast.setFastMathFlags(FastMathFlags());
+        auto *integers = fast.CreateFPToSI(number, VectorType::getInteger(type)->getWithNewBitWidth(32));
+        // (a number in (-1, 0) is cut to -0)
+        Value *result = fast.CreateBinaryIntrinsic(Intrinsic::copysign, fast.CreateSIToFP(integers, type), number);
+        if (call->getIntrinsicID() == Intrinsic::floor)
+        {
+            result = fast.CreateFSub(result, fast.CreateSelect(fast.CreateFCmpOGT(result, number), one, zero));
+        }
+        else if (call->getIntrinsicID() == Intrinsic::ceil)
+        {
+            // (-0 - 0 stays -0 where -0 + 0 would not)
+            result = fast.CreateFSub(result,
+                                     fast.CreateSelect(fast.CreateFCmpOLT(result, number), ConstantFP::get(type, -1.0), zero));
+        }
+
+        auto *joined = PHINode::Create(type, 2, "", tail->begin());
+        joined->takeName(call);
+        call->replaceAllUsesWith(joined);
+        call->moveBefore(slowEnd->getIterator());
+        joined->addIncoming(result, fastEnd->getParent());
+        joined->addIncoming(call, slowEnd->getParent());
+    }
+
+    return calls.empty() ? PreservedAnalyses::all() : PreservedAnalyses::none();
+}

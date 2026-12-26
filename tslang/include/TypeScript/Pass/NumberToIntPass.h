@@ -54,6 +54,18 @@ namespace ts
             return true;
         }
     };
+
+    // Math.trunc, Math.floor and Math.ceil whose result stays a number are llvm.trunc/floor/ceil, and for a vector of
+    // them a target with no instruction - x86-64 before SSE4.1, the default - calls the C library for each element
+    // (#2547: up to 3 times Node's time). After the optimizer each vector one is written as what such a target has:
+    // where every element is inside an int32 (one test for the vector), the conversion to integers and back, with
+    // the number's sign for a zero, and for floor and ceil a step where that is on the wrong side; the call
+    // otherwise. A single number is left to the backend, whose own form is as fast.
+    class RoundingPass : public llvm::PassInfoMixin<RoundingPass>
+    {
+      public:
+        llvm::PreservedAnalyses run(llvm::Function &F, llvm::FunctionAnalysisManager &FAM);
+    };
 }
 
 #endif // NUMBER_TO_INT_PASS__H
