@@ -1,6 +1,9 @@
 # The optimized IR of FILE, a program, under each memory model in MODELS: each `function|must|regex` and `function|not|regex` of
 # SHAPES (separated by commas) holds for the body of that function. REQUIRES_DEFAULT_LIB=ON compiles with the default library,
-# for the models it is built for, and reports SKIPPED with none; the program is run too.
+# for the models it is built for, and reports SKIPPED with none; the program is run too. Without the default library
+# the program is compiled for the other platform too (Linux on Windows, Windows elsewhere): the heap functions and the
+# handlers of exceptions differ between them, and a pass that knows one platform's does nothing on the other, with no
+# error (#2505). HOST_ONLY=ON leaves that out, for a shape that is one platform's.
 cmake_minimum_required(VERSION 3.17.3)
 
 foreach(var TSLANG FILE MODELS SHAPES)
@@ -40,15 +43,31 @@ if(REQUIRES_DEFAULT_LIB)
     set(MODELS "${built_models}")
 endif()
 
+set(targets "host")
+if(NOT HOST_ONLY AND NOT REQUIRES_DEFAULT_LIB)
+    if(CMAKE_HOST_WIN32)
+        list(APPEND targets "x86_64-pc-linux-gnu")
+    else()
+        list(APPEND targets "x86_64-pc-windows-msvc")
+    endif()
+endif()
+
 set(failures "")
+foreach(target ${targets})
+set(target_flag "")
+set(where "")
+if(NOT target STREQUAL "host")
+    set(target_flag "--mtriple=${target}")
+    set(where " ${target}")
+endif()
 foreach(mm ${MODELS})
     if(REQUIRES_DEFAULT_LIB)
         set(ENV{DEFAULT_LIB_PATH} "${default_lib_${mm}}")
     endif()
-    execute_process(COMMAND "${TSLANG}" --emit=llvm --opt --opt_level=3 --entry-point ${library_flag} -mm=${mm} "${FILE}" -o -
+    execute_process(COMMAND "${TSLANG}" --emit=llvm --opt --opt_level=3 --entry-point ${library_flag} ${target_flag} -mm=${mm} "${FILE}" -o -
                     OUTPUT_VARIABLE ir ERROR_VARIABLE errors RESULT_VARIABLE status TIMEOUT 120)
     if(NOT status EQUAL 0)
-        message(FATAL_ERROR "-mm=${mm}: exit ${status}\n${errors}")
+        message(FATAL_ERROR "-mm=${mm}${where}: exit ${status}\n${errors}")
     endif()
 
     if(REQUIRES_DEFAULT_LIB)
@@ -66,7 +85,7 @@ foreach(mm ${MODELS})
         list(GET shape 2 pattern)
         string(REGEX MATCH "\ndefine [^\n]*\\.${name}\"?\\([^\n]*\n" header "${ir}")
         if(header STREQUAL "")
-            message(FATAL_ERROR "-mm=${mm}: no definition of ${name} in the IR")
+            message(FATAL_ERROR "-mm=${mm}${where}: no definition of ${name} in the IR")
         endif()
         string(FIND "${ir}" "${header}" begin)
         string(SUBSTRING "${ir}" ${begin} -1 body)
@@ -74,11 +93,12 @@ foreach(mm ${MODELS})
         string(SUBSTRING "${body}" 0 ${end} body)
 
         if(rule STREQUAL "must" AND NOT body MATCHES "${pattern}")
-            string(APPEND failures "-mm=${mm}: ${name} has no ${pattern}\n")
+            string(APPEND failures "-mm=${mm}${where}: ${name} has no ${pattern}\n")
         elseif(rule STREQUAL "not" AND body MATCHES "${pattern}")
-            string(APPEND failures "-mm=${mm}: ${name} has ${CMAKE_MATCH_0}\n")
+            string(APPEND failures "-mm=${mm}${where}: ${name} has ${CMAKE_MATCH_0}\n")
         endif()
     endforeach()
+endforeach()
 endforeach()
 
 if(NOT failures STREQUAL "")

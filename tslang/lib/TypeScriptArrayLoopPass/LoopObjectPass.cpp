@@ -1,4 +1,5 @@
 #include "TypeScript/Pass/LoopObjectPass.h"
+#include "TypeScript/Pass/HeapCalls.h"
 
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/SetVector.h"
@@ -36,9 +37,7 @@ bool isFree(const CallBase &call)
         return false;
     }
 
-    auto kind = call.getFnAttr(Attribute::AllocKind);
-    return (kind.isValid() && (kind.getAllocKind() & AllocFnKind::Free) != AllocFnKind::Unknown)
-           || callee->getName() == "__tslang_heap_free" || callee->getName() == "GC_free";
+    return typescript::isBlockFree(call);
 }
 
 // the size of the block `value` makes: a new one of a known size, on the heap or in the frame; none for another value
@@ -56,9 +55,7 @@ std::optional<int64_t> blockSize(const DataLayout &layout, const Value *value)
         return std::nullopt;
     }
 
-    auto kind = call->getFnAttr(Attribute::AllocKind);
-    if (!kind.isValid() || (kind.getAllocKind() & AllocFnKind::Alloc) == AllocFnKind::Unknown
-        || (kind.getAllocKind() & AllocFnKind::Aligned) != AllocFnKind::Unknown)
+    if (!typescript::isBlockAlloc(*call) || typescript::hasHeapKind(*call, AllocFnKind::Aligned))
     {
         return std::nullopt;
     }
