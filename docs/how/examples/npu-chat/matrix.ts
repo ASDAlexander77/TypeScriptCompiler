@@ -6,6 +6,14 @@
 import { Weights } from "./weights";
 
 
+// 8 weights times their numbers of x, all read before the first is used, so the GPU's memory is waited for once
+function products(a: float, b: float, c: float, d: float, e: float, f: float, g: float, h: float, x: float[],
+    at: int): float {
+    const p: float = x[at], q: float = x[at + 1], r: float = x[at + 2], s: float = x[at + 3];
+    const t: float = x[at + 4], u: float = x[at + 5], v: float = x[at + 6], w: float = x[at + 7];
+    return a * p + b * q + c * r + d * s + e * t + f * u + g * v + h * w;
+}
+
 // a warp is a number of y, a row of the weights: its lanes read neighbours. n - the numbers of y - is given, as the
 // last block's warps may be past them
 @kernel
@@ -14,9 +22,11 @@ function halfOne(i: int, y: float[], x: float[], w: f16[], outs: int, columns: i
     let sum: float = 0;
     if (row < outs) {
         const from = row * columns;
-        for (let c = lane * 2; c < columns; c += 64) {
-            const a: float = w[from + c], b: float = w[from + c + 1];
-            sum += a * x[c] + b * x[c + 1];
+        for (let c = lane * 8; c < columns; c += 256) {
+            const a: float = w[from + c], b: float = w[from + c + 1], d: float = w[from + c + 2];
+            const e: float = w[from + c + 3], f: float = w[from + c + 4], g: float = w[from + c + 5];
+            const h: float = w[from + c + 6], k: float = w[from + c + 7];
+            sum += products(a, b, d, e, f, g, h, k, x, c);
         }
     }
     for (let d = 16; d > 0; d = d >> 1) sum += gpuShuffleDown(sum, d);
@@ -31,11 +41,13 @@ function halfMany(i: int, group: int, y: float[], x: float[], w: f16[], outs: in
     for (let t = 0; t < 8; t++) sums[t] = 0;
     if (row < outs) {
         const from = row * columns;
-        for (let c = lane * 2; c < columns; c += 64) {
-            const a: float = w[from + c], b: float = w[from + c + 1];
+        for (let c = lane * 8; c < columns; c += 256) {
+            const a: float = w[from + c], b: float = w[from + c + 1], d: float = w[from + c + 2];
+            const e: float = w[from + c + 3], f: float = w[from + c + 4], g: float = w[from + c + 5];
+            const h: float = w[from + c + 6], k: float = w[from + c + 7];
             for (let t = 0; t < 8; t++) {
                 const at = (group * 8 + t) * columns + c;
-                if (group * 8 + t < tokens) sums[t] += a * x[at] + b * x[at + 1];
+                if (group * 8 + t < tokens) sums[t] += products(a, b, d, e, f, g, h, k, x, at);
             }
         }
     }
