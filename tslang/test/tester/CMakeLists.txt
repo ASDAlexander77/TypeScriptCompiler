@@ -12893,6 +12893,16 @@ add_test(NAME test-scaled-index-window-defaultlib-ir
                  "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build,${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
 set_tests_properties(test-scaled-index-window-defaultlib-ir PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+# a binary search: a copy of the loop without the window tests of its middle (#2556)
+add_test(NAME test-converging-index-defaultlib-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00converging_index_dl.ts"
+                 "-DMODELS=gc,rc,none,own"
+                 "-DSHAPES=search|must|converging[.]index[.]loop,searchBetween|must|converging[.]index[.]loop"
+                 -DREQUIRES_DEFAULT_LIB=ON
+                 "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build,${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
+set_tests_properties(test-converging-index-defaultlib-ir PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
 # a view's store, array and data read once in front of a loop whose index is not its counter (#2548)
 add_test(NAME test-held-object-loads-defaultlib-ir
          COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>

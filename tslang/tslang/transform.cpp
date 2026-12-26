@@ -91,6 +91,7 @@
 #include "TypeScript/Pass/HeldObjectLoadsPass.h"
 #include "TypeScript/Pass/SearchLoopCounterPass.h"
 #include "TypeScript/Pass/ScaledIndexWindowPass.h"
+#include "TypeScript/Pass/ConvergingIndexPass.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
 #include "llvm/Transforms/Utils/CallPromotionUtils.h"
 #include "llvm/Analysis/InstructionSimplify.h"
@@ -1780,6 +1781,8 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
             // in front of the loop under own and none too, and the test against it goes the same way)
             fpm.addPass(ts::HeldObjectLoadsPass(held));
             fpm.addPass(ts::ScaledIndexWindowPass());
+            // a binary search: the middle of two values that close in on each other stays between them (#2556)
+            fpm.addPass(ts::ConvergingIndexPass());
             fpm.addPass(llvm::SimplifyCFGPass());
             fpm.addPass(llvm::InstCombinePass());
             // a maximum, a minimum, a sum under a test: off the select on the value that comes round (#2517)

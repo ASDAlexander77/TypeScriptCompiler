@@ -92,6 +92,7 @@ set(not_compilable_alone
     00stepped_pairs_dl.ts
     00number_to_int_dl.ts
     00rounding_dl.ts
+    00converging_index_dl.ts
     00scaled_index_window_dl.ts
     00float32_element_reads_dl.ts
     00held_object_loads_dl.ts
