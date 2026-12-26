@@ -946,9 +946,30 @@ class CastLogicHelper
                 auto limit = rewriter.create<mlir::arith::ConstantOp>(loc, rewriter.getFloatAttr(inLLVMType, 9223372036854775808.0));
                 auto size = rewriter.create<LLVM::FAbsOp>(loc, inLLVMType, in);
                 auto fits = rewriter.create<mlir::arith::CmpFOp>(loc, mlir::arith::CmpFPredicate::OLT, size, limit);
-                auto zero = rewriter.create<mlir::arith::ConstantOp>(loc, rewriter.getI64IntegerAttr(0));
-                wideValue = rewriter.create<mlir::arith::SelectOp>(loc, fits, wideValue, zero);
-                return rewriter.create<LLVM::TruncOp>(loc, resLLVMType, wideValue);
+                // A number of 2^63 or more wraps round too (#2532: `1e20 | 0` is 1661992960): its low 32 bits, from the
+                // number's own bits. A call until the optimizer is done (NumberWrapPass writes it out, where the test
+                // fails only): what reads the conversion reads one value there.
+                mlir::Value number = in;
+                if (inLLVMType.getIntOrFloatBitWidth() < 64)
+                {
+                    number = rewriter.create<LLVM::FPExtOp>(loc, rewriter.getF64Type(), in);
+                }
+
+                mlir::Value wrapped = ch.callOrInsertFunction(loc, "__ts_number_wrap_to_int32",
+                                                              th.getFunctionType(rewriter.getI32Type(), {rewriter.getF64Type()}),
+                                                              ValueRange{number})
+                                          .getResult();
+                mlir::Value narrowValue = rewriter.create<LLVM::TruncOp>(loc, resLLVMType, wideValue);
+                if (width < 32)
+                {
+                    wrapped = rewriter.create<LLVM::TruncOp>(loc, resLLVMType, wrapped);
+                }
+                else if (width > 32)
+                {
+                    wrapped = rewriter.create<LLVM::SExtOp>(loc, resLLVMType, wrapped);
+                }
+
+                return rewriter.create<mlir::arith::SelectOp>(loc, fits, narrowValue, wrapped);
             }
 
             return rewriter.create<mlir::arith::FPToSIOp>(loc, resLLVMType, in);
