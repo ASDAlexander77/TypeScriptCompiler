@@ -28,6 +28,70 @@ bool comparesInduction(ICmpInst *compare, Loop &loop, ScalarEvolution &se)
     return false;
 }
 
+// `br (index > count), skip, body` - what InstCombine makes of `index - 1 < count`, the test of `a[i - 1]` - as
+// `br (index - 1 < count), body, skip`; `index >= count` as `index < count`. IRCE reads the test under which a
+// loop goes on into its body from the branch's first successor, and of the tests "above" only one against -1.
+// The index is the loop's induction on either side; `index - 1` is written only where it cannot wrap.
+bool rewriteAbove(CondBrInst *branch, Loop &loop, ScalarEvolution &se)
+{
+    auto *compare = dyn_cast<ICmpInst>(branch->getCondition());
+    if (!compare || !compare->hasOneUse() || !loop.contains(branch->getSuccessor(0)) ||
+        !compare->getOperand(0)->getType()->isIntegerTy())
+    {
+        return false;
+    }
+
+    auto *index = compare->getOperand(0);
+    auto *count = compare->getOperand(1);
+    auto predicate = compare->getPredicate();
+    if (loop.isLoopInvariant(index))
+    {
+        std::swap(index, count);
+        predicate = compare->getSwappedPredicate();
+    }
+
+    auto *rec = dyn_cast<SCEVAddRecExpr>(se.getSCEV(index));
+    if (!rec || rec->getLoop() != &loop || !rec->isAffine() || !loop.isLoopInvariant(count))
+    {
+        return false;
+    }
+
+    IRBuilder<> atBranch(branch);
+    Value *inRange = nullptr;
+    switch (predicate)
+    {
+    case ICmpInst::ICMP_SGE:
+    case ICmpInst::ICMP_UGE:
+        inRange = atBranch.CreateICmp(ICmpInst::getInversePredicate(predicate), index, count, "range.in");
+        break;
+    case ICmpInst::ICMP_SGT:
+        if (se.getSignedRangeMin(rec).isMinSignedValue())
+        {
+            return false;
+        }
+
+        inRange = atBranch.CreateICmpSLT(atBranch.CreateNSWAdd(index, Constant::getAllOnesValue(index->getType())),
+                                         count, "range.in");
+        break;
+    case ICmpInst::ICMP_UGT:
+        if (se.getUnsignedRangeMin(rec).isZero())
+        {
+            return false;
+        }
+
+        inRange = atBranch.CreateICmpULT(atBranch.CreateAdd(index, Constant::getAllOnesValue(index->getType())),
+                                         count, "range.in");
+        break;
+    default:
+        return false;
+    }
+
+    branch->setCondition(inRange);
+    branch->swapSuccessors();
+    compare->eraseFromParent();
+    return true;
+}
+
 bool rewrite(CondBrInst *branch, Loop &loop, ScalarEvolution &se)
 {
     // the body - where both tests fail - is the second successor, in the loop
@@ -109,7 +173,7 @@ PreservedAnalyses ts::ArrayRangeCheckFormPass::run(Function &F, FunctionAnalysis
         {
             if (auto *branch = dyn_cast<CondBrInst>(block->getTerminator()); branch && block != loop->getLoopLatch())
             {
-                changed |= rewrite(branch, *loop, se);
+                changed |= rewrite(branch, *loop, se) || rewriteAbove(branch, *loop, se);
             }
         }
 

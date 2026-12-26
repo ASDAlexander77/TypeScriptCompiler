@@ -11,7 +11,8 @@ namespace ts
     // a comparison, or an `and` of them, on the branch's first successor - and found none in that `or`, so the
     // loop kept its check and was not vectorized. In an innermost loop this pass writes such a branch as
     // `br (!a && !b), body, skip`, the same branch, when a or b compares the loop's induction; InstCombine, after
-    // IRCE, writes what is left as it likes.
+    // IRCE, writes what is left as it likes. The same for a test InstCombine turned round: `a[i - 1]`'s
+    // `i - 1 < count` is `br (i > count), skip, body` by then, which the pass writes back.
     class ArrayRangeCheckFormPass : public llvm::PassInfoMixin<ArrayRangeCheckFormPass>
     {
       public:
