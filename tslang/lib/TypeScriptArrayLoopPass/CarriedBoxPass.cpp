@@ -6,6 +6,7 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Analysis/DomTreeUpdater.h"
 #include "llvm/Analysis/LoopInfo.h"
+#include "llvm/Analysis/ValueTracking.h"
 #include "llvm/IR/Attributes.h"
 #include "llvm/IR/Dominators.h"
 #include "llvm/IR/EHPersonalities.h"
@@ -31,6 +32,39 @@ constexpr auto NULL_BOX = ".null_any_box";
 constexpr uint64_t NULL_BOX_BYTES = 32;
 // a type's descriptor, which holds its name: an `any`'s tag
 constexpr auto TYPE_DESCRIPTOR = "td_";
+
+// A counted box (-mm=rc): the `any` is the address 8 bytes into its block, and the count of who holds it is the 4 bytes
+// before that. A count of -1 is a block that is never freed: taking a reference and giving one up leave it as it is.
+constexpr int64_t COUNTED_ENTRY = 8;
+constexpr int64_t COUNT_OFFSET = -4;
+constexpr int64_t BLOCK_OFFSET = -COUNTED_ENTRY;
+constexpr int64_t VALUE_OFFSET = 16;
+constexpr int32_t NEVER_FREED = -1;
+constexpr auto NEVER_FREED_BOX = ".carried_any_box";
+// the functions that take a reference to an `any` and give one up, what releases a box's value, what frees its block
+constexpr auto RETAIN = "tsret";
+constexpr auto RELEASE = "tsrel";
+constexpr auto VALUE_RELEASE = "__tslang_call_release";
+constexpr auto BLOCK_FREE = "__tslang_heap_free";
+// The helpers that read an `any` they are lent and keep no pointer to its box: the number of one (castPrimitiveTypeFromAny),
+// and `+` of two (mlirGenAnyPlusAny)
+constexpr StringRef LENDERS[] = {".unbox", ".any_add"};
+
+// Frees a block: `__tslang_heap_free` where the program has a heap of its own, the C library's `free` elsewhere
+// (Linux), both declared as what frees
+bool isBlockFree(const CallBase *call)
+{
+    auto kind = call->getFnAttr(Attribute::AllocKind);
+    auto *callee = call->getCalledFunction();
+    return (kind.isValid() && (kind.getAllocKind() & AllocFnKind::Free) != AllocFnKind::Unknown)
+           || (callee && callee->getName() == BLOCK_FREE);
+}
+
+StringRef calleeName(const CallBase *call)
+{
+    auto *callee = call->getCalledFunction();
+    return callee ? callee->getName() : StringRef();
+}
 
 // a value a box's field holds: a number, an address
 bool isScalar(Type *type)
@@ -205,6 +239,10 @@ struct Escape
     int64_t offset;
 };
 
+// a counted box's count read or written through the variable, its value released, its block freed: an operand that is
+// the variable's pointer, `offset` bytes on
+using Counting = Escape;
+
 // what is carried in place of a pointer
 struct Parts
 {
@@ -229,12 +267,17 @@ class Web
     GlobalVariable *nullBox;
     // the handler each block of code is part of, where the function has handlers that are functions of their own
     const DenseMap<BasicBlock *, ColorVector> &handlers;
+    // boxes with a count of who holds them
+    bool counted;
 
     SmallVector<Box *, 4> boxes;
     SmallSetVector<Instruction *, 16> nodes;
 
     SmallVector<Read, 8> reads;
     SmallVector<Escape, 4> escapes;
+    // (counted boxes) lent to a call that keeps no pointer to it
+    SmallVector<Escape, 4> lent;
+    SmallVector<Counting, 8> countings;
     SmallVector<Use *, 8> nullTests;
     SmallVector<Instruction *, 8> addresses;
 
@@ -247,8 +290,9 @@ class Web
     DenseMap<Instruction *, SmallVector<Instruction *, 2>> made;
 
   public:
-    Web(Function &F, DominatorTree &DT, LoopInfo &LI, GlobalVariable *nullBox, const DenseMap<BasicBlock *, ColorVector> &handlers)
-        : F(F), layout(F.getDataLayout()), DT(DT), LI(LI), nullBox(nullBox), handlers(handlers)
+    Web(Function &F, DominatorTree &DT, LoopInfo &LI, GlobalVariable *nullBox, const DenseMap<BasicBlock *, ColorVector> &handlers,
+        bool counted)
+        : F(F), layout(F.getDataLayout()), DT(DT), LI(LI), nullBox(nullBox), handlers(handlers), counted(counted)
     {
     }
 
@@ -326,6 +370,31 @@ class Web
             }
         }
 
+        // A counted box that only the variable holds, with nothing in it to release: made with a count of one, which
+        // every reference taken through the variable is given back to, and holding no pointer but its tag
+        if (counted)
+        {
+            for (auto *box : boxes)
+            {
+                auto count = find_if(box->writes, [&](const Write &write) { return write.offset == COUNT_OFFSET; });
+                auto *one = count == box->writes.end() ? nullptr : dyn_cast<ConstantInt>(count->store->getValueOperand());
+                if (box->entryOffset != COUNTED_ENTRY || box->bytes != boxes.front()->bytes || !one || !one->isOne()
+                    || !one->getType()->isIntegerTy(32))
+                {
+                    return false;
+                }
+
+                for (auto &write : box->writes)
+                {
+                    auto *held = write.store->getValueOperand();
+                    if (held->getType()->isPointerTy() && !isa<Constant>(held))
+                    {
+                        return false;
+                    }
+                }
+            }
+        }
+
         auto readable = [&](LoadInst *load, int64_t offset) {
             return load->isSimple() && isScalar(load->getType()) && offset >= 0
                    && offset + layout.getTypeStoreSize(load->getType()).getFixedValue() <= NULL_BOX_BYTES;
@@ -368,6 +437,58 @@ class Web
                     }
                 }
 
+                if (counted)
+                {
+                    // a reference taken or given up, by a call; lent to a helper
+                    if (auto *call = dyn_cast<CallBase>(user))
+                    {
+                        auto name = calleeName(call);
+                        if (call->isArgOperand(&use) && (name.starts_with(RETAIN) || name.starts_with(RELEASE)))
+                        {
+                            countings.push_back({&use, node, 0});
+                            continue;
+                        }
+
+                        if (call->isArgOperand(&use) && any_of(LENDERS, [&](StringRef lender) { return name.starts_with(lender); }))
+                        {
+                            lent.push_back({&use, node, 0});
+                            continue;
+                        }
+
+                        return false;
+                    }
+
+                    // its count, and its block where that is freed
+                    auto *address = dyn_cast<GetElementPtrInst>(user);
+                    APInt by(layout.getIndexTypeSizeInBits(user->getType()->isPointerTy() ? user->getType() : node->getType()), 0);
+                    if (address && address->accumulateConstantOffset(layout, by) && by.getSExtValue() < 0)
+                    {
+                        auto offset = by.getSExtValue();
+                        auto isCounting = all_of(address->uses(), [&](Use &addressUse) {
+                            auto *reader = addressUse.getUser();
+                            if (offset == COUNT_OFFSET)
+                            {
+                                auto *load = dyn_cast<LoadInst>(reader);
+                                auto *store = dyn_cast<StoreInst>(reader);
+                                auto *atomic = dyn_cast<AtomicRMWInst>(reader);
+                                return (load && load->getType()->isIntegerTy(32))
+                                       || (store && store->getPointerOperand() == address && store->getValueOperand() != address)
+                                       || (atomic && atomic->getPointerOperand() == address && atomic->getValOperand() != address);
+                            }
+
+                            auto *call = dyn_cast<CallBase>(reader);
+                            return offset == BLOCK_OFFSET && call && call->isArgOperand(&addressUse) && isBlockFree(call);
+                        });
+                        if (!isCounting)
+                        {
+                            return false;
+                        }
+
+                        countings.push_back({&use, node, 0});
+                        continue;
+                    }
+                }
+
                 if (auto *address = dyn_cast<GetElementPtrInst>(user))
                 {
                     APInt by(layout.getIndexTypeSizeInBits(address->getType()), 0);
@@ -390,10 +511,38 @@ class Web
                                 return false;
                             }
 
+                            if (counted)
+                            {
+                                // its value released, when its count comes to nothing
+                                auto *call = dyn_cast<CallBase>(addressUse.getUser());
+                                if (offset != VALUE_OFFSET || !call || !call->isArgOperand(&addressUse)
+                                    || calleeName(call) != VALUE_RELEASE)
+                                {
+                                    return false;
+                                }
+
+                                countings.push_back({&addressUse, node, offset});
+                                continue;
+                            }
+
                             escapes.push_back({&addressUse, node, offset});
                         }
 
                         continue;
+                    }
+                }
+
+                // A counted box that goes on: stored into memory that is not the function's own, whose holder has one
+                // reference to what is stored - the box made there has that one, whether the variable took it for the
+                // holder before the store or gives up its own after it, which it does to no box now. Anywhere else it
+                // goes, who has a reference is not known
+                if (counted)
+                {
+                    auto *store = dyn_cast<StoreInst>(user);
+                    if (!store || store->getValueOperand() != node || !store->isSimple()
+                        || isa<AllocaInst>(getUnderlyingObject(store->getPointerOperand())))
+                    {
+                        return false;
                     }
                 }
 
@@ -439,14 +588,31 @@ class Web
             }
         }
 
-        if (escapes.empty())
+        // (a counted box stored on every pass round the loop that carries it would be made on every pass still, with
+        // more to do around it)
+        if (counted)
+        {
+            for (auto &escape : escapes)
+            {
+                auto *block = cast<Instruction>(escape.use->getUser())->getParent();
+                auto *loop = LI.getLoopFor(block);
+                auto *latch = loop ? loop->getLoopLatch() : nullptr;
+                if (loop && (!latch || DT.dominates(block, latch))
+                    && any_of(nodes, [&](Instruction *node) { return isa<PHINode>(node) && node->getParent() == loop->getHeader(); }))
+                {
+                    return false;
+                }
+            }
+        }
+
+        if (escapes.empty() && lent.empty())
         {
             return true;
         }
 
         // A box is made in a block of code put before the instruction it goes to: not inside a handler, whose calls
         // say which handler they are in, and not on the way into one
-        for (auto &escape : escapes)
+        for (auto &escape : concat<Escape>(escapes, lent))
         {
             auto *user = cast<Instruction>(escape.use->getUser());
             auto *phi = dyn_cast<PHINode>(user);
@@ -584,6 +750,41 @@ class Web
             use->set(parts[cast<Instruction>(use->get())].other);
         }
 
+        // The count of a box of the web's own is nobody's to read: each reference taken is given back, and the last
+        // one given up would free it. In its place a block that is never freed, which all of that leaves alone
+        for (auto &counting : countings)
+        {
+            auto of = parts[counting.node];
+            IRBuilder<> builder(cast<Instruction>(counting.use->getUser()));
+            auto *pointer = builder.CreateSelect(of.own, neverFreed(), of.other);
+            counting.use->set(counting.offset ? builder.CreatePtrAdd(pointer, builder.getInt64(counting.offset)) : pointer);
+        }
+
+        // lent to a helper: a box on the stack for as long as the call, never freed either
+        for (auto &escape : lent)
+        {
+            auto of = parts[escape.node];
+            auto *model = boxes.front();
+            auto *slot = new AllocaInst(ArrayType::get(Type::getInt8Ty(F.getContext()), model->bytes), layout.getAllocaAddrSpace(),
+                                        nullptr, Align(8), "carried.lent", F.getEntryBlock().getFirstInsertionPt());
+            IRBuilder<> builder(cast<Instruction>(escape.use->getUser()));
+            auto *entry = builder.CreatePtrAdd(slot, builder.getInt64(model->entryOffset));
+            for (unsigned field = 0; field < storedKeys.size(); field++)
+            {
+                auto offset = storedKeys[field].first;
+                if (offset == COUNT_OFFSET)
+                {
+                    continue;
+                }
+
+                auto *to = offset ? builder.CreatePtrAdd(entry, builder.getInt64(offset)) : entry;
+                builder.CreateAlignedStore(of.stored[field], to, commonAlignment(Align(8), static_cast<uint64_t>(model->entryOffset + offset)));
+            }
+
+            builder.CreateAlignedStore(builder.getInt32(NEVER_FREED), builder.CreatePtrAdd(entry, builder.getInt64(COUNT_OFFSET)), Align(4));
+            escape.use->set(builder.CreateSelect(of.own, entry, of.other));
+        }
+
         // going on as a pointer: made there
         DomTreeUpdater updater(DT, DomTreeUpdater::UpdateStrategy::Eager);
         for (auto &escape : escapes)
@@ -644,6 +845,25 @@ class Web
     }
 
   private:
+    // a box that is never freed, with nothing in it
+    Constant *neverFreed()
+    {
+        auto &context = F.getContext();
+        auto *module = F.getParent();
+        auto *int32 = Type::getInt32Ty(context);
+        auto *type = StructType::get(int32, int32, ArrayType::get(Type::getInt8Ty(context), NULL_BOX_BYTES));
+        auto *block = module->getNamedGlobal(NEVER_FREED_BOX);
+        if (!block)
+        {
+            auto *filled = ConstantStruct::get(type, {ConstantInt::get(int32, 0), ConstantInt::getSigned(int32, NEVER_FREED),
+                                                      Constant::getNullValue(type->getElementType(2))});
+            block = new GlobalVariable(*module, type, /*isConstant=*/false, GlobalValue::InternalLinkage, filled, NEVER_FREED_BOX);
+            block->setAlignment(Align(8));
+        }
+
+        return ConstantExpr::getInBoundsPtrAdd(block, ConstantInt::get(Type::getInt64Ty(context), COUNTED_ENTRY));
+    }
+
     // `value` as a `to`, the bytes it has in memory kept: before `at`
     Value *as(Value *value, Type *to, IRBuilder<> &builder)
     {
@@ -794,9 +1014,10 @@ class Web
             }
         }
 
+        // (a counted box is made for each holder: each has a reference of its own)
         for (auto *earlier : made[node])
         {
-            if (DT.dominates(earlier, before))
+            if (!counted && DT.dominates(earlier, before))
             {
                 return earlier;
             }
@@ -834,6 +1055,7 @@ class Web
 
 PreservedAnalyses ts::CarriedBoxPass::run(Function &F, FunctionAnalysisManager &FAM)
 {
+    auto counted = this->counted;
     auto *nullBox = F.getParent()->getNamedGlobal(NULL_BOX);
     if (!nullBox || !nullBox->isConstant() || !nullBox->hasInitializer() || !nullBox->getInitializer()->isNullValue()
         || F.getDataLayout().getTypeAllocSize(nullBox->getValueType()).getFixedValue() < NULL_BOX_BYTES)
@@ -879,7 +1101,7 @@ PreservedAnalyses ts::CarriedBoxPass::run(Function &F, FunctionAnalysisManager &
             continue;
         }
 
-        Web web(F, DT, LI, nullBox, handlers);
+        Web web(F, DT, LI, nullBox, handlers, counted);
         if (web.collect(box.get(), byEntry, seen) && web.analyse())
         {
             web.change();

@@ -15,10 +15,23 @@ namespace ts
     // is carried. A box that nothing but the variable holds is then not made at all.
     //
     // Boxes nobody frees and nobody writes after they are made: an `any`'s under the collector, and with no memory
-    // management. A counted box has its releases as uses and is left as it is.
+    // management.
+    //
+    // A counted box (`counted`, -mm=rc, #2500) has its count as uses too: each reference taken through the variable
+    // and given back, and the last one given up, which frees it. Where only the variable holds the box and there is
+    // nothing in it to release - a number's, a boolean's - all of those are done to a block that is never freed
+    // instead, which they leave as it is, and the box is not made. Lent to a helper that reads it and keeps no
+    // pointer to it (the number of an `any`, `+` of two), it is a box on the stack for as long as the call. One that
+    // goes anywhere else - returned, stored, passed on - is left as it is.
     class CarriedBoxPass : public llvm::PassInfoMixin<CarriedBoxPass>
     {
+        bool counted;
+
       public:
+        explicit CarriedBoxPass(bool counted = false) : counted(counted)
+        {
+        }
+
         llvm::PreservedAnalyses run(llvm::Function &F, llvm::FunctionAnalysisManager &FAM);
     };
 }
