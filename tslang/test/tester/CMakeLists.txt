@@ -10130,13 +10130,46 @@ add_test(NAME test-array-loop-vectorize-typed-local-ir
                  "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}"
                  "-DMODELS=gc,rc,none,own"
                  "-DVECTOR_FUNCS=scaleLocalF32"
-                 "-DVECTOR_INLINED_FUNCS=mulFilled,mulFilledPast,stencilFilled"
+                 "-DVECTOR_INLINED_FUNCS=mulFilled,mulFilledPast,stencilFilled,stencilOf,stencilOfLength,stencilDown,halfDown"
                  "-DSPLIT_FUNCS=sameBytes"
                  -DDEFAULT_LIB=ON
                  -DREQUIRES_DEFAULT_LIB=ON
                  "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build,${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/array-loop-vectorize-ir.cmake")
 set_tests_properties(test-array-loop-vectorize-typed-local-ir PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+# Loops with more than one store that may grow an array (#2522), and steps of two and three under an s32 bound
+# (#2518): versioned, the element-wise ones vectors. Under own a loop of three stores keeps its checks.
+add_test(NAME test-array-two-grow-checks-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00array_two_grow_checks.ts"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}"
+                 "-DMODELS=gc,rc,none"
+                 "-DVECTOR_FUNCS=twoStores,threeStores,twoDown"
+                 "-DVERSIONED_FUNCS=nextToo,swapEnds,mirror,everyOtherUpTo,everyThirdUpTo"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/array-loop-vectorize-ir.cmake")
+add_test(NAME test-array-two-grow-checks-own-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00array_two_grow_checks.ts"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}"
+                 "-DMODELS=own"
+                 "-DVECTOR_FUNCS=twoStores,twoDown"
+                 "-DVERSIONED_FUNCS=nextToo,swapEnds,mirror,everyOtherUpTo,everyThirdUpTo"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/array-loop-vectorize-ir.cmake")
+# (with the default library a negative index throws: a trap of the mirrored index, which its own check answers for)
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/two-grow-checks-dl")
+add_test(NAME test-array-two-grow-checks-dl-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00array_two_grow_checks.ts"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/two-grow-checks-dl"
+                 "-DMODELS=gc,rc,none"
+                 "-DVECTOR_FUNCS=twoStores,threeStores,twoDown"
+                 "-DVERSIONED_FUNCS=nextToo,swapEnds,mirror,everyOtherUpTo,everyThirdUpTo"
+                 -DDEFAULT_LIB=ON
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/array-loop-vectorize-ir.cmake")
+foreach(mm gc rc none own)
+    tslang_add_test(NAME test-compile-${mm}-array-two-grow-checks COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_two_grow_checks.ts")
+    tslang_add_test(NAME test-jit-${mm}-array-two-grow-checks COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_two_grow_checks.ts")
+endforeach()
 foreach(mm gc rc none own)
     tslang_add_test(NAME test-compile-${mm}-array-loop-vectorize-dl COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_loop_vectorize_dl.ts")
     tslang_add_test(NAME test-jit-${mm}-array-loop-vectorize-dl COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_loop_vectorize_dl.ts")
@@ -12720,8 +12753,22 @@ if(WIN32)
                      "-DMODELS=gc,rc,none,own" "-DSHAPES=doubles|not|checked[(],counts|not|counted[(]" -DHOST_ONLY=ON
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
 endif()
+# a maximum, a minimum, a sum under a test (#2517): vectorized, and off the value that comes round
+add_test(NAME test-carried-select-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00carried_select.ts"
+                 "-DMODELS=gc,rc,none,own"
+                 "-DSHAPES=highest|must|extreme[.]start,highest|must|vector[.]body:,lowest|must|extreme[.]start,lowest|must|vector[.]body:,highestOrSame|must|extreme[.]start,highestOrSame|must|vector[.]body:,lowestUnder|must|extreme[.]start,lowestUnder|must|vector[.]body:,highestChosen|must|extreme[.]start,highestChosen|must|vector[.]body:,spread|must|extreme[.]start,spread|must|vector[.]body:,notLower|not|extreme[.]start,highestAt|not|extreme[.]start,sumAbove|must|addend[.]or[.]none = ,lessBelow|must|addend[.]or[.]none = "
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
+# `s = (s + a[i]) | 0` over a number[] (#2516): a whole element is added as an integer
+add_test(NAME test-whole-addend-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00whole_addend_sum.ts"
+                 "-DMODELS=gc,rc,none,own"
+                 "-DSHAPES=orZero|must|addend[.]is[.]whole = ,intSum|must|addend[.]is[.]whole = ,orZeroFrom|must|addend[.]is[.]whole = ,orZeroLess|must|addend[.]is[.]whole = ,lessOrZero|must|addend[.]is[.]whole = ,orZeroHigh|must|addend[.]is[.]whole = "
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
 foreach(mm gc rc none own)
-    foreach(name 00string_equality 00integer_sum 00quick_shapes_ir 00integer_remainder 00character_text 00instance_of_table 00loop_object 00whole_number_kept 00inline_with_handlers 00number_count 00any_local_numbers 00any_carried_box 00text_carried 00any_field_carried 00any_argument_boxes)
+    foreach(name 00string_equality 00integer_sum 00whole_addend_sum 00carried_select 00quick_shapes_ir 00integer_remainder 00character_text 00instance_of_table 00loop_object 00whole_number_kept 00inline_with_handlers 00number_count 00any_local_numbers 00any_carried_box 00text_carried 00any_field_carried 00any_argument_boxes)
         tslang_add_test(NAME test-jit-${name}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${name}.ts")
         tslang_add_test(NAME test-compile-${name}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${name}.ts")
     endforeach()

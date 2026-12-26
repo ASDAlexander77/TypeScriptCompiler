@@ -67,6 +67,7 @@
 #include "TypeScript/Pass/ArrayGrowVersioningPass.h"
 #include "TypeScript/Pass/ArrayNestAliasPass.h"
 #include "TypeScript/Pass/ArrayLoopEntryPass.h"
+#include "TypeScript/Pass/CountedStepNoWrapPass.h"
 #include "TypeScript/Pass/ArrayLoopIntBoundPass.h"
 #include "TypeScript/Pass/ArrayRangeCheckFormPass.h"
 #include "TypeScript/Pass/CharCodeAtPass.h"
@@ -78,6 +79,8 @@
 #include "TypeScript/Pass/CarriedFieldPass.h"
 #include "TypeScript/Pass/CarriedTextPass.h"
 #include "TypeScript/Pass/IntegerSumPass.h"
+#include "TypeScript/Pass/WholeAddendPass.h"
+#include "TypeScript/Pass/CarriedSelectPass.h"
 #include "TypeScript/Pass/LibraryMathPass.h"
 #include "TypeScript/Pass/FastReductionsPass.h"
 #include "TypeScript/Pass/NarrowStoredValuePass.h"
@@ -1546,6 +1549,8 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
             {
                 fpm.addPass(ts::IntegerSumPass());
                 fpm.addPass(ts::CharacterTextPass());
+                // a counter's step does not wrap below the loop's test: said before JumpThreading copies the step
+                fpm.addPass(ts::CountedStepNoWrapPass());
             }
         });
 
@@ -1642,6 +1647,9 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
             fpm.addPass(ts::ArrayLoopEntryPass(/*remove=*/true));
             fpm.addPass(llvm::SimplifyCFGPass());
             fpm.addPass(llvm::InstCombinePass());
+            // (a test of two checks, `0 <= i + 1 && i + 1 < length`, is `true && true` after the split: a constant
+            // only once InstCombine has folded it, and the vectorizer wants the store unconditional)
+            fpm.addPass(llvm::SimplifyCFGPass());
             // the copy's preheader computes again what the loop's entry already had (the array's header, read
             // through the empty-array select): one value, or a header phi of the two looks loop-variant
             fpm.addPass(llvm::EarlyCSEPass(/*UseMemorySSA=*/true));
@@ -1651,6 +1659,10 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
             // registers across the outer loop (#1845)
             fpm.addPass(ts::ArrayNestAliasPass());
             fpm.addPass(llvm::createFunctionToLoopPassAdaptor(llvm::LICMPass(llvm::LICMOptions()), /*UseMemorySSA=*/true));
+            // a maximum, a minimum, a sum under a test: off the select on the value that comes round (#2517)
+            fpm.addPass(ts::CarriedSelectPass());
+            // `s = (s + a[i]) | 0` over numbers: the sum comes round as an integer, a whole element is added as one (#2516)
+            fpm.addPass(ts::WholeAddendPass());
         });
         // --sanitize=address: as clang does it, after the optimizer, at -O0 too (the O0 pipeline runs these
         // callbacks), over every function given the attribute below
