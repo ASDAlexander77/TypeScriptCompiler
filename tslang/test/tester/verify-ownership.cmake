@@ -86,6 +86,9 @@ set(not_compilable_alone
     # (the default library: console.log)
     00one_line_no_helpers_dl.ts
     00string_searches_dl.ts
+    # typed arrays: need the default library (test-counters-meet-defaultlib-ir, test-stepped-pairs-defaultlib-ir)
+    00counters_meet_dl.ts
+    00stepped_pairs_dl.ts
     # asks the collector how often it ran, which rc does not have (test-compile-00gc_few_collections)
     00gc_few_collections.ts
     # objects that point at each other, for the collector: rc keeps such a pair, own refuses it (#2468)

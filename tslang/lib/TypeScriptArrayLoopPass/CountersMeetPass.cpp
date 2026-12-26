@@ -61,7 +61,7 @@ std::optional<Counters> findCounters(Loop &loop)
     auto *latch = loop.getLoopLatch();
     auto *branch = latch ? dyn_cast<CondBrInst>(latch->getTerminator()) : nullptr;
     auto *test = branch ? dyn_cast<ICmpInst>(branch->getCondition()) : nullptr;
-    if (!test || !loop.isInnermost() || !loop.isSafeToClone())
+    if (!test || !loop.isInnermost())
     {
         return std::nullopt;
     }
@@ -102,31 +102,7 @@ std::optional<Counters> findCounters(Loop &loop)
         return std::nullopt;
     }
 
-    // as SimpleLoopUnswitch asks before it copies a loop
-    for (auto *block : loop.blocks())
-    {
-        if (block->isEHPad())
-        {
-            return std::nullopt;
-        }
-
-        for (auto &instruction : *block)
-        {
-            if (instruction.getType()->isTokenTy() && instruction.isUsedOutsideOfBlock(block))
-            {
-                return std::nullopt;
-            }
-
-            if (auto *call = dyn_cast<CallBase>(&instruction); call && call->isConvergent())
-            {
-                return std::nullopt;
-            }
-        }
-    }
-
-    SmallVector<BasicBlock *, 4> exits;
-    loop.getUniqueExitBlocks(exits);
-    if (any_of(exits, [](BasicBlock *exit) { return exit->isEHPad(); }))
+    if (!ts::safeToCopy(loop))
     {
         return std::nullopt;
     }

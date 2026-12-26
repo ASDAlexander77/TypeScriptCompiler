@@ -12753,6 +12753,23 @@ if(WIN32)
                      "-DMODELS=gc,rc,none,own" "-DSHAPES=doubles|not|checked[(],counts|not|counted[(]" -DHOST_ONLY=ON
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
 endif()
+# elements two at a time (#2525): the store a constant apart from the latch's value is versioned; a typed array's
+# step of two gets its room
+add_test(NAME test-stepped-pairs-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00stepped_pairs.ts"
+                 "-DMODELS=gc,rc,none"
+                 "-DSHAPES=sumsAndDifferences|must|array[.]in[.]range[.]fr = ,sumsAndDifferencesTo|must|array[.]in[.]range[.]fr = ,firstOfEach|must|array[.]in[.]range[.]fr = ,secondOfEach|must|array[.]in[.]range[.]fr = ,swapEach|must|array[.]in[.]range[.]fr = "
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
+add_test(NAME test-stepped-pairs-defaultlib-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00stepped_pairs_dl.ts"
+                 "-DMODELS=gc,rc,none,own"
+                 "-DSHAPES=sumsAndDifferences|must|[.]wraps:,swapEach|must|[.]wraps:"
+                 -DREQUIRES_DEFAULT_LIB=ON
+                 "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build,${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
+set_tests_properties(test-stepped-pairs-defaultlib-ir PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
 # two counters toward each other (#2524): both s32 between their starts, no check of either, no growth
 add_test(NAME test-counters-meet-ir
          COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
@@ -12790,7 +12807,7 @@ add_test(NAME test-whole-addend-ir
                  "-DSHAPES=orZero|must|addend[.]is[.]whole = ,intSum|must|addend[.]is[.]whole = ,orZeroFrom|must|addend[.]is[.]whole = ,orZeroLess|must|addend[.]is[.]whole = ,lessOrZero|must|addend[.]is[.]whole = ,orZeroHigh|must|addend[.]is[.]whole = "
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
 foreach(mm gc rc none own)
-    foreach(name 00string_equality 00integer_sum 00whole_addend_sum 00carried_select 00counters_meet 00quick_shapes_ir 00integer_remainder 00character_text 00instance_of_table 00loop_object 00whole_number_kept 00inline_with_handlers 00number_count 00any_local_numbers 00any_carried_box 00text_carried 00any_field_carried 00any_argument_boxes)
+    foreach(name 00string_equality 00integer_sum 00whole_addend_sum 00carried_select 00counters_meet 00stepped_pairs 00quick_shapes_ir 00integer_remainder 00character_text 00instance_of_table 00loop_object 00whole_number_kept 00inline_with_handlers 00number_count 00any_local_numbers 00any_carried_box 00text_carried 00any_field_carried 00any_argument_boxes)
         tslang_add_test(NAME test-jit-${name}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${name}.ts")
         tslang_add_test(NAME test-compile-${name}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${name}.ts")
     endforeach()

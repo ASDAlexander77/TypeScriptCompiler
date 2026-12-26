@@ -20,6 +20,7 @@ add_llvm_library(TypeScriptArrayLoopPass
   WholeAddendPass.cpp
   CarriedSelectPass.cpp
   CountersMeetPass.cpp
+  CounterStepRoomPass.cpp
   CharacterTextPass.cpp
   FastReductionsPass.cpp
   InstanceOfPass.cpp

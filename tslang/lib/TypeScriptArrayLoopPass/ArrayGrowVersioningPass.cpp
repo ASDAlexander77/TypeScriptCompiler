@@ -930,6 +930,9 @@ class LoopGrowChecks
         auto latchPredicate = latchCompare->getPredicate();
         // the latch compares a narrower index than the check's (below)
         auto narrowLatch = false;
+        // the check's index is the latch's value and this much (#2525: `o[i + 1]` under a latch on `i`, or `o[i]`
+        // under one on `i + 1`)
+        int64_t indexAhead = 0;
         Value *next = nullptr;
         if (latchCompare->getOperand(1) == bound)
         {
@@ -997,6 +1000,18 @@ class LoopGrowChecks
                 }
 
                 narrowLatch = true;
+            }
+            else if (auto *ahead = !lenPhi && !check.widened && isSigned && nextScev->getType() == nextIndex->getType()
+                                       ? dyn_cast<SCEVConstant>(se.getMinusSCEV(nextIndex, nextScev))
+                                       : nullptr;
+                     ahead && !ahead->isZero() && ahead->getAPInt().abs().ule(1024))
+            {
+                // The check's index and the latch's value step together, a constant apart. The latch lets in a
+                // value below its bound, which leaves that value's step its room (asked on entry, below): the
+                // values do not wrap, and the index is below the bound and what it is ahead - no more than len,
+                // asked on entry too.
+                // (A trap is on an index no more than one above the check's, which len bounds: trapNotTaken.)
+                indexAhead = ahead->getAPInt().getSExtValue();
             }
             else if (nextScev != nextIndex)
             {
@@ -1146,8 +1161,24 @@ class LoopGrowChecks
 
             // `next < bound` and `bound <= len`, `next <= bound` and `bound <= len`: the index the latch lets in
             // is in range
-            auto *covered = builder.CreateICmp(isSigned ? ICmpInst::ICMP_SLE : ICmpInst::ICMP_ULE, boundOnEntry,
-                                               lenOnEntry, "array.bound.covered");
+            Value *covered;
+            if (indexAhead)
+            {
+                // (in 64 bits: the sum does not wrap)
+                auto *wideType = builder.getInt64Ty();
+                auto bits = boundOnEntry->getType()->getIntegerBitWidth();
+                auto *wideBound = builder.CreateSExt(boundOnEntry, wideType);
+                covered = builder.CreateICmpSLE(builder.CreateAdd(wideBound, ConstantInt::getSigned(wideType, std::max<int64_t>(indexAhead, 0))),
+                                                builder.CreateSExt(lenOnEntry, wideType), "array.bound.covered");
+                auto highest = APInt::getSignedMaxValue(bits).getSExtValue() - (check.step - 1);
+                covered = builder.CreateAnd(covered, builder.CreateICmpSLE(wideBound, ConstantInt::getSigned(wideType, highest)));
+            }
+            else
+            {
+                covered = builder.CreateICmp(isSigned ? ICmpInst::ICMP_SLE : ICmpInst::ICMP_ULE, boundOnEntry, lenOnEntry,
+                                             "array.bound.covered");
+            }
+
             boundCovered = boundCovered ? builder.CreateAnd(boundCovered, covered) : covered;
         }
 

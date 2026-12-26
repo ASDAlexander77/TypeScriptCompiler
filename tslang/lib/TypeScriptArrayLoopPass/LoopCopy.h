@@ -97,6 +97,42 @@ inline void foldKnownBranches(llvm::Loop &loop, llvm::LoopInfo &loopInfo)
     }
 }
 
+// As SimpleLoopUnswitch asks before it copies a loop: no exception pads in it or where it leaves (a try/catch in
+// the loop's body), no token used outside its block, nothing that may not be duplicated.
+inline bool safeToCopy(llvm::Loop &loop)
+{
+    using namespace llvm;
+    if (!loop.isSafeToClone())
+    {
+        return false;
+    }
+
+    for (auto *block : loop.blocks())
+    {
+        if (block->isEHPad())
+        {
+            return false;
+        }
+
+        for (auto &instruction : *block)
+        {
+            if (instruction.getType()->isTokenTy() && instruction.isUsedOutsideOfBlock(block))
+            {
+                return false;
+            }
+
+            if (auto *call = dyn_cast<CallBase>(&instruction); call && call->isConvergent())
+            {
+                return false;
+            }
+        }
+    }
+
+    SmallVector<BasicBlock *, 4> exits;
+    loop.getUniqueExitBlocks(exits);
+    return none_of(exits, [](BasicBlock *exit) { return exit->isEHPad(); });
+}
+
 } // namespace ts
 
 #endif // TYPESCRIPT_ARRAY_LOOP_PASS_LOOP_COPY__H
