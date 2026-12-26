@@ -12872,6 +12872,24 @@ add_test(NAME test-number-to-int-defaultlib-ir
                  "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build,${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
 set_tests_properties(test-number-to-int-defaultlib-ir PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+# a view's store, array and data read once in front of a loop whose index is not its counter (#2548)
+add_test(NAME test-held-object-loads-defaultlib-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00held_object_loads_dl.ts"
+                 "-DMODELS=gc,rc"
+                 "-DSHAPES=search|must|__ts_zero_block,interleave|must|__ts_zero_block,bins|must|__ts_zero_block"
+                 -DREQUIRES_DEFAULT_LIB=ON
+                 "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build,${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
+add_test(NAME test-held-object-loads-defaultlib-run
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00held_object_loads_dl.ts"
+                 "-DMODELS=none,own"
+                 "-DSHAPES=search|not|__ts_zero_block"
+                 -DREQUIRES_DEFAULT_LIB=ON
+                 "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build,${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
+set_tests_properties(test-held-object-loads-defaultlib-ir test-held-object-loads-defaultlib-run PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
 # -mm=rc: for...of over an array of objects borrows the element (#2549)
 add_test(NAME test-rc-for-of-borrow-ir
          COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>

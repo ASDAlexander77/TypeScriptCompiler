@@ -88,6 +88,7 @@
 #include "TypeScript/Pass/FastReductionsPass.h"
 #include "TypeScript/Pass/NarrowStoredValuePass.h"
 #include "TypeScript/Pass/NumberToIntPass.h"
+#include "TypeScript/Pass/HeldObjectLoadsPass.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
 #include "llvm/Transforms/Utils/CallPromotionUtils.h"
 #include "llvm/Analysis/InstructionSimplify.h"
@@ -1706,7 +1707,9 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
             }
         });
         auto fastReductions = compileOptions.fastReductions;
-        pb.registerVectorizerStartEPCallback([loopSplitting, fastReductions](llvm::FunctionPassManager &fpm, llvm::OptimizationLevel level) {
+        pb.registerVectorizerStartEPCallback([loopSplitting, fastReductions,
+                                              held = compileOptions.memoryModel == MemoryModelGC ||
+                                                     compileOptions.memoryModel == MemoryModelRC](llvm::FunctionPassManager &fpm, llvm::OptimizationLevel level) {
             if (level != llvm::OptimizationLevel::O2 && level != llvm::OptimizationLevel::O3)
             {
                 return;
@@ -1760,6 +1763,9 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
             // registers across the outer loop (#1845)
             fpm.addPass(ts::ArrayNestAliasPass());
             fpm.addPass(llvm::createFunctionToLoopPassAdaptor(llvm::LICMPass(llvm::LICMOptions()), /*UseMemorySSA=*/true));
+            // a view's store, array and data pointer behind a window test that stays (an index that is not the
+            // counter): read once in front of the loop (#2548)
+            fpm.addPass(ts::HeldObjectLoadsPass(held));
             // a maximum, a minimum, a sum under a test: off the select on the value that comes round (#2517)
             fpm.addPass(ts::CarriedSelectPass());
             // `s = (s + a[i]) | 0` over numbers: the sum comes round as an integer, a whole element is added as one (#2516)
