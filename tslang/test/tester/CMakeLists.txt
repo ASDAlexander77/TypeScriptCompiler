@@ -12761,12 +12761,12 @@ add_test(NAME test-stepped-pairs-ir
                  "-DMODELS=gc,rc,none"
                  "-DSHAPES=sumsAndDifferences|must|array[.]in[.]range[.]fr = ,sumsAndDifferencesTo|must|array[.]in[.]range[.]fr = ,firstOfEach|must|array[.]in[.]range[.]fr = ,secondOfEach|must|array[.]in[.]range[.]fr = ,swapEach|must|array[.]in[.]range[.]fr = ,threes|must|array[.]in[.]range[.]fr = ,pairsUnderLength|must|array[.]in[.]range[.]fr = ,swapUnderLength|must|array[.]in[.]range[.]fr = ,pairsUnderLength|must|vector[.]body:,swapUnderLength|must|vector[.]body:"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
-# (own: the forms under an int count; under `a.length` its index is a phi ScalarEvolution does not read)
+# (own, #2528: under `a.length` too, where the index is carried in a wide phi; the swap's entry test folds into one comparison)
 add_test(NAME test-stepped-pairs-own-ir
          COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
                  "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00stepped_pairs.ts"
                  "-DMODELS=own"
-                 "-DSHAPES=sumsAndDifferences|must|array[.]in[.]range[.]fr = ,sumsAndDifferencesTo|must|array[.]in[.]range[.]fr = ,firstOfEach|must|array[.]in[.]range[.]fr = ,secondOfEach|must|array[.]in[.]range[.]fr = ,swapEach|must|array[.]in[.]range[.]fr = ,threes|must|array[.]in[.]range[.]fr = "
+                 "-DSHAPES=sumsAndDifferences|must|array[.]in[.]range[.]fr = ,sumsAndDifferencesTo|must|array[.]in[.]range[.]fr = ,firstOfEach|must|array[.]in[.]range[.]fr = ,secondOfEach|must|array[.]in[.]range[.]fr = ,swapEach|must|array[.]in[.]range[.]fr = ,threes|must|array[.]in[.]range[.]fr = ,pairsUnderLength|must|array[.]in[.]range[.]fr = ,swapUnderLength|must|[.]grows"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
 add_test(NAME test-stepped-pairs-defaultlib-ir
          COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
