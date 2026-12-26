@@ -6587,6 +6587,27 @@ foreach(everyday_mm gc rc own)
     endforeach()
 endforeach()
 
+# An f32, f16 or f64 has the members a number has (#2540)
+foreach(float_members_mm gc rc own)
+    foreach(float_members_mode jit compile)
+        add_test(NAME test-${float_members_mode}-${float_members_mm}-defaultlib-float-members
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DMODE=${float_members_mode}"
+                         "-DMM=${float_members_mm}"
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DTSLANG_BIN=${CMAKE_BINARY_DIR}/bin"
+                         "-DTEST=${CMAKE_CURRENT_SOURCE_DIR}/defaultlib/float_members.ts"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/float-members-${float_members_mm}-${float_members_mode}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DLLVM_LIB=${defaultlib_collector_llvm_lib}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         "-DOPT=${defaultlib_collector_opt}"
+                         "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
+        set_tests_properties(test-${float_members_mode}-${float_members_mm}-defaultlib-float-members PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    endforeach()
+endforeach()
+
 # Everyday programs compared with Node (3): fills, JSON.parse to an interface, overloads, Promise.any (#1797-#1815)
 foreach(hunt3_mm gc rc)
     foreach(hunt3_mode jit compile)
