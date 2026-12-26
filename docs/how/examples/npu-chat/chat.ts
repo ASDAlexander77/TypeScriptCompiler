@@ -1,5 +1,5 @@
 // Asks SmolLM2-135M-Instruct a question (README.md):
-//   chat <folder of the model> "a question" [--npu] [--gpu] [--cpu]
+//   chat <folder of the model> "a question" [--npu] [--gpu] [--gpu-f16] [--gpu-q4] [--cpu]
 // on the NPU when none is named. The first one named writes the answer; each other is given the same tokens, and says
 // how many of them it would have written itself. The CPU uses one thread.
 
@@ -79,8 +79,9 @@ class Gpu implements Device {
     name = "GPU";
     private model: GpuModel;
 
-    constructor(w: Weights) {
-        this.model = new GpuModel(w);
+    constructor(w: Weights, kind: string) {
+        this.name = "GPU, " + kind;
+        this.model = new GpuModel(w, kind);
     }
 
     warm(prompt: int[]) { // the first launches wait for the GPU's compiler
@@ -122,7 +123,9 @@ class Cpu implements Device {
 }
 
 function device(name: string, w: Weights): Device {
-    if (name == "--gpu") return new Gpu(w);
+    if (name == "--gpu") return new Gpu(w, "f32");
+    if (name == "--gpu-f16") return new Gpu(w, "f16");
+    if (name == "--gpu-q4") return new Gpu(w, "q4_0");
     if (name == "--cpu") return new Cpu(w);
     return new Npu(w);
 }
@@ -135,8 +138,8 @@ function main() {
     const args = process.argv();
     const names: string[] = [];
     for (let i = 3; i < args.length; i++) names.push(args[i]);
-    if (args.length < 3 || names.some((n) => n != "--npu" && n != "--gpu" && n != "--cpu")) {
-        print("chat <folder of the model> \"a question\" [--npu] [--gpu] [--cpu]");
+    if (args.length < 3 || names.some((n) => ["--npu", "--gpu", "--gpu-f16", "--gpu-q4", "--cpu"].indexOf(n) < 0)) {
+        print("chat <folder of the model> \"a question\" [--npu] [--gpu] [--gpu-f16] [--gpu-q4] [--cpu]");
         return;
     }
     if (names.length == 0) names.push("--npu");
