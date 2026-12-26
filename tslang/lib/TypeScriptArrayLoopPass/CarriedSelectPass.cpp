@@ -28,7 +28,40 @@ struct Chosen
     Value *other;
     // other is the true value
     bool otherWhenTrue;
+    // or `carried` comes round as llvm.maximum / llvm.minimum of itself and `other` (Math.max, Math.min: no result)
+    IntrinsicInst *call = nullptr;
+
+    Instruction *made() const
+    {
+        return call ? cast<Instruction>(call) : result;
+    }
 };
+
+// Math.max(m, a[i]), Math.min: a NaN wins and -0 is below 0
+std::optional<std::pair<Chosen, bool>> mathExtreme(PHINode *carried, Loop &loop)
+{
+    auto *latch = loop.getLoopLatch();
+    if (!latch || !carried->getType()->isFloatingPointTy() || carried->getBasicBlockIndex(latch) < 0)
+    {
+        return std::nullopt;
+    }
+
+    auto *call = dyn_cast<IntrinsicInst>(carried->getIncomingValueForBlock(latch));
+    if (!call || !loop.contains(call) ||
+        (call->getIntrinsicID() != Intrinsic::maximum && call->getIntrinsicID() != Intrinsic::minimum))
+    {
+        return std::nullopt;
+    }
+
+    auto *left = call->getArgOperand(0);
+    auto *right = call->getArgOperand(1);
+    if ((left == carried) == (right == carried))
+    {
+        return std::nullopt;
+    }
+
+    return std::pair{Chosen{carried, nullptr, left == carried ? right : left, false, call}, call->getIntrinsicID() == Intrinsic::maximum};
+}
 
 // `if (x < m) m = x` as it is before the branch is folded - a block that chooses, an empty one, and `either` a phi
 // of the block both go to: the select it is, and the branch gone. (After the loop is cut in ranges the folding has
@@ -245,8 +278,8 @@ bool runsTwice(Loop &loop)
 bool readAfterOnly(const Chosen &chosen, Loop &loop)
 {
     auto *carried = chosen.carried;
-    auto *result = chosen.result;
-    auto *test = result->getCondition();
+    auto *result = chosen.made();
+    Value *test = chosen.result ? chosen.result->getCondition() : nullptr;
     return none_of(carried->users(), [&](User *user) { return user != test && user != result; }) &&
            none_of(result->users(), [&](User *user) {
                auto *reader = dyn_cast<Instruction>(user);
@@ -280,13 +313,23 @@ void extremes(ArrayRef<std::pair<Chosen, bool>> all, Loop &loop, LoopInfo &loopI
     // The loop itself. An element that is a NaN is never taken: it is the infinity that is never taken either, and
     // then neither of the two is a NaN - the start is none - which is what the vectorizer asks of a maximum; which
     // zero of two is kept is settled on the way out.
+    // Math.max's NaN that wins is seen on the side - a flag, or-ed - and settled on the way out, too.
     SmallVector<Value *, 2> results;
+    SmallVector<Value *, 2> sawNaN;
     for (auto &[chosen, greater] : all)
     {
-        auto *result = chosen.result;
-        auto *test = cast<FCmpInst>(result->getCondition());
+        auto *result = chosen.made();
         IRBuilder<> atResult(result);
         auto *other = chosen.other;
+        if (chosen.call)
+        {
+            auto *seenBefore = PHINode::Create(atResult.getInt1Ty(), 2, "extreme.nan", header->begin());
+            auto *seen = atResult.CreateOr(seenBefore, atResult.CreateFCmpUNO(other, other), "extreme.nan.next");
+            seenBefore->addIncoming(atResult.getFalse(), ownPreheader);
+            seenBefore->addIncoming(seen, latch);
+            sawNaN.push_back(seen);
+        }
+
         auto *number = atResult.CreateSelect(atResult.CreateFCmpORD(other, other), other, ConstantFP::getInfinity(other->getType(), greater),
                                              "extreme.number");
         FastMathFlags flags;
@@ -298,8 +341,17 @@ void extremes(ArrayRef<std::pair<Chosen, bool>> all, Loop &loop, LoopInfo &loopI
         kept->setFastMathFlags(flags);
         kept->takeName(result);
         result->replaceAllUsesWith(kept);
-        result->eraseFromParent();
-        test->eraseFromParent();
+        if (chosen.result)
+        {
+            auto *test = cast<Instruction>(chosen.result->getCondition());
+            result->eraseFromParent();
+            test->eraseFromParent();
+        }
+        else
+        {
+            result->eraseFromParent();
+        }
+
         results.push_back(kept);
     }
 
@@ -312,6 +364,11 @@ void extremes(ArrayRef<std::pair<Chosen, bool>> all, Loop &loop, LoopInfo &loopI
     auto *leave = check->getTerminator();
     IRBuilder<> atCheck(leave);
     Value *zeros = nullptr;
+    for (auto *seen : sawNaN)
+    {
+        zeros = zeros ? atCheck.CreateOr(zeros, seen) : seen;
+    }
+
     for (auto *kept : results)
     {
         auto *isZero = atCheck.CreateFCmpOEQ(kept, ConstantFP::get(kept->getType(), 0.0), "extreme.zero");
@@ -356,6 +413,11 @@ PreservedAnalyses ts::CarriedSelectPass::run(Function &F, FunctionAnalysisManage
             auto chosen = chosenOf(phi, *loop, loopInfo, dt, changed);
             if (!chosen)
             {
+                if (auto math = mathExtreme(phi, *loop); math && readAfterOnly(math->first, *loop))
+                {
+                    kept.push_back(*math);
+                }
+
                 continue;
             }
 

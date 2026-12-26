@@ -2,6 +2,7 @@
 #define TYPESCRIPT_ARRAY_LOOP_PASS_LOOP_COPY__H
 
 #include "llvm/Analysis/LoopInfo.h"
+#include "llvm/IR/Constants.h"
 #include "llvm/IR/Dominators.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/Transforms/Utils/Cloning.h"
@@ -65,6 +66,71 @@ inline void enterEither(llvm::BasicBlock *check, llvm::Value *condition, llvm::B
     llvm::CondBrInst::Create(condition, ifTrue, ifFalse, entry->getIterator());
     entry->eraseFromParent();
     dt.recalculate(*check->getParent());
+}
+
+// The branches of `loop` on a known condition that stay in the loop are made plain ones - the dropped successor
+// with another way in, or an exit in no loop: every loop keeps its blocks. (The caller works the dominator tree
+// out again.)
+inline void foldKnownBranches(llvm::Loop &loop, llvm::LoopInfo &loopInfo)
+{
+    using namespace llvm;
+    for (auto *block : loop.blocks())
+    {
+        auto *branch = dyn_cast<CondBrInst>(block->getTerminator());
+        auto *known = branch ? dyn_cast<ConstantInt>(branch->getCondition()) : nullptr;
+        if (!known)
+        {
+            continue;
+        }
+
+        auto *taken = branch->getSuccessor(known->isOne() ? 0 : 1);
+        auto *dropped = branch->getSuccessor(known->isOne() ? 1 : 0);
+        if (taken == dropped || !loop.contains(taken) ||
+            (dropped->getSinglePredecessor() == block && (loop.contains(dropped) || loopInfo.getLoopFor(dropped))))
+        {
+            continue;
+        }
+
+        dropped->removePredecessor(block);
+        UncondBrInst::Create(taken, branch->getIterator());
+        branch->eraseFromParent();
+    }
+}
+
+// As SimpleLoopUnswitch asks before it copies a loop: no exception pads in it or where it leaves (a try/catch in
+// the loop's body), no token used outside its block, nothing that may not be duplicated.
+inline bool safeToCopy(llvm::Loop &loop)
+{
+    using namespace llvm;
+    if (!loop.isSafeToClone())
+    {
+        return false;
+    }
+
+    for (auto *block : loop.blocks())
+    {
+        if (block->isEHPad())
+        {
+            return false;
+        }
+
+        for (auto &instruction : *block)
+        {
+            if (instruction.getType()->isTokenTy() && instruction.isUsedOutsideOfBlock(block))
+            {
+                return false;
+            }
+
+            if (auto *call = dyn_cast<CallBase>(&instruction); call && call->isConvergent())
+            {
+                return false;
+            }
+        }
+    }
+
+    SmallVector<BasicBlock *, 4> exits;
+    loop.getUniqueExitBlocks(exits);
+    return none_of(exits, [](BasicBlock *exit) { return exit->isEHPad(); });
 }
 
 } // namespace ts

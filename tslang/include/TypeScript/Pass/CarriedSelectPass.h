@@ -13,6 +13,9 @@ namespace ts
     // infinity that is never taken, and when the loop ends on a zero a copy of the loop as it was runs from the start.
     // Only a loop that writes nothing: it can be run twice.
     //
+    // `m = Math.max(m, a[i])` (llvm.maximum, #2523) goes the same way; its NaN that wins is a flag or-ed on the side,
+    // and a NaN seen sends the copy from the start as a zero does.
+    //
     // `if (a[i] > 0.5) s += a[i]`: `s + (test ? a[i] : -0.0)`, the same sum for every s, with the choice off the
     // value that comes round.
     class CarriedSelectPass : public llvm::PassInfoMixin<CarriedSelectPass>

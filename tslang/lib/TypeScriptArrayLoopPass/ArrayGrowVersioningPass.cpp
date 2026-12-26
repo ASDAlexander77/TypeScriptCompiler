@@ -27,6 +27,8 @@
 #include "llvm/Transforms/Utils/Local.h"
 #include "llvm/Transforms/Utils/ScalarEvolutionExpander.h"
 
+#include <optional>
+
 using namespace llvm;
 
 namespace
@@ -358,8 +360,12 @@ class LoopGrowChecks
         Value *inRange;
         SmallVector<std::pair<CondBrInst *, unsigned>, 2> traps;
         SmallVector<CondBrInst *, 2> trapsOfOthers;
+        BinaryOperator *roomStep;
     };
     SmallVector<Established, 4> established;
+    // carried, an index a constant apart from the latch's value: the step of the counter, which does not wrap in the
+    // loop for inRange (#2526) - said there, so that the loop has a count
+    BinaryOperator *roomStep = nullptr;
     // runsToLatch, for runTogether: the exits the check asked about does not answer for
     SmallVector<CondBrInst *, 2> trapsOfOthers;
 
@@ -370,7 +376,7 @@ class LoopGrowChecks
             return apply(check, inRange);
         }
 
-        established.push_back({check, inRange, traps, trapsOfOthers});
+        established.push_back({check, inRange, traps, trapsOfOthers, roomStep});
         return true;
     }
 
@@ -452,6 +458,19 @@ class LoopGrowChecks
                 check.widened = true;
             }
 
+            // The widening of a counter and a constant, which ScalarEvolution writes as the widened counter plus
+            // the constant where it sees the sum does not wrap (#2526: own's `sext(i + 1) <= len` in a loop that
+            // steps by two): the value widened is the index.
+            auto *widening = dyn_cast<CastInst>(ivValue);
+            auto widenedByCast = false;
+            if (!isa<SCEVAddRecExpr>(rising) && !check.widened && widening &&
+                (widening->getOpcode() == Instruction::SExt || widening->getOpcode() == Instruction::ZExt))
+            {
+                rising = se.getSCEV(widening->getOperand(0));
+                check.widened = true;
+                widenedByCast = true;
+            }
+
             check.iv = dyn_cast<SCEVAddRecExpr>(rising);
             if (!check.iv || check.iv->getLoop() != &loop || !check.iv->isAffine())
             {
@@ -489,8 +508,16 @@ class LoopGrowChecks
             }
 
             // a widened index widens as its comparison reads it
-            if (check.widened &&
-                !(isSignedPredicate(check.predicate) ? isa<SCEVSignExtendExpr>(check.index) : isa<SCEVZeroExtendExpr>(check.index)))
+            auto widenedAsRead = isSignedPredicate(check.predicate) ? isa<SCEVSignExtendExpr>(check.index)
+                                                                    : isa<SCEVZeroExtendExpr>(check.index);
+            if (widenedByCast)
+            {
+                // (a zext of a value that is not negative is its sext too)
+                auto *unsignedCast = dyn_cast<ZExtInst>(widening);
+                widenedAsRead = isSignedPredicate(check.predicate) ? !unsignedCast || unsignedCast->hasNonNeg() : unsignedCast != nullptr;
+            }
+
+            if (check.widened && !widenedAsRead)
             {
                 continue;
             }
@@ -600,7 +627,7 @@ class LoopGrowChecks
     // type's highest (counted: the last index is checked against len on entry in iv's type; carried: with traps,
     // inRange also holds len on entry and the latch's bound below the value whose next one wraps,
     // "array.no.wrap"), so iv + k goes from its first value up to that highest without wrapping for k from -1 up to 1
-    // (`<`) or 0 (`<=`). When the test leaves for none of the values from the lowest the first can be up to that
+    // (`<`) or 0 (`<=`) - and for a lower k under an index that goes up, which stays above its own first value. When the test leaves for none of the values from the lowest the first can be up to that
     // highest, it is not taken in range - nor, whatever the range, in the first iteration, which runs it before
     // what onEntry reads in the preheader.
     bool trapNotTaken(const Check &check, BasicBlock *block)
@@ -638,7 +665,10 @@ class LoopGrowChecks
 
         auto *offset = dyn_cast<SCEVConstant>(se.getMinusSCEV(index, check.iv));
         auto highestOffset = check.predicate == ICmpInst::ICMP_SLT ? 1 : 0;
-        if (!offset || offset->getAPInt().getSignificantBits() > 2 || offset->getAPInt().getSExtValue() < -1 ||
+        // (below the check's index by a constant: `i` under the check of `o[i + 1]` in a loop that steps by two - no
+        // lower than the index's first value, which the test of the values below reads)
+        auto lowestOffset = check.step > 0 ? -1024 : -1;
+        if (!offset || offset->getAPInt().getSignificantBits() > 12 || offset->getAPInt().getSExtValue() < lowestOffset ||
             offset->getAPInt().getSExtValue() > highestOffset)
         {
             return false;
@@ -689,6 +719,7 @@ class LoopGrowChecks
     // the loop runs a known number of times: its last index against len on entry
     Value *counted(const Check &check)
     {
+        roomStep = nullptr;
         // (an index with no no-wrap flag - `i * m + j`, an s32 sum that may wrap - is one too: the test below that
         // its first value is not above its last holds only if it did not wrap, #1845)
         auto isSigned = isSignedPredicate(check.predicate);
@@ -857,8 +888,106 @@ class LoopGrowChecks
     // may have grown the array, where GVN carried the length's address round the loop and not the length - and
     // both stay what they were on entry while the loop is in range (collect, readsKept). Then the latch lets in
     // only indexes below the bound on entry, and they are in range when that bound is no more than len on entry.
+    // What the check's next index is ahead of the value the latch compares, where that is a constant other than
+    // none:
+    // - both in one type;
+    // - both widened as signed values, the latch's with a constant added (`i + 1 < a.length`): what the narrow
+    //   values are apart, less that constant - they are that far apart while neither wraps;
+    // - (narrowLatch) the latch on a narrower value than the check's count, which does not wrap: IndVarSimplify
+    //   widened the count for the check and left the latch on `trunc(count) + k`.
+    std::optional<int64_t> aheadOfLatch(const Check &check, const SCEV *nextIndex, const SCEV *nextIv, const SCEV *nextScev,
+                                        PHINode *lenPhi, TruncInst *truncated, bool &narrowLatch)
+    {
+        if (!isSignedPredicate(check.predicate) || check.step < 1)
+        {
+            return std::nullopt;
+        }
+
+        auto apart = [&](const SCEV *left, const SCEV *right) -> std::optional<int64_t> {
+            auto *constant = dyn_cast<SCEVConstant>(se.getMinusSCEV(left, right));
+            if (!constant || constant->getAPInt().getSignificantBits() > 12)
+            {
+                return std::nullopt;
+            }
+
+            return constant->getAPInt().getSExtValue();
+        };
+
+        // the latch's value as `sext(narrow) + constant`: what the check's narrow index is ahead of it
+        auto aheadOfWidened = [&]() -> std::optional<int64_t> {
+            int64_t added = 0;
+            auto *latchValue = nextScev;
+            if (auto *sum = dyn_cast<SCEVAddExpr>(latchValue); sum && sum->getNumOperands() == 2)
+            {
+                if (auto *constant = dyn_cast<SCEVConstant>(sum->getOperand(0));
+                    constant && constant->getAPInt().getSignificantBits() <= 12)
+                {
+                    added = constant->getAPInt().getSExtValue();
+                    latchValue = sum->getOperand(1);
+                }
+            }
+
+            auto *widened = dyn_cast<SCEVSignExtendExpr>(latchValue);
+            if (!widened || widened->getOperand()->getType() != nextIv->getType())
+            {
+                return std::nullopt;
+            }
+
+            if (auto narrowApart = apart(nextIv, widened->getOperand()))
+            {
+                return *narrowApart - added;
+            }
+
+            return std::nullopt;
+        };
+
+        std::optional<int64_t> ahead;
+        auto narrow = false;
+        // (none ahead is a case of its own where no other form takes the latch)
+        auto noneIsOne = false;
+        if (nextScev->getType() == nextIndex->getType())
+        {
+            ahead = apart(nextIndex, nextScev);
+            if (!ahead && isa<SCEVSignExtendExpr>(nextIndex) && cast<SCEVSignExtendExpr>(nextIndex)->getOperand() == nextIv)
+            {
+                ahead = aheadOfWidened();
+            }
+        }
+        else if (nextIndex == nextIv && !truncated && !check.widened &&
+                 se.getTypeSizeInBits(nextScev->getType()) > se.getTypeSizeInBits(nextIv->getType()))
+        {
+            // the check in the index's own type - its length a value another store's growth left in a phi - under
+            // the latch's wider comparison
+            ahead = aheadOfWidened();
+            noneIsOne = true;
+        }
+        else if (!truncated && !check.widened && traps.empty() && check.iv->hasNoSignedWrap() &&
+                 se.getTypeSizeInBits(nextScev->getType()) < se.getTypeSizeInBits(nextIv->getType()))
+        {
+            ahead = apart(se.getTruncateExpr(nextIv, nextScev->getType()), nextScev);
+            narrow = true;
+        }
+
+        if (!ahead || (*ahead == 0 && !noneIsOne) || *ahead > 1024 || *ahead < -1024)
+        {
+            return std::nullopt;
+        }
+
+        // The latch's bound is the array's own length (an in-place swap of pairs under `i + 1 < a.length`): the
+        // index is in range when it is not ahead of the value the latch let in below that length.
+        if (lenPhi && (*ahead > 0 || narrow))
+        {
+            return std::nullopt;
+        }
+
+        narrowLatch |= narrow;
+        return ahead;
+    }
+
     Value *carried(const Check &check)
     {
+        roomStep = nullptr;
+        BinaryOperator *stepOfCounter = nullptr;
         auto *lenPhi = dyn_cast<PHINode>(check.len);
         auto *truncated = dyn_cast<TruncInst>(check.len);
         if (truncated)
@@ -905,6 +1034,12 @@ class LoopGrowChecks
             // the side that is not the index
             auto isIndex = [&](Value *value) {
                 auto *scev = se.getSCEV(value);
+                // (`i + 1 < a.length`: the widened index and a constant)
+                if (auto *sum = dyn_cast<SCEVAddExpr>(scev); sum && sum->getNumOperands() == 2 && isa<SCEVConstant>(sum->getOperand(0)))
+                {
+                    scev = sum->getOperand(1);
+                }
+
                 if (auto *extended = dyn_cast<SCEVIntegralCastExpr>(scev);
                     extended && isa<SCEVSignExtendExpr, SCEVZeroExtendExpr>(extended))
                 {
@@ -930,6 +1065,10 @@ class LoopGrowChecks
         auto latchPredicate = latchCompare->getPredicate();
         // the latch compares a narrower index than the check's (below)
         auto narrowLatch = false;
+        // the check's index is the latch's value and this much (#2525: `o[i + 1]` under a latch on `i`, or `o[i]`
+        // under one on `i + 1`)
+        int64_t indexAhead = 0;
+        auto apartFromLatch = false;
         Value *next = nullptr;
         if (latchCompare->getOperand(1) == bound)
         {
@@ -998,6 +1137,34 @@ class LoopGrowChecks
 
                 narrowLatch = true;
             }
+            else if (auto ahead = aheadOfLatch(check, nextIndex, nextIv, nextScev, lenPhi, truncated, narrowLatch))
+            {
+                // The check's index and the latch's value step together, a constant apart (#2525, #2526): in one
+                // type, or the latch on the truncation of a count that does not wrap. The first values are far
+                // enough from the ends of the narrower type, and the latch lets in a value below its bound, which
+                // leaves that value's step and what the index is ahead their room (both asked on entry, below):
+                // the values do not wrap, and the index is below the bound and what it is ahead - no more than
+                // len, asked on entry too.
+                // (A trap is on an index no more than one above the check's, which len bounds: trapNotTaken.)
+                indexAhead = *ahead;
+                apartFromLatch = true;
+                // the counter's step: the check's next index, or the latch's value
+                for (auto &phi : header->phis())
+                {
+                    auto *step = dyn_cast<BinaryOperator>(phi.getIncomingValueForBlock(latch));
+                    if (!step || step->getOpcode() != Instruction::Add || step->getOperand(0) != &phi ||
+                        !isa<ConstantInt>(step->getOperand(1)) || step->getType() != nextIv->getType())
+                    {
+                        continue;
+                    }
+
+                    auto *stepped = se.getSCEV(step);
+                    if (stepped == nextIv || stepped == se.getMinusSCEV(nextIv, se.getConstant(nextIv->getType(), indexAhead, true)))
+                    {
+                        stepOfCounter = step;
+                    }
+                }
+            }
             else if (nextScev != nextIndex)
             {
                 // The loop counts in a wider type than the check's index, which is the count truncated (#2491: a
@@ -1045,9 +1212,25 @@ class LoopGrowChecks
                 auto *nextIv = check.iv->getPostIncExpr(se);
                 if (next->getType() == nextIv->getType())
                 {
-                    if (!se.getMinusSCEV(nextIv, nextScev)->isOne())
+                    auto *above = dyn_cast<SCEVConstant>(se.getMinusSCEV(nextIv, nextScev));
+                    if (!above || above->getAPInt().abs().ugt(1024))
                     {
                         return nullptr;
+                    }
+
+                    if (!above->isOne())
+                    {
+                        // (#2526, the second store of a pair, `i + 2 <= len` under a latch on `i + 2 < n`, or
+                        // the first under one on `i + 3 < n`: the index is the value the latch let in and a
+                        // constant, so the bound and that constant, less one, is no more than len - with the
+                        // room of an index a constant apart)
+                        if (!isSigned)
+                        {
+                            return nullptr;
+                        }
+
+                        indexAhead = above->getAPInt().getSExtValue() - 1;
+                        apartFromLatch = true;
                     }
                 }
                 else
@@ -1101,12 +1284,29 @@ class LoopGrowChecks
         IRBuilder<> builder(preheader->getTerminator());
         Value *lenOnEntry;
         Value *boundCovered = nullptr;
+        // apartFromLatch: the bound leaves the counter's step, and what the index is apart from the latch's value
+        // (1024 at most), their room in the narrower of the index's type and the latch's, and so does the first index
+        auto roomUnder = [&](Value *bound) -> Value * {
+            auto *wideType = builder.getInt64Ty();
+            auto bits = std::min<unsigned>(ivType->getIntegerBitWidth(), next->getType()->getIntegerBitWidth());
+            auto highest = APInt::getSignedMaxValue(bits).getSExtValue() - check.step - 1024;
+            auto lowest = APInt::getSignedMinValue(bits).getSExtValue() + 1024;
+            auto *wideStart = builder.CreateSExt(start, wideType);
+            auto *room = builder.CreateICmpSLE(builder.CreateSExt(bound, wideType), ConstantInt::getSigned(wideType, highest));
+            room = builder.CreateAnd(room, builder.CreateICmpSLE(wideStart, ConstantInt::getSigned(wideType, highest)));
+            return builder.CreateAnd(room, builder.CreateICmpSGE(wideStart, ConstantInt::getSigned(wideType, lowest)));
+        };
         if (lenPhi)
         {
             lenOnEntry = lenPhi->getIncomingValueForBlock(preheader);
             if (truncated)
             {
                 lenOnEntry = builder.CreateTrunc(lenOnEntry, ivType);
+            }
+
+            if (apartFromLatch)
+            {
+                boundCovered = roomUnder(lenOnEntry);
             }
         }
         else
@@ -1132,6 +1332,10 @@ class LoopGrowChecks
                     boundOnEntry = builder.CreateSExt(boundOnEntry, lenOnEntry->getType());
                     boundCovered = roomLeft;
                 }
+                else if (apartFromLatch)
+                {
+                    // (compared in 64 bits, below)
+                }
                 else if (check.widened && !truncated && boundBits == ivType->getIntegerBitWidth())
                 {
                     // (own's check widens the index, and the latch compares it as it is: the bound widened the same)
@@ -1146,8 +1350,22 @@ class LoopGrowChecks
 
             // `next < bound` and `bound <= len`, `next <= bound` and `bound <= len`: the index the latch lets in
             // is in range
-            auto *covered = builder.CreateICmp(isSigned ? ICmpInst::ICMP_SLE : ICmpInst::ICMP_ULE, boundOnEntry,
-                                               lenOnEntry, "array.bound.covered");
+            Value *covered;
+            if (apartFromLatch)
+            {
+                // (in 64 bits: the sum does not wrap)
+                auto *wideType = builder.getInt64Ty();
+                auto *wideBound = builder.CreateSExt(boundOnEntry, wideType);
+                covered = builder.CreateICmpSLE(builder.CreateAdd(wideBound, ConstantInt::getSigned(wideType, std::max<int64_t>(indexAhead, 0))),
+                                                builder.CreateSExt(lenOnEntry, wideType), "array.bound.covered");
+                covered = builder.CreateAnd(covered, roomUnder(boundOnEntry));
+            }
+            else
+            {
+                covered = builder.CreateICmp(isSigned ? ICmpInst::ICMP_SLE : ICmpInst::ICMP_ULE, boundOnEntry, lenOnEntry,
+                                             "array.bound.covered");
+            }
+
             boundCovered = boundCovered ? builder.CreateAnd(boundCovered, covered) : covered;
         }
 
@@ -1221,6 +1439,7 @@ class LoopGrowChecks
             }
         }
 
+        roomStep = stepOfCounter;
         return inRange;
     }
 
@@ -1660,6 +1879,22 @@ class LoopGrowChecks
         auto *entered = atEntry.CreateFreeze(inRange, "array.in.range.fr");
         ts::enterEither(preheader, entered, inRangePreheader, copy->getLoopPreheader(), dt);
         entryBranch = cast<CondBrInst>(preheader->getTerminator());
+
+        // (after the copy was made: the copy's step may wrap)
+        if (others)
+        {
+            for (auto &each : established)
+            {
+                if (each.roomStep)
+                {
+                    each.roomStep->setHasNoSignedWrap(true);
+                }
+            }
+        }
+        else if (roomStep)
+        {
+            roomStep->setHasNoSignedWrap(true);
+        }
         entryInRange = inRange;
 
         SmallSetVector<Instruction *, 8> settled;
