@@ -2303,6 +2303,21 @@ llvm::Value *skippedRead(llvm::Module &device, llvm::Type *type)
     return llvm::ConstantExpr::getPointerBitCastOrAddrSpaceCast(dummy, type);
 }
 
+// the zeroes a read past an array's end reads
+llvm::GlobalVariable *zeroSlotOf(llvm::Module &device)
+{
+    auto zeroSlot = device.getGlobalVariable("__tslang_gpu_zeroes", true);
+    if (!zeroSlot)
+    {
+        auto slotType = llvm::ArrayType::get(llvm::Type::getInt8Ty(device.getContext()), ZERO_SLOT_BYTES);
+        zeroSlot = new llvm::GlobalVariable(device, slotType, true, llvm::GlobalValue::InternalLinkage,
+                                            llvm::ConstantAggregateZero::get(slotType), "__tslang_gpu_zeroes");
+        zeroSlot->setAlignment(llvm::Align(16));
+    }
+
+    return zeroSlot;
+}
+
 void guardBarrierKernels(llvm::Module &device, const std::set<std::string> &kernelNames)
 {
     llvm::SmallVector<llvm::Function *> barrierKernels;
@@ -2480,6 +2495,23 @@ void guardBarrierKernels(llvm::Module &device, const std::set<std::string> &kern
                 runs = builder.CreateAnd(runs, builder.CreateOr(active, builder.CreateCall(isShared, {data})),
                                          "gpu.writes");
             }
+            else if (access->getType()->isSingleValueType() &&
+                     device.getDataLayout().getTypeStoreSize(access->getType()) <= ZERO_SLOT_BYTES)
+            {
+                // a read is made always, past the end of the array's first element, and what it gives is then 0: in a
+                // branch around it the data's load was made at each read, not once before a loop (#2539;
+                // recordKernelFaults does so with zeroes to read). An element of the same array, as a pointer that
+                // may be into shared memory or to the zeroes is one the GPU has to look up; only an array of none
+                // reads the zeroes, and a gpuShared array's length is a constant
+                auto read = llvm::cast<llvm::LoadInst>(access);
+                auto first = builder.CreateSelect(builder.CreateIsNotNull(length), data, zeroSlotOf(device), "gpu.first");
+                read->setOperand(read->getPointerOperandIndex(),
+                                 builder.CreateSelect(runs, pointer, first, "gpu.read.from"));
+                llvm::IRBuilder<> after(read->getNextNode());
+                auto value = after.CreateSelect(runs, read, skippedRead(device, read->getType()), "gpu.guarded");
+                read->replaceUsesWithIf(value, [&](llvm::Use &use) { return use.getUser() != value; });
+                continue;
+            }
 
             auto thenTerminator = llvm::SplitBlockAndInsertIfThen(runs, access->getIterator(), false);
             auto tail = access->getParent();
@@ -2606,7 +2638,6 @@ void recordKernelFaults(llvm::Module &device, const std::set<std::string> &kerne
     llvm::MDBuilder metadata(context);
     auto faultScope = metadata.createAnonymousAliasScope(metadata.createAnonymousAliasScopeDomain("tslang.gpu.fault"));
     auto faultScopes = llvm::MDNode::get(context, {faultScope});
-    llvm::GlobalVariable *zeroSlot = device.getGlobalVariable("__tslang_gpu_zeroes", true);
     auto notFault = [&](llvm::Instruction *access) {
         access->setMetadata(llvm::LLVMContext::MD_noalias,
                             llvm::MDNode::concatenate(access->getMetadata(llvm::LLVMContext::MD_noalias), faultScopes));
@@ -2680,17 +2711,9 @@ void recordKernelFaults(llvm::Module &device, const std::set<std::string> &kerne
                 // branched to: the data's load, used on the way the loop always goes, is then made once before
                 // the loop (in a branch around the read it was made at each one: a matrix * vector kernel ran 1.6
                 // times as long on NVIDIA, 2.1 times on Intel)
-                if (!zeroSlot)
-                {
-                    auto slotType = llvm::ArrayType::get(llvm::Type::getInt8Ty(context), ZERO_SLOT_BYTES);
-                    zeroSlot = new llvm::GlobalVariable(device, slotType, true, llvm::GlobalValue::InternalLinkage,
-                                                        llvm::ConstantAggregateZero::get(slotType), "__tslang_gpu_zeroes");
-                    zeroSlot->setAlignment(llvm::Align(16));
-                }
-
                 auto read = llvm::cast<llvm::LoadInst>(access);
                 read->setOperand(read->getPointerOperandIndex(),
-                                 builder.CreateSelect(inside, pointer, zeroSlot, "gpu.read.from"));
+                                 builder.CreateSelect(inside, pointer, zeroSlotOf(device), "gpu.read.from"));
                 auto after = read->getIterator();
                 if (read->getType()->isPointerTy())
                 {
