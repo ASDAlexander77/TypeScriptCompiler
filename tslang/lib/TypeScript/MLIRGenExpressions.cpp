@@ -1212,6 +1212,14 @@ namespace mlirgen
 
     static bool isAccessorValue(mlir::Value value)
     {
+        // (an element of a Float32Array read as a number is its accessor under a cast, #2553)
+        if (auto castOp = value.getDefiningOp<mlir_ts::CastOp>();
+            castOp && castOp.getIn().getDefiningOp()
+            && mlir::isa<mlir_ts::ThisIndexAccessorOp, mlir_ts::ThisIndirectIndexAccessorOp>(castOp.getIn().getDefiningOp()))
+        {
+            return true;
+        }
+
         auto *defOp = value.getDefiningOp();
         return defOp && mlir::isa<mlir_ts::AccessorOp, mlir_ts::ThisAccessorOp, mlir_ts::ThisIndirectAccessorOp,
                                   mlir_ts::ThisIndexAccessorOp, mlir_ts::ThisIndirectIndexAccessorOp,

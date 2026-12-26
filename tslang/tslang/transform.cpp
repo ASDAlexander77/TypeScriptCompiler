@@ -90,6 +90,8 @@
 #include "TypeScript/Pass/NumberToIntPass.h"
 #include "TypeScript/Pass/HeldObjectLoadsPass.h"
 #include "TypeScript/Pass/SearchLoopCounterPass.h"
+#include "TypeScript/Pass/ScaledIndexWindowPass.h"
+#include "TypeScript/Pass/ConvergingIndexPass.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
 #include "llvm/Transforms/Utils/CallPromotionUtils.h"
 #include "llvm/Analysis/InstructionSimplify.h"
@@ -1770,6 +1772,19 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
             // a view's store, array and data pointer behind a window test that stays (an index that is not the
             // counter): read once in front of the loop (#2548)
             fpm.addPass(ts::HeldObjectLoadsPass(held));
+            // an index that is the counter times a constant: a copy of the loop without its window tests, for
+            // a count that keeps it inside (#2556)
+            fpm.addPass(ts::ScaledIndexWindowPass());
+            fpm.addPass(llvm::SimplifyCFGPass());
+            fpm.addPass(llvm::InstCombinePass());
+            // (once more: without its test against 0 an index's count is read in every round, so it can be read
+            // in front of the loop under own and none too, and the test against it goes the same way)
+            fpm.addPass(ts::HeldObjectLoadsPass(held));
+            fpm.addPass(ts::ScaledIndexWindowPass());
+            // a binary search: the middle of two values that close in on each other stays between them (#2556)
+            fpm.addPass(ts::ConvergingIndexPass());
+            fpm.addPass(llvm::SimplifyCFGPass());
+            fpm.addPass(llvm::InstCombinePass());
             // a maximum, a minimum, a sum under a test: off the select on the value that comes round (#2517)
             fpm.addPass(ts::CarriedSelectPass());
             // `s = (s + a[i]) | 0` over numbers: the sum comes round as an integer, a whole element is added as one (#2516)

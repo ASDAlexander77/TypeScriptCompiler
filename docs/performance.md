@@ -142,6 +142,25 @@ What it is worth, 4096 elements, ms (Node 26 beside it):
 | `o[i] = Math.trunc(a[i] * 3)` | 26.5 | 14.0 | 32.9 |
 | `o[i] = Math.round(a[i] * 3)` | 65.4 | 23.3 | 71.6 |
 
+## Float32Array: numbers when read, floats when stored
+
+An element read from a `Float32Array` is a number, as in JavaScript: `f[i] * 3` is worked out in double precision
+and gives what Node gives, and only a store into the array rounds to a float. The same for the variable of
+`for (const v of floats)` and for a variable given no type (`const x = f[i]`).
+
+One operation stored straight back - `o[i] = a[i] * b[i]` - rounds to the same float either way, and the loop stays
+one over vectors of floats. Two or more - `o[i] = a[i] * b[i] + c[i]` - are worked out in doubles, vectors half as
+wide. Where the speed matters more than the last digits, say that the values are floats:
+
+```ts
+for (let i = 0; i < o.length; i++) {
+    const x: f32 = a[i], y: f32 = b[i], z: f32 = c[i];
+    o[i] = x * y + z;       // single precision, vectors of floats
+}
+```
+
+An array declared `f32[]` holds floats and its elements are read as floats: nothing changes there.
+
 ## Building a string
 
 A string's length is in front of its text, so `s.length` is a read (#2424). It shares the 8 bytes every heap
