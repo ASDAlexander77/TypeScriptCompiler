@@ -1293,7 +1293,9 @@ gpuFree(vel);
   copy, which is the one thing to watch for inside `gpuBatch`.
 - `GpuArray<number>` is a type like any other: a variable, a class's field, a parameter, a closure's capture.
 - It is made on the GPU the program's kernels run on (the first launch's choice, made now if no launch came
-  first), so a program that launches no kernel cannot make one. Under `-mm=own` its owner's
+  first). A file that launches no kernel can make one for a kernel another file launches - `gpuArray` in
+  `main.ts`, `gpuLaunch` in a file it imports: it is made on the GPU a kernel already ran on, or on the first
+  GPU there is, which the kernels then take first. Under `-mm=own` its owner's
   drop gives its GPU memory back, as rc's last reference does.
 - With `TSLANG_GPU_PROFILE=1`, `gpuArray`, `gpuRead` and `gpuWrite` print what they copied, a launch with
   `GpuArray`s only shows `in 0.0 MB` and `out 0.0 MB`, and the GPU memory of collected ones is said when it is
