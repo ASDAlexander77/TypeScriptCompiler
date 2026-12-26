@@ -67,6 +67,7 @@
 #include "TypeScript/Pass/ArrayGrowVersioningPass.h"
 #include "TypeScript/Pass/ArrayNestAliasPass.h"
 #include "TypeScript/Pass/ArrayLoopEntryPass.h"
+#include "TypeScript/Pass/CountedStepNoWrapPass.h"
 #include "TypeScript/Pass/ArrayLoopIntBoundPass.h"
 #include "TypeScript/Pass/ArrayRangeCheckFormPass.h"
 #include "TypeScript/Pass/CharCodeAtPass.h"
@@ -1546,6 +1547,8 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
             {
                 fpm.addPass(ts::IntegerSumPass());
                 fpm.addPass(ts::CharacterTextPass());
+                // a counter's step does not wrap below the loop's test: said before JumpThreading copies the step
+                fpm.addPass(ts::CountedStepNoWrapPass());
             }
         });
 
