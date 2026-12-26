@@ -296,27 +296,7 @@ bool version(const NumberBound &found, Function &function, LoopInfo &loopInfo, D
         // An exit it leaves behind - the negative-index test of a store, which nsw makes false - keeps grow-check
         // splitting from the loop. Only branches that stay in the loop are folded, the dropped successor with
         // another way in, or an exit in no loop: every loop keeps its blocks.
-        for (auto *block : loop.blocks())
-        {
-            auto *branch = dyn_cast<CondBrInst>(block->getTerminator());
-            auto *known = branch ? dyn_cast<ConstantInt>(branch->getCondition()) : nullptr;
-            if (!known)
-            {
-                continue;
-            }
-
-            auto *taken = branch->getSuccessor(known->isOne() ? 0 : 1);
-            auto *dropped = branch->getSuccessor(known->isOne() ? 1 : 0);
-            if (taken == dropped || !loop.contains(taken) ||
-                (dropped->getSinglePredecessor() == block && (loop.contains(dropped) || loopInfo.getLoopFor(dropped))))
-            {
-                continue;
-            }
-
-            dropped->removePredecessor(block);
-            UncondBrInst::Create(taken, branch->getIterator());
-            branch->eraseFromParent();
-        }
+        ts::foldKnownBranches(loop, loopInfo);
 
         dt.recalculate(function);
         se.forgetLoop(&loop);

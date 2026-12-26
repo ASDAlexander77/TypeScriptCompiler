@@ -81,6 +81,7 @@
 #include "TypeScript/Pass/IntegerSumPass.h"
 #include "TypeScript/Pass/WholeAddendPass.h"
 #include "TypeScript/Pass/CarriedSelectPass.h"
+#include "TypeScript/Pass/CountersMeetPass.h"
 #include "TypeScript/Pass/LibraryMathPass.h"
 #include "TypeScript/Pass/FastReductionsPass.h"
 #include "TypeScript/Pass/NarrowStoredValuePass.h"
@@ -1633,6 +1634,8 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
             // a loop bounded by a `number`: a copy comparing integers, which has a trip count, for every bound
             // where that says the same
             fpm.addPass(ts::ArrayLoopIntBoundPass());
+            // two counters toward each other: both s32, between their starts (#2524)
+            fpm.addPass(ts::CountersMeetPass());
             // a loop whose element writes may grow the array: when the array is long enough on entry, a copy
             // with no growth, which the pass makes itself
             fpm.addPass(ts::ArrayGrowVersioningPass());
