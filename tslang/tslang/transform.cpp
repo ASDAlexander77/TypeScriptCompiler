@@ -92,6 +92,7 @@
 #include "TypeScript/Pass/SearchLoopCounterPass.h"
 #include "TypeScript/Pass/ScaledIndexWindowPass.h"
 #include "TypeScript/Pass/ConvergingIndexPass.h"
+#include "TypeScript/Pass/ConstructorFieldsPass.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
 #include "llvm/Transforms/Utils/CallPromotionUtils.h"
 #include "llvm/Analysis/InstructionSimplify.h"
@@ -1710,6 +1711,17 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
             }
         });
         auto fastReductions = compileOptions.fastReductions;
+        // after the inliner: what a constructor left as a call stores in the fields of `this`, stored again after
+        // the call, and read from there by what follows (#2557)
+        pb.registerOptimizerEarlyEPCallback([](llvm::ModulePassManager &pm, llvm::OptimizationLevel level, llvm::ThinOrFullLTOPhase) {
+            if (level != llvm::OptimizationLevel::O2 && level != llvm::OptimizationLevel::O3)
+            {
+                return;
+            }
+
+            pm.addPass(ts::ConstructorFieldsPass());
+        });
+
         pb.registerVectorizerStartEPCallback([loopSplitting, fastReductions,
                                               held = compileOptions.memoryModel == MemoryModelGC ||
                                                      compileOptions.memoryModel == MemoryModelRC](llvm::FunctionPassManager &fpm, llvm::OptimizationLevel level) {
