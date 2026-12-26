@@ -13,7 +13,9 @@ namespace ts
     // `== n` started below n. For an innermost loop with that one exit and nothing in it that may not return,
     // this pass writes `assume(start < n)` in its preheader. Also IRCE itself hides the test: splitting the loop
     // above puts a join between that loop's test and this one, so the assumption is written whether or not the
-    // test is in sight now. With `remove` the pass takes its assumptions out again, once the loops are split.
+    // test is in sight now; and for a loop that does not say it (one with a `break`, or a call), the test in
+    // sight now is written down the same way. With `remove` the pass takes its assumptions out again, once the
+    // loops are split.
     class ArrayLoopEntryPass : public llvm::PassInfoMixin<ArrayLoopEntryPass>
     {
         bool remove;

@@ -18,20 +18,22 @@ namespace
 // marks the assumptions this pass wrote, for the pass that takes them out
 const char *LOOP_ENTERED = "tslang.loop.entered";
 
-// the loop is left only from its latch, when `counter + 1 == bound`: the counter's start, the bound and whether
-// the counter's step has no signed wrap (otherwise no unsigned wrap)
+// the loop's latch leaves it when `counter + 1` reaches the bound: the counter's start, the bound, whether the
+// counter's step has no signed wrap (otherwise no unsigned wrap), and whether the latch tests `==` and is the
+// loop's only way out
 struct CountedExit
 {
     Value *start = nullptr;
     Value *bound = nullptr;
     bool isSigned = false;
+    bool onlyAtBound = false;
 };
 
 bool countedExit(Loop &loop, CountedExit &result)
 {
     auto *preheader = loop.getLoopPreheader();
     auto *latch = loop.getLoopLatch();
-    if (!preheader || !latch || loop.getExitingBlock() != latch)
+    if (!preheader || !latch)
     {
         return false;
     }
@@ -50,16 +52,18 @@ bool countedExit(Loop &loop, CountedExit &result)
         return false;
     }
 
-    // left when the two are equal
-    auto leavesOnTrue = !loop.contains(branch->getSuccessor(0));
-    if (predicate != (leavesOnTrue ? ICmpInst::ICMP_EQ : ICmpInst::ICMP_NE))
-    {
-        return false;
-    }
-
     if (!loop.isLoopInvariant(bound))
     {
         std::swap(next, bound);
+        predicate = ICmpInst::getSwappedPredicate(predicate);
+    }
+
+    // left when the two are equal, or goes on while the counter is below the bound
+    auto leavesOnTrue = !loop.contains(branch->getSuccessor(0));
+    auto goesOnWhile = leavesOnTrue ? ICmpInst::getInversePredicate(predicate) : ICmpInst::Predicate(predicate);
+    if (goesOnWhile != ICmpInst::ICMP_NE && goesOnWhile != ICmpInst::ICMP_SLT && goesOnWhile != ICmpInst::ICMP_ULT)
+    {
+        return false;
     }
 
     auto *step = dyn_cast<BinaryOperator>(next);
@@ -79,7 +83,8 @@ bool countedExit(Loop &loop, CountedExit &result)
 
     result.start = counter->getIncomingValueForBlock(preheader);
     result.bound = bound;
-    result.isSigned = step->hasNoSignedWrap();
+    result.isSigned = goesOnWhile == ICmpInst::ICMP_NE ? step->hasNoSignedWrap() : goesOnWhile == ICmpInst::ICMP_SLT;
+    result.onlyAtBound = goesOnWhile == ICmpInst::ICMP_NE && loop.getExitingBlock() == latch;
     return result.start != nullptr;
 }
 
@@ -134,15 +139,22 @@ PreservedAnalyses ts::ArrayLoopEntryPass::run(Function &F, FunctionAnalysisManag
         {
             // a loop of one block has no test for IRCE to take out
             CountedExit exit;
-            if (!loop->isInnermost() || loop->getNumBlocks() < 2 || !countedExit(*loop, exit) || !alwaysGoesOn(*loop))
+            if (!loop->isInnermost() || loop->getNumBlocks() < 2 || !countedExit(*loop, exit))
             {
                 continue;
             }
 
-            // (not `isLoopEntryGuardedByCond`: the test it finds above the loop is the one IRCE's split of the loop
-            // before this one puts behind a join)
             auto predicate = exit.isSigned ? ICmpInst::ICMP_SLT : ICmpInst::ICMP_ULT;
-            if (se.isKnownPredicate(predicate, se.getSCEV(exit.start), se.getSCEV(exit.bound)))
+            auto *start = se.getSCEV(exit.start);
+            auto *bound = se.getSCEV(exit.bound);
+            if (se.isKnownPredicate(predicate, start, bound))
+            {
+                continue;
+            }
+
+            // the loop says so itself, or - a loop with a `break`, a call in it, a `<` kept in its latch - the
+            // test is in sight above it now: IRCE's split of the loop before this one puts it behind a join
+            if (!(exit.onlyAtBound && alwaysGoesOn(*loop)) && !se.isLoopEntryGuardedByCond(loop, predicate, start, bound))
             {
                 continue;
             }
