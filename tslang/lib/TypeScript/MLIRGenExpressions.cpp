@@ -6476,6 +6476,106 @@ namespace mlirgen
         return true;
     }
 
+    // `String.fromCharCode(code)` with one code is, as source:
+    //
+    //     const u = code & 0xFFFF;
+    //     u < 128 ? <string><char>u : String.fromCharCode(u)
+    //
+    // The library's function takes any number of codes, so one code was put into an array made for the call, and the
+    // function made a string of one character: three blocks and a call for `s += String.fromCharCode(c)` (#2566). A
+    // character is a value, its text is one of a table's, and an append of it writes the byte into the text being
+    // built (CharacterTextPass). A code of 128 and above takes more than one byte and is the library's still.
+    bool MLIRGenImpl::characterOfCode(CallExpression callExpression, const GenContext &genContext, ValueOrLogicalResult &result)
+    {
+        constexpr auto hiddenPrefix = ".char_code";
+        if (callExpression->arguments.size() != 1 || callExpression->questionDotToken || callExpression->typeArguments.size() > 0 ||
+            callExpression->expression != SyntaxKind::PropertyAccessExpression)
+        {
+            return false;
+        }
+
+        auto access = callExpression->expression.as<PropertyAccessExpression>();
+        if (access->questionDotToken || access->name != SyntaxKind::Identifier || access->expression != SyntaxKind::Identifier ||
+            MLIRHelper::getName(access->name.as<Identifier>()) != "fromCharCode" ||
+            MLIRHelper::getName(access->expression.as<Identifier>()) != "String")
+        {
+            return false;
+        }
+
+        auto argument = callExpression->arguments[0];
+        // (the call this one makes for a code of more than one byte)
+        if (argument == SyntaxKind::SpreadElement ||
+            (argument == SyntaxKind::Identifier && StringRef(MLIRHelper::getName(argument.as<Identifier>())).starts_with(hiddenPrefix)))
+        {
+            return false;
+        }
+
+        // where a variable of the compiler's can be declared, as for a chain of array methods
+        if (!genContext.funcOp || genContext.funcOp == genContext.rootStatementsFuncOp || genContext.allocateVarsOutsideOfOperation ||
+            genContext.allocateVarsInContextThis)
+        {
+            return false;
+        }
+
+        // the library's String, not a class or a variable of the program's with that name
+        auto ownerType = evaluate(access->expression.as<Expression>(), genContext);
+        auto ownerClass = dyn_cast_or_null<mlir_ts::ClassType>(ownerType);
+        if (!ownerClass || ownerClass.getName().getValue() != "String")
+        {
+            return false;
+        }
+
+        auto codeType = evaluate(argument, genContext);
+        codeType = codeType ? mth.stripLiteralType(codeType) : codeType;
+        if (!codeType || !(isa<mlir_ts::NumberType>(codeType) || isa<mlir::IntegerType>(codeType)))
+        {
+            return false;
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        auto placed = [&](auto node) {
+            node->pos = callExpression->pos;
+            node->_end = callExpression->_end;
+            return node;
+        };
+
+        auto suffix = std::to_string(charactersOfCodes++);
+        GenContext codeGenContext(genContext);
+        auto typeName = [&](mlir::Type type, StringRef kind) {
+            auto alias = (".CHAR_CODE_" + kind + suffix).str();
+            codeGenContext.typeAliasMap.insert({alias, type});
+            return placed(nf.createTypeReferenceNode(placed(nf.createIdentifier(stows(alias))))).template as<TypeNode>();
+        };
+
+        auto name = hiddenPrefix + suffix;
+        auto ident = [&]() { return placed(nf.createIdentifier(stows(name))); };
+        auto number = [&](int value) { return placed(nf.createNumericLiteral(stows(std::to_string(value)))); };
+
+        auto unit = placed(nf.createBinaryExpression(placed(nf.createParenthesizedExpression(argument)),
+                                                     nf.createToken(SyntaxKind::AmpersandToken), number(0xFFFF)));
+        NodeArray<VariableDeclaration> declarations;
+        declarations.push_back(
+            placed(nf.createVariableDeclaration(ident(), undefined, typeName(builder.getIntegerType(32, true), "INT"), unit)));
+        auto declaration = placed(nf.createVariableStatement(undefined, placed(nf.createVariableDeclarationList(declarations, NodeFlags::Const))));
+        if (failed(mlirGen(declaration.template as<Statement>(), codeGenContext)))
+        {
+            result = mlir::failure();
+            return true;
+        }
+
+        auto character = placed(nf.createTypeAssertion(
+            typeName(getStringType(), "TEXT"), placed(nf.createTypeAssertion(typeName(getCharType(), "CHAR"), ident()))));
+        NodeArray<Expression> arguments;
+        arguments.push_back(ident());
+        auto library = placed(nf.createCallExpression(callExpression->expression, undefined, arguments));
+        library->parent = callExpression->parent;
+        auto either = placed(nf.createConditionalExpression(
+            placed(nf.createBinaryExpression(ident(), nf.createToken(SyntaxKind::LessThanToken), number(128))),
+            nf.createToken(SyntaxKind::QuestionToken), character, nf.createToken(SyntaxKind::ColonToken), library));
+        result = mlirGen(either.template as<Expression>(), codeGenContext);
+        return true;
+    }
+
     ValueOrLogicalResult MLIRGenImpl::mlirGen(CallExpression callExpression, const GenContext &genContext)
     {
         if (auto givenClass = staticCallGivenClass(callExpression, genContext))
@@ -6487,6 +6587,12 @@ namespace mlirgen
         if (fusedArrayChain(callExpression, genContext, fused))
         {
             return fused;
+        }
+
+        ValueOrLogicalResult character(mlir::failure());
+        if (characterOfCode(callExpression, genContext, character))
+        {
+            return character;
         }
 
         auto callExpr = callExpression->expression.as<Expression>();

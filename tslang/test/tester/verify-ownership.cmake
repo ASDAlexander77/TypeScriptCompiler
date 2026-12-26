@@ -95,6 +95,7 @@ set(not_compilable_alone
     00array_chain_one_loop_dl.ts
     00constructor_fields_dl.ts
     00number_text_local_dl.ts
+    00from_char_code_one_dl.ts
     00converging_index_dl.ts
     00scaled_index_window_dl.ts
     00float32_element_reads_dl.ts
