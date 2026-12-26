@@ -1579,8 +1579,45 @@ static void gpuVtablesWrite(GpuDriver *driver, void *module, const GpuVtable *vt
         written[writtenCount++] = module;
 }
 
+// the GPU a GpuArray was made on with no table of kernels
+static GpuDriver *gpuArrayDriver = NULL;
+
 static GpuDriver *gpuChoose(const TsGpuImage *images, int32_t imageCount, void **module)
 {
+    // No table: a GpuArray made in a file of the program that launches no kernel itself (#2535). The GPU the
+    // program's kernels run on, when one of them was launched or an array made before; the first GPU there is
+    // otherwise, in the order the kernels' GPU is chosen in.
+    if (!images)
+    {
+        *module = NULL;
+        if (gpuChosenCount > 0)
+            return gpuChosen[0].driver;
+        if (gpuArrayDriver)
+            return gpuArrayDriver;
+
+        char none[4096] = "";
+        char why[512];
+        int kinds[3];
+        int kindCount = gpuDriverOrder(kinds);
+        for (int o = 0; o < kindCount; o++)
+        {
+            GpuDriver *driver = gpuStart(kinds[o]);
+            if (driver)
+            {
+                if (getenv("TSLANG_GPU_VERBOSE"))
+                    fprintf(stderr, "tslang gpu: a GpuArray made on %s, before a kernel is launched\n", driver->name);
+                gpuArrayDriver = driver;
+                return driver;
+            }
+
+            snprintf(why, sizeof(why), "%s: %s", gpuDriverOf(kinds[o])->name, gpuDriverOf(kinds[o])->reason);
+            gpuAppend(none, sizeof(none), why);
+        }
+
+        fprintf(stderr, "tslang gpu: no GPU here to make a GpuArray on\n%s", none);
+        exit(1);
+    }
+
     for (int i = 0; i < gpuChosenCount; i++)
     {
         if (gpuChosen[i].images == images)
@@ -1594,6 +1631,18 @@ static GpuDriver *gpuChoose(const TsGpuImage *images, int32_t imageCount, void *
     char line[512];
     int order[3];
     int orderCount = gpuDriverOrder(order);
+    // (the GPU a GpuArray was made on before any kernel is tried first: its arrays are what the kernels are given)
+    for (int o = 1; gpuArrayDriver && o < orderCount; o++)
+    {
+        if (gpuDriverOf(order[o]) == gpuArrayDriver)
+        {
+            int kind = order[o];
+            for (; o > 0; o--)
+                order[o] = order[o - 1];
+            order[0] = kind;
+            break;
+        }
+    }
     for (int o = 0; o < orderCount; o++)
     {
         int kind = order[o];

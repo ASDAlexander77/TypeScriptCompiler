@@ -7130,10 +7130,13 @@ static llvm::Error lowerGpuArrayStubs(llvm::Module &module, llvm::Constant *imag
         }
 
         auto made = what == "from" || what == "zeros";
-        if (made && !images && !stub->use_empty())
+        // A file that launches no kernel has no table of kernels to choose the GPU by, but another file of the
+        // program may launch (#2535: the array made here, the kernel in an imported file): no table, and the runtime
+        // takes the GPU the program's kernels run on, or the first one there is.
+        if (made && !images)
         {
-            return makeError("gpuArray makes an array on the GPU the program's kernels run on, and this program "
-                             "launches none (gpuLaunch or gpuReduce a @kernel)");
+            images = llvm::ConstantPointerNull::get(ptr);
+            imageCount = llvm::ConstantInt::get(i32, 0);
         }
 
         llvm::FunctionCallee runtime;
