@@ -42,7 +42,8 @@ jobs:
             options: '--deep'
           - mode: fallback-deep
             options: '--own-fallback --deep'
-    runs-on: ubuntu-22.04
+    # as the Linux test workflow: the Ubuntu release whose package is downloaded most
+    runs-on: ubuntu-24.04
     timeout-minutes: 240
 
     steps:
