@@ -24,13 +24,17 @@ on:
       - 'LICENSE'
       - '.github/**'
   workflow_dispatch:
-  # create-release.yml runs the debug-program legs before it publishes a release
+  # create-release.yml runs it before it publishes a release: Ubuntu 22.04's tests of the compiler
   workflow_call:
     inputs:
       programs:
         description: JSON list of the kinds of test program to run (release, debug)
         type: string
         default: '["release", "debug"]'
+      wasm_legs:
+        description: JSON list of the wasm legs to run (wasm64, emscripten-rc, emscripten-own)
+        type: string
+        default: '["wasm64", "emscripten-rc", "emscripten-own"]'
   schedule:
     # 8:30 and 18:30 UTC:
 #    - cron:  '30 8,18 * * *'
@@ -55,9 +59,11 @@ env:
   SCCACHE_CACHE_SIZE: 4G
 
 # A new push to a pull request cancels the run of its previous commit (as cmake-test-release-win.yml); every
-# other run is a group of its own
+# other run is a group of its own. The group is named here, not by github.workflow: called by
+# create-release.yml, that is the caller's name, the same for this workflow and the Windows one, and
+# one of the two then waited for the other to end.
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('{0}-pr-{1}', github.workflow, github.event.pull_request.number) || format('{0}-run-{1}', github.workflow, github.run_id) }}
+  group: ${{ github.event_name == 'pull_request' && format('test-linux-pr-{0}', github.event.pull_request.number) || format('test-linux-run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # As in the Windows workflow: the compiler is built once, by the build job, and the test jobs then run
@@ -214,6 +220,18 @@ jobs:
         path: ${{ runner.temp }}/sccache
         key: sccache-linux-${{ env.LLVM_FULL_VERSION }}-${{ github.sha }}
 
+    # Nothing here uses it: the read keeps main's wasm-ld cache, which a release's Linux packages wait
+    # for (build-wasm-ld.yml, 40 minutes when it is not there). GitHub drops the caches read longest
+    # ago when the repository's 10 GB are full, and every merge adds this job's sccache cache; read
+    # by every run of this job, wasm-ld's is never the oldest. The key and the path are
+    # build-wasm-ld.yml's: keep them the same.
+    - name: Keep the wasm-ld cache
+      continue-on-error: true
+      uses: actions/cache/restore@v4
+      with:
+        path: __wasm-ld
+        key: wasm-ld-${{ env.LLVM_FULL_VERSION }}-${{ hashFiles('.github/workflows/build-wasm-ld.yml') }}
+
     # One tar, not the tree itself: an artifact loses the files' executable bits, and one of thousands
     # of small files uploads slowly. The object files are left out; nothing the tests run reads them.
     - name: Pack the build for the test jobs
@@ -313,8 +331,9 @@ jobs:
       fail-fast: false
       matrix:
         programs: ${{ fromJSON(inputs.programs || '["release", "debug"]') }}
-        # rc and own only: -mm=none is not tested in CI (see the ctest step)
-        leg: [wasm64, emscripten-rc, emscripten-own]
+        # rc and own only: -mm=none is not tested in CI (see the ctest step). A release leaves wasm64
+        # out: its own wasm job tests wasm32 and wasm64 whole, against the package (create-release.yml)
+        leg: ${{ fromJSON(inputs.wasm_legs || '["wasm64", "emscripten-rc", "emscripten-own"]') }}
     runs-on: ubuntu-22.04
 
     steps:
