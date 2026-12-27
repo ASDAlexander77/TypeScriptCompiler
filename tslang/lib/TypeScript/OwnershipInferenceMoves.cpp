@@ -2378,6 +2378,14 @@ namespace own_inference
                 // others (spec 30)
                 if (placeReleases && placeOnUnmovedEdges(varOp, acquire, retain, taker, assignments, toErase))
                 {
+                    // (until the move the frame holds it here too, see below)
+                    auto index = -1;
+                    if (varOp && varOp.getInitializer() && isOwningVariable(varOp) && !isParameterSlot(varOp, index))
+                    {
+                        setAttrTracked(taker, OWN_KEPT_PARAM_TAKER_ATTR_NAME);
+                        setAttrTracked(varOp, OWN_MOVED_LOCAL_ATTR_NAME);
+                    }
+
                     markBoundMethodsTaking(taker, value);
                     return true;
                 }
@@ -2403,14 +2411,17 @@ namespace own_inference
             run.slotClears.push_back({slot, clearAfter});
         }
 
-        // a local that owns the value it is declared with, moved here, and nowhere given back any more: until the move
-        // the frame holds it, which UnwindReleasePass gives back when a call before the move throws (#2606)
+        // a local that owns its value, moved here, and nowhere given back any more: until the move the frame holds it,
+        // which UnwindReleasePass gives back when a call before the move throws (#2606). Every move of it is marked, the
+        // local where one leaves it so
         auto parameterIndex = -1;
-        if (varOp && varOp.getInitializer() && isOwningVariable(varOp) && assignments.empty() && !clearAfter && !moved.empty() &&
-            !isParameterSlot(varOp, parameterIndex))
+        if (varOp && varOp.getInitializer() && isOwningVariable(varOp) && !isParameterSlot(varOp, parameterIndex))
         {
-            setAttrTracked(varOp, OWN_MOVED_LOCAL_ATTR_NAME);
             setAttrTracked(taker, OWN_KEPT_PARAM_TAKER_ATTR_NAME);
+            if (!clearAfter && !moved.empty())
+            {
+                setAttrTracked(varOp, OWN_MOVED_LOCAL_ATTR_NAME);
+            }
         }
 
         markBoundMethodsTaking(taker, value);

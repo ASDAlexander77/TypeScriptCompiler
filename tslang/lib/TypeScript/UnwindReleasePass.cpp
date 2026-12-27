@@ -1113,7 +1113,114 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
         return aliases;
     }
 
+    // a value with a count of its own, or a number: reading it reads nothing of what it was made from
+    static bool standsAlone(mlir::Value value)
+    {
+        if (mlir::isa<mlir_ts::NumberType, mlir_ts::BooleanType, mlir_ts::ByteType, mlir_ts::CharType, mlir::IntegerType,
+                      mlir::FloatType, mlir::IndexType, mlir_ts::NullType, mlir_ts::UndefinedType>(value.getType()))
+        {
+            return true;
+        }
+
+        auto *op = value.getDefiningOp();
+        return (op && op->hasAttr(OWNED_RESULT_ATTR_NAME)) || llvm::any_of(value.getUsers(), [](mlir::Operation *user) {
+                   return mlir::isa<mlir_ts::RetainOp, mlir_ts::RetainSlotOp>(user);
+               });
+    }
+
+    // does a closure count what it captured? (-mm=own: it may own its box and only borrow what is in it)
+    static bool countsCaptures(mlir::Operation *op)
+    {
+        return op->hasAttr(OWNS_CAPTURE_ATTR_NAME) && !op->hasAttr(OWN_BORROWS_CAPTURES_ATTR_NAME);
+    }
+
+    // the box a slot is a field of, where a closure keeps its captures without a count of its own
+    static mlir::Value borrowingBoxOf(mlir::Value slot)
+    {
+        auto propertyRefOp = slot.getDefiningOp<mlir_ts::PropertyRefOp>();
+        auto boxOp = propertyRefOp ? propertyRefOp.getObjectRef().getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
+        if (!boxOp || !boxOp->hasAttr(CAPTURE_BOX_ATTR_NAME) || llvm::any_of(boxOp->getUsers(), countsCaptures))
+        {
+            return mlir::Value();
+        }
+
+        return boxOp.getResult();
+    }
+
+    // The names of a resource (aliasesOf) and every value read through them that has no count of its own: a field of the
+    // object, a part of that, a cast of it, a closure that borrows it, the box a closure's body is called with. A handler
+    // that uses one of them reads the resource (#2609: `try { f(); } finally { closure(); }`)
+    static llvm::SmallVector<mlir::Value> namesOf(mlir::Value resource)
+    {
+        llvm::SetVector<mlir::Value> names;
+        for (auto alias : aliasesOf(resource))
+        {
+            names.insert(alias);
+        }
+
+        // a closure given back takes its box with it
+        if (auto boundOp = resource.getDefiningOp<mlir_ts::CreateBoundFunctionOp>())
+        {
+            names.insert(boundOp->getOperand(0));
+        }
+
+        for (size_t index = 0; index < names.size(); ++index)
+        {
+            auto name = names[index];
+            for (auto *user : name.getUsers())
+            {
+                if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user))
+                {
+                    auto *next = storeOp->getNextNode();
+                    if (storeOp.getValue() != name ||
+                        (next && mlir::isa<mlir_ts::RetainSlotOp>(next) && next->getOperand(0) == storeOp.getReference()))
+                    {
+                        continue;
+                    }
+
+                    if (auto box = borrowingBoxOf(storeOp.getReference()))
+                    {
+                        names.insert(box);
+                    }
+                    else if (storeOp.getReference().getDefiningOp<mlir_ts::VariableOp>())
+                    {
+                        names.insert(storeOp.getReference());
+                    }
+
+                    continue;
+                }
+
+                auto reads =
+                    mlir::isa<mlir_ts::CastOp, mlir_ts::DialectCastOp, mlir_ts::ValueOp, mlir_ts::OptionalValueOp, mlir_ts::PropertyRefOp,
+                              mlir_ts::ElementRefOp, mlir_ts::PointerOffsetRefOp, mlir_ts::ExtractPropertyOp, mlir_ts::LoadOp>(user) ||
+                    (mlir::isa<mlir_ts::VariableOp>(user) && !user->hasAttr(OWNED_LOCAL_ATTR_NAME)) ||
+                    (mlir::isa<mlir_ts::CaptureOp, mlir_ts::CreateBoundFunctionOp>(user) && !countsCaptures(user));
+                if (reads && user->getNumResults() == 1 &&
+                    (mlir::isa<mlir_ts::CreateBoundFunctionOp>(user) || !standsAlone(user->getResult(0))))
+                {
+                    names.insert(user->getResult(0));
+                }
+            }
+        }
+
+        return names.takeVector();
+    }
+
     // ---- kept parameters ----
+
+    // What the frame holds until one of the ops beside it takes it.
+    struct Kept
+    {
+        mlir::Value value;
+        llvm::SmallVector<mlir::Operation *> takers;
+        // held after this op - or, where it is not the one that makes the value, from it on
+        mlir::Operation *from;
+
+        bool heldAt(mlir::DominanceInfo &dominance, mlir::Operation *op) const
+        {
+            return dominance.properlyDominates(from, op) || (from == op && value.getDefiningOp() != from);
+        }
+    };
 
     // Is `value` the value a load of `slot` gives, seen through casts that keep it (a parameter given to a call)?
     static bool readOfSlot(mlir::Value value, mlir::Value slot)
@@ -1138,8 +1245,9 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
     }
 
     // May `to` run after `from`, along any edge (an unwind one too)?
-    // (`until`: not past it - a local declared in a loop is another one each time round)
-    static bool mayRunAfter(mlir::Region &region, mlir::Operation *from, mlir::Operation *to, mlir::Operation *until = nullptr)
+    // (`until`: not past one of them - a local declared in a loop is another one each time round, and one assigned again
+    // holds something else)
+    static bool mayRunAfter(mlir::Region &region, mlir::Operation *from, mlir::Operation *to, llvm::ArrayRef<mlir::Operation *> until = {})
     {
         from = region.findAncestorOpInRegion(*from);
         to = region.findAncestorOpInRegion(*to);
@@ -1154,6 +1262,11 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
             {
                 return true;
             }
+
+            if (llvm::is_contained(until, op))
+            {
+                return false;
+            }
         }
 
         llvm::SmallPtrSet<mlir::Block *, 16> seen;
@@ -1166,13 +1279,17 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
                 continue;
             }
 
-            if (until && block == until->getBlock())
+            auto stops = false;
+            for (auto *stop : until)
             {
-                if (block == to->getBlock() && to->isBeforeInBlock(until))
+                if (stop->getBlock() == block && !(to->getBlock() == block && to->isBeforeInBlock(stop)))
                 {
-                    return true;
+                    stops = true;
                 }
+            }
 
+            if (stops)
+            {
                 continue;
             }
 
@@ -1190,9 +1307,9 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
     // -mm=own: the parameters the function keeps on every path it returns by (OWN_KEPT_PARAM_ATTR_NAME), each with the
     // ops that move it (OWN_KEPT_PARAM_TAKER_ATTR_NAME). Until the move the frame holds what the caller gave up for it.
     // So are the owned locals moved to another owner (OWN_MOVED_LOCAL_ATTR_NAME, #2606).
-    llvm::SmallVector<std::pair<mlir::Value, llvm::SmallVector<mlir::Operation *>>> keptParamsOf(mlir_ts::FuncOp funcOp)
+    llvm::SmallVector<Kept> keptParamsOf(mlir_ts::FuncOp funcOp)
     {
-        llvm::SmallVector<std::pair<mlir::Value, llvm::SmallVector<mlir::Operation *>>> keptParams;
+        llvm::SmallVector<Kept> keptParams;
         if (compileOptions.memoryModel != MemoryModelOwn)
         {
             return keptParams;
@@ -1200,13 +1317,6 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
 
         funcOp.walk([&](mlir_ts::VariableOp varOp) {
             if (!varOp->hasAttr(OWN_KEPT_PARAM_ATTR_NAME) && !varOp->hasAttr(OWN_MOVED_LOCAL_ATTR_NAME))
-            {
-                return;
-            }
-
-            // (a local still given back somewhere is not one moved on every path: its own releases say what is owed)
-            if (varOp->hasAttr(OWN_MOVED_LOCAL_ATTR_NAME) &&
-                llvm::any_of(varOp->getUsers(), [](mlir::Operation *user) { return mlir::isa<mlir_ts::ReleaseSlotOp>(user); }))
             {
                 return;
             }
@@ -1220,60 +1330,235 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
                 }
             });
 
+            // a local: given back on some paths and moved on others, a release ends its hold as a move does (not the giving-up
+            // half of an assignment). And whatever is not known to only read it may be a move
+            if (varOp->hasAttr(OWN_MOVED_LOCAL_ATTR_NAME))
+            {
+                for (auto *user : varOp->getUsers())
+                {
+                    if (mlir::isa<mlir_ts::ReleaseSlotOp>(user) && !isHandOver(user))
+                    {
+                        takers.push_back(user);
+                    }
+                    else if (mlir::isa<mlir_ts::LoadOp>(user))
+                    {
+                        takersOf(user->getResult(0), user->getResult(0), nullptr, takers);
+                    }
+                }
+            }
+
             if (!takers.empty())
             {
-                keptParams.push_back({varOp.getResult(), takers});
+                keptParams.push_back({varOp.getResult(), takers, varOp});
             }
         });
 
         return keptParams;
     }
 
-    // The object a named `const` is (`const k = new C(); f(); return k;`, OWNED_RESULT_NAMED_ATTR_NAME: no slot, its name
-    // is the value), with the ops that may take it: the frame holds the reference it was made with until the first of
-    // them, and where that is a `return` or a push no release of it is left on the way to say so (#2606, rc too).
-    // Whatever is not known to only read the object may take it.
-    llvm::SmallVector<std::pair<mlir::Value, llvm::SmallVector<mlir::Operation *>>> namedObjectsOf(mlir_ts::FuncOp funcOp)
+    // -mm=rc: is `op`'s use of `value` paid for by the retains in front of it (`ts.Retain(k)`, `ts.ArrayPush(all, k)`)? Not
+    // by `nameRetain`, the count the name itself has.
+    static bool paidByRetain(mlir::Operation *op, mlir::Value value, mlir::Operation *nameRetain)
     {
-        llvm::SmallVector<std::pair<mlir::Value, llvm::SmallVector<mlir::Operation *>>> objects;
-        funcOp.walk([&](mlir_ts::NewOp newOp) {
-            if (newOp.getStackAlloc().value_or(false) || !newOp->hasAttr(OWNED_RESULT_ATTR_NAME) ||
-                !newOp->hasAttr(OWNED_RESULT_NAMED_ATTR_NAME))
+        auto uses = llvm::count(op->getOperands(), value);
+        for (auto *previous = op->getPrevNode(); previous && uses > 0; previous = previous->getPrevNode())
+        {
+            if (llvm::is_contained(previous->getOperands(), value))
+            {
+                if (!mlir::isa<mlir_ts::RetainOp>(previous) || previous == nameRetain)
+                {
+                    return false;
+                }
+
+                --uses;
+            }
+        }
+
+        return uses == 0;
+    }
+
+    static bool keepsCounted(mlir::Operation *op)
+    {
+        return mlir::isa<mlir_ts::ArrayPushOp, mlir_ts::StoreOp, mlir_ts::CreateArrayOp>(op);
+    }
+
+    // is a retain of `value` for the use that follows it, and the retains beside it?
+    static bool paysForNext(mlir::Operation *retainOp, mlir::Value value, mlir::Operation *nameRetain)
+    {
+        for (auto *next = retainOp->getNextNode(); next; next = next->getNextNode())
+        {
+            if (llvm::is_contained(next->getOperands(), value) && !mlir::isa<mlir_ts::RetainOp>(next))
+            {
+                return keepsCounted(next) && paidByRetain(next, value, nameRetain);
+            }
+        }
+
+        return false;
+    }
+
+    // The ops that may take `object`, used under the name `value`: all that are not known to read it or to have a count of
+    // their own.
+    void takersOf(mlir::Value object, mlir::Value value, mlir::Operation *nameRetain, llvm::SmallVector<mlir::Operation *> &takers)
+    {
+        for (auto *user : value.getUsers())
+        {
+            if (user == nameRetain ||
+                mlir::isa<mlir_ts::PropertyRefOp, mlir_ts::ElementRefOp, mlir_ts::DebugVariableOp, mlir_ts::StringLengthOp,
+                          mlir_ts::StringCopyOp, mlir_ts::StringCompareOp, mlir_ts::LengthOfOp, mlir_ts::PrintOp,
+                          mlir_ts::ArithmeticBinaryOp, mlir_ts::LogicalBinaryOp>(user) ||
+                constructedObject(user) == object ||
+                (mlir::isa<mlir_ts::SymbolCallInternalOp, mlir_ts::CallInternalOp, mlir_ts::InvokeOp>(user) && !touches(user, value)))
+            {
+                continue;
+            }
+
+            if (mlir::isa<mlir_ts::CastOp>(user))
+            {
+                if (user->hasAttr(OWNED_RESULT_ATTR_NAME))
+                {
+                    takers.push_back(user);
+                    continue;
+                }
+
+                takersOf(object, user->getResult(0), nameRetain, takers);
+                continue;
+            }
+
+            if (compileOptions.memoryModel != MemoryModelOwn &&
+                ((mlir::isa<mlir_ts::RetainOp>(user) && paysForNext(user, value, nameRetain)) ||
+                 (keepsCounted(user) && paidByRetain(user, value, nameRetain))))
+            {
+                continue;
+            }
+
+            // (captured by a closure that borrows it)
+            if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user); storeOp && borrowingBoxOf(storeOp.getReference()))
+            {
+                continue;
+            }
+
+            takers.push_back(user);
+        }
+    }
+
+    // What a named `const` is (`const k = new C(); f(); return k;`, OWNED_RESULT_NAMED_ATTR_NAME: no slot, its name is the
+    // value) - an object, a string made, a call's result, a closure - with the ops that may take it: the frame holds the
+    // reference it was made with until the first of them, and where that is a `return` or a push no release of it is left on
+    // the way to say so (#2606, rc too). Whatever is not known to only read the value may take it.
+    llvm::SmallVector<Kept> namedObjectsOf(mlir_ts::FuncOp funcOp)
+    {
+        auto isOwn = compileOptions.memoryModel == MemoryModelOwn;
+        llvm::SmallVector<Kept> objects;
+        funcOp.walk([&](mlir::Operation *op) {
+            if (op->getNumResults() != 1 || mlir::isa<mlir_ts::LoadOp>(op))
             {
                 return;
             }
 
-            llvm::SmallVector<mlir::Operation *> takers;
-            for (auto *user : newOp->getUsers())
+            auto value = op->getResult(0);
+            mlir::Operation *from = op;
+            mlir::Operation *nameRetain = nullptr;
+            if (mlir::isa<mlir_ts::SymbolCallInternalOp, mlir_ts::CallInternalOp, mlir_ts::InvokeOp>(op))
             {
-                auto isCall = mlir::isa<mlir_ts::SymbolCallInternalOp, mlir_ts::CallInternalOp, mlir_ts::InvokeOp>(user);
-                auto reads = mlir::isa<mlir_ts::PropertyRefOp, mlir_ts::DebugVariableOp>(user) ||
-                             constructedObject(user) == newOp.getResult() || (isCall && !touches(user, newOp.getResult()));
-                if (!reads)
+                // (own: a result may be lent; ownership inference said whose it is)
+                if (!op->hasAttr(isOwn ? OWN_FRESH_CALL_ATTR_NAME : OWNED_RESULT_NAMED_CALL_ATTR_NAME))
                 {
-                    takers.push_back(user);
+                    return;
+                }
+
+                if (auto invokeOp = mlir::dyn_cast<mlir_ts::InvokeOp>(op))
+                {
+                    auto *normalDest = invokeOp.getNormalDest();
+                    if (!normalDest->hasOneUse() || normalDest->getNumArguments() > 0)
+                    {
+                        return;
+                    }
+
+                    from = &normalDest->front();
                 }
             }
+            else if (!op->hasAttr(OWNED_RESULT_ATTR_NAME) || !op->hasAttr(OWNED_RESULT_NAMED_ATTR_NAME))
+            {
+                return;
+            }
+            else if (auto newOp = mlir::dyn_cast<mlir_ts::NewOp>(op))
+            {
+                if (newOp.getStackAlloc().value_or(false))
+                {
+                    return;
+                }
+            }
+            else if (!isOwn)
+            {
+                // rc: made with no count (OWNED_RESULT_ATTR_NAME), the name's is the first retain of it
+                for (auto *next = op->getNextNode(); next && !nameRetain; next = next->getNextNode())
+                {
+                    if (llvm::is_contained(next->getOperands(), value))
+                    {
+                        if (!mlir::isa<mlir_ts::RetainOp>(next))
+                        {
+                            return;
+                        }
 
-            objects.push_back({newOp.getResult(), takers});
+                        nameRetain = next;
+                    }
+                }
+
+                if (!nameRetain)
+                {
+                    return;
+                }
+
+                from = nameRetain;
+            }
+
+            llvm::SmallVector<mlir::Operation *> takers;
+            takersOf(value, value, nameRetain, takers);
+            objects.push_back({value, takers, from});
         });
 
         return objects;
     }
 
-    // where what the frame holds until it is taken is another one: a local's declaration, an object's `new` - in a loop,
+    // where what the frame holds until it is taken is another one: a local's declaration, what makes a value - in a loop,
     // each time round - or nowhere, for a parameter
-    static mlir::Operation *madeAgainAt(mlir::Value kept)
+    static llvm::SmallVector<mlir::Operation *> madeAgainAt(mlir::Value kept)
     {
-        auto *op = kept.getDefiningOp();
-        return op && (op->hasAttr(OWN_MOVED_LOCAL_ATTR_NAME) || mlir::isa<mlir_ts::NewOp>(op)) ? op : nullptr;
+        llvm::SmallVector<mlir::Operation *> made;
+        if (auto *op = kept.getDefiningOp(); op && !op->hasAttr(OWN_KEPT_PARAM_ATTR_NAME))
+        {
+            made.push_back(op);
+        }
+
+        if (kept.getDefiningOp<mlir_ts::VariableOp>())
+        {
+            for (auto *user : kept.getUsers())
+            {
+                if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user); storeOp && storeOp.getReference() == kept)
+                {
+                    made.push_back(user);
+                }
+            }
+        }
+
+        return made;
     }
 
-    // the release of it: of the slot, or of the object a name is
+    // a local assigned again holds more than what it was declared with, which is what a slot of its own would (holdInSlot)
+    static bool assignedAgain(mlir::Value kept)
+    {
+        return kept.getDefiningOp<mlir_ts::VariableOp>() && llvm::any_of(kept.getUsers(), [&](mlir::Operation *user) {
+                   auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
+                   return storeOp && storeOp.getReference() == kept;
+               });
+    }
+
+    // the release of it: of the slot, or of what a name is
     static mlir::Operation *releaseOfKept(mlir::OpBuilder &builder, mlir::Value kept)
     {
-        return kept.getDefiningOp<mlir_ts::NewOp>() ? builder.create<mlir_ts::ReleaseOp>(kept.getLoc(), kept).getOperation()
-                                                    : builder.create<mlir_ts::ReleaseSlotOp>(kept.getLoc(), kept).getOperation();
+        return kept.getDefiningOp<mlir_ts::VariableOp>()
+                   ? builder.create<mlir_ts::ReleaseSlotOp>(kept.getLoc(), kept).getOperation()
+                   : builder.create<mlir_ts::ReleaseOp>(kept.getLoc(), kept).getOperation();
     }
 
     // ---- the ways a handler lets the exception go on ----
@@ -1294,235 +1579,423 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
     //   retain or overwrite, and under own no call or store that may move it.
     // A value the handler does not read is the chained pad's (processFunction), not this.
     // `kept`: what the frame holds until one of the ops beside it takes it (keptParamsOf, namedObjectsOf), which may have
-    // no release on the normal path to copy: held at an invoke none of them may have run before, and given back so (#2606)
-    void releaseAtUnwindExits(mlir_ts::FuncOp funcOp, llvm::ArrayRef<mlir::Value> resources,
-                              llvm::ArrayRef<std::pair<mlir::Value, llvm::SmallVector<mlir::Operation *>>> kept)
+    // no release on the normal path to copy: held at an invoke none of them may have run before (#2606). Where that is not
+    // so, or the handler is not such a one, it is given a slot of its own (holdInSlot), and is taken out of `kept` and
+    // `resources`.
+    // A landing pad's code, up to where it lets the exception go on or the code after it returns.
+    struct PadCode
+    {
+        mlir::Block *pad;
+        // the ways in: invokes, and the ends of cleanups that unwind on to it
+        llvm::SmallVector<mlir::Operation *> invokes;
+        llvm::SmallVector<mlir::Operation *> cleanupEnds;
+        llvm::SetVector<mlir::Block *> blocks;
+        llvm::SmallVector<mlir::Operation *> exits;
+        llvm::DenseSet<mlir::Value> read;
+        // entered by the pad only, through the ways in above, and left only by the exits
+        bool closed = true;
+    };
+
+    // `nested`: an end that unwinds on to another pad is a way out, and that pad's code not part of this one's
+    static void walkPad(PadCode &code, bool nested)
+    {
+        code.blocks.clear();
+        code.exits.clear();
+        code.closed = !code.pad->hasNoPredecessors();
+        for (auto *pred : code.pad->getPredecessors())
+        {
+            auto *terminator = pred->getTerminator();
+            auto invokeOp = mlir::dyn_cast<mlir_ts::InvokeOp>(terminator);
+            if (invokeOp && invokeOp.getUnwindDest() == code.pad && invokeOp.getNormalDest() != code.pad)
+            {
+                if (!llvm::is_contained(code.invokes, terminator))
+                {
+                    code.invokes.push_back(terminator);
+                }
+            }
+            else if (nested && mlir::isa<mlir_ts::EndCleanupOp>(terminator))
+            {
+                if (!llvm::is_contained(code.cleanupEnds, terminator))
+                {
+                    code.cleanupEnds.push_back(terminator);
+                }
+            }
+            else
+            {
+                code.closed = false;
+            }
+        }
+
+        llvm::SmallVector<mlir::Block *> worklist{code.pad};
+        while (!worklist.empty())
+        {
+            auto *block = worklist.pop_back_val();
+            if (!code.blocks.insert(block))
+            {
+                continue;
+            }
+
+            // (a catch that ends: the exception taken, the frame going on)
+            if (llvm::any_of(*block, [](mlir::Operation &op) { return mlir::isa<mlir_ts::EndCatchOp>(op); }))
+            {
+                code.closed = false;
+            }
+
+            auto *terminator = block->getTerminator();
+            if (terminator->getNumSuccessors() == 0)
+            {
+                if (mlir::isa<mlir_ts::EndCleanupOp, mlir_ts::ThrowCallOp>(terminator))
+                {
+                    code.exits.push_back(terminator);
+                }
+                else if (!mlir::isa<mlir_ts::UnreachableOp>(terminator))
+                {
+                    code.closed = false;
+                }
+            }
+
+            if (nested && mlir::isa<mlir_ts::EndCleanupOp>(terminator) && terminator->getNumSuccessors() == 1)
+            {
+                code.exits.push_back(terminator);
+                continue;
+            }
+
+            if (auto invokeOp = mlir::dyn_cast<mlir_ts::InvokeOp>(terminator); nested && invokeOp)
+            {
+                worklist.push_back(invokeOp.getNormalDest());
+                continue;
+            }
+
+            for (auto *successor : terminator->getSuccessors())
+            {
+                worklist.push_back(successor);
+            }
+        }
+
+        // entered by the pad only
+        for (auto *block : code.blocks)
+        {
+            if (block != code.pad &&
+                llvm::any_of(block->getPredecessors(), [&](mlir::Block *pred) { return !code.blocks.contains(pred); }))
+            {
+                code.closed = false;
+            }
+        }
+    }
+
+    // The slot that holds what `kept` is until it is taken: filled where the value is made, emptied in front of each op that
+    // may take it, so a release of it gives back exactly what the frame still holds, whatever way led there (#2608: an
+    // object stored between two calls that throw, a `catch` that throws on).
+    struct Holder
+    {
+        mlir::Value slot;
+        // the release of it and the store that empties it, in no block: to copy
+        mlir::Operation *release;
+        mlir::Operation *empty;
+        // what it holds
+        Kept kept;
+    };
+
+    llvm::MapVector<mlir::Value, Holder> holders;
+
+    void holdInSlot(mlir_ts::FuncOp funcOp, const Kept &kept)
+    {
+        auto &[value, takers, from] = kept;
+        auto varOp = value.getDefiningOp<mlir_ts::VariableOp>();
+        auto made = varOp ? varOp.getInitializer() : value;
+        auto location = value.getLoc();
+
+        auto &entryBlock = funcOp.getBody().front();
+        mlir::OpBuilder builder(&entryBlock, entryBlock.begin());
+        if (auto entryOp = mlir::dyn_cast<mlir_ts::EntryOp>(entryBlock.front()))
+        {
+            builder.setInsertionPointAfter(entryOp);
+        }
+
+        mlir::Value none = builder.create<mlir_ts::DefaultOp>(location, made.getType());
+        mlir::Value slot = builder.create<mlir_ts::VariableOp>(location, mlir_ts::RefType::get(made.getType()), none,
+                                                               builder.getBoolAttr(false), builder.getIndexAttr(0));
+        if (from == value.getDefiningOp() || mlir::isa<mlir_ts::RetainOp>(from))
+        {
+            builder.setInsertionPointAfter(from);
+        }
+        else
+        {
+            builder.setInsertionPoint(from);
+        }
+
+        builder.create<mlir_ts::StoreOp>(location, made, slot);
+        for (auto *taker : takers)
+        {
+            builder.setInsertionPoint(taker);
+            builder.create<mlir_ts::StoreOp>(location, none, slot);
+        }
+
+        mlir::OpBuilder detached(funcOp.getContext());
+        auto *release = detached.create<mlir_ts::ReleaseSlotOp>(location, slot).getOperation();
+        auto *empty = detached.create<mlir_ts::StoreOp>(location, none, slot).getOperation();
+        holders[value] = {slot, release, empty, kept};
+    }
+
+    void releaseAtUnwindExits(mlir_ts::FuncOp funcOp, llvm::SmallVectorImpl<mlir::Value> &resources,
+                              llvm::SmallVectorImpl<Kept> &kept)
     {
         auto &region = funcOp.getBody();
         mlir::DominanceInfo dominance(funcOp);
 
-        // a resource's names (aliasesOf), found once for it rather than once for each pad. The clones put in
-        // below are of releases, which add no name to any resource
+        // a resource's names, found once for it rather than once for each pad
         llvm::DenseMap<mlir::Value, llvm::SmallVector<mlir::Value>> aliasesCache;
+        llvm::DenseMap<mlir::Value, llvm::SmallVector<mlir::Value>> namesCache;
         auto aliasesOfResource = [&](mlir::Value resource) -> llvm::SmallVector<mlir::Value> & {
-            auto found = aliasesCache.find(resource);
-            if (found == aliasesCache.end())
+            auto [it, inserted] = aliasesCache.try_emplace(resource);
+            if (inserted)
             {
-                found = aliasesCache.try_emplace(resource, aliasesOf(resource)).first;
+                it->second = aliasesOf(resource);
             }
 
-            return found->second;
+            return it->second;
+        };
+        auto namesOfResource = [&](mlir::Value resource) -> llvm::SmallVector<mlir::Value> & {
+            auto [it, inserted] = namesCache.try_emplace(resource);
+            if (inserted)
+            {
+                it->second = namesOf(resource);
+            }
+
+            return it->second;
         };
 
-        llvm::SmallVector<mlir::Block *> pads;
+        llvm::SmallVector<PadCode, 0> pads;
         for (auto &block : region)
         {
-            if (landingPadOf(&block))
-            {
-                pads.push_back(&block);
-            }
-        }
-
-        // the releases copied in below: each the copy of a normal path's release of a resource of its own, which that
-        // path makes beside the others, so not a touch of another resource that shares a name with it (a slot a value is
-        // stored in: --own-fallback=count's hidden local holding a call's result, the result's own count released too)
-        llvm::SmallPtrSet<mlir::Operation *, 16> clones;
-        for (auto *pad : pads)
-        {
-            llvm::SmallVector<mlir::Operation *> invokes;
-            auto onlyInvokes = !pad->hasNoPredecessors();
-            for (auto *pred : pad->getPredecessors())
-            {
-                auto invokeOp = mlir::dyn_cast<mlir_ts::InvokeOp>(pred->getTerminator());
-                if (!invokeOp || invokeOp.getUnwindDest() != pad || invokeOp.getNormalDest() == pad)
-                {
-                    onlyInvokes = false;
-                    break;
-                }
-
-                if (!llvm::is_contained(invokes, invokeOp.getOperation()))
-                {
-                    invokes.push_back(invokeOp);
-                }
-            }
-
-            if (!onlyInvokes)
+            if (!landingPadOf(&block))
             {
                 continue;
             }
 
-            // the handler's blocks, and its ways out of the function
-            llvm::SetVector<mlir::Block *> blocks;
-            llvm::SmallVector<mlir::Operation *> exits;
-            auto closed = true;
-            llvm::SmallVector<mlir::Block *> worklist{pad};
-            while (!worklist.empty() && closed)
+            auto &code = pads.emplace_back();
+            code.pad = &block;
+            walkPad(code, /*nested=*/false);
+            if (!code.closed)
             {
-                auto *block = worklist.pop_back_val();
-                if (!blocks.insert(block))
-                {
-                    continue;
-                }
-
-                for (auto &op : *block)
-                {
-                    if (mlir::isa<mlir_ts::EndCatchOp>(op))
-                    {
-                        closed = false;
-                    }
-                }
-
-                auto *terminator = block->getTerminator();
-                if (terminator->getNumSuccessors() == 0)
-                {
-                    if (mlir::isa<mlir_ts::EndCleanupOp, mlir_ts::ThrowCallOp>(terminator))
-                    {
-                        exits.push_back(terminator);
-                    }
-                    else if (!mlir::isa<mlir_ts::UnreachableOp>(terminator))
-                    {
-                        closed = false;
-                    }
-                }
-
-                for (auto *successor : terminator->getSuccessors())
-                {
-                    worklist.push_back(successor);
-                }
-            }
-
-            // entered by the pad only
-            for (auto *block : blocks)
-            {
-                if (block == pad)
-                {
-                    continue;
-                }
-
-                for (auto *pred : block->getPredecessors())
-                {
-                    if (!blocks.contains(pred))
-                    {
-                        closed = false;
-                    }
-                }
-            }
-
-            if (!closed || exits.empty())
-            {
-                continue;
+                walkPad(code, /*nested=*/true);
             }
 
             // what the handler's ops read, once for the pad: a resource none of whose names it reads is the
             // chained pad's, and is passed over without walking the handler for it (each resource walked
             // every handler of the function, a function of thousands of calls - 1300 lines of `any`
             // arithmetic, binaryArithmeticControlFlowGraphNotTooLarge - took 8 minutes here under rc)
-            llvm::DenseSet<mlir::Value> readInHandler;
-            for (auto *block : blocks)
+            for (auto *codeBlock : code.blocks)
             {
-                for (auto &op : *block)
+                for (auto &op : *codeBlock)
                 {
-                    op.walk([&](mlir::Operation *nested) {
-                        readInHandler.insert(nested->operand_begin(), nested->operand_end());
-                    });
+                    op.walk([&](mlir::Operation *nested) { code.read.insert(nested->operand_begin(), nested->operand_end()); });
                 }
             }
+        }
 
-            llvm::DenseMap<mlir::Value, llvm::ArrayRef<mlir::Operation *>> takersOf;
-            llvm::SmallVector<mlir::Value> held(resources.begin(), resources.end());
-            for (auto &[value, takers] : kept)
+        if (pads.empty())
+        {
+            return;
+        }
+
+        llvm::DenseMap<mlir::Value, const Kept *> keptOf;
+        llvm::SmallVector<mlir::Value> held(resources.begin(), resources.end());
+        for (auto &one : kept)
+        {
+            keptOf[one.value] = &one;
+            if (!llvm::is_contained(resources, one.value))
             {
-                takersOf[value] = takers;
-                if (!llvm::is_contained(resources, value))
-                {
-                    held.push_back(value);
-                }
+                held.push_back(one.value);
+            }
+        }
+
+        // the releases to copy in, all found before any is: each the copy of a normal path's release of a resource of its
+        // own, or one made for what is kept
+        struct ExitRelease
+        {
+            mlir::Operation *exit;
+            mlir::Operation *release;
+            mlir::Value value;
+        };
+
+        llvm::SmallVector<ExitRelease> exitReleases;
+        llvm::SmallVector<mlir::Value> toHold;
+        for (auto resource : held)
+        {
+            auto &names = namesOfResource(resource);
+            auto reads = [&](const PadCode &code) {
+                return llvm::any_of(names, [&](mlir::Value name) { return code.read.contains(name); });
+            };
+            if (llvm::none_of(pads, reads))
+            {
+                continue;
             }
 
-            for (auto resource : held)
-            {
-                auto &aliases = aliasesOfResource(resource);
-
-                // read there, or the chained pad gives it back
-                auto read = llvm::any_of(aliases, [&](mlir::Value alias) { return readInHandler.contains(alias); });
-                if (!read)
-                {
-                    continue;
-                }
-
+            auto &aliases = aliasesOfResource(resource);
+            auto *isKept = keptOf.lookup(resource);
+            auto *definingOp = resource.getDefiningOp();
+            auto dominates = [&](mlir::Operation *op) {
+                return isKept       ? isKept->heldAt(dominance, op)
+                       : definingOp ? dominance.properlyDominates(definingOp, op)
+                                    : dominance.dominates(resource.getParentBlock(), op->getBlock());
+            };
+            auto touchedIn = [&](const PadCode &code) {
                 auto touched = false;
-                for (auto *block : blocks)
+                for (auto *block : code.blocks)
                 {
                     for (auto &op : *block)
                     {
                         op.walk([&](mlir::Operation *nested) {
-                            if (clones.contains(nested))
-                            {
-                                return;
-                            }
-
-                            for (auto alias : aliases)
-                            {
-                                touched |= touches(nested, alias);
-                            }
+                            touched |= (isKept && llvm::is_contained(isKept->takers, nested)) ||
+                                       llvm::any_of(aliases, [&](mlir::Value alias) { return touches(nested, alias); });
                         });
                     }
                 }
 
-                if (touched)
+                return touched;
+            };
+
+            // Is the resource the frame's to give back at every way into the pad? `release`: one of the normal path
+            mlir::Operation *release = nullptr;
+            llvm::DenseMap<const PadCode *, bool> heldAtPads;
+            std::function<bool(const PadCode &)> heldAtPad;
+            // a way out of a handler that was entered with it, and left it alone
+            auto heldInHandler = [&](mlir::Operation *op) {
+                return llvm::any_of(pads, [&](const PadCode &code) {
+                    return code.closed && code.blocks.contains(op->getBlock()) && heldAtPad(code) && !touchedIn(code);
+                });
+            };
+            auto heldAtInvoke = [&](mlir::Operation *invoke) {
+                if (!dominates(invoke))
+                {
+                    return false;
+                }
+
+                if (auto *after = releaseAfter(invoke, resource))
+                {
+                    release = release ? release : after;
+                    return true;
+                }
+
+                if (isKept && llvm::none_of(isKept->takers, [&](mlir::Operation *taker) {
+                        return taker == invoke || mayRunAfter(region, taker, invoke, madeAgainAt(resource));
+                    }))
+                {
+                    return true;
+                }
+
+                return heldInHandler(invoke);
+            };
+            heldAtPad = [&](const PadCode &code) {
+                auto [it, inserted] = heldAtPads.try_emplace(&code, false);
+                if (!inserted)
+                {
+                    return it->second;
+                }
+
+                auto isHeld = llvm::all_of(code.invokes, heldAtInvoke) && llvm::all_of(code.cleanupEnds, heldInHandler);
+                heldAtPads[&code] = isHeld;
+                return isHeld;
+            };
+
+            auto firstOfResource = exitReleases.size();
+            auto failed = false;
+            for (auto &code : pads)
+            {
+                // read there, or the chained pad gives it back
+                if (!reads(code) || code.exits.empty())
                 {
                     continue;
                 }
 
-                auto *definingOp = resource.getDefiningOp();
-                auto dominatesAll = [&](llvm::ArrayRef<mlir::Operation *> ops) {
-                    return llvm::all_of(ops, [&](mlir::Operation *op) {
-                        return definingOp ? dominance.properlyDominates(definingOp, op)
-                                          : dominance.dominates(resource.getParentBlock(), op->getBlock());
-                    });
-                };
-
-                if (!dominatesAll(invokes) || !dominatesAll(exits))
+                if (!code.closed || touchedIn(code) || !llvm::all_of(code.exits, dominates) || !heldAtPad(code) ||
+                    (!release && !isKept))
                 {
+                    failed = true;
                     continue;
                 }
 
-                mlir::Operation *release = nullptr;
-                for (auto *invoke : invokes)
+                for (auto *exit : code.exits)
                 {
-                    auto *found = releaseAfter(invoke, resource);
-                    if (!found)
-                    {
-                        release = nullptr;
-                        break;
-                    }
-
-                    release = release ? release : found;
-                }
-
-                if (!release)
-                {
-                    auto found = takersOf.find(resource);
-                    if (found == takersOf.end() || llvm::any_of(found->second, [&](mlir::Operation *taker) {
-                            return blocks.contains(taker->getBlock()) || llvm::any_of(invokes, [&](mlir::Operation *invoke) {
-                                       return taker == invoke || mayRunAfter(region, taker, invoke, madeAgainAt(resource));
-                                   });
-                        }))
+                    // unwinding on to code that uses it: that code's to give back
+                    if (exit->getNumSuccessors() == 1 &&
+                        llvm::any_of(names, [&](mlir::Value name) { return usedAgainFrom(exit->getSuccessor(0), name); }))
                     {
                         continue;
                     }
-                }
 
-                mlir::OpBuilder builder(funcOp.getContext());
-                for (auto *exit : exits)
-                {
-                    builder.setInsertionPoint(exit);
-                    auto *clone = release ? builder.clone(*release) : releaseOfKept(builder, resource);
-                    clones.insert(clone);
-                    // read by the handler from now on, as a walk of it after this would see
-                    readInHandler.insert(clone->operand_begin(), clone->operand_end());
+                    exitReleases.push_back({exit, release, resource});
                 }
             }
+
+            if (failed && isKept && !assignedAgain(resource))
+            {
+                exitReleases.resize(firstOfResource);
+                toHold.push_back(resource);
+            }
+        }
+
+        // what a slot holds: given back at every way out of the function, or on to code that does not use it, that a
+        // handler reading it leads to
+        llvm::SmallVector<std::pair<mlir::Operation *, mlir::Value>> heldExits;
+        for (auto value : toHold)
+        {
+            auto &names = namesOfResource(value);
+            llvm::SetVector<mlir::Block *> reached;
+            for (auto &code : pads)
+            {
+                if (llvm::any_of(names, [&](mlir::Value name) { return code.read.contains(name); }))
+                {
+                    reached.insert(code.pad);
+                }
+            }
+
+            for (size_t index = 0; index < reached.size(); ++index)
+            {
+                auto *terminator = reached[index]->getTerminator();
+                reached.insert(terminator->successor_begin(), terminator->successor_end());
+                if (!mlir::isa<mlir_ts::EndCleanupOp, mlir_ts::ThrowCallOp, mlir_ts::ThrowUnwindOp>(terminator) ||
+                    llvm::any_of(terminator->getOperands(), [&](mlir::Value operand) { return llvm::is_contained(names, operand); }) ||
+                    llvm::any_of(terminator->getSuccessors(), [&](mlir::Block *successor) {
+                        return llvm::any_of(names, [&](mlir::Value name) { return usedAgainFrom(successor, name); });
+                    }))
+                {
+                    continue;
+                }
+
+                heldExits.push_back({terminator, value});
+            }
+        }
+
+        mlir::OpBuilder builder(funcOp.getContext());
+        for (auto &[exit, release, value] : exitReleases)
+        {
+            builder.setInsertionPoint(exit);
+            if (release)
+            {
+                builder.clone(*release);
+            }
+            else
+            {
+                releaseOfKept(builder, value);
+            }
+        }
+
+        for (auto value : toHold)
+        {
+            auto *entry = llvm::find_if(kept, [&](const Kept &one) { return one.value == value; });
+            holdInSlot(funcOp, *entry);
+            kept.erase(entry);
+            llvm::erase(resources, value);
+        }
+
+        for (auto &[exit, value] : heldExits)
+        {
+            auto &holder = holders[value];
+            builder.setInsertionPoint(exit);
+            builder.clone(*holder.release);
+            builder.clone(*holder.empty);
         }
     }
 
@@ -1572,6 +2045,18 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
             return;
         }
 
+        holders.clear();
+        auto holdersGone = llvm::make_scope_exit([&]() {
+            for (auto &entry : holders)
+            {
+                entry.second.release->erase();
+                entry.second.empty->erase();
+            }
+
+            holders.clear();
+        });
+
+        usedFromDest.clear();
         releaseAtUnwindExits(funcOp, resources, keptParams);
 
         Handlers handlers;
@@ -1608,15 +2093,15 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
             llvm::SmallVector<mlir::Operation *> releases;
         };
 
-        // asked of each pair of a call and a resource, answered once: a resource's names (aliasesOf) and whether a
+        // asked of each pair of a call and a resource, answered once: a resource's names (namesOf) and whether a
         // release is the giving-up half of an overwrite (isHandOver, a walk on through its block). Nothing is
         // changed until every plan is made
         llvm::DenseMap<mlir::Value, llvm::SmallVector<mlir::Value>> aliasesCache;
-        auto aliasesOfResource = [&](mlir::Value resource) -> llvm::SmallVector<mlir::Value> & {
+        auto namesOfResource = [&](mlir::Value resource) -> llvm::SmallVector<mlir::Value> & {
             auto found = aliasesCache.find(resource);
             if (found == aliasesCache.end())
             {
-                found = aliasesCache.try_emplace(resource, aliasesOf(resource)).first;
+                found = aliasesCache.try_emplace(resource, namesOf(resource)).first;
             }
 
             return found->second;
@@ -1670,7 +2155,7 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
 
                 // the handler an invoke unwinds to now must have nothing more to do with it: the
                 // pad gives it back for good
-                if (site.dest && llvm::any_of(aliasesOfResource(resource), [&](mlir::Value alias) {
+                if (site.dest && llvm::any_of(namesOfResource(resource), [&](mlir::Value alias) {
                         return usedAgainFrom(site.dest, alias);
                     }))
                 {
@@ -1687,11 +2172,11 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
             // still holds it there, and the exception would take the frame out with it (TSLANG 209). Not where the
             // call is the move, nor where a move may have run before, nor where the handler the call unwinds to may use
             // it again. A call given it that is not the move borrows it (`checkC(c); this.items.push(c);`)
-            for (auto &[slot, takers] : keptParams)
+            for (auto &[slot, takers, from] : keptParams)
             {
                 // (nothing to give back yet where the call makes the parameter's default: `constructor(private m = new
                 // Map<K, V>())`, whose slot is made after it, #1756)
-                if (auto *slotOp = slot.getDefiningOp(); slotOp && !dominance.properlyDominates(slotOp, site.call))
+                if (!(dominance.properlyDominates(from, site.call) || (from == site.call && slot.getDefiningOp() != from)))
                 {
                     continue;
                 }
@@ -1702,7 +2187,7 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
                                  [&](mlir::Operation *taker) {
                                      return mayRunAfter(region, taker, site.call, madeAgainAt(slot));
                                  }) ||
-                    (site.dest && llvm::any_of(aliasesOfResource(slot), [&](mlir::Value alias) {
+                    (site.dest && llvm::any_of(namesOfResource(slot), [&](mlir::Value alias) {
                          return usedAgainFrom(site.dest, alias);
                      })))
                 {
@@ -1720,12 +2205,34 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
                 plan.releases.push_back(release);
             }
 
+            // what a slot holds until it is taken (holdInSlot): whatever is left of it there
+            for (auto &[value, holder] : holders)
+            {
+                auto takers = holder.slot.getUsers();
+                auto taken = llvm::any_of(takers, [&](mlir::Operation *user) {
+                    auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
+                    return storeOp && storeOp->getBlock() && storeOp.getValue().getDefiningOp<mlir_ts::DefaultOp>() &&
+                           dominance.properlyDominates(user, site.call);
+                });
+                if (taken || !holder.kept.heldAt(dominance, site.call) ||
+                    (site.dest && llvm::any_of(namesOfResource(value), [&](mlir::Value name) {
+                         return usedAgainFrom(site.dest, name);
+                     })))
+                {
+                    continue;
+                }
+
+                plan.releases.push_back(holder.release);
+                plan.releases.push_back(holder.empty);
+            }
+
             // The object a `new` just made, given to its constructor, which throws (`using r = new Boom(true)`, a
             // constructor with a `throw`): nothing has it yet - the local it is for is stored only once the
             // constructor returns - so nothing gave it back (rc and own leaked it). The pad does. Not where the
             // handler the call unwinds to uses the object itself (it cannot reach it but through that local).
             if (auto object = constructedObject(site.call);
-                object && !llvm::any_of(plan.releases, [&](mlir::Operation *release) { return resourceOf(release) == object; }) &&
+                object && !holders.count(object) &&
+                !llvm::any_of(plan.releases, [&](mlir::Operation *release) { return resourceOf(release) == object; }) &&
                 !(site.dest && usedAgainFrom(site.dest, object)))
             {
                 auto &release = keptReleases[object];
@@ -1743,6 +2250,34 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
                 plans.push_back(std::move(plan));
             }
         }
+
+        // A `finally` that does not read what the frame holds is entered by a pad that gave it back: a call in it that
+        // throws too gives back nothing more (`try { f(); } finally { g(); }`). A release found on the normal path says
+        // so by not being there; one of what is only taken later (keptParamsOf, namedObjectsOf) does not
+        llvm::DenseMap<mlir::Value, llvm::SmallVector<mlir::Block *>> givenBackBefore;
+        for (auto &plan : plans)
+        {
+            for (auto *release : plan.releases)
+            {
+                if (plan.site.dest && resourceOf(release))
+                {
+                    givenBackBefore[resourceOf(release)].push_back(plan.site.dest);
+                }
+            }
+        }
+
+        for (auto &plan : plans)
+        {
+            llvm::erase_if(plan.releases, [&](mlir::Operation *release) {
+                auto value = resourceOf(release);
+                return value && keptReleases.lookup(value) == release &&
+                       llvm::any_of(givenBackBefore[value], [&](mlir::Block *dest) {
+                           return mayRunAfter(region, &dest->front(), plan.site.call, madeAgainAt(value));
+                       });
+            });
+        }
+
+        llvm::erase_if(plans, [](const Plan &plan) { return plan.releases.empty(); });
 
         for (auto &plan : plans)
         {

@@ -230,6 +230,12 @@ function movedInLoop(i: number) {
     return all.length;
 }
 function readInFinally(i: number): Kept { let n = 0; const k = new Kept(i); try { failsAt(i, 1); } finally { n += k.s.length; } return k; }
+// ...and not twice, where a `finally` that does not read it throws as well
+function finallyThrowsToo(i: number): Kept { const k = new Kept(i); try { failsAt(i, 1); } finally { if (i == 1) failsAt(i, 1); } return k; }
+class Keeper {
+    all: Kept[] = [];
+    keep(k: Kept, i: number) { try { failsAt(i, 1); } finally { if (i == 1) failsAt(i, 1); } this.all.push(k); return this.all.length; }
+}
 function filledAround(i: number): string[] { const xs = ["a" + i, "b"]; return [...xs, failsAt(i, 1), ...xs]; }
 function thrownBeforeMove(i: number) {
     let n = 0;
@@ -237,6 +243,8 @@ function thrownBeforeMove(i: number) {
     try { n += movedToResult(i).s.length; } catch (e) { n += 100; }
     try { n += movedInLoop(i); } catch (e) { n += 100; }
     try { n += readInFinally(i).s.length; } catch (e) { n += 100; }
+    try { n += finallyThrowsToo(i).s.length; } catch (e) { n += 100; }
+    try { n += new Keeper().keep(new Kept(i), i); } catch (e) { n += 100; }
     try { n += filledAround(i).length; } catch (e) { n += 100; }
     return n;
 }
@@ -285,7 +293,7 @@ function main() {
         assert(destructuredLiteral(i) == i + 6, "array literal taken apart");
         assert(unionSpread(i) == 8, "union spread");
         assert(spreadsToCalls(i) == 27, "spreads given to calls");
-        assert(thrownBeforeMove(i) == (i == 1 ? 500 : i == 3 ? 16 : 113), "thrown before a move");
+        assert(thrownBeforeMove(i) == (i == 1 ? 700 : i == 3 ? 19 : 116), "thrown before a move");
         assert(methodOnNewArray(i) == 11, "library method on a new array");
         assert(keptLentResults(i) == 10, "kept lent results");
         assert(arraysOfArrays(i) == 6 + 2 * ("" + i).length, "arrays of arrays");

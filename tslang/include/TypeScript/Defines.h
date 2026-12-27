@@ -107,6 +107,9 @@
 // ...and an owned local moved to another owner, `const c = b` (#2606): on the local, its move marked as a kept
 // parameter's is. Until then the frame holds it, and no release of it is left to say so
 #define OWN_MOVED_LOCAL_ATTR_NAME "__own_moved_local"
+// -mm=own: a named call (OWNED_RESULT_NAMED_CALL_ATTR_NAME) whose result is the caller's, not lent to it: what
+// UnwindReleasePass may give back when an exception leaves before the result is moved on (#2606)
+#define OWN_FRESH_CALL_ATTR_NAME "__own_fresh_call"
 // -mm=own only, set by OwnershipInferencePass for UnwindReleasePass. On a call: the operand indices of the arguments
 // its callee keeps (OWN_PARAMS_ATTR_NAME, which inference strips), possibly none. Only those are moved into the call;
 // the others are lent to it. A call without the attribute may move any of its operands (#1302).

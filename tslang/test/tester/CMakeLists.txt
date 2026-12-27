@@ -12717,6 +12717,40 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
                          "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
                          -P "${CMAKE_CURRENT_SOURCE_DIR}/sanitize-address.cmake")
         set_tests_properties(test-compile-${sanitize_model}-sanitize-address-leaks-more PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+        # what an exception leaves the frame holding, and a closure adapted to another function type
+        add_test(NAME test-compile-${sanitize_model}-sanitize-address-unwind-held
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DSOURCE=${PROJECT_SOURCE_DIR}/test/tester/tests/00unwind_held_values.ts"
+                         "-DMODEL=${sanitize_model}"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/sanitize-address-unwind-held-${sanitize_model}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/sanitize-address.cmake")
+        set_tests_properties(test-compile-${sanitize_model}-sanitize-address-unwind-held PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+        add_test(NAME test-compile-${sanitize_model}-sanitize-address-unwind-held-di
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DSOURCE=${PROJECT_SOURCE_DIR}/test/tester/tests/00unwind_held_values.ts"
+                         "-DMODEL=${sanitize_model}"
+                         "-DFLAGS=--di"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/sanitize-address-unwind-held-di-${sanitize_model}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/sanitize-address.cmake")
+        set_tests_properties(test-compile-${sanitize_model}-sanitize-address-unwind-held-di PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+        if(sanitize_model STREQUAL "rc")
+            add_test(NAME test-compile-${sanitize_model}-sanitize-address-closure-adapted
+                     COMMAND ${CMAKE_COMMAND}
+                             "-DTSLANG=$<TARGET_FILE:tslang>"
+                             "-DSOURCE=${PROJECT_SOURCE_DIR}/test/tester/tests/00closure_adapted_held.ts"
+                             "-DMODEL=${sanitize_model}"
+                             "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/sanitize-address-closure-adapted-${sanitize_model}"
+                             "-DGC_LIB=${TEST_GC_LIBDIR}"
+                             "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                             -P "${CMAKE_CURRENT_SOURCE_DIR}/sanitize-address.cmake")
+            set_tests_properties(test-compile-${sanitize_model}-sanitize-address-closure-adapted PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+        endif()
         # the same with debug info (`--di`): its read of each local is no use that keeps a temporary alive (-mm=own: the
         # literal a union spread copies, `[...[1, "s" + i]]`, was given back by nothing in every debug build)
         add_test(NAME test-compile-${sanitize_model}-sanitize-address-leaks-more-di
@@ -13169,6 +13203,16 @@ foreach(mm gc rc none own)
     tslang_add_test(NAME test-compile-00array_spread_sized_once-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_spread_sized_once.ts")
     tslang_add_test(NAME test-jit-00array_spread_order-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_spread_order.ts")
     tslang_add_test(NAME test-compile-00array_spread_order-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_spread_order.ts")
+endforeach()
+# what a throw, or a handler that throws on, leaves the frame holding: given back once, after its last read (#2606, #2608,
+# #2609); and a named closure given as another function type (#2610; -mm=own refuses its second owner)
+foreach(mm gc rc none own)
+    tslang_add_test(NAME test-jit-00unwind_held_values-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00unwind_held_values.ts")
+    tslang_add_test(NAME test-compile-00unwind_held_values-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00unwind_held_values.ts")
+endforeach()
+foreach(mm gc rc none)
+    tslang_add_test(NAME test-jit-00closure_adapted_held-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00closure_adapted_held.ts")
+    tslang_add_test(NAME test-compile-00closure_adapted_held-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00closure_adapted_held.ts")
 endforeach()
 add_test(NAME test-array-spread-sized-once-ir
          COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>

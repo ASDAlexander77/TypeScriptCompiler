@@ -2325,6 +2325,11 @@ namespace own_inference
             // to a call in a `finally` is still the frame's to give back when the exception leaves through it (#1302)
             if (isCall(op))
             {
+                if (op->hasAttr(OWNED_RESULT_NAMED_CALL_ATTR_NAME) && op->getNumResults() == 1 && isFresh(op->getResult(0)))
+                {
+                    op->setAttr(OWN_FRESH_CALL_ATTR_NAME, mlir::UnitAttr::get(op->getContext()));
+                }
+
                 auto args = callArgs(op);
                 llvm::SmallVector<int32_t> moved;
                 auto known = true;
