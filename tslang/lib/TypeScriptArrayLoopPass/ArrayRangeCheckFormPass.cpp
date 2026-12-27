@@ -1,5 +1,7 @@
 #include "TypeScript/Pass/ArrayRangeCheckFormPass.h"
 
+#include "LoopCopy.h"
+
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/Analysis/ScalarEvolution.h"
 #include "llvm/Analysis/ScalarEvolutionExpressions.h"
@@ -13,6 +15,9 @@ using namespace llvm::PatternMatch;
 
 namespace
 {
+
+// what LoopConstrainer, IRCE's loop splitting, puts on the latch of a loop it made (its ClonedLoopTag)
+const char *SplitLoopTag = "loop_constrainer.loop.clone";
 
 // a comparison of an induction of `loop` with a value the loop does not change
 bool comparesInduction(ICmpInst *compare, Loop &loop, ScalarEvolution &se)
@@ -260,6 +265,16 @@ PreservedAnalyses ts::ArrayRangeCheckFormPass::run(Function &F, FunctionAnalysis
     auto changed = false;
     for (auto *loop : loopInfo.getLoopsInPreorder())
     {
+        // A loop with an exception pad in it - a `try` with its `catch` in the body - is not one to copy. IRCE, which
+        // runs next, does not ask: where it found a check to take out of such a loop its copy of the pads was no
+        // valid code ("A single unwind edge may only enter one EH pad"). It leaves alone a loop that says it is
+        // one of its own copies, so such a loop says so.
+        if (auto *latch = loop->getLoopLatch();
+            latch && !latch->getTerminator()->getMetadata(SplitLoopTag) && !ts::safeToCopy(*loop))
+        {
+            latch->getTerminator()->setMetadata(SplitLoopTag, MDNode::get(F.getContext(), {}));
+        }
+
         if (!loop->isInnermost())
         {
             continue;

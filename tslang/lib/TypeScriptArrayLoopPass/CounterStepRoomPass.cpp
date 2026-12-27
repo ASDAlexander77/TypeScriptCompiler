@@ -25,7 +25,9 @@ namespace
 {
 
 // The latch goes round on `counter + step + ahead < bound`, s32 values: step a constant above one, ahead a constant
-// of none or more (`i + 1 < n`), bound a value the loop does not change.
+// of none or more (`i + 1 < n`), bound a value the loop does not change. The bound may be a 64-bit value, an array's
+// length, with the s32 sum widened for the test (`i + 1 < a.length`, #2574: a swap written as a destructuring has
+// no growing store, so no other pass gave its counter the word that it does not wrap).
 struct Stepped
 {
     Loop *loop;
@@ -44,7 +46,9 @@ std::optional<Stepped> findStepped(Loop &loop)
     auto *branch = latch ? dyn_cast<CondBrInst>(latch->getTerminator()) : nullptr;
     auto *test = branch ? dyn_cast<ICmpInst>(branch->getCondition()) : nullptr;
     // (one way out: ScalarEvolution then takes the step's word that it does not wrap)
-    if (!test || !loop.isInnermost() || loop.getExitingBlock() != latch || !test->getOperand(0)->getType()->isIntegerTy(32))
+    auto *testedType = test ? test->getOperand(0)->getType() : nullptr;
+    if (!test || !loop.isInnermost() || loop.getExitingBlock() != latch ||
+        !(testedType->isIntegerTy(32) || testedType->isIntegerTy(64)))
     {
         return std::nullopt;
     }
@@ -62,6 +66,18 @@ std::optional<Stepped> findStepped(Loop &loop)
     if (predicate != CmpInst::ICMP_SLT || !loop.isLoopInvariant(right) || isa<Constant>(right))
     {
         return std::nullopt;
+    }
+
+    // (a 64-bit test is of the s32 sum, widened)
+    if (testedType->isIntegerTy(64))
+    {
+        Value *narrow;
+        if (!match(left, m_SExt(m_Value(narrow))) || !narrow->getType()->isIntegerTy(32))
+        {
+            return std::nullopt;
+        }
+
+        left = narrow;
     }
 
     Stepped found{&loop, nullptr, nullptr, nullptr, 0, 0, right};
@@ -102,7 +118,9 @@ std::optional<Stepped> findStepped(Loop &loop)
         auto *inner = block == latch ? nullptr : dyn_cast<CondBrInst>(block->getTerminator());
         return inner && isa<ICmpInst>(inner->getCondition());
     });
-    if (!tests || !ts::safeToCopy(loop))
+    // ...or no test at all and a store: a loop of one block is what the vectorizer takes, once it can count it
+    auto plain = loop.getNumBlocks() == 1 && any_of(*latch, [](Instruction &instruction) { return isa<StoreInst>(instruction); });
+    if ((!tests && !plain) || !ts::safeToCopy(loop))
     {
         return std::nullopt;
     }
@@ -132,7 +150,7 @@ bool version(const Stepped &found, Function &function, LoopInfo &loopInfo, Domin
     IRBuilder<> atCheck(check->getTerminator());
     auto *wideType = atCheck.getInt64Ty();
     auto *from = atCheck.CreateSExt(found.counter->getIncomingValueForBlock(preheader), wideType);
-    auto *bound = atCheck.CreateSExt(found.bound, wideType);
+    auto *bound = atCheck.CreateSExtOrBitCast(found.bound, wideType);
     auto *room = atCheck.CreateAnd(
         atCheck.CreateICmpSLE(bound, ConstantInt::get(wideType, static_cast<int64_t>(INT32_MAX) - found.step)),
         atCheck.CreateICmpSLT(atCheck.CreateAdd(from, ConstantInt::get(wideType, found.ahead)), bound), "counter.step.room");
@@ -146,6 +164,39 @@ bool version(const Stepped &found, Function &function, LoopInfo &loopInfo, Domin
     if (auto *sum = dyn_cast_or_null<BinaryOperator>(found.tested); sum && sum->getOpcode() == Instruction::Add)
     {
         sum->setHasNoSignedWrap(true);
+    }
+
+    // The test's sum carried round as a wide value of its own (`p = [start + ahead, widened(next + ahead)]`, what is
+    // left of `a[i + 1]` when its index is the sum the test widens): it is the counter and ahead, widened, in every
+    // iteration, and said so it is a recurrence the vectorizer can follow. Left as it was, the address it indexes had
+    // no known stride and the loop stayed scalar.
+    auto *latchBlock = loop.getLoopLatch();
+    auto *startValue = dyn_cast<ConstantInt>(found.counter->getIncomingValueForBlock(preheader));
+    Value *carriedSum = found.tested ? static_cast<Value *>(found.tested) : found.next;
+    SmallVector<PHINode *, 2> carried;
+    for (auto &phi : loop.getHeader()->phis())
+    {
+        if (&phi == found.counter || !phi.getType()->isIntegerTy(64) || phi.getNumIncomingValues() != 2 || !startValue)
+        {
+            continue;
+        }
+
+        auto *first = dyn_cast<ConstantInt>(phi.getIncomingValueForBlock(preheader));
+        auto *round = phi.getIncomingValueForBlock(latchBlock);
+        if (first && first->getSExtValue() == startValue->getSExtValue() + found.ahead &&
+            (match(round, m_SExt(m_Specific(carriedSum))) || match(round, m_ZExt(m_Specific(carriedSum)))))
+        {
+            carried.push_back(&phi);
+        }
+    }
+
+    for (auto *phi : carried)
+    {
+        IRBuilder<> atHeader(&*loop.getHeader()->getFirstInsertionPt());
+        auto *sum = atHeader.CreateAdd(found.counter, ConstantInt::get(found.counter->getType(), found.ahead), "", /*HasNUW=*/false,
+                                       /*HasNSW=*/true);
+        phi->replaceAllUsesWith(atHeader.CreateSExt(sum, phi->getType()));
+        phi->eraseFromParent();
     }
 
     dt.recalculate(function);

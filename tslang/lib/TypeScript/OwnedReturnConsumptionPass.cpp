@@ -2558,6 +2558,15 @@ class OwnedReturnConsumptionPass
                 return false;
             }
 
+            // a copy the closure's own box holds (`f` and `g` of `x => f(g(x))`): MLIRGen captures by copy only what
+            // nothing assigns, so no call writes the place, and who calls the closure holds it - and its box, which
+            // holds the copy - while it runs. Held, each call of a closure that calls two it captured counted the
+            // second one up and down through its type's routines (#2575).
+            if (own_facts::isOwnCaptureRead(loadOp.getResult()))
+            {
+                return false;
+            }
+
             // each place on the way, and the object it is in
             auto aliased = false;
             auto written = false;
@@ -2717,7 +2726,21 @@ class OwnedReturnConsumptionPass
 
             llvm::SmallPtrSet<mlir::Value, 4> seen;
             llvm::SmallVector<mlir::Value> reads;
-            for (auto argument : own_facts::callArgs(op))
+            llvm::SmallVector<mlir::Value> arguments;
+            // #2578, rc: the closure called, read out of a place the call may give a new value (`k.run(1)` of a
+            // closure that sets `k.run`, `held(1)` of one that sets the global `held`): the store frees the closure
+            // and the box of what it captured while it runs, and what it reads of them next is freed memory. Held as
+            // an argument read from such a place is - who calls a closure holds it while it runs.
+            if (compileOptions.isRefCounted() && !inGlobal &&
+                mlir::isa<mlir_ts::CallInternalOp, mlir_ts::CallIndirectOp, mlir_ts::CallHybridInternalOp>(op) &&
+                op->getNumOperands() > 0 && mth.ownsHeapMemory(op->getLoc(), op->getOperand(0).getType()))
+            {
+                arguments.push_back(op->getOperand(0));
+            }
+
+            auto given = own_facts::callArgs(op);
+            arguments.append(given.begin(), given.end());
+            for (auto argument : arguments)
             {
                 // a method's object: `this` of the method bound to it
                 if (auto getThisOp = argument.getDefiningOp<mlir_ts::GetThisOp>())

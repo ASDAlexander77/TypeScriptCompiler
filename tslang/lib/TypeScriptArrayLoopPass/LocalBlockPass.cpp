@@ -27,37 +27,33 @@ struct Site
     bool zeroed = false;
     SmallVector<CallInst *, 2> frees;
     SmallVector<ICmpInst *, 2> nullTests;
+    // the address compared with another pointer (`s += text` asks whether the text is the builder's own buffer): with
+    // the operand that is the other one. No other pointer is the block's - every use of its address is walked here
+    SmallVector<std::pair<ICmpInst *, unsigned>, 2> otherTests;
     // a count kept in the block, added to and taken from as if other threads saw it
     SmallVector<AtomicRMWInst *, 2> counted;
-    // `address == null ? other : address`: the address
-    SmallVector<std::pair<SelectInst *, Value *>, 2> guarded;
+    // `address == null ? other : address`, `address == buffer ? moved : address`: with the arm that is the address
+    // (read when the select is rewritten: the address may be a select rewritten before it)
+    SmallVector<std::pair<SelectInst *, unsigned>, 2> guarded;
     // the calls given the address
     SmallVector<CallInst *, 4> given;
 };
 
-// `address == null ? other : address` (a text that may be null read as the empty one): the address, as a block's
-// is not null
-bool isNullGuard(const SelectInst &select, const Value *address)
+// `address == null ? other : address` (a text that may be null read as the empty one), `address == buffer ? moved :
+// address` (a text appended to a builder that may be the builder's own): the address, as a block's is not null and is
+// no other pointer. Gives the select's operand that is the address, or 0. The test is one of the address's uses, and
+// is checked there.
+unsigned guardedArm(const SelectInst &select, const Value *address)
 {
     auto *test = dyn_cast<ICmpInst>(select.getCondition());
-    if (!test || !test->isEquality())
+    if (!test || !test->isEquality() || (test->getOperand(0) != address && test->getOperand(1) != address))
     {
-        return false;
+        return 0;
     }
 
-    auto *tested = test->getOperand(0);
-    auto *other = test->getOperand(1);
-    if (isa<ConstantPointerNull>(tested))
-    {
-        std::swap(tested, other);
-    }
-
-    if (tested != address || !isa<ConstantPointerNull>(other))
-    {
-        return false;
-    }
-
-    return (test->getPredicate() == ICmpInst::ICMP_EQ ? select.getFalseValue() : select.getTrueValue()) == address;
+    // operands: the condition, the value when it holds, the value when it does not
+    unsigned arm = test->getPredicate() == ICmpInst::ICMP_EQ ? 2 : 1;
+    return select.getOperand(arm) == address && select.getOperand(3 - arm) != address ? arm : 0;
 }
 
 // Is every use of the block's address one that leaves it in this function?
@@ -120,12 +116,18 @@ bool staysLocal(Site &site)
 
             if (auto *compare = dyn_cast<ICmpInst>(user))
             {
-                if (!compare->isEquality() || !isa<ConstantPointerNull>(compare->getOperand(1 - use.getOperandNo())))
+                if (!compare->isEquality())
                 {
                     return false;
                 }
 
-                if (!is_contained(site.nullTests, compare))
+                auto otherNo = 1 - use.getOperandNo();
+                if (!isa<ConstantPointerNull>(compare->getOperand(otherNo)))
+                {
+                    // (looked at again when all the block's addresses are known)
+                    site.otherTests.push_back({compare, otherNo});
+                }
+                else if (!is_contained(site.nullTests, compare))
                 {
                     site.nullTests.push_back(compare);
                 }
@@ -135,13 +137,19 @@ bool staysLocal(Site &site)
 
             if (auto *select = dyn_cast<SelectInst>(user))
             {
-                // (not a guard of a guard: the first is gone when the second is rewritten)
-                if (isa<SelectInst>(address) || !isNullGuard(*select, address))
+                // (the condition is another instruction's use; an arm is this one)
+                if (use.getOperandNo() == 0)
                 {
                     return false;
                 }
 
-                site.guarded.push_back({select, address});
+                auto arm = guardedArm(*select, address);
+                if (!arm)
+                {
+                    return false;
+                }
+
+                site.guarded.push_back({select, arm});
                 worklist.push_back(select);
                 continue;
             }
@@ -203,6 +211,15 @@ bool staysLocal(Site &site)
             {
                 return false;
             }
+        }
+    }
+
+    // a pointer that is not one of the block's addresses is not the block: unless it is one of them after all
+    for (auto &[compare, otherNo] : site.otherTests)
+    {
+        if (seen.count(compare->getOperand(otherNo)))
+        {
+            return false;
         }
     }
 
@@ -283,9 +300,10 @@ PreservedAnalyses ts::LocalBlockPass::run(Function &F, FunctionAnalysisManager &
             freed->eraseFromParent();
         }
 
-        for (auto &[select, address] : site.guarded)
+        // (in the order found: a guard of a guard reads the address the first one left it)
+        for (auto &[select, arm] : site.guarded)
         {
-            select->replaceAllUsesWith(address);
+            select->replaceAllUsesWith(select->getOperand(arm));
             select->eraseFromParent();
         }
 
@@ -306,6 +324,16 @@ PreservedAnalyses ts::LocalBlockPass::run(Function &F, FunctionAnalysisManager &
         {
             test->replaceAllUsesWith(ConstantInt::getBool(context, test->getPredicate() == ICmpInst::ICMP_NE));
             test->eraseFromParent();
+        }
+
+        for (auto &[test, otherNo] : site.otherTests)
+        {
+            // (once, when both operands are the block's: not so here, the other is not)
+            if (test->getParent())
+            {
+                test->replaceAllUsesWith(ConstantInt::getBool(context, test->getPredicate() == ICmpInst::ICMP_NE));
+                test->eraseFromParent();
+            }
         }
 
         site.alloc->replaceAllUsesWith(slot);

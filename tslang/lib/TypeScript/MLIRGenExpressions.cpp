@@ -6576,6 +6576,61 @@ namespace mlirgen
         return true;
     }
 
+    // `a.concat(b, c)` of strings is `a + b + c`, as source. The library's function takes any number of texts, so an
+    // array was made of them for each call, and the result by a clone, a resize and a loop of copies: 10 ns for
+    // `w.concat("z")` where `w + "z"` takes half of one (#2573). The concatenation knows the count of its parts.
+    // An argument that is no string is the library's to convert, and a spread is the library's too.
+    bool MLIRGenImpl::concatOfTexts(CallExpression callExpression, const GenContext &genContext, ValueOrLogicalResult &result)
+    {
+        if (callExpression->arguments.size() == 0 || callExpression->questionDotToken || callExpression->typeArguments.size() > 0 ||
+            (callExpression->flags & NodeFlags::OptionalChain) == NodeFlags::OptionalChain ||
+            callExpression->expression != SyntaxKind::PropertyAccessExpression)
+        {
+            return false;
+        }
+
+        auto access = callExpression->expression.as<PropertyAccessExpression>();
+        if (access->questionDotToken || access->name != SyntaxKind::Identifier ||
+            MLIRHelper::getName(access->name.as<Identifier>()) != "concat")
+        {
+            return false;
+        }
+
+        auto isText = [&](Expression expression) {
+            if (expression == SyntaxKind::SpreadElement)
+            {
+                return false;
+            }
+
+            auto type = evaluate(expression, genContext);
+            type = type ? mth.stripLiteralType(type) : type;
+            return type && isa<mlir_ts::StringType>(type);
+        };
+
+        if (!isText(access->expression.as<Expression>()) || !llvm::all_of(callExpression->arguments, isText))
+        {
+            return false;
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        auto placed = [&](auto node) {
+            node->pos = callExpression->pos;
+            node->_end = callExpression->_end;
+            return node;
+        };
+
+        auto sum = placed(nf.createParenthesizedExpression(access->expression.as<Expression>())).template as<Expression>();
+        for (auto argument : callExpression->arguments)
+        {
+            sum = placed(nf.createBinaryExpression(sum, nf.createToken(SyntaxKind::PlusToken),
+                                                   placed(nf.createParenthesizedExpression(argument))))
+                      .template as<Expression>();
+        }
+
+        result = mlirGen(sum, genContext);
+        return true;
+    }
+
     ValueOrLogicalResult MLIRGenImpl::mlirGen(CallExpression callExpression, const GenContext &genContext)
     {
         if (auto givenClass = staticCallGivenClass(callExpression, genContext))
@@ -6593,6 +6648,12 @@ namespace mlirgen
         if (characterOfCode(callExpression, genContext, character))
         {
             return character;
+        }
+
+        ValueOrLogicalResult texts(mlir::failure());
+        if (concatOfTexts(callExpression, genContext, texts))
+        {
+            return texts;
         }
 
         auto callExpr = callExpression->expression.as<Expression>();

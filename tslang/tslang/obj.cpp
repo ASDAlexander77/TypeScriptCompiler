@@ -226,6 +226,14 @@ int setupTargetTriple(llvm::Module *llvmModule, std::unique_ptr<llvm::TargetMach
         RM = llvm::Reloc::PIC_;
     }
 
+    // #2580: a shared library of an ELF target too. LLVM's default there is static, and what reads a table by an
+    // index - a `switch` made a lookup table, the digits of a number's text - has an absolute relocation
+    // (R_X86_64_32S) the linker refuses in a shared object.
+    if (!RM && ::emitAction == Action::BuildDll && TheTriple.isOSBinFormatELF())
+    {
+        RM = llvm::Reloc::PIC_;
+    }
+
     // TODO: research
     if (RM && *RM == llvm::Reloc::PIC_)
     {

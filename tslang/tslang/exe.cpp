@@ -1460,6 +1460,12 @@ int linkBinary(const char *argv0, const LinkRequest &request, CompileOptions &co
 
     if (!win && !wasm)
     {
+        // (a shared library of an ELF target is position-independent, as obj.cpp compiled it: #2580)
+        if (!RM && shared && TheTriple.isOSBinFormatELF())
+        {
+            RM = llvm::Reloc::PIC_;
+        }
+
         if (RM && *RM == llvm::Reloc::PIC_)
         {
             args.push_back("-fPIC");

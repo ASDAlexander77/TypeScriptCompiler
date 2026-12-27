@@ -36,6 +36,18 @@ export function many(n: int): number {
 
 // each pass of a loop writes its own digits: the text of a pass is read by a call before the next pass writes
 // (the calls were marked as reading nothing of the stack, and every text got the last pass's digits)
+// a number appended to a text being built (`s += n`, what `join` does, #2571): the append asks whether the number's
+// text is the builder's own buffer and whether it is null; a block just made is neither, and stays on the stack
+export function listed(a: number[]): string {
+    let s = "";
+    for (let i = 0; i < a.length; i++) {
+        if (i > 0) s += ",";
+        s += a[i];
+    }
+
+    return s;
+}
+
 class Named { name = ""; }
 function numbered(o: Named, n: int) { for (let i = 0; i < n; i++) o.name = `${o.name}<${i}>`; }
 
@@ -43,6 +55,7 @@ function main() {
     const named = new Named();
     numbered(named, 3);
     assert(named.name == "<0><1><2>", "a loop's texts");
+    assert(listed([1, -2.5, 300, 0, 1e21, 7]) == "1,-2.5,300,0,1e+21,7" && listed([]) == "" && [1, 22, 333].join("") == "122333", "listed");
     assert(digits(0) == 1 && digits(-2147483648) == 11 && digits(2147483647) == 10, "digits");
     assert(fraction(0.1 + 0.2) == 38 && fraction(1e21) == 10 && fraction(-0) == 2 && fraction(NaN) == 6, "fraction");
     assert(line(7, -3) == "id=7 x=-3 ok" && line(-2147483648, 2147483647) == "id=-2147483648 x=2147483647 ok", "line");
@@ -53,6 +66,22 @@ function main() {
     const widest: u64 = 18446744073709551615;
     const small: u8 = 255;
     assert(whole.toString() == "9007199254740993" && widest.toString() == "18446744073709551615" && small.toString() == "255", "widths");
+    // a whole number's digits are counted, then written two for a division (#2572): the ends of each count
+    let power: s64 = 1;
+    let ones = "";
+    for (let d = 1; d <= 18; d++) {
+        power = power * 10;
+        ones += "9";
+        const below: s64 = power - 1;
+        assert(below.toString() == ones && power.toString() == "1" + "0".repeat(d) && (-below).toString() == "-" + ones, "digits of 10^" + d);
+        const asNumber: number = d <= 15 ? <number>below : 0;
+        assert(d > 15 || ("" + asNumber == ones && "" + -asNumber == "-" + ones), "a number of " + d + " digits");
+    }
+
+    const most: u64 = 12345678901234567890;
+    assert(most.toString() == "12345678901234567890" && (9007199254740991).toString() == "9007199254740991", "the longest");
+    assert("" + 1e20 == "100000000000000000000" && "" + -1e21 == "-1e+21" && "" + 0 == "0" && "" + 7 == "7" && "" + -10 == "-10", "numbers");
+    assert((1234.5).toString() == "1234.5" && (0.001).toString() == "0.001" && (-99.99).toString() == "-99.99", "fractions");
     assert((255).toString(16) == "ff" && (0.5).toString(2) == "0.1" && (2.50).toString() == "2.5", "radix");
     print("done.");
 }

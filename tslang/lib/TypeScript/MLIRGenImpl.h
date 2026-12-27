@@ -20159,6 +20159,7 @@ class MLIRGenImpl
     // codes and no call (MLIRGenExpressions.cpp, #2566)
     bool characterOfCode(CallExpression callExpression, const GenContext &genContext, ValueOrLogicalResult &result);
     int charactersOfCodes = 0;
+    bool concatOfTexts(CallExpression callExpression, const GenContext &genContext, ValueOrLogicalResult &result);
     // mlirGen(CallExpression) after its `new Array(n).fill(v)` hint (#1980)
     ValueOrLogicalResult mlirGenCallExpressionBody(CallExpression callExpression, const GenContext &genContext);
     bool isOwnPrototype(NodeArray<Expression> arguments, const GenContext &genContext);
