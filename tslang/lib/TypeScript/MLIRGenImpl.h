@@ -3626,6 +3626,20 @@ class MLIRGenImpl
     // array (`xs.reduce(reducer, { c: 0, log: [] })`, #1611)
     bool literalObjectFits(mlir::Type literalType, mlir::Type type)
     {
+        // ...and beside an `{ c: number } | null`: the literal is the union's object (`gen<T>(a: T[], p: T)` given an array
+        // of the union and `{ c: 0 }` - T was the two merged, the array was given as one of another element, and what the
+        // function pushed went to a copy, #2595)
+        if (auto optionalType = dyn_cast_if_present<mlir_ts::OptionalType>(type))
+        {
+            return literalObjectFits(literalType, optionalType.getElementType());
+        }
+
+        if (auto unionType = dyn_cast_if_present<mlir_ts::UnionType>(type))
+        {
+            return !isa<mlir_ts::UnionType>(literalType)
+                   && llvm::any_of(unionType.getTypes(), [&](mlir::Type member) { return literalObjectFits(literalType, member); });
+        }
+
         auto literalTuple = dyn_cast<mlir_ts::TupleType>(mth.removeConstType(objectTypesAsTuples(literalType)));
         auto tuple = dyn_cast<mlir_ts::TupleType>(objectTypesAsTuples(type));
         if (!literalTuple || !tuple || literalTuple == tuple || literalTuple.size() != tuple.size())
