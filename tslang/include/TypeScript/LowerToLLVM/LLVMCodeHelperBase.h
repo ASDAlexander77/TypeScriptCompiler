@@ -5,6 +5,7 @@
 #include "TypeScript/LowerToLLVM/TypeHelper.h"
 #include "TypeScript/LowerToLLVM/LLVMGlobalsIndex.h"
 #include "TypeScript/LowerToLLVM/AliasTags.h"
+#include "TypeScript/StringHash.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 
@@ -225,7 +226,9 @@ class LLVMCodeHelperBase
         }
 
         blockBytes.append(CompileOptions::heapBlockCountBytes, (char)0xFF);
-        blockBytes.append(value.data(), value.size());
+        // ...the text, and after it its hash (StringHash.h). What a literal has after a zero byte is no text (#1898),
+        // and is left out: the hash stands where it would be.
+        blockBytes.append(ts_stringhash::textWithHash(value.take_front(textLength)));
 
         // Create the global at the entry of the module.
         LLVM::GlobalOp global;
@@ -269,6 +272,11 @@ class LLVMCodeHelperBase
                 std::fill_n(text.begin() + CompileOptions::heapBlockHeaderBytes - CompileOptions::heapBlockCountBytes,
                             CompileOptions::heapBlockCountBytes, static_cast<char>(0xFF));
                 text[CompileOptions::heapBlockHeaderBytes] = static_cast<char>(code);
+                // (its hash: the 4 bytes after the character, its NUL and the padding - StringHash.h)
+                auto withHash = ts_stringhash::textWithHash(code ? StringRef(&text[CompileOptions::heapBlockHeaderBytes], 1) : StringRef());
+                static_assert(textBytes == CompileOptions::heapBlockHeaderBytes + 8);
+                assert(withHash.size() == 8);
+                std::copy(withHash.begin(), withHash.end(), text.begin() + CompileOptions::heapBlockHeaderBytes);
                 texts += text;
             }
 
@@ -441,9 +449,40 @@ class LLVMCodeHelperBase
 
     // `bytes` for the characters and the terminator. The length must be stored (setStringLength)
     // before the string is seen by anything else.
+    // After them the block has room for the text's hash (StringHash.h), which setStringLength says is not found yet.
     mlir::Value StringAlloc(mlir::Value bytes, MemoryAllocSet mode = MemoryAllocSet::Atomic)
     {
-        return _MemoryAlloc<int>(bytes, mode);
+        return _MemoryAlloc<int>(stringRoomFor(op->getLoc(), bytes), mode);
+    }
+
+    // a string's block made longer or shorter in place: `bytes` for the characters and the terminator, as StringAlloc
+    mlir::Value StringRealloc(mlir::Value text, mlir::Value bytes)
+    {
+        return _MemoryRealloc<int>(text, stringRoomFor(op->getLoc(), bytes));
+    }
+
+    // ts_stringhash::roomFor: (bytes + 7) & ~3
+    mlir::Value stringRoomFor(mlir::Location loc, mlir::Value bytes)
+    {
+        auto type = bytes.getType();
+        auto constantOf = [&](int64_t value) -> mlir::Value {
+            return rewriter.create<LLVM::ConstantOp>(loc, type, rewriter.getIntegerAttr(type, value));
+        };
+        mlir::Value padded = rewriter.create<LLVM::AddOp>(loc, type, ValueRange{bytes, constantOf(3 + ts_stringhash::HashBytes)});
+        return rewriter.create<LLVM::AndOp>(loc, type, ValueRange{padded, constantOf(-4)});
+    }
+
+    // where a string's hash is: text + ((length + 4) & ~3)
+    mlir::Value getStringHashPtr(mlir::Location loc, mlir::Value text, mlir::Value length)
+    {
+        TypeHelper th(rewriter);
+        auto type = length.getType();
+        auto constantOf = [&](int64_t value) -> mlir::Value {
+            return rewriter.create<LLVM::ConstantOp>(loc, type, rewriter.getIntegerAttr(type, value));
+        };
+        mlir::Value offset = rewriter.create<LLVM::AndOp>(
+            loc, type, ValueRange{rewriter.create<LLVM::AddOp>(loc, type, ValueRange{length, constantOf(4)}), constantOf(-4)});
+        return rewriter.create<LLVM::GEPOp>(loc, th.getPtrType(), th.getI8Type(), text, ValueRange{offset});
     }
 
     mlir::Value getStringLengthPtr(mlir::Location loc, mlir::Value text)
@@ -809,8 +848,82 @@ class LLVMCodeHelperBase
             rewriter.create<LLVM::Trap>(noLoc);
             rewriter.create<LLVM::UnreachableOp>(noLoc);
 
+            // ...and when a hash is kept after the text (StringHash.h) that is not the text's: one stored wrongly, or
+            // what was in the memory of a string made without room for it
             rewriter.setInsertionPointToStart(rightBlock);
+            auto i32Type = th.getI32Type();
+            auto i8Type = th.getI8Type();
+            auto ptrType = th.getPtrType();
+            auto number = [&](int64_t value) -> mlir::Value {
+                return rewriter.create<LLVM::ConstantOp>(noLoc, i32Type, rewriter.getIntegerAttr(i32Type, value));
+            };
+            auto xorOf = [&](mlir::Value left, mlir::Value right) -> mlir::Value {
+                return rewriter.create<LLVM::XOrOp>(noLoc, i32Type, ValueRange{left, right});
+            };
+            auto mulOf = [&](mlir::Value left, mlir::Value right) -> mlir::Value {
+                return rewriter.create<LLVM::MulOp>(noLoc, i32Type, ValueRange{left, right});
+            };
+            auto addOf = [&](mlir::Value left, mlir::Value right) -> mlir::Value {
+                return rewriter.create<LLVM::AddOp>(noLoc, i32Type, ValueRange{left, right});
+            };
+            auto shiftOf = [&](mlir::Value left, int64_t bits) -> mlir::Value {
+                return rewriter.create<LLVM::LShrOp>(noLoc, i32Type, ValueRange{left, number(bits)});
+            };
+            auto at = [&](mlir::Value offset) -> mlir::Value {
+                return rewriter.create<LLVM::GEPOp>(noLoc, ptrType, i8Type, argument, ValueRange{offset});
+            };
+            auto addBlock = [&](unsigned arguments) {
+                auto *block = rewriter.createBlock(&helper.getBody(), helper.getBody().end());
+                for (unsigned index = 0; index < arguments; index++) block->addArgument(i32Type, noLoc);
+                return block;
+            };
+            auto *okBlock = addBlock(0);
+            auto *words = addBlock(2);
+            auto *word = addBlock(0);
+            auto *bytes = addBlock(2);
+            auto *byte = addBlock(0);
+            auto *compare = addBlock(0);
+
+            rewriter.setInsertionPointToEnd(rightBlock);
+            mlir::Value length = rewriter.create<LLVM::LoadOp>(noLoc, i32Type, getStringLengthPtr(noLoc, argument));
+            mlir::Value kept = rewriter.create<LLVM::LoadOp>(noLoc, i32Type, getStringHashPtr(noLoc, argument, length), /*alignment=*/4);
+            auto none = rewriter.create<LLVM::ICmpOp>(noLoc, LLVM::ICmpPredicate::eq, kept, number(0));
+            rewriter.create<LLVM::CondBrOp>(noLoc, none, okBlock, ValueRange{}, words, ValueRange{number(0), number(2166136261u)});
+
+            rewriter.setInsertionPointToEnd(okBlock);
             rewriter.create<LLVM::ReturnOp>(noLoc, ValueRange{});
+
+            rewriter.setInsertionPointToEnd(words);
+            mlir::Value wordCount = shiftOf(length, 2);
+            auto more = rewriter.create<LLVM::ICmpOp>(noLoc, LLVM::ICmpPredicate::ult, words->getArgument(0), wordCount);
+            rewriter.create<LLVM::CondBrOp>(
+                noLoc, more, word, ValueRange{}, bytes,
+                ValueRange{rewriter.create<LLVM::ShlOp>(noLoc, i32Type, ValueRange{wordCount, number(2)}), words->getArgument(1)});
+
+            rewriter.setInsertionPointToEnd(word);
+            mlir::Value wordOffset = rewriter.create<LLVM::ShlOp>(noLoc, i32Type, ValueRange{words->getArgument(0), number(2)});
+            mlir::Value wordValue = rewriter.create<LLVM::LoadOp>(noLoc, i32Type, at(wordOffset), /*alignment=*/1);
+            mlir::Value mixed = mulOf(xorOf(words->getArgument(1), wordValue), number(16777619));
+            mixed = xorOf(mixed, shiftOf(mixed, 15));
+            rewriter.create<LLVM::BrOp>(noLoc, ValueRange{addOf(words->getArgument(0), number(1)), mixed}, words);
+
+            rewriter.setInsertionPointToEnd(bytes);
+            auto moreBytes = rewriter.create<LLVM::ICmpOp>(noLoc, LLVM::ICmpPredicate::ult, bytes->getArgument(0), length);
+            rewriter.create<LLVM::CondBrOp>(noLoc, moreBytes, byte, compare);
+
+            rewriter.setInsertionPointToEnd(byte);
+            mlir::Value byteValue = rewriter.create<LLVM::ZExtOp>(
+                noLoc, i32Type, rewriter.create<LLVM::LoadOp>(noLoc, i8Type, at(bytes->getArgument(0))));
+            rewriter.create<LLVM::BrOp>(
+                noLoc, ValueRange{addOf(bytes->getArgument(0), number(1)), mulOf(xorOf(bytes->getArgument(1), byteValue), number(16777619))},
+                bytes);
+
+            rewriter.setInsertionPointToEnd(compare);
+            mlir::Value hash = xorOf(bytes->getArgument(1), shiftOf(bytes->getArgument(1), 13));
+            auto isZero = rewriter.create<LLVM::ICmpOp>(noLoc, LLVM::ICmpPredicate::eq, hash, number(0));
+            hash = rewriter.create<LLVM::SelectOp>(noLoc, isZero, number(1), hash);
+            auto same = rewriter.create<LLVM::ICmpOp>(noLoc, LLVM::ICmpPredicate::eq, hash, kept);
+            rewriter.create<LLVM::CondBrOp>(noLoc, same, okBlock, wrongBlock);
         }
 
         rewriter.create<LLVM::CallOp>(loc, TypeRange{}, FlatSymbolRefAttr::get(rewriter.getContext(), name), ValueRange{text});
@@ -824,6 +937,10 @@ class LLVMCodeHelperBase
                                  : (mlir::Value)rewriter.create<LLVM::TruncOp>(loc, th.getI32Type(), length);
         auto store = rewriter.create<LLVM::StoreOp>(loc, stored, getStringLengthPtr(loc, text));
         tagAccess(store.getOperation(), AliasClass::StringLength, compileOptions);
+
+        // a text of this length has no hash yet (StringHash.h)
+        rewriter.create<LLVM::StoreOp>(loc, rewriter.create<LLVM::ConstantOp>(loc, th.getI32Type(), rewriter.getI32IntegerAttr(0)),
+                                       getStringHashPtr(loc, text, stored), /*alignment=*/4);
     }
 
     // the length of C's text, or of a string's that was just written by a C function

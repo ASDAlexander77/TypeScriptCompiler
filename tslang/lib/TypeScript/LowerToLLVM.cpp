@@ -2036,7 +2036,7 @@ class StringAppendOpLowering : public TsLlvmPattern<mlir_ts::StringAppendOp>
                             loc, llvmIndexType,
                             ValueRange{add(needed, rewriter.create<LLVM::SubOp>(loc, llvmIndexType, ValueRange{step, constant(1)})),
                                        rewriter.create<LLVM::SubOp>(loc, llvmIndexType, ValueRange{constant(0), step})});
-                        mlir::Value grown = ch.MemoryRealloc(text, size);
+                        mlir::Value grown = ch.StringRealloc(text, size);
                         uniqueValues = {grown, oldLength, size, flag(false)};
                         return ValueRange(uniqueValues);
                     },
@@ -2049,7 +2049,7 @@ class StringAppendOpLowering : public TsLlvmPattern<mlir_ts::StringAppendOp>
                     TypeRange(bufferTypes), full,
                     [&](OpBuilder &, Location) -> ValueRange {
                         auto size = maxOf(rewriter.create<LLVM::MulOp>(loc, llvmIndexType, ValueRange{capacity, constant(2)}), needed);
-                        mlir::Value grown = ch.MemoryRealloc(text, size);
+                        mlir::Value grown = ch.StringRealloc(text, size);
                         grownValues = {grown, length, size, flag(false)};
                         return ValueRange(grownValues);
                     },
@@ -12175,7 +12175,9 @@ static void makeStringsOfMainArguments(mlir::ModuleOp m, CompileOptions &compile
 
     builder.setInsertionPointToStart(make);
     auto length = call(strlenOp, text);
-    auto block = call(mallocOp, add(length, size(CompileOptions::heapBlockHeaderBytes + 1)));
+    // (with room for the text's hash, not found yet: StringHash.h)
+    auto hashAt = builder.create<LLVM::AndOp>(loc, sizeType, mlir::ValueRange{add(length, size(4)), size(-4)});
+    auto block = call(mallocOp, add(hashAt, size(CompileOptions::heapBlockHeaderBytes + ts_stringhash::HashBytes)));
     mlir::Value storedLength = sizeType == i32Type ? length : builder.create<LLVM::TruncOp>(loc, i32Type, length).getResult();
     builder.create<LLVM::StoreOp>(loc, storedLength, block);
     auto payload = at(i8Type, block, size(CompileOptions::heapBlockHeaderBytes));
@@ -12183,6 +12185,8 @@ static void makeStringsOfMainArguments(mlir::ModuleOp m, CompileOptions &compile
         loc, builder.create<LLVM::ConstantOp>(loc, i32Type, builder.getI32IntegerAttr(HEAP_BLOCK_IMMORTAL)),
         at(i8Type, payload, size(-CompileOptions::heapBlockCountBytes)));
     builder.create<LLVM::MemcpyOp>(loc, payload, text, add(length, size(1)), /*isVolatile=*/false);
+    builder.create<LLVM::StoreOp>(loc, builder.create<LLVM::ConstantOp>(loc, i32Type, builder.getI32IntegerAttr(0)),
+                                  at(i8Type, payload, hashAt));
     builder.create<LLVM::StoreOp>(loc, payload, at(ptrType, table, index));
     builder.create<LLVM::BrOp>(loc, mlir::ValueRange{add(index, size(1))}, making);
 
