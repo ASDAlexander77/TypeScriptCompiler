@@ -373,6 +373,10 @@ export function createHost(options = {})
     // ---- threads (see tslang_thread_spawn, runThread) ----
 
     const THREAD_STACK = 1 << 20;
+    // The stack grows down from its top, which the wasm ABI keeps on a 16-byte boundary: the code is
+    // compiled knowing that (an address in a frame may be made with `or`), and `malloc` promises 8 only.
+    // On a top that is 8 off, a thread read a number's text 8 bytes from where it had written it.
+    const stackTopOf = stack => stack + THREAD_STACK - ((stack + THREAD_STACK) % 16);
     const THREAD_RETURNED = 0, THREAD_EXITED = 1, THREAD_FAILED = 2;
     let moduleMemoryType;
     // each started thread not yet joined: its worker, stack and thread-local storage, by control block
@@ -1299,7 +1303,7 @@ export function createHost(options = {})
             const worker = new node.worker_threads.Worker(new URL("./thread.mjs", import.meta.url), {
                 workerData: {
                     module: compiledModule, memory, memoryType: moduleMemoryType, args,
-                    entry: N(entry), arg: N(arg), control, stackTop: stack + THREAD_STACK, tls,
+                    entry: N(entry), arg: N(arg), control, stackTop: stackTopOf(stack), tls,
                 },
             });
             worker.unref();
