@@ -593,6 +593,8 @@ jobs:
         LLVM_LIB_PATH: ${{ github.workspace }}\3rdParty\llvm\x64\release\lib
         TSLANG_LIB_PATH: ${{ github.workspace }}\__build\tslang\ninja\x64\release\lib
       run: |
+        # lld-link, which its DLL is linked with (see the test step)
+        $env:PATH = "$env:GITHUB_WORKSPACE\3rdParty\llvm\x64\release\bin;$env:PATH"
         if (Test-Path TypeScriptCompilerDefaultLib) { Remove-Item -Recurse -Force TypeScriptCompilerDefaultLib }
         git clone --depth 1 https://github.com/ASDAlexander77/TypeScriptCompilerDefaultLib.git
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
