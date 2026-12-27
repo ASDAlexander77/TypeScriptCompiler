@@ -68,7 +68,33 @@ function viaBase(d: Derived, a: Apart): int {
     return mine.handle + d.part!.handle;
 }
 
+// a `let` that borrows a global's field, read after a call that gives a field of a class apart a new value, then
+// given a fresh value itself (own_err_split_let_counted_after_call, with the call's object of another class)
+class V { x: number; a: number[]; constructor(x: number) { this.x = x; this.a = [x]; } }
+class N { v: V; constructor(v: V) { this.v = v; } }
+class H { n: N = new N(new V(0)); }
+@noinline function mk(i: number): N { return new N(new V(i)); }
+function churn() { const hold: N[] = []; for (let i = 0; i < 64; i++) { hold.push(new N(new V(777))); } }
+class K { n: N = mk(1); resetN(i: number): void { this.n = mk(i); churn(); } }
+const HG = new H();
+const k6 = new K();
+
+function splitLet(): number {
+    let sum = 0;
+    for (let i = 0; i < 20; i++) {
+        let n8: N = HG.n;
+        k6.resetN(i + 3);
+        sum += n8.v.a[0];
+        n8 = mk(i + 4);
+        sum += n8.v.x;
+    }
+
+    return sum + HG.n.v.x + k6.n.v.x;
+}
+
 function main() {
+    assert(splitLet() == 292, "a let borrowing a global's field across a call");
+
     const s = new Sample();
     assert(s.initialize() == 15, "a callee's own field");
     assert(s.initialize() == 15, "again, over the old values");
