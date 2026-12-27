@@ -18,6 +18,11 @@ namespace mlirgen
         SymbolTableScopeT varScope(symbolTable);
 
         auto varDecl = std::make_shared<VariableDeclarationDOM>(THIS_TEMPVAR_NAME, thisValue.getType(), location);
+        // a name for a value, not a variable of the program: where the value is a variable of a function around this one
+        // (`for (const e of map)` in an arrow, while what the arrow captures is being found) the variable is what is
+        // captured, already, by its own name - this name was captured too, and no function around has it ("can't resolve
+        // name: .this", #2587)
+        varDecl->setIgnoreCapturing();
         DECLARE(varDecl, thisValue);
 
         NodeFactory nf(NodeFactoryFlags::None);

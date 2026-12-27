@@ -7201,6 +7201,35 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             return V(builder.create<mlir_ts::CastOp>(location, type, casted));
         }
 
+        // `{ n: int } | null` (what `c ? null : { n: i }` is by itself, where nothing gives the literal a type: an argument
+        // of push) given to `{ n: number } | null`: both are a pointer to their object or null, and the objects differ -
+        // the pointer was taken as it was, and the int read as a number (#2588). Null stays null; an object is cast, as
+        // one given by itself is.
+        if (auto srcUnionType = dyn_cast<mlir_ts::UnionType>(valueType); srcUnionType && isa<mlir_ts::ObjectType>(baseType))
+        {
+            mlir::Type srcBaseType;
+            if (!mth.isUnionTypeNeedsTag(location, srcUnionType, srcBaseType) && srcBaseType && srcBaseType != baseType
+                && isa<mlir_ts::ObjectType>(srcBaseType))
+            {
+                auto isNull = mlirGenIsNullish(location, value, genContext);
+                if (!isNull)
+                {
+                    return std::nullopt;
+                }
+
+                return conditionalValue(location, isNull,
+                    [&]() -> ValueOrLogicalResult {
+                        auto nullValue = builder.create<mlir_ts::NullOp>(location, getNullType());
+                        return V(builder.create<mlir_ts::CastOp>(location, type, nullValue));
+                    },
+                    [&](mlir::Type) -> ValueOrLogicalResult {
+                        auto member = builder.create<mlir_ts::GetValueFromUnionOp>(location, srcBaseType, value);
+                        CAST_A(casted, location, baseType, member, genContext);
+                        return V(builder.create<mlir_ts::CastOp>(location, type, casted));
+                    });
+            }
+        }
+
         // null given to `I | null` is the null interface, as null given to `I` is (castToInterfaceSpecialCases); to
         // `unknown | null` (`a ? b : null` of `b: unknown`) the box of null, as null given to `unknown` is - a null
         // pointer was read as a box: `u === null` was false, and the JIT crashed reading it
