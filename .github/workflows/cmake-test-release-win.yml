@@ -521,14 +521,19 @@ jobs:
     # side. Node 24 from setup-node (kept in the runner's tool cache); the
     # Emscripten SDK in __emsdk, kept between runs and installed once; the Default Library cloned afresh
     # from its main, as the wasm job does. Run even when the exe and JIT tests failed.
+    #
+    # Not for a pull request: wasm is the Linux workflow's to test there (its wasm64 and Emscripten
+    # legs, both kinds of program) - the same wasm from either host, and these three steps were 15 of
+    # this job's 24 minutes. A release runs them here (its call of this workflow, and its own wasm job
+    # against the Windows package), as do the weekly run and a workflow_dispatch.
     - name: Set up Node
-      if: ${{ !cancelled() }}
+      if: ${{ !cancelled() && github.event_name != 'pull_request' }}
       uses: actions/setup-node@v4
       with:
         node-version: 24
 
     - name: Default Library and Emscripten SDK
-      if: ${{ !cancelled() }}
+      if: ${{ !cancelled() && github.event_name != 'pull_request' }}
       shell: pwsh
       run: |
         if (Test-Path TypeScriptCompilerDefaultLib) { Remove-Item -Recurse -Force TypeScriptCompilerDefaultLib }
@@ -546,7 +551,7 @@ jobs:
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
     - name: Test (Windows, self-hosted, wasm and emscripten)
-      if: ${{ !cancelled() }}
+      if: ${{ !cancelled() && github.event_name != 'pull_request' }}
       working-directory: ${{ github.workspace }}/tslang/test/wasm
       shell: pwsh
       env:
@@ -673,8 +678,9 @@ jobs:
     # Each with its kind of program (release: --opt; debug: --di --opt_level=0).
     name: Test (Windows, ${{ matrix.programs }} programs, ${{ matrix.leg }})
     needs: build
-    # Not when the self-hosted runner takes these legs (test_self_hosted)
-    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') && needs.build.outputs.self_hosted != 'true' }}
+    # Not when the self-hosted runner takes these legs (test_self_hosted), and not for a pull request
+    # (see there: the Linux workflow tests wasm for it)
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') && github.event_name != 'pull_request' && needs.build.outputs.self_hosted != 'true' }}
     strategy:
       fail-fast: false
       matrix:
