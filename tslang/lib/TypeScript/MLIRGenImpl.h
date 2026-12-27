@@ -11347,6 +11347,34 @@ class MLIRGenImpl
 
     // the keys `for...in` walks in an object literal's or a tuple's type (MLIRGenStatements.cpp)
     bool forInFieldKeys(mlir::Type type, SmallVector<std::string> &keys, bool withSymbols = false);
+
+    // The fields of a class's storage in the order of its keys. The storage has a constructor's parameter properties
+    // where the constructor is declared, among the fields - a layout the declaration of a library's class repeats, so
+    // it stays; JavaScript assigns them before any field initializer runs, so they are the class's first keys
+    // (`Object.keys`, `for...in`, JSON.stringify gave `secret,tags,name` for Node's `name,secret,tags`, #2599). What
+    // comes before the class's own fields - its base's storage, the compiler's own fields - stays first.
+    SmallVector<mlir_ts::FieldInfo> keyOrderFields(mlir_ts::ClassStorageType storageType)
+    {
+        SmallVector<mlir_ts::FieldInfo> fields(storageType.getFields().begin(), storageType.getFields().end());
+        auto classInfo = getClassInfoByFullName(storageType.getName().getValue());
+        if (!classInfo || classInfo->parameterProperties.empty())
+        {
+            return fields;
+        }
+
+        auto rank = [&](const mlir_ts::FieldInfo &field) {
+            auto name = dyn_cast_or_null<mlir::StringAttr>(field.id);
+            if (!name || name.getValue().starts_with(".") || isa<mlir_ts::ClassStorageType>(field.type) ||
+                llvm::any_of(classInfo->baseClasses, [&](auto &base) { return base->fullName == name.getValue(); }))
+            {
+                return 0;
+            }
+
+            return classInfo->parameterProperties.contains(name.getValue()) ? 1 : 2;
+        };
+        llvm::stable_sort(fields, [&](const mlir_ts::FieldInfo &a, const mlir_ts::FieldInfo &b) { return rank(a) < rank(b); });
+        return fields;
+    }
     // a field `key?: T` of an object type: an object that was not given one has no such key (#1696). Its type says only that
     // it may be undefined, so a `key: T | undefined` that is undefined is no key either, as among an `any`'s (anyKeysOfType)
     static bool isOptionalField(mlir::Type type, StringRef key);

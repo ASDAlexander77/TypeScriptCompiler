@@ -916,6 +916,10 @@ struct ClassInfo
     // class fails once its layout is set (mlirGenClassStorageType)
     bool fieldDeclarationError = false;
 
+    // the fields its constructors' parameter properties make (`constructor(public name: string)`): its first keys, as
+    // JavaScript has them - they are assigned before the field initializers run (keyOrderFields)
+    llvm::StringSet<> parameterProperties;
+
     llvm::StringMap<std::pair<TypeParameterDOM::TypePtr, mlir::Type>> typeParamsWithArgs;
 
     bool isDeclaration;

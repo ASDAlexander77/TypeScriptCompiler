@@ -3570,7 +3570,7 @@ namespace mlirgen
                     return;
                 }
 
-                for (auto &field : classStorageType.getFields())
+                for (auto &field : keyOrderFields(classStorageType))
                 {
                     if (isa<mlir_ts::ClassStorageType>(field.type))
                     {
