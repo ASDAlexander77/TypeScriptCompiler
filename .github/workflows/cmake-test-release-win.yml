@@ -63,7 +63,8 @@ env:
 # (or GitHub's) for a commit nobody waits for. Every other run - a push to main, a release's call, a dispatch -
 # is a group of its own: nothing cancels it or waits for it.
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('{0}-pr-{1}', github.workflow, github.event.pull_request.number) || format('{0}-run-{1}', github.workflow, github.run_id) }}
+  # (named here, not by github.workflow: see cmake-test-release-linux.yml)
+  group: ${{ github.event_name == 'pull_request' && format('test-windows-pr-{0}', github.event.pull_request.number) || format('test-windows-run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # The compiler is built once, by the build job; the test jobs then run side by side, each on its own
@@ -549,7 +550,10 @@ jobs:
       working-directory: ${{ github.workspace }}/tslang/test/wasm
       shell: pwsh
       env:
-        PROGRAMS: ${{ inputs.programs || '["release", "debug"]' }}
+        # Release programs only, unless a release asks for the debug ones: a debug program's wasm is
+        # the Linux workflow's to test (the same wasm from either host), and the native debug programs
+        # are the step above's
+        PROGRAMS: ${{ inputs.programs || '["release"]' }}
         # 3 compiles and runs at a time in each of the 8 test sets running side by side: the machine's 24
         # threads (4 each was no faster, and loaded it so that a debug program ran past 60 s)
         SET_JOBS: 3
@@ -674,7 +678,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        programs: ${{ fromJSON(inputs.programs || '["release", "debug"]') }}
+        # release programs only, unless a release asks for the debug ones (see test_self_hosted's wasm step)
+        programs: ${{ fromJSON(inputs.programs || '["release"]') }}
         # rc and own only: -mm=none is not tested in CI (see the ctest step)
         leg: [wasm64, emscripten-rc, emscripten-own]
     runs-on: windows-latest
