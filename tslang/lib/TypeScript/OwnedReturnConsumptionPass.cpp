@@ -815,7 +815,8 @@ class OwnedReturnConsumptionPass
                 continue;
             }
 
-            if (!mlir::isa<mlir_ts::LoadOp>(user))
+            // (nor the room asked for in front of the pushes, makeRoomForArrayLiteral: it puts nothing in)
+            if (!mlir::isa<mlir_ts::LoadOp>(user) && !own_facts::growsOnly(user))
             {
                 return false;
             }

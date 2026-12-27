@@ -208,6 +208,16 @@ function arraysOfArrays(i: number) {
     return n;
 }
 
+// the array a spread makes for one call, with elements behind the spread (-mm=own: it was given back by nothing when
+// room was asked for in front of its pushes, #2591), and filled in two parts (#2604)
+function lengths(xs: string[]) { let n = 0; for (const x of xs) n += x.length; return n; }
+function restLengths(...xs: string[]) { return lengths(xs); }
+function spreadsToCalls(i: number) {
+    const xs = ["a" + i, "b"];
+    return lengths([...xs]) + lengths([...xs, "c"]) + restLengths(...xs, "c") + restLengths(...xs, ...xs)
+        + lengths([...xs, "d" + xs.push("e" + i), ...xs]);
+}
+
 function main() {
     for (let i = 0; i < 4; i++) {
         assert(literalMethod(i) == i + 1, "literal with a method");
@@ -240,6 +250,7 @@ function main() {
         assert(objectLiteralsToCall(i) == 2, "object literals given to a call");
         assert(destructuredLiteral(i) == i + 6, "array literal taken apart");
         assert(unionSpread(i) == 8, "union spread");
+        assert(spreadsToCalls(i) == 27, "spreads given to calls");
         assert(keptLentResults(i) == 10, "kept lent results");
         assert(arraysOfArrays(i) == 6 + 2 * ("" + i).length, "arrays of arrays");
     }

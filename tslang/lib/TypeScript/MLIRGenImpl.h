@@ -25773,11 +25773,8 @@ class MLIRGenImpl
     // ArrayElement::copiedAt), and `behind` is how many single elements come after them.
     void makeRoomForArrayLiteral(mlir::Location location, mlir::Value arrayRef, ArrayRef<ArrayElement> values, int64_t behind)
     {
-        // (-mm=own: not a literal's, `f([...[1, "s" + i]])`, which is given back only when nothing but the copy reads it:
-        // markCopiedOutArrayOwned)
-        auto isArraySpread = [&](const ArrayElement &val) {
-            return val.isVariableSizeOfSpreadElement && isa<mlir_ts::ArrayType>(val.value.getType()) &&
-                   !(val.spreadOfLiteral && compileOptions.memoryModel == MemoryModelOwn);
+        auto isArraySpread = [](const ArrayElement &val) {
+            return val.isVariableSizeOfSpreadElement && isa<mlir_ts::ArrayType>(val.value.getType());
         };
 
         if (llvm::none_of(values, isArraySpread) || (values.size() + behind == 1 && appendArrayInPlace()))
