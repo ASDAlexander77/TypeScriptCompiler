@@ -12944,7 +12944,7 @@ add_test(NAME test-swap-pairs-loop-defaultlib-ir
          COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
                  "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00swap_pairs_loop_dl.ts"
                  "-DMODELS=gc,rc,none,own"
-                 "-DSHAPES=swapPairs|must|[.]wraps:,swapPairs|must|<2 x double>"
+                 "-DSHAPES=swapPairs|must|x double>,swapPairsBy|must|x double>"
                  -DREQUIRES_DEFAULT_LIB=ON
                  "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build,${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
