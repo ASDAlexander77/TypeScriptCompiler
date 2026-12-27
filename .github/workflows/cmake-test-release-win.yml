@@ -593,8 +593,9 @@ jobs:
         LLVM_LIB_PATH: ${{ github.workspace }}\3rdParty\llvm\x64\release\lib
         TSLANG_LIB_PATH: ${{ github.workspace }}\__build\tslang\ninja\x64\release\lib
       run: |
-        # lld-link, which its DLL is linked with (see the test step)
-        $env:PATH = "$env:GITHUB_WORKSPACE\3rdParty\llvm\x64\release\bin;$env:PATH"
+        # wasm-ld beside tslang, as in the released package: tslang links its programs and DLLs with it
+        # when there is no lld-link on PATH (it is the same lld)
+        Copy-Item 3rdParty\llvm\x64\release\bin\wasm-ld.exe $env:TOOL_PATH -ErrorAction Stop
         if (Test-Path TypeScriptCompilerDefaultLib) { Remove-Item -Recurse -Force TypeScriptCompilerDefaultLib }
         git clone --depth 1 https://github.com/ASDAlexander77/TypeScriptCompilerDefaultLib.git
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -640,7 +641,6 @@ jobs:
         LLVM_LIB_PATH: ${{ github.workspace }}\3rdParty\llvm\x64\release\lib
         TSLANG_LIB_PATH: ${{ github.workspace }}\__build\tslang\ninja\x64\release\lib
       run: |
-        $env:PATH = "$env:GITHUB_WORKSPACE\3rdParty\llvm\x64\release\bin;$env:PATH"
         $runs = foreach ($mm in 'gc', 'rc', 'own') {
           $dir = "$env:RUNNER_TEMP\defaultlib-$mm"
           if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
