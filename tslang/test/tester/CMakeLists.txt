@@ -12903,6 +12903,16 @@ add_test(NAME test-array-chain-one-loop-defaultlib-ir
                  "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build,${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
 set_tests_properties(test-array-chain-one-loop-defaultlib-ir PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+# rc: a method that gives back `this`, called in a chain, counts nothing where something else holds the object (#2567)
+add_test(NAME test-fluent-chain-counts-defaultlib-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00fluent_chain_counts_dl.ts"
+                 "-DMODELS=gc,rc,none"
+                 "-DSHAPES=chain|not|atomicrmw,chainOfGlobal|not|atomicrmw,chainOfField|not|atomicrmw,texts|not|atomicrmw"
+                 -DREQUIRES_DEFAULT_LIB=ON
+                 "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build,${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
+set_tests_properties(test-fluent-chain-counts-defaultlib-ir PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
 # String.fromCharCode of one code: a character of the text, no call where the code is below 128 (#2566)
 add_test(NAME test-from-char-code-one-defaultlib-ir
          COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>

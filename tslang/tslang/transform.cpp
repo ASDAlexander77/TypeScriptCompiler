@@ -1137,17 +1137,98 @@ struct RcPairEliminationPass : llvm::PassInfoMixin<RcPairEliminationPass>
 //
 // Only of a value read from memory that is no local: a new string, held by nobody, has a count of 0, and the pair is what
 // frees it.
+//
+// And of a parameter, which the caller holds while the function runs: a method that gives back `this` counts it for
+// its caller, and in a chain - `a.add(1).add(2).add(-1)`, each `add` already inlined here by MLIR - that was a count up
+// and a count down of `a` for every call (#2567). The value retained and the value released are the same one when
+// they are read from locals written in one place, which is how a value travels before mem2reg: `valueOf`.
 struct RcReadPairPass : llvm::PassInfoMixin<RcReadPairPass>
 {
-    static bool isHeldElsewhere(const llvm::Value *value)
+    using Region = llvm::SmallPtrSet<const llvm::BasicBlock *, 4>;
+
+    // What a load reads, where it is of a local with one store. A value made in a loop is another one on each pass,
+    // and a local may still have the one of the pass before, so a local is read through only where it is known to
+    // have this pass's value: what was stored is made once for a call of the function (a parameter, a value of its
+    // first block), or the store is in the load's block, before it, and that block is one of `region` - the blocks
+    // from the retain to the release, which run once each, one after the other.
+    static const llvm::Value *valueOf(const llvm::Value *value, const Region &region)
+    {
+        for (auto depth = 0; depth < 16; depth++)
+        {
+            auto *load = llvm::dyn_cast<llvm::LoadInst>(value);
+            auto *slot = load ? llvm::dyn_cast<llvm::AllocaInst>(load->getPointerOperand()) : nullptr;
+            if (!slot || load->isVolatile())
+            {
+                break;
+            }
+
+            const llvm::StoreInst *written = nullptr;
+            for (auto *user : slot->users())
+            {
+                if (llvm::isa<llvm::LoadInst>(user))
+                {
+                    continue;
+                }
+
+                auto *store = llvm::dyn_cast<llvm::StoreInst>(user);
+                if (!store || written || store->getPointerOperand() != slot || store->getValueOperand() == slot || store->isVolatile())
+                {
+                    return value;
+                }
+
+                written = store;
+            }
+
+            if (!written)
+            {
+                break;
+            }
+
+            auto thisPass = written->getParent() == load->getParent() && written->comesBefore(load) && region.contains(load->getParent());
+            auto *stored = valueOf(written->getValueOperand(), region);
+            auto *made = llvm::dyn_cast<llvm::Instruction>(stored);
+            if (!madeOnce(stored) && !(thisPass && made && region.contains(made->getParent())))
+            {
+                break;
+            }
+
+            value = written->getValueOperand();
+        }
+
+        return value;
+    }
+
+    static bool madeOnce(const llvm::Value *value)
+    {
+        auto *inst = llvm::dyn_cast<llvm::Instruction>(value);
+        return llvm::isa<llvm::Argument>(value) || (inst && inst->getParent() == &inst->getFunction()->getEntryBlock());
+    }
+
+    // read from memory that is no local
+    static bool isReadFromMemory(const llvm::Value *value)
     {
         auto *load = llvm::dyn_cast<llvm::LoadInst>(value);
         return load && !llvm::isa<llvm::AllocaInst>(llvm::getUnderlyingObject(load->getPointerOperand()));
     }
 
+    // a parameter, or what was read from memory that is no local: something else held it when it was retained (it
+    // would be freed memory otherwise), and holds it still where nothing since has let go of a reference
+    static bool isHeldElsewhere(const llvm::Value *value)
+    {
+        return llvm::isa<llvm::Argument>(value) || isReadFromMemory(value);
+    }
+
     // the release of what `retain` took, on the one way there is to it; null when something on it may release
     static llvm::Instruction *releaseOf(llvm::CallInst *retain, llvm::StringRef type)
     {
+        Region region;
+        region.insert(retain->getParent());
+        auto *retained = valueOf(retain->getArgOperand(0), region);
+        if (!isHeldElsewhere(retained))
+        {
+            return nullptr;
+        }
+
         auto *inst = retain->getNextNode();
         while (inst)
         {
@@ -1155,7 +1236,7 @@ struct RcReadPairPass : llvm::PassInfoMixin<RcReadPairPass>
             auto *call = llvm::dyn_cast<llvm::CallInst>(inst);
             if (RcPairEliminationPass::isCountCall(*inst, "tsrelv_", &other))
             {
-                return other == type && call->getArgOperand(0) == retain->getArgOperand(0) ? inst : nullptr;
+                return other == type && valueOf(call->getArgOperand(0), region) == retained ? inst : nullptr;
             }
 
             if (auto *branch = llvm::dyn_cast<llvm::BranchInst>(inst))
@@ -1166,6 +1247,7 @@ struct RcReadPairPass : llvm::PassInfoMixin<RcReadPairPass>
                     return nullptr;
                 }
 
+                region.insert(next);
                 inst = &next->front();
                 continue;
             }
@@ -1191,7 +1273,7 @@ struct RcReadPairPass : llvm::PassInfoMixin<RcReadPairPass>
             for (auto &inst : llvm::make_early_inc_range(llvm::instructions(func)))
             {
                 llvm::StringRef type;
-                if (!RcPairEliminationPass::isCountCall(inst, "tsretv_", &type) || !isHeldElsewhere(inst.getOperand(0)))
+                if (!RcPairEliminationPass::isCountCall(inst, "tsretv_", &type))
                 {
                     continue;
                 }
@@ -1227,7 +1309,7 @@ struct RcReadPairPass : llvm::PassInfoMixin<RcReadPairPass>
 
                 auto *slot = llvm::dyn_cast<llvm::AllocaInst>(retain->getArgOperand(0));
                 auto *stored = llvm::dyn_cast_or_null<llvm::StoreInst>(retain->getPrevNode());
-                if (!slot || !stored || stored->getPointerOperand() != slot || !isHeldElsewhere(stored->getValueOperand()))
+                if (!slot || !stored || stored->getPointerOperand() != slot || !isReadFromMemory(stored->getValueOperand()))
                 {
                     continue;
                 }
