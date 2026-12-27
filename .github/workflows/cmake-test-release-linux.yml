@@ -220,6 +220,18 @@ jobs:
         path: ${{ runner.temp }}/sccache
         key: sccache-linux-${{ env.LLVM_FULL_VERSION }}-${{ github.sha }}
 
+    # Nothing here uses it: the read keeps main's wasm-ld cache, which a release's Linux packages wait
+    # for (build-wasm-ld.yml, 40 minutes when it is not there). GitHub drops the caches read longest
+    # ago when the repository's 10 GB are full, and every merge adds this job's sccache cache; read
+    # by every run of this job, wasm-ld's is never the oldest. The key and the path are
+    # build-wasm-ld.yml's: keep them the same.
+    - name: Keep the wasm-ld cache
+      continue-on-error: true
+      uses: actions/cache/restore@v4
+      with:
+        path: __wasm-ld
+        key: wasm-ld-${{ env.LLVM_FULL_VERSION }}-${{ hashFiles('.github/workflows/build-wasm-ld.yml') }}
+
     # One tar, not the tree itself: an artifact loses the files' executable bits, and one of thousands
     # of small files uploads slowly. The object files are left out; nothing the tests run reads them.
     - name: Pack the build for the test jobs

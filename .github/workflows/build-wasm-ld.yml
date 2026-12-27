@@ -9,8 +9,9 @@ name: Build - wasm-ld
 # create-release.yml calls it, and its Linux packages wait for it: 40 minutes when lld is built, 10
 # seconds when the build is in the cache. A release's run finds only main's cache (one saved by a
 # release belongs to its tag, which no later tag reads), so main keeps one: a change to this file
-# merged to main builds it, and a run twice a week reads it - GitHub drops a cache nobody read for 7 days,
-# and the oldest read first when the repository's 10 GB are full - or builds it again.
+# merged to main builds it, and every build of cmake-test-release-linux.yml reads it (its "Keep the
+# wasm-ld cache" step, with this key and path) - GitHub drops the caches read longest ago when the
+# repository's 10 GB are full. The run twice a week builds it again if it went all the same.
 # A pull request runs nothing here: a change to this file is tried with workflow_dispatch on its branch.
 
 on:
