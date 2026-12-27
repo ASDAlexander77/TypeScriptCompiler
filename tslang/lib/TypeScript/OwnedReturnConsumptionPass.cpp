@@ -4144,6 +4144,14 @@ class OwnedReturnConsumptionPass
                             peeled = extractPropertyOp.getObject();
                             readOut = true;
                         }
+                        // the member a union holds, read to make a wider union of it (`c ? 5 : d ? "s" : e ? new P() :
+                        // null`: the inner conditional's union made the outer one's member by member): the inner
+                        // result is given back at the end of the branch, and the object with it
+                        else if (auto getValueFromUnionOp = peeled.getDefiningOp<mlir_ts::GetValueFromUnionOp>())
+                        {
+                            peeled = getValueFromUnionOp.getIn();
+                            readOut = true;
+                        }
 
                         if (peeled == value)
                         {

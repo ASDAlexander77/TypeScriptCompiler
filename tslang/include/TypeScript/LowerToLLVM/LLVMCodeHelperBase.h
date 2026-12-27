@@ -8,6 +8,7 @@
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 
+#include <array>
 #include <type_traits>
 
 using namespace mlir;
@@ -369,6 +370,12 @@ class LLVMCodeHelperBase
             auto checkedFuncOp = compileOptions.isWindows
                 ? getOrInsertFunction("memcpy_s", th.getFunctionType(rewriter.getI32Type(), {ptrType, llvmIndexType, ptrType, llvmIndexType}))
                 : getOrInsertFunction("__memcpy_chk", th.getFunctionType(ptrType, {ptrType, ptrType, llvmIndexType, llvmIndexType}));
+            // neither keeps the address of the two blocks: said on the declaration, so that a block only copied from
+            // or into is still seen to stay in its function (#2563)
+            for (auto pointerArg : compileOptions.isWindows ? std::array<unsigned, 2>{0, 2} : std::array<unsigned, 2>{0, 1})
+            {
+                checkedFuncOp.setArgAttr(pointerArg, LLVM::LLVMDialect::getNoCaptureAttrName(), mlir::UnitAttr::get(rewriter.getContext()));
+            }
 
             OpBuilder::InsertionGuard insertGuard(rewriter);
             auto noLoc = rewriter.getUnknownLoc();

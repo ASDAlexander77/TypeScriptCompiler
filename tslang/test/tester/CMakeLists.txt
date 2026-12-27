@@ -3786,6 +3786,12 @@ foreach(issues_mm gc rc none)
 endforeach()
 # TSLANG 207: leftovers of 195, 196, 198 and 205 (the `any` casts and the rest of a `T | null` not under own: the test file
 # says why)
+# -mm=rc: a nested conditional's union made a wider one member by member: its object is kept (#2569)
+foreach(cond_member_mm gc rc none)
+    tslang_add_test(NAME test-jit-00conditional_union_member_kept-${cond_member_mm} COMMAND test-runner -jit -mm=${cond_member_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00conditional_union_member_kept.ts")
+    tslang_add_test(NAME test-compile-00conditional_union_member_kept-${cond_member_mm} COMMAND test-runner -mm=${cond_member_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00conditional_union_member_kept.ts")
+endforeach()
+
 foreach(issue207_mm gc rc none own)
     tslang_add_test(NAME test-jit-00tslang_issue_207-${issue207_mm} COMMAND test-runner -jit -mm=${issue207_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_207.ts")
     tslang_add_test(NAME test-compile-00tslang_issue_207-${issue207_mm} COMMAND test-runner -mm=${issue207_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_207.ts")
@@ -12903,6 +12909,36 @@ add_test(NAME test-array-chain-one-loop-defaultlib-ir
                  "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build,${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
 set_tests_properties(test-array-chain-one-loop-defaultlib-ir PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+# rc: a method that gives back `this`, called in a chain, counts nothing where something else holds the object (#2567)
+add_test(NAME test-fluent-chain-counts-defaultlib-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00fluent_chain_counts_dl.ts"
+                 "-DMODELS=gc,rc,none"
+                 "-DSHAPES=chain|not|atomicrmw,chainOfGlobal|not|atomicrmw,chainOfField|not|atomicrmw,texts|not|atomicrmw"
+                 -DREQUIRES_DEFAULT_LIB=ON
+                 "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build,${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
+set_tests_properties(test-fluent-chain-counts-defaultlib-ir PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+# String.fromCharCode of one code: a character of the text, no call where the code is below 128 (#2566)
+add_test(NAME test-from-char-code-one-defaultlib-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00from_char_code_one_dl.ts"
+                 "-DMODELS=gc,rc,none,own"
+                 "-DSHAPES=letters|not|fromCharCode,every|must|fromCharCode"
+                 -DREQUIRES_DEFAULT_LIB=ON
+                 "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build,${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
+set_tests_properties(test-from-char-code-one-defaultlib-ir PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+# a number inside a text: its own text on the stack, its length from the routine that wrote it (#2563)
+add_test(NAME test-number-text-local-defaultlib-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00number_text_local_dl.ts"
+                 "-DMODELS=gc,rc,none,own"
+                 "-DSHAPES=digits|not|[a-z_]alloc[(_],fraction|not|[a-z_]alloc[(_],line|not|strlen,sum|not|strlen,many|not|strlen"
+                 -DREQUIRES_DEFAULT_LIB=ON
+                 "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build,${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
+set_tests_properties(test-number-text-local-defaultlib-ir PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
 # what a constructor left as a call stores in the fields of `this` is known after the call (#2557)
 add_test(NAME test-constructor-fields-defaultlib-ir
          COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>

@@ -77,8 +77,9 @@ class ConvertLogic
         auto routine = getOrCreateNumberToStringRoutine();
 
         auto buffer = ch.StringAlloc(bufferSizeValue);
-        rewriter.create<LLVM::CallOp>(loc, routine, ValueRange{buffer, doubleValue});
-        ch.setStringLength(loc, buffer, ch.measureText(loc, buffer));
+        // the routine gives the length of what it wrote: the text is not read again to measure it (#2563)
+        auto written = rewriter.create<LLVM::CallOp>(loc, routine, ValueRange{buffer, doubleValue}).getResult();
+        ch.setStringLength(loc, buffer, written);
         return buffer;
     }
 
@@ -87,7 +88,7 @@ class ConvertLogic
     // a sign, the 20 digits of 2^64 - 1 and the terminator
     static constexpr int INTEGER_TO_STRING_BUFFER_SIZE = 24;
 
-    // `void __ts_decimal_to_string(ptr out, i64 magnitude, i32 decimals, i1 negative)`, internal to the
+    // `i32 __ts_decimal_to_string(ptr out, i64 magnitude, i32 decimals, i1 negative)`, giving the text's length, internal to the
     // module: the unsigned `magnitude` with its last `decimals` digits after the point (12345 with 2 is
     // "123.45", 5 with 3 "0.005"). At most 25 bytes, for up to 21 decimals. The CRT's printf took most of the
     // time of a conversion.
@@ -111,8 +112,10 @@ class ConvertLogic
         rewriter.setInsertionPointToStart(parentModule.getBody());
 
         auto funcOp = LLVMGlobalsIndex::createSymbol<LLVM::LLVMFuncOp>(
-            compileOptions, rewriter, noLoc, name, th.getFunctionType(th.getVoidType(), {ptrTy, i64Ty, i32Ty, i1Ty}),
+            compileOptions, rewriter, noLoc, name, th.getFunctionType(i32Ty, {ptrTy, i64Ty, i32Ty, i1Ty}),
             LLVM::Linkage::Internal);
+        // (the block it writes into is not kept: what lets a block only it wrote stay in its function, #2563)
+        funcOp.setArgAttr(0, LLVM::LLVMDialect::getNoCaptureAttrName(), mlir::UnitAttr::get(rewriter.getContext()));
 
         auto *entry = funcOp.addEntryBlock(rewriter);
         auto &body = funcOp.getBody();
@@ -175,14 +178,15 @@ class ConvertLogic
         mlir::Value from = rewriter.create<LLVM::SelectOp>(noLoc, entry->getArgument(3), signPosition, start);
         mlir::Value size = rewriter.create<LLVM::SubOp>(noLoc, i32Const(NUMBER_TO_STRING_BUFFER_SIZE), from);
         rewriter.create<LLVM::MemcpyOp>(noLoc, out, at(scratch, from), size, /*isVolatile=*/false);
-        rewriter.create<LLVM::ReturnOp>(noLoc, ValueRange{});
+        // (the terminator is copied and not counted)
+        rewriter.create<LLVM::ReturnOp>(noLoc, ValueRange{before(size)});
 
         funcOp->walk([&](mlir::Operation *nested) { nested->setLoc(noLoc); });
 
         return funcOp;
     }
 
-    // `void __ts_number_to_string(ptr out, f64 v)`, internal to the module (a public one in every
+    // `i32 __ts_number_to_string(ptr out, f64 v)`, giving the text's length, internal to the module (a public one in every
     // module collides when the modules link together), writing at most
     // NUMBER_TO_STRING_BUFFER_SIZE bytes. Most numbers have 15 digits or fewer: those are found by
     // arithmetic and written by __ts_decimal_to_string, and so are those of 16 and 17 from 1e-6 up to 1e15 (#2470).
@@ -216,8 +220,10 @@ class ConvertLogic
         OpBuilder::InsertionGuard insertGuard(rewriter);
         rewriter.setInsertionPointToStart(parentModule.getBody());
 
-        auto funcOp = LLVMGlobalsIndex::createSymbol<LLVM::LLVMFuncOp>(compileOptions, rewriter, noLoc, name, th.getFunctionType(th.getVoidType(), {ptrTy, f64Ty}),
+        auto funcOp = LLVMGlobalsIndex::createSymbol<LLVM::LLVMFuncOp>(compileOptions, rewriter, noLoc, name, th.getFunctionType(i32Ty, {ptrTy, f64Ty}),
                                                         LLVM::Linkage::Internal);
+        // (nor by the CRT's functions it is given to)
+        funcOp.setArgAttr(0, LLVM::LLVMDialect::getNoCaptureAttrName(), mlir::UnitAttr::get(rewriter.getContext()));
 
         auto *entry = funcOp.addEntryBlock(rewriter);
         auto &body = funcOp.getBody();
@@ -237,11 +243,12 @@ class ConvertLogic
         auto printTo = [&](mlir::Value dest, std::string format, ArrayRef<mlir::Value> args) {
             SmallVector<mlir::Value> values{dest, bufferSize, text(format)};
             values.append(args.begin(), args.end());
-            rewriter.create<LLVM::CallOp>(noLoc, printFunc, values);
+            return rewriter.create<LLVM::CallOp>(noLoc, printFunc, values).getResult();
         };
+        // (snprintf and sprintf_s give the count of characters written, the terminator apart)
         auto print = [&](std::string format, ArrayRef<mlir::Value> args) {
-            printTo(out, format, args);
-            rewriter.create<LLVM::ReturnOp>(noLoc, ValueRange{});
+            auto count = printTo(out, format, args);
+            rewriter.create<LLVM::ReturnOp>(noLoc, ValueRange{count});
         };
         auto strtod = [&](mlir::Value str) {
             auto nullPtr = rewriter.create<LLVM::ZeroOp>(noLoc, ptrTy);
@@ -320,8 +327,8 @@ class ConvertLogic
                                         notIntegerBlock);
 
         auto printDecimal = [&](mlir::Value digitsValue, mlir::Value decimalsValue) {
-            rewriter.create<LLVM::CallOp>(noLoc, decimalRoutine, ValueRange{out, digitsValue, decimalsValue, isNegative});
-            rewriter.create<LLVM::ReturnOp>(noLoc, ValueRange{});
+            auto count = rewriter.create<LLVM::CallOp>(noLoc, decimalRoutine, ValueRange{out, digitsValue, decimalsValue, isNegative}).getResult();
+            rewriter.create<LLVM::ReturnOp>(noLoc, ValueRange{count});
         };
 
         rewriter.setInsertionPointToEnd(integerBlock);
@@ -571,8 +578,8 @@ class ConvertLogic
 
             auto routine = getOrCreateDecimalToStringRoutine();
             auto buffer = ch.StringAlloc(clh.createIndexConstantOf(tch.convertType(th.getIndexType()), INTEGER_TO_STRING_BUFFER_SIZE));
-            rewriter.create<LLVM::CallOp>(loc, routine, ValueRange{buffer, magnitude, clh.createI32ConstantOf(0), negative});
-            ch.setStringLength(loc, buffer, ch.measureText(loc, buffer));
+            auto written = rewriter.create<LLVM::CallOp>(loc, routine, ValueRange{buffer, magnitude, clh.createI32ConstantOf(0), negative}).getResult();
+            ch.setStringLength(loc, buffer, written);
             return buffer;
         }
 
