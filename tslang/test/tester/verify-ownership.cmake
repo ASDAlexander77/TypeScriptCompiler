@@ -97,6 +97,7 @@ set(not_compilable_alone
     00number_text_local_dl.ts
     00from_char_code_one_dl.ts
     00string_concat_call_dl.ts
+    00closure_composed_dl.ts
     00swap_pairs_loop_dl.ts
     00fluent_chain_counts_dl.ts
     00converging_index_dl.ts

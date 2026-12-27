@@ -3786,6 +3786,11 @@ foreach(issues_mm gc rc none)
 endforeach()
 # TSLANG 207: leftovers of 195, 196, 198 and 205 (the `any` casts and the rest of a `T | null` not under own: the test file
 # says why)
+# -mm=rc: who calls a closure holds it while it runs - one that gives a new value to the place it was called through (#2578)
+foreach(closure_calls_mm gc rc none)
+    tslang_add_test(NAME test-jit-00closure_captured_calls-${closure_calls_mm} COMMAND test-runner -jit -mm=${closure_calls_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00closure_captured_calls.ts")
+    tslang_add_test(NAME test-compile-00closure_captured_calls-${closure_calls_mm} COMMAND test-runner -mm=${closure_calls_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00closure_captured_calls.ts")
+endforeach()
 # -mm=rc: a nested conditional's union made a wider one member by member: its object is kept (#2569)
 foreach(cond_member_mm gc rc none)
     tslang_add_test(NAME test-jit-00conditional_union_member_kept-${cond_member_mm} COMMAND test-runner -jit -mm=${cond_member_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00conditional_union_member_kept.ts")
@@ -12939,6 +12944,16 @@ add_test(NAME test-number-text-local-defaultlib-ir
                  "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build,${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
 set_tests_properties(test-number-text-local-defaultlib-ir PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+# -mm=rc: a closure calls two functions it captured with no count of the second one (#2575)
+add_test(NAME test-closure-composed-defaultlib-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00closure_composed_dl.ts"
+                 "-DMODELS=gc,rc,none"
+                 "-DSHAPES=f_compose[.][.]afL[0-9A-Za-z]+|not|call void"
+                 -DREQUIRES_DEFAULT_LIB=ON
+                 "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build,${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
+set_tests_properties(test-closure-composed-defaultlib-ir PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
 # a destructuring swap in steps of two up to an array's length is counted and vectorized (#2574)
 add_test(NAME test-swap-pairs-loop-defaultlib-ir
          COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
