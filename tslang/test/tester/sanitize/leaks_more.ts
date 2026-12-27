@@ -218,6 +218,48 @@ function spreadsToCalls(i: number) {
         + lengths([...xs, "d" + xs.push("e" + i), ...xs]);
 }
 
+// a local moved to another owner after a call that throws (-mm=own: the frame held it, and gave it back by nothing,
+// #2606): named, returned, made in a loop, and an array filled around the call
+class Kept { s: string; constructor(i: number) { this.s = "k" + i; } }
+function failsAt(i: number, at: number) { if (i == at) throw "no"; return "f" + i; }
+function movedToName(i: number) { const k = new Kept(i); const t = failsAt(i, 1); const other = k; return other.s.length + t.length; }
+function movedToResult(i: number): Kept { const k = new Kept(i); failsAt(i, 1); return k; }
+function movedInLoop(i: number) {
+    const all: Kept[] = [];
+    for (let j = 0; j < 3; j++) { const k = new Kept(j); failsAt(j, i); all.push(k); }
+    return all.length;
+}
+function readInFinally(i: number): Kept { let n = 0; const k = new Kept(i); try { failsAt(i, 1); } finally { n += k.s.length; } return k; }
+// ...and not twice, where a `finally` that does not read it throws as well
+function finallyThrowsToo(i: number): Kept { const k = new Kept(i); try { failsAt(i, 1); } finally { if (i == 1) failsAt(i, 1); } return k; }
+class Keeper {
+    all: Kept[] = [];
+    keep(k: Kept, i: number) { try { failsAt(i, 1); } finally { if (i == 1) failsAt(i, 1); } this.all.push(k); return this.all.length; }
+}
+function filledAround(i: number): string[] { const xs = ["a" + i, "b"]; return [...xs, failsAt(i, 1), ...xs]; }
+function thrownBeforeMove(i: number) {
+    let n = 0;
+    try { n += movedToName(i); } catch (e) { n += 100; }
+    try { n += movedToResult(i).s.length; } catch (e) { n += 100; }
+    try { n += movedInLoop(i); } catch (e) { n += 100; }
+    try { n += readInFinally(i).s.length; } catch (e) { n += 100; }
+    try { n += finallyThrowsToo(i).s.length; } catch (e) { n += 100; }
+    try { n += new Keeper().keep(new Kept(i), i); } catch (e) { n += 100; }
+    try { n += filledAround(i).length; } catch (e) { n += 100; }
+    return n;
+}
+
+// a library's method, a function of `this`, called on an array made for the call (-mm=own: given back by nothing, #2607)
+function eachOf<T>(this: T[], f: (x: T) => void) { for (const x of this) f(x); }
+function methodOnNewArray(i: number) {
+    const xs = ["a" + i, "b"];
+    let n = 0;
+    [...xs].eachOf((x) => { n += x.length; });
+    [...xs, "c" + i].eachOf((x) => { n += x.length; });
+    ["d" + i, "e"].eachOf((x) => { n += x.length; });
+    return n;
+}
+
 function main() {
     for (let i = 0; i < 4; i++) {
         assert(literalMethod(i) == i + 1, "literal with a method");
@@ -251,6 +293,8 @@ function main() {
         assert(destructuredLiteral(i) == i + 6, "array literal taken apart");
         assert(unionSpread(i) == 8, "union spread");
         assert(spreadsToCalls(i) == 27, "spreads given to calls");
+        assert(thrownBeforeMove(i) == (i == 1 ? 700 : i == 3 ? 19 : 116), "thrown before a move");
+        assert(methodOnNewArray(i) == 11, "library method on a new array");
         assert(keptLentResults(i) == 10, "kept lent results");
         assert(arraysOfArrays(i) == 6 + 2 * ("" + i).length, "arrays of arrays");
     }

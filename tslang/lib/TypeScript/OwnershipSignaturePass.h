@@ -214,6 +214,8 @@ class OwnershipSignaturePass : public mlir::PassWrapper<OwnershipSignaturePass, 
         // (SHARED_LIB_OWN_DROP_FIELDS_ATTR_NAME): `imported` then does not mean it destroys nothing
         bool importedOverwrites = false;
         llvm::SmallVector<std::pair<int64_t, mlir::Type>, 4> importedPlaces;
+        // beside each, the class storage its field is declared in, null where the module's object does not say (#2603)
+        llvm::SmallVector<mlir::Type, 4> importedPlaceClasses;
         llvm::SmallVector<mlir_ts::FuncOp, 2> funcs;
         // the symbols the call names, whether or not it is known: a direct callee, or every
         // member of a virtual slot's family (for the facts a declaration says, declaredFacts)
@@ -233,7 +235,7 @@ class OwnershipSignaturePass : public mlir::PassWrapper<OwnershipSignaturePass, 
     // A module `const` beside top-level code (WRITTEN_ONCE_GLOBAL_ATTR_NAME), not among them: the one store that
     // gives it its value, as an initializer would (TSLANG 191)
     llvm::StringMap<mlir_ts::StoreOp> writtenOnceStores;
-    llvm::SmallVector<Call> calls;
+    llvm::SmallVector<Call, 0> calls;
 
     // the parameters every callee of a call keeps for good (immortalizes); `disagree` when some do
     // and some not

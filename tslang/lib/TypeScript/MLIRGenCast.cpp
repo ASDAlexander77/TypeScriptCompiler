@@ -8721,8 +8721,10 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             {
                 auto thunkRef = builder.create<mlir_ts::SymbolRefOp>(
                     location, thunkType, mlir::FlatSymbolRefAttr::get(builder.getContext(), thunkName));
-                return builder.create<mlir_ts::CreateBoundFunctionOp>(
+                auto adaptedOp = builder.create<mlir_ts::CreateBoundFunctionOp>(
                     location, mlir_ts::BoundFunctionType::get(builder.getContext(), thunkType), boundOp.getThisVal(), thunkRef);
+                adaptedOp->setAttr(ADAPTED_CLOSURE_ATTR_NAME, builder.getUnitAttr());
+                return adaptedOp.getResult();
             }
 
             // the closure itself is bound to it, keeping what owns its captures (its retain and release)

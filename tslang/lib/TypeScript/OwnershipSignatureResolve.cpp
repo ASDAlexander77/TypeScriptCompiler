@@ -222,6 +222,7 @@ namespace own_signature
 
             callees.importedOverwrites = true;
             callees.importedPlaces.assign(found->second.places.begin(), found->second.places.end());
+            callees.importedPlaceClasses.assign(found->second.classes.begin(), found->second.classes.end());
         }
 
         callees.imported = true;

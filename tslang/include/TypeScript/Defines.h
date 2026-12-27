@@ -104,6 +104,12 @@
 // (TSLANG 209): the exception leaves the function holding it, and nothing else would.
 #define OWN_KEPT_PARAM_ATTR_NAME "__own_kept_param"
 #define OWN_KEPT_PARAM_TAKER_ATTR_NAME "__own_kept_param_taker"
+// ...and an owned local moved to another owner, `const c = b` (#2606): on the local, its move marked as a kept
+// parameter's is. Until then the frame holds it, and no release of it is left to say so
+#define OWN_MOVED_LOCAL_ATTR_NAME "__own_moved_local"
+// -mm=own: a named call (OWNED_RESULT_NAMED_CALL_ATTR_NAME) whose result is the caller's, not lent to it: what
+// UnwindReleasePass may give back when an exception leaves before the result is moved on (#2606)
+#define OWN_FRESH_CALL_ATTR_NAME "__own_fresh_call"
 // -mm=own only, set by OwnershipInferencePass for UnwindReleasePass. On a call: the operand indices of the arguments
 // its callee keeps (OWN_PARAMS_ATTR_NAME, which inference strips), possibly none. Only those are moved into the call;
 // the others are lent to it. A call without the attribute may move any of its operands (#1302).
@@ -196,6 +202,11 @@
 // bound to (under rc its receivers count it, see BOUND_OBJECT_TYPE_ATTR_NAME). Set where the
 // closure is built and the difference is known.
 #define OWNS_CAPTURE_ATTR_NAME "__owns_capture"
+
+// A second `ts.CreateBoundFunction` over the capture box of a closure with a name, bound to an adapter: the closure given as
+// another function type. Under rc its receivers count the box, as a bound method's count its object: with no tag their
+// retains counted nothing, and the box went with the closure it was made for (#2610).
+#define ADAPTED_CLOSURE_ATTR_NAME "__adapted_closure"
 // on a closure a `const` names: it may be read again after it is given as another type
 #define NAMED_CLOSURE_ATTR_NAME "__named_closure"
 
@@ -559,6 +570,9 @@
 // was taken to hold the closure it was given). A reader that does not know the field finds no place in it,
 // so gives the function no facts, which is what it had before.
 #define OWN_OBJECT_FACTS_DROPS_ANY "any"
+// Behind the slot type of a place a function overwrites, when it is a class's field: the class storage it is declared
+// in (OWN_DROP_FIELD_CLASSES_ATTR_NAME). Without it - a file of an older compiler - the place is any class's (#2603)
+#define OWN_OBJECT_FACTS_PLACE_CLASS " #in "
 // ...and a field `@<position> <slot type>` per place the result of a function whose result is a plain borrow of one
 // argument (`@lends("this") near(z)`) is read through from it (TSLANG 236, own's OWN_RESULT_PLACES_ATTR_NAME): an
 // importer's call then knows that a later overwrite of another place of that type leaves the borrow alone. A reader

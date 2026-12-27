@@ -1115,9 +1115,30 @@ class OwnedReturnConsumptionPass
 
         // its one use is the call, through casts, and the optional an optional parameter takes it as (`new
         // Set([a, b])` of a `constructor(values?: V[])`: given back by nothing, each call leaked the literal)
-        while (value.hasOneUse())
+        // (a library's method, `[...xs].forEach(f)`: the method made for its object beside the call, which nothing uses,
+        // is no use of the array - taken for one, the array was given back by nothing, #2607)
+        auto onlyUser = [](mlir::Value of) {
+            mlir::Operation *only = nullptr;
+            for (auto &use : of.getUses())
+            {
+                auto *user = use.getOwner();
+                if (mlir::isa<mlir_ts::CreateExtensionFunctionOp>(user) && user->use_empty())
+                {
+                    continue;
+                }
+
+                if (only)
+                {
+                    return static_cast<mlir::Operation *>(nullptr);
+                }
+
+                only = user;
+            }
+
+            return only;
+        };
+        while (auto *user = onlyUser(value))
         {
-            auto *user = *value.getUsers().begin();
             if (user == call)
             {
                 return true;
