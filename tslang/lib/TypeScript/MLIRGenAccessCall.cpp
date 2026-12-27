@@ -2638,6 +2638,18 @@ namespace mlirgen
                 }
             }
 
+            // a key that is any string, known at run time only, of an interface with no index signature: the key of the
+            // object the value holds, read through its keys as `any` - the object may have keys the interface does not
+            // declare, and `for (const key in v)` walks them: read among the interface's own fields, `v[key]` of such a
+            // key was undefined (#2600). Not under -mm=own, which reads no `any` by key: there the interface's fields
+            auto interfaceInfo = getInterfaceInfoByFullName(interfaceType.getName().getValue());
+            if (compileOptions.memoryModel != MemoryModelOwn && interfaceInfo && interfaceInfo->indexes.empty() &&
+                isa<mlir_ts::StringType>(argumentExpression.getType()))
+            {
+                CAST_A(box, location, getAnyType(), expression, genContext);
+                return mlirGenAnyKey(location, box, argumentExpression, ANY_KEYS_OP_GET, genContext);
+            }
+
             if (auto field = mlirGenObjectKeyRead(location, expression, argumentExpression, genContext))
             {
                 return *field;
