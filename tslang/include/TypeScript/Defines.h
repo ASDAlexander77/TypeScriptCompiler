@@ -202,6 +202,11 @@
 // bound to (under rc its receivers count it, see BOUND_OBJECT_TYPE_ATTR_NAME). Set where the
 // closure is built and the difference is known.
 #define OWNS_CAPTURE_ATTR_NAME "__owns_capture"
+
+// A second `ts.CreateBoundFunction` over the capture box of a closure with a name, bound to an adapter: the closure given as
+// another function type. Under rc its receivers count the box, as a bound method's count its object: with no tag their
+// retains counted nothing, and the box went with the closure it was made for (#2610).
+#define ADAPTED_CLOSURE_ATTR_NAME "__adapted_closure"
 // on a closure a `const` names: it may be read again after it is given as another type
 #define NAMED_CLOSURE_ATTR_NAME "__named_closure"
 

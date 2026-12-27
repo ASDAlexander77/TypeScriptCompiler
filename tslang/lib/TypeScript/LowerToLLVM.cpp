@@ -10113,7 +10113,10 @@ struct CreateBoundFunctionOpLowering : public TsLlvmPattern<mlir_ts::CreateBound
         auto loc = createBoundFunctionOp.getLoc();
         auto nullTag = [&]() -> mlir::Value { return rewriter.create<LLVM::ZeroOp>(loc, th.getPtrType()); };
 
-        if (!createBoundFunctionOp->hasAttr(OWNS_CAPTURE_ATTR_NAME))
+        // (one given as another function type counts the same box: ADAPTED_CLOSURE_ATTR_NAME)
+        auto adapted = createBoundFunctionOp->hasAttr(ADAPTED_CLOSURE_ATTR_NAME) && tsLlvmContext->compileOptions.isRefCounted() &&
+                       tsLlvmContext->compileOptions.memoryModel != MemoryModelOwn;
+        if (!createBoundFunctionOp->hasAttr(OWNS_CAPTURE_ATTR_NAME) && !adapted)
         {
             return getBoundObjectTypeTag(createBoundFunctionOp, rewriter);
         }
