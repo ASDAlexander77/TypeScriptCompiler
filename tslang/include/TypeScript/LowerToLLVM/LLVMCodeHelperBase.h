@@ -570,9 +570,9 @@ class LLVMCodeHelperBase
             .getResult();
     }
 
-    // Are the first `length` characters of two texts, a NUL after them in both, the same? A short text by two words, of
-    // which the last may go over the first again: a call of memcmp takes longer than that, and longer than the strcmp it
-    // replaced, for a key of a Map (#2465)
+    // Are the first `length` characters of two texts, a NUL after them in both, the same? A text of up to 63 characters
+    // by two words, of which the last may go over the first again: a call of memcmp takes longer than that, and longer
+    // than the strcmp it replaced, for a key of a Map (#2465)
     mlir::Value TextsOfLengthEqual(mlir::Location noLoc, mlir::Value left, mlir::Value right, mlir::Value length)
     {
         TypeHelper th(rewriter);
@@ -604,8 +604,10 @@ class LLVMCodeHelperBase
                 };
                 return rewriter.create<LLVM::XOrOp>(noLoc, wordOf(a), wordOf(b));
             };
-            // `size` characters to twice as many, the NUL one of them; others go to the next block
-            for (auto size : {8, 4})
+            // `size` characters to twice as many, the NUL one of them; others go to the next block. The short ones
+            // first, as most keys are; then 16 to 63 characters by words of 16 and 32 bytes (two vector registers at
+            // most each): memcmp's call for a key of 30 characters was a third of a Map's lookup (#2564)
+            for (auto size : {8, 4, 16, 32})
             {
                 auto *wordsBlock = rewriter.createBlock(&helper.getBody(), helper.getBody().end());
                 auto *nextBlock = rewriter.createBlock(&helper.getBody(), helper.getBody().end());
