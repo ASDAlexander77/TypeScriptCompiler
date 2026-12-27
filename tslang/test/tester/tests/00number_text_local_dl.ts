@@ -36,6 +36,18 @@ export function many(n: int): number {
 
 // each pass of a loop writes its own digits: the text of a pass is read by a call before the next pass writes
 // (the calls were marked as reading nothing of the stack, and every text got the last pass's digits)
+// a number appended to a text being built (`s += n`, what `join` does, #2571): the append asks whether the number's
+// text is the builder's own buffer and whether it is null; a block just made is neither, and stays on the stack
+export function listed(a: number[]): string {
+    let s = "";
+    for (let i = 0; i < a.length; i++) {
+        if (i > 0) s += ",";
+        s += a[i];
+    }
+
+    return s;
+}
+
 class Named { name = ""; }
 function numbered(o: Named, n: int) { for (let i = 0; i < n; i++) o.name = `${o.name}<${i}>`; }
 
@@ -43,6 +55,7 @@ function main() {
     const named = new Named();
     numbered(named, 3);
     assert(named.name == "<0><1><2>", "a loop's texts");
+    assert(listed([1, -2.5, 300, 0, 1e21, 7]) == "1,-2.5,300,0,1e+21,7" && listed([]) == "" && [1, 22, 333].join("") == "122333", "listed");
     assert(digits(0) == 1 && digits(-2147483648) == 11 && digits(2147483647) == 10, "digits");
     assert(fraction(0.1 + 0.2) == 38 && fraction(1e21) == 10 && fraction(-0) == 2 && fraction(NaN) == 6, "fraction");
     assert(line(7, -3) == "id=7 x=-3 ok" && line(-2147483648, 2147483647) == "id=-2147483648 x=2147483647 ok", "line");
