@@ -1619,7 +1619,10 @@ class SetLengthOfOpLowering : public TsLlvmPattern<mlir_ts::SetLengthOfOp>
         // room for what fills an array literal with a spread, before any of it is there (ARRAY_ROOM_ONLY_ATTR_NAME)
         if (op->hasAttr(ARRAY_ROOM_ONLY_ATTR_NAME))
         {
-            layout.ensureCapacity(arrayType, layout.headerForUpdate(arrayType, transformed.getOp()), newCountAsLLVMType);
+            auto header = layout.headerForUpdate(arrayType, transformed.getOp());
+            mlir::Value count = rewriter.create<LLVM::LoadOp>(loc, llvmIndexType, layout.lengthAddress(arrayType, header));
+            auto needed = rewriter.create<LLVM::AddOp>(loc, llvmIndexType, ValueRange{count, newCountAsLLVMType});
+            layout.ensureCapacity(arrayType, header, needed);
             rewriter.eraseOp(op);
             return success();
         }

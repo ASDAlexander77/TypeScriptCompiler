@@ -13167,6 +13167,8 @@ add_test(NAME test-array-spread-ir
 foreach(mm gc rc none own)
     tslang_add_test(NAME test-jit-00array_spread_sized_once-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_spread_sized_once.ts")
     tslang_add_test(NAME test-compile-00array_spread_sized_once-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_spread_sized_once.ts")
+    tslang_add_test(NAME test-jit-00array_spread_order-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_spread_order.ts")
+    tslang_add_test(NAME test-compile-00array_spread_order-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_spread_order.ts")
 endforeach()
 add_test(NAME test-array-spread-sized-once-ir
          COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>

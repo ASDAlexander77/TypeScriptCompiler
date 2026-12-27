@@ -21453,7 +21453,13 @@ class MLIRGenImpl
     // `c ? k.keep(...) : 0`): a local made in its region does not reach the scope's end, where it is given back
     bool canMakeOwnedTemporaryLocal(const GenContext &genContext)
     {
-        if (compileOptions.memoryModel != MemoryModelOwn || genContext.ownedVars == nullptr
+        return compileOptions.memoryModel == MemoryModelOwn && canMakeOwnedLocal(genContext);
+    }
+
+    // ...the same under -mm=rc too
+    bool canMakeOwnedLocal(const GenContext &genContext)
+    {
+        if (!compileOptions.tracksOwnership() || genContext.ownedVars == nullptr
             || genContext.generatorSwitchOperation
             || (genContext.allocateScopeOwnedVarsOutsideOfOperation && !genContext.currentOperation))
         {
@@ -22023,9 +22029,16 @@ class MLIRGenImpl
 
         for (auto it = arguments.begin() + processedArgs; it != arguments.end(); ++it)
         {
+            auto firstAdded = values.size();
             if (mlir::failed(processArrayElementForValues(*it, values, arrayInfo, genContext)))
             {
                 return mlir::failure();
+            }
+
+            if (*it == SyntaxKind::SpreadElement)
+            {
+                SmallVector<Expression> behind(it + 1, arguments.end());
+                markSpreadCopiedHere(loc(*it), values, firstAdded, behind);
             }
         }
 
@@ -23968,6 +23981,9 @@ class MLIRGenImpl
         bool spreadOfLiteral = false;
         // an argument of console.log, not text yet: made so when every argument has its value (#1618)
         bool inspectLater = false;
+        // a spread that an element behind it may change (`[...a, a.push(4)]`): the operation behind its evaluation, where
+        // it is copied, ahead of what that element runs (#2604, markSpreadCopiedHere). Gone once the array is made
+        mlir::Operation *copiedAt = nullptr;
     };
 
     // two shapes that differ only in a number field being an integer in one, a number in the other (`{ u: 3 }`, `{ u: 12.5 }`,
@@ -24704,6 +24720,71 @@ class MLIRGenImpl
         return mlir::success();
     }
 
+    // May evaluating the expression run code that changes an array? Not a name, a literal, or an operator between such
+    bool mayRunCode(Expression item)
+    {
+        auto expr = stripParentheses(item);
+        switch ((SyntaxKind)expr)
+        {
+        case SyntaxKind::Identifier:
+        case SyntaxKind::NumericLiteral:
+        case SyntaxKind::BigIntLiteral:
+        case SyntaxKind::StringLiteral:
+        case SyntaxKind::NoSubstitutionTemplateLiteral:
+        case SyntaxKind::RegularExpressionLiteral:
+        case SyntaxKind::TrueKeyword:
+        case SyntaxKind::FalseKeyword:
+        case SyntaxKind::NullKeyword:
+        case SyntaxKind::ThisKeyword:
+        case SyntaxKind::OmittedExpression:
+        case SyntaxKind::ArrowFunction:
+        case SyntaxKind::FunctionExpression:
+            return false;
+        case SyntaxKind::SpreadElement:
+            return mayRunCode(expr.as<SpreadElement>()->expression);
+        case SyntaxKind::AsExpression:
+            return mayRunCode(expr.as<AsExpression>()->expression);
+        case SyntaxKind::NonNullExpression:
+            return mayRunCode(expr.as<NonNullExpression>()->expression);
+        case SyntaxKind::ArrayLiteralExpression:
+            return llvm::any_of(expr.as<ArrayLiteralExpression>()->elements, [&](Expression element) { return mayRunCode(element); });
+        case SyntaxKind::PrefixUnaryExpression:
+        {
+            auto unary = expr.as<PrefixUnaryExpression>();
+            return unary->_operator == SyntaxKind::PlusPlusToken || unary->_operator == SyntaxKind::MinusMinusToken ||
+                   mayRunCode(unary->operand);
+        }
+        case SyntaxKind::BinaryExpression:
+        {
+            auto binary = expr.as<BinaryExpression>();
+            auto op = (SyntaxKind)binary->operatorToken;
+            return (op >= SyntaxKind::FirstAssignment && op <= SyntaxKind::LastAssignment) || mayRunCode(binary->left) ||
+                   mayRunCode(binary->right);
+        }
+        case SyntaxKind::TemplateExpression:
+            return llvm::any_of(expr.as<TemplateExpression>()->templateSpans,
+                                [&](TemplateSpan span) { return mayRunCode(span->expression); });
+        default:
+            return true;
+        }
+    }
+
+    // The elements of an array literal (or the arguments a rest parameter packs) are evaluated first, as their types say
+    // what the array is of, and stored after. A spread behind which an element may run code is to be copied where it is
+    // evaluated, as JavaScript does (#2604: `[...a, a.push(4)]` had the 4 twice): the place is marked by an operation,
+    // which createDynamicArrayFromArrayLiteral makes the copy at and removes.
+    void markSpreadCopiedHere(mlir::Location location, SmallVector<ArrayElement> &values, size_t firstAdded,
+                              ArrayRef<Expression> elementsBehind)
+    {
+        if (firstAdded >= values.size() || !values.back().isSpread || !values.back().isVariableSizeOfSpreadElement ||
+            llvm::none_of(elementsBehind, [&](Expression element) { return mayRunCode(element); }))
+        {
+            return;
+        }
+
+        values.back().copiedAt = builder.create<mlir_ts::ConstantOp>(location, builder.getI32Type(), builder.getI32IntegerAttr(0));
+    }
+
     // `"hello" as const` (or `<const>"hello"`): its literal type is kept where a literal's would be widened
     bool isConstAssertion(Expression item)
     {
@@ -24939,9 +25020,16 @@ class MLIRGenImpl
             }
 
             index++;
+            auto firstAdded = values.size();
             if (mlir::failed(processArrayElementForValues(item, values, arrayInfo, elementGenContext)))
             {
                 return mlir::failure();
+            }
+
+            if (item == SyntaxKind::SpreadElement)
+            {
+                SmallVector<Expression> behind(arrayElements.begin() + index, arrayElements.end());
+                markSpreadCopiedHere(loc(item), values, firstAdded, behind);
             }
         }
 
@@ -25680,19 +25768,25 @@ class MLIRGenImpl
     // (#2591): the spread's elements took a block of their length, and the element after them moved it into one of twice
     // that. What gives no length - a string, an iterator - is left out: the array grows by it as by any push. So is a
     // literal of one spread, which makes the room itself (mlirGenAppendArrayByEachElement), where it does.
-    void makeRoomForArrayLiteral(mlir::Location location, mlir::Value arrayRef, ArrayRef<ArrayElement> values)
+    //
+    // `values` are those stored next, behind what the array has already (a spread copied where it is evaluated,
+    // ArrayElement::copiedAt), and `behind` is how many single elements come after them.
+    void makeRoomForArrayLiteral(mlir::Location location, mlir::Value arrayRef, ArrayRef<ArrayElement> values, int64_t behind)
     {
-        auto isArraySpread = [](const ArrayElement &val) {
-            return val.isVariableSizeOfSpreadElement && isa<mlir_ts::ArrayType>(val.value.getType());
+        // (-mm=own: not a literal's, `f([...[1, "s" + i]])`, which is given back only when nothing but the copy reads it:
+        // markCopiedOutArrayOwned)
+        auto isArraySpread = [&](const ArrayElement &val) {
+            return val.isVariableSizeOfSpreadElement && isa<mlir_ts::ArrayType>(val.value.getType()) &&
+                   !(val.spreadOfLiteral && compileOptions.memoryModel == MemoryModelOwn);
         };
 
-        if (llvm::none_of(values, isArraySpread) || (values.size() == 1 && appendArrayInPlace()))
+        if (llvm::none_of(values, isArraySpread) || (values.size() + behind == 1 && appendArrayInPlace()))
         {
             return;
         }
 
         auto indexType = builder.getIndexType();
-        int64_t known = 0;
+        int64_t known = behind;
         mlir::Value room;
         auto add = [&](mlir::Value count) {
             room = room ? builder.create<mlir_ts::ArithmeticBinaryOp>(
@@ -25731,19 +25825,80 @@ class MLIRGenImpl
     ValueOrLogicalResult createDynamicArrayFromArrayLiteral(mlir::Location location, ArrayRef<ArrayElement> values, struct ArrayInfo arrayInfo, const GenContext &genContext)
     {
         MLIRCustomMethods cm(builder, location, compileOptions);
+
+        // Where each part of the array is made: up to a spread an element behind it may change, where that spread is
+        // evaluated (ArrayElement::copiedAt), the rest here
+        mlir::OpBuilder::InsertionGuard endGuard(builder);
+        auto endPoint = builder.saveInsertionPoint();
+        SmallVector<mlir::Operation *> marks;
+        for (auto &val : values)
+        {
+            if (val.copiedAt)
+            {
+                marks.push_back(val.copiedAt);
+            }
+        }
+
+        auto removeMarks = llvm::make_scope_exit([&]() {
+            for (auto *mark : marks)
+            {
+                mark->erase();
+            }
+        });
+
+        auto partEnd = [&](size_t from) {
+            auto to = from;
+            while (to < values.size() && !values[to].copiedAt)
+            {
+                to++;
+            }
+
+            return to < values.size() ? to + 1 : to;
+        };
+        auto startPart = [&](size_t to) {
+            if (to > 0 && values[to - 1].copiedAt)
+            {
+                builder.setInsertionPoint(values[to - 1].copiedAt);
+            }
+            else
+            {
+                builder.restoreInsertionPoint(endPoint);
+            }
+        };
+        auto singlesBehind = [&](size_t from) {
+            return (int64_t)llvm::count_if(values.drop_front(from), [](const ArrayElement &val) { return !val.isSpread; });
+        };
+
+        auto partTo = partEnd(0);
+        startPart(partTo);
+
         SmallVector<mlir::Value> emptyArrayValues;
         auto arrType = getArrayType(arrayInfo.arrayElementType);
         auto newArrayOp = builder.create<mlir_ts::CreateArrayOp>(location, arrType, emptyArrayValues);
-        auto varArray = builder.create<mlir_ts::VariableOp>(location, mlir_ts::RefType::get(arrType),
+        // (filled while its other elements run, each of which may throw: an owned local, given back then - as
+        // `const t = []; t.push(...a, f())` is)
+        auto ownedArray = !marks.empty() && canMakeOwnedLocal(genContext);
+        auto varArray = ownedArray
+            ? mlir::cast<mlir_ts::LoadOp>(ownedTemporaryLocal(location, newArrayOp, genContext).getDefiningOp())
+                  .getReference().getDefiningOp<mlir_ts::VariableOp>()
+            : builder.create<mlir_ts::VariableOp>(location, mlir_ts::RefType::get(arrType),
                 newArrayOp, builder.getBoolAttr(false), builder.getIndexAttr(0));
 
         auto loadedVarArray = builder.create<mlir_ts::LoadOp>(location, arrType, varArray);
 
-        makeRoomForArrayLiteral(location, varArray, values);
+        makeRoomForArrayLiteral(location, varArray, values.take_front(partTo), singlesBehind(partTo));
 
         // TODO: push every element into array
-        for (auto val : values)
+        for (auto [index, val] : llvm::enumerate(values))
         {
+            if (index == partTo)
+            {
+                auto partFrom = partTo;
+                partTo = partEnd(partFrom);
+                startPart(partTo);
+                makeRoomForArrayLiteral(location, varArray, values.slice(partFrom, partTo - partFrom), singlesBehind(partTo));
+            }
+
             if (val.isVariableSizeOfSpreadElement)
             {
                 mlirGenAppendArrayByEachElement(location, varArray, val.value, genContext);
@@ -25824,6 +25979,8 @@ class MLIRGenImpl
             }
         }
 
+        builder.restoreInsertionPoint(endPoint);
+
         // the length each spread gave the array: it only ever got longer
         for (auto *user : varArray->getUsers())
         {
@@ -25835,8 +25992,12 @@ class MLIRGenImpl
 
         auto loadedVarArray2 = builder.create<mlir_ts::LoadOp>(location, arrType, varArray);
         // the literal's array, new and uncounted as a CreateArray's is - read out of the slot it was
-        // filled in, which owns nothing (SPREAD_ARRAY_LITERAL_ATTR_NAME)
-        loadedVarArray2->setAttr(SPREAD_ARRAY_LITERAL_ATTR_NAME, builder.getUnitAttr());
+        // filled in, which owns nothing (SPREAD_ARRAY_LITERAL_ATTR_NAME). An owned local's is read as any local is
+        if (!ownedArray)
+        {
+            loadedVarArray2->setAttr(SPREAD_ARRAY_LITERAL_ATTR_NAME, builder.getUnitAttr());
+        }
+
         return V(loadedVarArray2);
     }
 

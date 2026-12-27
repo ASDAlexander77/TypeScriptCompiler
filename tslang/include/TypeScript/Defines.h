@@ -483,8 +483,8 @@
 // a SetLengthOf of `a[i] = v` past the end of the array under -mm=own (mlirGenGrowArrayForWrite): it only grows -
 // it releases no element - so to -mm=own's passes it is what a push is to the array, not a change of length
 #define ARRAY_GROWS_ONLY_ATTR_NAME "__grows_only"
-// with it, on the SetLengthOf in front of what fills an array literal with a spread: room for that many elements and no
-// more - the array's length stays as it is (#2591)
+// with it, on the SetLengthOf in front of what fills an array literal with a spread: room for that many elements
+// behind those it has, and no more - the array's length stays as it is (#2591)
 #define ARRAY_ROOM_ONLY_ATTR_NAME "__room_only"
 // on the SetLengthOf of a spread's elements in such a literal: the array only ever got longer, so what lies past its
 // length has been zeroed by the growth that made it, and is not zeroed again
