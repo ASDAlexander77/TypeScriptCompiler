@@ -66,6 +66,22 @@ function main() {
     const widest: u64 = 18446744073709551615;
     const small: u8 = 255;
     assert(whole.toString() == "9007199254740993" && widest.toString() == "18446744073709551615" && small.toString() == "255", "widths");
+    // a whole number's digits are counted, then written two for a division (#2572): the ends of each count
+    let power: s64 = 1;
+    let ones = "";
+    for (let d = 1; d <= 18; d++) {
+        power = power * 10;
+        ones += "9";
+        const below: s64 = power - 1;
+        assert(below.toString() == ones && power.toString() == "1" + "0".repeat(d) && (-below).toString() == "-" + ones, "digits of 10^" + d);
+        const asNumber: number = d <= 15 ? <number>below : 0;
+        assert(d > 15 || ("" + asNumber == ones && "" + -asNumber == "-" + ones), "a number of " + d + " digits");
+    }
+
+    const most: u64 = 12345678901234567890;
+    assert(most.toString() == "12345678901234567890" && (9007199254740991).toString() == "9007199254740991", "the longest");
+    assert("" + 1e20 == "100000000000000000000" && "" + -1e21 == "-1e+21" && "" + 0 == "0" && "" + 7 == "7" && "" + -10 == "-10", "numbers");
+    assert((1234.5).toString() == "1234.5" && (0.001).toString() == "0.001" && (-99.99).toString() == "-99.99", "fractions");
     assert((255).toString(16) == "ff" && (0.5).toString(2) == "0.1" && (2.50).toString() == "2.5", "radix");
     print("done.");
 }
