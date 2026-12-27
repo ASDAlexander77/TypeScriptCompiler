@@ -1924,6 +1924,17 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
             {
                 found->second->addOccurrence(0, "irce-min-eliminated-checks", "4");
             }
+
+            // The vectorizer takes as many elements a step as fit of the loop's widest type. A loop over the bytes
+            // of a text that also keeps a 32-bit value (`seen |= c`, a count, a code built from the bytes) took 4
+            // bytes a step where 16 fit: with this it takes what fits of the narrowest type, the wide value over
+            // several registers (a text's toUpperCase 6.9 ms -> 3.9; the sum of a text's codes 15.6 -> 6.8). It is
+            // the default for AArch64 in LLVM; --vectorizer-maximize-bandwidth=false turns it off
+            if (auto found = registered.find("vectorizer-maximize-bandwidth");
+                found != registered.end() && found->second->getNumOccurrences() == 0)
+            {
+                found->second->addOccurrence(0, "vectorizer-maximize-bandwidth", "true");
+            }
         });
         auto fastReductions = compileOptions.fastReductions;
         // after the inliner: what a constructor left as a call stores in the fields of `this`, stored again after

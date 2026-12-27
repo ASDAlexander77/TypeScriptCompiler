@@ -3821,6 +3821,17 @@ add_test(NAME test-closure-calls-closures-ir
                  "-DMODELS=gc,rc,none"
                  "-DSHAPES=run|not|call double @[^ (]*f_compose"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
+# a loop over a text's bytes that keeps a 32-bit value takes 16 bytes a step, not 4 (#2592)
+foreach(text_loop_mm gc rc none own)
+    tslang_add_test(NAME test-jit-00text_loop_wide_value-${text_loop_mm} COMMAND test-runner -jit -mm=${text_loop_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00text_loop_wide_value.ts")
+    tslang_add_test(NAME test-compile-00text_loop_wide_value-${text_loop_mm} COMMAND test-runner -mm=${text_loop_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00text_loop_wide_value.ts")
+endforeach()
+add_test(NAME test-text-loop-wide-value-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00text_loop_wide_value.ts"
+                 "-DMODELS=gc,rc,none,own"
+                 "-DSHAPES=codes|must|load <16 x i8>,seenBits|must|load <16 x i8>"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
 # a literal beside a union already inferred for T is the union's member (#2595)
 foreach(generic_literal_mm gc rc none own)
     tslang_add_test(NAME test-jit-00generic_literal_beside_union-${generic_literal_mm} COMMAND test-runner -jit -mm=${generic_literal_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_literal_beside_union.ts")
