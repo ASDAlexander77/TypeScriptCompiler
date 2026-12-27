@@ -559,7 +559,7 @@ namespace own_inference
         {
             if (!llvm::is_contained(chain.places, place))
             {
-                chain.places.push_back(place);
+                chain.addPlace(place);
             }
         }
 
@@ -624,17 +624,18 @@ namespace own_inference
                 switch (place.kind)
                 {
                 case PlaceKind::Field:
-                    chain.places.push_back({ref.getDefiningOp<mlir_ts::PropertyRefOp>().getPosition(), ref.getType()});
+                    chain.addPlace({ref.getDefiningOp<mlir_ts::PropertyRefOp>().getPosition(), ref.getType()},
+                                   fieldOwnerStorage(ref.getDefiningOp<mlir_ts::PropertyRefOp>()));
                     break;
                 case PlaceKind::SharedValue:
-                    chain.places.push_back({Chain::SharedValue, ref.getType()});
+                    chain.addPlace({Chain::SharedValue, ref.getType()});
                     handleBases.insert(rootOf(place.base));
                     break;
                 case PlaceKind::InterfaceField:
-                    chain.places.push_back({Chain::InterfaceField, ref.getType()});
+                    chain.addPlace({Chain::InterfaceField, ref.getType()});
                     break;
                 default:
-                    chain.places.push_back({-1, ref.getType()});
+                    chain.addPlace({-1, ref.getType()});
                     break;
                 }
 
@@ -1152,7 +1153,7 @@ namespace own_inference
         return derived;
     }
 
-    bool OwnershipInferencePass::overwritesChain(int64_t position, mlir::Type slotType, const Chain &chain)
+    bool OwnershipInferencePass::overwritesChain(int64_t position, mlir::Type slotType, const Chain &chain, mlir::Type fieldClass)
     {
         auto isField = [](int64_t at) { return at >= 0 || at == Chain::InterfaceField; };
 
@@ -1160,15 +1161,26 @@ namespace own_inference
         // type (a class may declare the field narrower than the interface): an overwrite through
         // an interface drops every field on the chain, and any field's overwrite drops a field
         // read through an interface (spec 28).
-        return llvm::any_of(chain.places, [&](auto &place) {
+        for (size_t index = 0; index < chain.places.size(); index++)
+        {
+            auto &place = chain.places[index];
             if (isField(position) && isField(place.first) &&
                 (position == Chain::InterfaceField || place.first == Chain::InterfaceField))
             {
                 return true;
             }
 
-            return place.first == position && place.second == slotType;
-        });
+            // The same position and type in two classes are two fields: an object owns what its fields hold, and
+            // nothing else does, so the old value of one is not what the other holds (#2582). A field of a base
+            // class is declared in the base's storage, wherever it is reached from, so the storages are compared.
+            auto placeClass = index < chain.placeClasses.size() ? chain.placeClasses[index] : mlir::Type();
+            if (place.first == position && place.second == slotType && (!fieldClass || !placeClass || fieldClass == placeClass))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     // The object a method's `this` or the method itself is read off: a virtual call's `GetThis`/`GetMethod` of the
@@ -1837,16 +1849,18 @@ namespace own_inference
             }
 
             int64_t position = -1;
+            mlir::Type fieldClass;
             if (auto propertyRefOp = slot.getDefiningOp<mlir_ts::PropertyRefOp>())
             {
                 position = propertyRefOp.getPosition();
+                fieldClass = fieldOwnerStorage(propertyRefOp);
             }
             else if (isInterfaceField(slot))
             {
                 position = Chain::InterfaceField;
             }
 
-            return overwritesChain(position, slot.getType(), chain);
+            return overwritesChain(position, slot.getType(), chain, fieldClass);
         }
 
         if (isCall(drop))
@@ -2039,12 +2053,14 @@ namespace own_inference
                     auto notString = value && mlir::isa<mlir_ts::ArrayType, mlir_ts::ClassType, mlir_ts::TupleType,
                                                         mlir_ts::ObjectType, mlir_ts::InterfaceType>(value.getType());
                     auto owners = callDropFieldOwners(drop);
+                    auto classes = callDropFieldClasses(drop);
                     auto index = 0u;
                     mayDrop = llvm::any_of(*places, [&](auto &place) {
                         // a place an argument owns, of an object apart from the chain (TSLANG 216)
                         auto owner = index < owners.size() ? owners[index] : -1;
+                        auto fieldClass = index < classes.size() ? classes[index] : mlir::Type();
                         index++;
-                        if (owner >= 0 && overwritesChain(place.first, place.second, chain) &&
+                        if (owner >= 0 && overwritesChain(place.first, place.second, chain, fieldClass) &&
                             argumentOwnsApart(drop, owner, chain))
                         {
                             return false;
@@ -2067,7 +2083,7 @@ namespace own_inference
                             });
                         }
 
-                        return overwritesChain(place.first, place.second, chain);
+                        return overwritesChain(place.first, place.second, chain, fieldClass);
                     });
                 }
             }

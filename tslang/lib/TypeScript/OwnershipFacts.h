@@ -89,6 +89,11 @@ namespace mlir_ts = mlir::typescript;
 // arrays, or it is the parameter itself (`this._keys` of `d.set(k, v)`) - or -1: reached otherwise. A borrow of
 // something apart from that argument is not dropped by it (OwnershipInferencePass::argumentOwnsApart, TSLANG 216).
 #define OWN_DROP_FIELD_OWNERS_ATTR_NAME "__own_drop_field_owners"
+// Beside OWN_DROP_FIELDS_ATTR_NAME, one for each of its places: the class storage the field is declared in
+// (fieldOwnerStorage), or none where that is not known - an element, a tuple's field, an imported function's place.
+// Two fields at one position, of one type, in classes apart are two places: a store into one frees nothing the other
+// holds (#2582: `this.own = new Dev()` of a Prof ended a borrow of a Sample's `device`).
+#define OWN_DROP_FIELD_CLASSES_ATTR_NAME "__own_drop_field_classes"
 // A virtual call that may destroy anything only because another module may override the method it
 // names (TSLANG 48): the method's symbol, for the error that a borrow ends there
 #define OWN_OVERRIDABLE_CALL_ATTR_NAME "__own_overridable_call"
@@ -280,6 +285,22 @@ inline std::optional<llvm::SmallVector<std::pair<int64_t, mlir::Type>>> callDrop
     }
 
     return places;
+}
+
+// The class storage each place of callDropFields is declared in (OWN_DROP_FIELD_CLASSES_ATTR_NAME), null where it is
+// not known; empty when the call says nothing of them.
+inline llvm::SmallVector<mlir::Type> callDropFieldClasses(mlir::Operation *op)
+{
+    llvm::SmallVector<mlir::Type> classes;
+    if (auto attr = op->getAttrOfType<mlir::ArrayAttr>(OWN_DROP_FIELD_CLASSES_ATTR_NAME))
+    {
+        for (auto entry : attr.getAsRange<mlir::TypeAttr>())
+        {
+            classes.push_back(mlir::isa<mlir::NoneType>(entry.getValue()) ? mlir::Type() : entry.getValue());
+        }
+    }
+
+    return classes;
 }
 
 // The argument owning each place of callDropFields (OWN_DROP_FIELD_OWNERS_ATTR_NAME), -1 where none is known; empty when

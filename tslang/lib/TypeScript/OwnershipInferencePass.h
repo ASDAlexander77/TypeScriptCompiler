@@ -1282,6 +1282,14 @@ class OwnershipInferencePass
         // (`s.value`) is SharedValue, a field reached through an interface is InterfaceField: its
         // position in the object is not known here (spec 28)
         llvm::SmallVector<std::pair<int64_t, mlir::Type>> places;
+        // beside each place, the class storage its field is declared in (fieldOwnerStorage); null where not known
+        llvm::SmallVector<mlir::Type> placeClasses;
+        void addPlace(std::pair<int64_t, mlir::Type> place, mlir::Type fieldClass = {})
+        {
+            places.push_back(place);
+            placeClasses.push_back(fieldClass);
+        }
+
         static constexpr int64_t SharedValue = -2;
         static constexpr int64_t InterfaceField = OWN_INTERFACE_FIELD_POSITION;
         llvm::SmallVector<std::pair<mlir::Value, Kind>> roots;
@@ -1330,7 +1338,9 @@ class OwnershipInferencePass
     // `borrowed`, when given, is the value the borrow holds in place of the read's result (a value
     // moved into the place, spec 29), and `read` may then be null.
     // Does an overwrite of a place at this position, with this slot type, drop the chain?
-    bool overwritesChain(int64_t position, mlir::Type slotType, const Chain &chain);
+    // `fieldClass`: the class storage the overwritten field is declared in, when known - a field of another class is
+    // another place, whatever its position and type (#2582).
+    bool overwritesChain(int64_t position, mlir::Type slotType, const Chain &chain, mlir::Type fieldClass = {});
     // Is what argument `index` of `call` owns (OWN_DROP_FIELD_OWNERS_ATTR_NAME: its callees overwrite places only under
     // it) apart from the chain? Two values this function does not own may be one (`fill(b, b.names)`), so one of them
     // has to be its own - every root of the chain, or the argument: a new value, or a local nothing assigns or captures

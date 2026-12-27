@@ -12021,6 +12021,18 @@ class MLIRGenImpl
 
     ValueOrLogicalResult mlirGen(LeftHandSideExpression leftHandSideExpressionAST, const GenContext &genContext);
 
+    // The type of a constant folded from `constantOp` with a new value: a literal type names its value, so the
+    // folded constant's is the literal of the new value (#2579).
+    mlir::Type typeOfFoldedConstant(mlir_ts::ConstantOp constantOp, mlir::Attribute value)
+    {
+        if (auto literalType = dyn_cast<mlir_ts::LiteralType>(constantOp.getType()))
+        {
+            return mlir_ts::LiteralType::get(value, literalType.getElementType());
+        }
+
+        return constantOp.getType();
+    }
+
     ValueOrLogicalResult mlirGenPrefixUnaryExpression(mlir::Location location, SyntaxKind opCode, mlir_ts::ConstantOp constantOp,
                                                       const GenContext &genContext)
     {
@@ -12110,8 +12122,10 @@ class MLIRGenImpl
                             return (mlir::Value) builder.create<mlir_ts::ConstantOp>(location, constType, valAttr);
                         })
                         .Case<mlir::FloatAttr>([&](auto floatAttr) {
-                            return builder.create<mlir_ts::ConstantOp>(
-                                location, constantOp.getType(), builder.getFloatAttr(floatAttr.getType(), -floatAttr.getValue()));
+                            // (#2579: the type of `-2.5` is the literal -2.5; left the literal 2.5, a module's
+                            // `const ZOOM = -2.5`, which is read as its type's value, was 2.5)
+                            auto negated = builder.getFloatAttr(floatAttr.getType(), -floatAttr.getValue());
+                            return builder.create<mlir_ts::ConstantOp>(location, typeOfFoldedConstant(constantOp, negated), negated);
                         })
                         // (a string is read at run time, as JavaScript reads one: "0b101" is 5, "" is 0, #1854)
                         .Default([](auto) {
@@ -12133,8 +12147,8 @@ class MLIRGenImpl
                                     location, s32Type, builder.getIntegerAttr(s32Type, ~intAttr.getValue().trunc(32)));
                             }
 
-                            return builder.create<mlir_ts::ConstantOp>(
-                                location, constantOp.getType(), builder.getIntegerAttr(intAttr.getType(), ~intAttr.getValue()));
+                            auto inverted = builder.getIntegerAttr(intAttr.getType(), ~intAttr.getValue());
+                            return builder.create<mlir_ts::ConstantOp>(location, typeOfFoldedConstant(constantOp, inverted), inverted);
                         })
                         .Case<mlir::StringAttr>([&](auto strAttr) {
                             auto intType = mlir::IntegerType::get(builder.getContext(), 32);
