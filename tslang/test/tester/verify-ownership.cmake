@@ -52,6 +52,7 @@ set(not_compilable_alone
     00class_keyof_write_intersection_error.ts
     # an error by design: a ': this' method returning another parameter (test-compile-own-this-result-other-param-error)
     00own_this_result_other_param_error.ts
+    00own_field_base_class_error.ts
     # an error by design: an unrelated class lacking a method (test-compile-class-missing-method-error)
     00class_missing_method_error.ts
     00class_to_type_literal_error.ts

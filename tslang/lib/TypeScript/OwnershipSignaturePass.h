@@ -657,13 +657,20 @@ class OwnershipSignaturePass : public mlir::PassWrapper<OwnershipSignaturePass, 
         // beside each place, the parameter whose object owns it (ownerParam) - or, of a call's callees together
         // (calleesFieldDrops), the argument - and -1 where none is: reached otherwise, or more than one way
         llvm::SmallVector<int32_t, 4> owners;
+        // beside each place, the class storage its field is declared in (OWN_DROP_FIELD_CLASSES_ATTR_NAME), null
+        // where that is not known. The same field of two classes is two places, each with its own entry (#2582)
+        llvm::SmallVector<mlir::Type, 4> classes;
 
-        bool add(std::pair<int64_t, mlir::Type> place, int32_t owner = -1)
+        bool add(std::pair<int64_t, mlir::Type> place, int32_t owner = -1, mlir::Type fieldClass = {})
         {
-            auto found = llvm::find(places, place);
-            if (found != places.end())
+            for (size_t index = 0; index < places.size(); index++)
             {
-                auto &known = owners[found - places.begin()];
+                if (places[index] != place || classes[index] != fieldClass)
+                {
+                    continue;
+                }
+
+                auto &known = owners[index];
                 if (known == owner || known < 0)
                 {
                     return false;
@@ -675,6 +682,7 @@ class OwnershipSignaturePass : public mlir::PassWrapper<OwnershipSignaturePass, 
 
             places.push_back(place);
             owners.push_back(owner);
+            classes.push_back(fieldClass);
             return true;
         }
     };

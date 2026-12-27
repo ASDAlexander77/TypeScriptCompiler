@@ -475,6 +475,7 @@ namespace own_signature
 
             call.op->removeAttr(OWN_DROP_FIELDS_ATTR_NAME);
             call.op->removeAttr(OWN_DROP_FIELD_OWNERS_ATTR_NAME);
+            call.op->removeAttr(OWN_DROP_FIELD_CLASSES_ATTR_NAME);
             // a call through a method's vtable slot, or an accessor's: the slot's ref op, the method's identifier, its index
             auto virtualSlot = [&](mlir::Operation *op) -> std::tuple<mlir::Operation *, mlir::FlatSymbolRefAttr, int64_t> {
                 auto callee = mlir::isa<mlir_ts::CallInternalOp, mlir_ts::CallIndirectOp, mlir_ts::InvokeOp>(op) ? calleeValue(op)
@@ -570,6 +571,18 @@ namespace own_signature
                     llvm::any_of(drops->owners, [](int32_t owner) { return owner >= 0; }))
                 {
                     call.op->setAttr(OWN_DROP_FIELD_OWNERS_ATTR_NAME, mlir::DenseI32ArrayAttr::get(&getContext(), drops->owners));
+                }
+
+                // ...and the class each field is declared in (#2582)
+                if (llvm::any_of(drops->classes, [](mlir::Type fieldClass) { return !!fieldClass; }))
+                {
+                    llvm::SmallVector<mlir::Attribute> classes;
+                    for (auto fieldClass : drops->classes)
+                    {
+                        classes.push_back(mlir::TypeAttr::get(fieldClass ? fieldClass : mlir::NoneType::get(&getContext())));
+                    }
+
+                    call.op->setAttr(OWN_DROP_FIELD_CLASSES_ATTR_NAME, mlir::ArrayAttr::get(&getContext(), classes));
                 }
             }
 
@@ -2982,7 +2995,7 @@ namespace own_signature
                     // (or is reached from one as ownerParam reaches it); else it is owned some other way
                     auto aligned = argumentsAlignWithParams(call->op, call->callees.viaCallback);
                     auto args = callArgs(call->op);
-                    for (auto [place, owner] : llvm::zip(callee->places, callee->owners))
+                    for (auto [place, owner, fieldClass] : llvm::zip(callee->places, callee->owners, callee->classes))
                     {
                         // a place of an object made here holds nothing this function's callers have
                         if (aligned && owner >= 0 && static_cast<size_t>(owner) < args.size() && madeHere(args[owner], funcOp))
@@ -2993,7 +3006,7 @@ namespace own_signature
                         auto mineOwner = aligned && owner >= 0 && static_cast<size_t>(owner) < args.size()
                                              ? ownerParam(args[owner], funcOp, /*insideChanged=*/true)
                                              : -1;
-                        changed |= mine.add(place, mineOwner);
+                        changed |= mine.add(place, mineOwner, fieldClass);
                     }
                 }
             }
@@ -3181,9 +3194,9 @@ namespace own_signature
             // each owner as the call's argument: a callback family's member's parameter k is the call's argument
             // k - its shift (a closure's body takes its capture box first)
             auto shift = callees.viaCallback && index < callees.shifts.size() ? callees.shifts[index] : 0;
-            for (auto [place, owner] : llvm::zip(found->second.places, found->second.owners))
+            for (auto [place, owner, fieldClass] : llvm::zip(found->second.places, found->second.owners, found->second.classes))
             {
-                all.add(place, owner >= 0 && owner - shift >= 0 ? owner - shift : -1);
+                all.add(place, owner >= 0 && owner - shift >= 0 ? owner - shift : -1, fieldClass);
             }
         }
 
@@ -3239,9 +3252,11 @@ namespace own_signature
                     }
 
                     int64_t position = -1;
+                    mlir::Type fieldClass;
                     if (auto propertyRefOp = slot.getDefiningOp<mlir_ts::PropertyRefOp>())
                     {
                         position = propertyRefOp.getPosition();
+                        fieldClass = fieldOwnerStorage(propertyRefOp);
                     }
                     else if (isInterfaceField(slot))
                     {
@@ -3250,7 +3265,8 @@ namespace own_signature
 
                     // (`this.x = v`: under `this`)
                     drops.add({position, slot.getType()},
-                              position == OWN_INTERFACE_FIELD_POSITION ? -1 : ownerParam(slot, funcOp, /*insideChanged=*/false));
+                              position == OWN_INTERFACE_FIELD_POSITION ? -1 : ownerParam(slot, funcOp, /*insideChanged=*/false),
+                              fieldClass);
                 }
             }
             else if (auto swapOp = mlir::dyn_cast<mlir_ts::SwapOp>(op))
@@ -3400,9 +3416,15 @@ namespace own_signature
             }
             else if (overwrites)
             {
-                for (auto [position, type] : found->second.places)
+                // (a place once: the same field of two classes has two entries, #2582)
+                llvm::SmallVector<std::pair<int64_t, mlir::Type>, 4> written;
+                for (auto place : found->second.places)
                 {
-                    os << '\t' << position << ' ' << type;
+                    if (!llvm::is_contained(written, place))
+                    {
+                        written.push_back(place);
+                        os << '\t' << place.first << ' ' << place.second;
+                    }
                 }
             }
 
