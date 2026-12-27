@@ -24,7 +24,7 @@ on:
       - 'LICENSE'
       - '.github/**'
   workflow_dispatch:
-  # create-release.yml runs it before it publishes a release: Ubuntu 22.04's tests of the compiler
+  # create-release.yml runs it before it publishes a release: Ubuntu 24.04's tests of the compiler
   workflow_call:
     inputs:
       programs:
@@ -71,10 +71,12 @@ concurrency:
 # executable or run under the JIT) and the wasm legs (wasm32, wasm64, and wasm32-pc-emscripten under
 # each memory model). The checkout is at the same path on every runner, so the paths CMake wrote into
 # the CTest files and test-runner still hold.
+# Ubuntu 24.04: the release whose package is downloaded most. A release tests the other two (22.04,
+# 26.04) in their packages' build jobs (create-release.yml).
 jobs:
   build:
-    name: Build (Ubuntu 22.04)
-    runs-on: ubuntu-22.04
+    name: Build (Ubuntu 24.04)
+    runs-on: ubuntu-24.04
 
     steps:
     - uses: actions/checkout@v4
@@ -183,8 +185,8 @@ jobs:
       uses: actions/cache/restore@v4
       with:
         path: ${{ runner.temp }}/sccache
-        key: sccache-linux-${{ env.LLVM_FULL_VERSION }}-${{ github.sha }}
-        restore-keys: sccache-linux-${{ env.LLVM_FULL_VERSION }}-
+        key: sccache-ubuntu24-${{ env.LLVM_FULL_VERSION }}-${{ github.sha }}
+        restore-keys: sccache-ubuntu24-${{ env.LLVM_FULL_VERSION }}-
 
     - name: Configure
       continue-on-error: false
@@ -218,7 +220,7 @@ jobs:
       uses: actions/cache/save@v4
       with:
         path: ${{ runner.temp }}/sccache
-        key: sccache-linux-${{ env.LLVM_FULL_VERSION }}-${{ github.sha }}
+        key: sccache-ubuntu24-${{ env.LLVM_FULL_VERSION }}-${{ github.sha }}
 
     # Nothing here uses it: the read keeps main's wasm-ld cache, which a release's Linux packages wait
     # for (build-wasm-ld.yml, 40 minutes when it is not there). GitHub drops the caches read longest
@@ -254,7 +256,7 @@ jobs:
 
   test:
     # ctest: the JIT tests are the ones named test-jit-*; every other test is the exe leg's.
-    name: Test (Ubuntu 22.04, ${{ matrix.programs }} programs, ${{ matrix.kind }})
+    name: Test (Ubuntu 24.04, ${{ matrix.programs }} programs, ${{ matrix.kind }})
     needs: build
     # a merge to main only builds (see `on: push`); a release's tag push (create-release.yml) tests
     if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
@@ -263,7 +265,7 @@ jobs:
       matrix:
         programs: ${{ fromJSON(inputs.programs || '["release", "debug"]') }}
         kind: [exe, jit]
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
 
     steps:
     - uses: actions/checkout@v4
@@ -302,7 +304,7 @@ jobs:
         sudo fallocate -l 8G /swapfile_build && sudo chmod 600 /swapfile_build && sudo mkswap /swapfile_build && sudo swapon /swapfile_build
         free -h
 
-    - name: Test (Ubuntu 22.04, ${{ matrix.programs }} programs, ${{ matrix.kind }})
+    - name: Test (Ubuntu 24.04, ${{ matrix.programs }} programs, ${{ matrix.kind }})
       continue-on-error: false
       working-directory: ${{github.workspace}}/__build/tslang/ninja/release
       shell: sh
@@ -324,7 +326,7 @@ jobs:
     # the wasm default library built here by this compiler, and wasm32-pc-emscripten one job per memory model - the default library built for it by
     # em++, the whole corpus as standalone programs (tslang's own link, under Node's WASI) and the default
     # library's tests linked by em++ -pthread (threads, Workers). Each with its kind of program.
-    name: Test (Ubuntu 22.04, ${{ matrix.programs }} programs, ${{ matrix.leg }})
+    name: Test (Ubuntu 24.04, ${{ matrix.programs }} programs, ${{ matrix.leg }})
     needs: build
     if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
     strategy:
@@ -334,7 +336,7 @@ jobs:
         # rc and own only: -mm=none is not tested in CI (see the ctest step). A release leaves wasm64
         # out: its own wasm job tests wasm32 and wasm64 whole, against the package (create-release.yml)
         leg: ${{ fromJSON(inputs.wasm_legs || '["wasm64", "emscripten-rc", "emscripten-own"]') }}
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
 
     steps:
     - uses: actions/checkout@v4

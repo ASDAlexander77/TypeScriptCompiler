@@ -647,19 +647,20 @@ jobs:
         run: cmake --build . --config ${{ env.BUILD_TYPE }} -j 4
 
       # The compiler's tests, on the two releases no pull request tests: their compilers are built by
-      # another GCC against another C library. Ubuntu 24.04 runs every test; 26.04 leaves out -mm=none's
-      # per-file variants, as a pull request's CI does. Not on Ubuntu 22.04: these tests took 30 of the
-      # job's 54 minutes there, with every test of the package waiting for it, and they are the ones
-      # test_programs_linux runs at the same time on that release (and every pull request before it).
+      # another GCC against another C library. Ubuntu 26.04 runs every test; 22.04, the slowest of the
+      # three here, leaves out -mm=none's per-file variants, as a pull request's CI does. Not on Ubuntu
+      # 24.04, the release every test of a package runs on, and those wait for this job: these tests are
+      # the ones test_programs_linux runs at the same time on that release (and every pull request
+      # before it).
       - name: Test
-        if: ${{ matrix.os != 'ubuntu-22.04' }}
+        if: ${{ matrix.os != 'ubuntu-24.04' }}
         continue-on-error: false
         working-directory: ${{github.workspace}}/__build/tslang/ninja/release
         shell: sh
         # Execute tests defined by the CMake configuration.  
         # See https://cmake.org/cmake/help/latest/manual/ctest.1.html for more detail
         run: |
-          if [ "$OS" = ubuntu-24.04 ]; then set --; else set -- -E '^test-jit-none-|^test-compile-none-'; fi
+          if [ "$OS" = ubuntu-26.04 ]; then set --; else set -- -E '^test-jit-none-|^test-compile-none-'; fi
           ctest -j8 -C ${{ env.BUILD_TYPE }} "$@" -T test --output-on-failure --no-tests=error
         env:
           LLVM_SYMBOLIZER_PATH: ${{github.workspace}}/3rdParty/llvm/release/bin
@@ -756,7 +757,7 @@ jobs:
           # not the LLVM package's, which needs libxml2.so.2 (not on Ubuntu 26.04): build-wasm-ld.yml's
           cp ../__wasm-ld/wasm-ld ./__stage/
           chmod +x ./__stage/wasm-ld
-          # it starts on this release (the wasm tests run on Ubuntu 22.04 only)
+          # it starts on this release (the wasm tests run on Ubuntu 24.04 only)
           ./__stage/wasm-ld --version
           # Add the default library as a whole tree so its per-target, per-build, per-memory-model
           # subfolders are preserved:
@@ -832,20 +833,20 @@ jobs:
           pwsh -NoProfile -File .\tests.ps1 -Model $env:MODEL
           exit $LASTEXITCODE
 
-  # Each Ubuntu package is tested on the release it was built for: Ubuntu 22.04's under every memory
-  # model, the other two under gc, the default one - that the package's compiler, its libraries and
+  # Each Ubuntu package is tested on the release it was built for: Ubuntu 24.04's (the one downloaded
+  # most) under every memory model, the other two under gc, the default one - that the package's compiler, its libraries and
   # its default library work together on that release. What a memory model does there is the same
-  # code as on 22.04, and the compiler's own tests ran under every model in the package's build job.
+  # code as on 24.04, and the compiler's own tests ran under every model in the package's build job.
   test_defaultlib_linux:
     name: Test Default Library (${{ matrix.os }}, -mm=${{ matrix.model }})
     needs: [defaultlib_commit, build_on_linux]
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04]
+        os: [ubuntu-24.04]
         model: [gc, rc, none, own]
         include:
-          - os: ubuntu-24.04
+          - os: ubuntu-22.04
             model: gc
           - os: ubuntu-26.04
             model: gc
@@ -967,7 +968,7 @@ jobs:
           if ($code -ne 0) { Get-Content out\results.txt }
           exit $code
 
-  # One Ubuntu release: a wasm program does not depend on the release its compiler ran on, and the
+  # One Ubuntu release, 24.04: a wasm program does not depend on the release its compiler ran on, and the
   # three packages carry one wasm-ld (each build job checks that it starts there).
   test_wasm_linux:
     name: Test wasm (${{ matrix.os }}, ${{ matrix.programs }} programs)
@@ -975,7 +976,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04]
+        os: [ubuntu-24.04]
         programs: [release, debug]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
@@ -1038,7 +1039,7 @@ jobs:
     with:
       programs: '["debug"]'
 
-  # Ubuntu 22.04's tests of the compiler, with both kinds of program: its package's build job does not
+  # Ubuntu 24.04's tests of the compiler, with both kinds of program: its package's build job does not
   # run them (see its Test step). Side by side here, with a build of their own, while the packages are
   # built. Emscripten's wasm legs only: test_wasm_linux tests wasm32 and wasm64.
   test_programs_linux:
