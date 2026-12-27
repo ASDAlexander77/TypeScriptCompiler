@@ -218,6 +218,17 @@ function spreadsToCalls(i: number) {
         + lengths([...xs, "d" + xs.push("e" + i), ...xs]);
 }
 
+// a library's method, a function of `this`, called on an array made for the call (-mm=own: given back by nothing, #2607)
+function eachOf<T>(this: T[], f: (x: T) => void) { for (const x of this) f(x); }
+function methodOnNewArray(i: number) {
+    const xs = ["a" + i, "b"];
+    let n = 0;
+    [...xs].eachOf((x) => { n += x.length; });
+    [...xs, "c" + i].eachOf((x) => { n += x.length; });
+    ["d" + i, "e"].eachOf((x) => { n += x.length; });
+    return n;
+}
+
 function main() {
     for (let i = 0; i < 4; i++) {
         assert(literalMethod(i) == i + 1, "literal with a method");
@@ -251,6 +262,7 @@ function main() {
         assert(destructuredLiteral(i) == i + 6, "array literal taken apart");
         assert(unionSpread(i) == 8, "union spread");
         assert(spreadsToCalls(i) == 27, "spreads given to calls");
+        assert(methodOnNewArray(i) == 11, "library method on a new array");
         assert(keptLentResults(i) == 10, "kept lent results");
         assert(arraysOfArrays(i) == 6 + 2 * ("" + i).length, "arrays of arrays");
     }
