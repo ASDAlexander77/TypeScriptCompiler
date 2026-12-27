@@ -1575,6 +1575,47 @@ struct SpeculativeDirectCallPass : llvm::PassInfoMixin<SpeculativeDirectCallPass
 
         auto vtablesOf = finalInterfaceVTables(m);
 
+        // who calls whom by name, the calls this pass adds among them: a guess is not taken when it would close a circle
+        llvm::DenseMap<llvm::Function *, llvm::SmallPtrSet<llvm::Function *, 8>> calleesOf;
+        for (auto &func : m)
+        {
+            for (auto &inst : llvm::instructions(func))
+            {
+                auto *direct = llvm::dyn_cast<llvm::CallBase>(&inst);
+                auto *callee = direct ? direct->getCalledFunction() : nullptr;
+                if (callee && !callee->isDeclaration())
+                {
+                    calleesOf[&func].insert(callee);
+                }
+            }
+        }
+
+        auto reaches = [&](llvm::Function *from, llvm::Function *to) {
+            llvm::SmallPtrSet<llvm::Function *, 32> seen;
+            llvm::SmallVector<llvm::Function *, 32> work{from};
+            while (!work.empty())
+            {
+                auto *func = work.pop_back_val();
+                if (func == to)
+                {
+                    return true;
+                }
+
+                if (!seen.insert(func).second)
+                {
+                    continue;
+                }
+
+                auto found = calleesOf.find(func);
+                if (found != calleesOf.end())
+                {
+                    work.append(found->second.begin(), found->second.end());
+                }
+            }
+
+            return false;
+        };
+
         auto changed = false;
         for (auto *call : calls)
         {
@@ -1611,6 +1652,18 @@ struct SpeculativeDirectCallPass : llvm::PassInfoMixin<SpeculativeDirectCallPass
                 {
                     continue;
                 }
+
+                // not the function the call is in, nor one that calls it, itself or through others: a direct call
+                // that closes such a circle makes the functions on it recursive, and a recursive function is inlined
+                // nowhere - `(x) => f(g(x))` guessed to be its own `f` and `g` stayed a call in the loop that ran it,
+                // with what it captures read each time (#2594). The call through the pointer still reaches it.
+                auto *caller = indirect->getFunction();
+                if (target == caller || reaches(target, caller))
+                {
+                    continue;
+                }
+
+                calleesOf[caller].insert(target);
 
                 // the direct call goes into the "then" block; what is returned is it, and the
                 // call through the pointer stays in the "else" block for the next target

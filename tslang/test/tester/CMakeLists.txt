@@ -3799,6 +3799,18 @@ endforeach()
 # ...and a base class's field is one place, whichever class it is reached through
 add_test(NAME test-compile-own-field-base-class-error COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00own_field_base_class_error.ts")
 set_tests_properties(test-compile-own-field-base-class-error PROPERTIES PASS_REGULAR_EXPRESSION "tslang\\(2080[23]\\)" FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+# a closure that calls the closures it captures is inlined where it runs (#2594)
+# (not -mm=own: it refuses a closure that escapes with a parameter it captures, 20813)
+foreach(closure_calls_mm gc rc none)
+    tslang_add_test(NAME test-jit-00closure_calls_closures-${closure_calls_mm} COMMAND test-runner -jit -mm=${closure_calls_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00closure_calls_closures.ts")
+    tslang_add_test(NAME test-compile-00closure_calls_closures-${closure_calls_mm} COMMAND test-runner -mm=${closure_calls_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00closure_calls_closures.ts")
+endforeach()
+add_test(NAME test-closure-calls-closures-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00closure_calls_closures.ts"
+                 "-DMODELS=gc,rc,none"
+                 "-DSHAPES=run|not|call double @[^ (]*f_compose"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
 # a literal beside a union already inferred for T is the union's member (#2595)
 foreach(generic_literal_mm gc rc none own)
     tslang_add_test(NAME test-jit-00generic_literal_beside_union-${generic_literal_mm} COMMAND test-runner -jit -mm=${generic_literal_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_literal_beside_union.ts")
