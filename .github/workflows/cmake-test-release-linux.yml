@@ -254,6 +254,137 @@ jobs:
         # "Re-run all jobs" uploads it once more
         overwrite: true
 
+  # The newest GCC a release builds with (Ubuntu 26.04's): it refuses what the others take (a structured
+  # binding a lambda captures, C++17). A release was the first to build with it, and v0.0-pre-alpha171's
+  # stopped there. Compiled only, and without optimization, to keep it short; the program is
+  # linked too. A release builds its own package there, so not for its call.
+  build_gcc15:
+    name: Build (Ubuntu 26.04, GCC 15)
+    if: ${{ github.event_name != 'push' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Install 3rd party - LLVM ${{ env.LLVM_FULL_VERSION }}
+      shell: sh
+      run: sh ./scripts/install_llvm_prebuilt_release.sh ${{ env.LLVM_FULL_VERSION }}
+
+    - name: Install Ninja and LLVM's link dependencies
+      shell: sh
+      run: |
+        printf 'nameserver 8.8.8.8\nnameserver 1.1.1.1\n' | sudo tee /etc/resolv.conf > /dev/null
+        for i in 1 2 3 4 5; do
+          sudo apt-get -o Acquire::Retries=3 update && sudo apt-get -o Acquire::Retries=3 install -y ninja-build zlib1g-dev libzstd-dev libxml2-dev && exit 0
+          echo "apt-get failed (attempt $i), retrying in 30 s"; sleep 30
+        done
+        exit 1
+
+    - name: GC
+      shell: bash
+      run: |
+        set -e
+        curl -fsSL "https://github.com/bdwgc/bdwgc/releases/download/v$GC_VERSION/gc-$GC_VERSION.tar.gz" | tar -xz -C ./3rdParty/
+        curl -fsSL "https://github.com/bdwgc/libatomic_ops/releases/download/v$LIBATOMIC_OPS_VERSION/libatomic_ops-$LIBATOMIC_OPS_VERSION.tar.gz" | tar -xz -C ./3rdParty/
+        cp -a "./3rdParty/libatomic_ops-$LIBATOMIC_OPS_VERSION/" "./3rdParty/gc-$GC_VERSION/libatomic_ops/"
+        cmake -S gc -B __build/gc/ninja/release -DTSLANG_GC_VERSION=$GC_VERSION -G Ninja -DCMAKE_BUILD_TYPE=Release -Wno-dev -DCMAKE_POSITION_INDEPENDENT_CODE=ON "-DCMAKE_INSTALL_PREFIX=$GITHUB_WORKSPACE/3rdParty/gc/release" -DBUILD_SHARED_LIBS=OFF -Denable_threads=ON -Denable_cplusplus=OFF -Denable_docs=OFF
+        cmake --build __build/gc/ninja/release
+        cmake --install __build/gc/ninja/release
+
+    - name: Add swap
+      continue-on-error: true
+      shell: sh
+      run: sudo fallocate -l 8G /swapfile_build && sudo chmod 600 /swapfile_build && sudo mkswap /swapfile_build && sudo swapon /swapfile_build
+
+    # -k 0: every file that does not compile, not the first one alone
+    - name: Build
+      shell: bash
+      run: |
+        set -e
+        g++ --version | head -1
+        cmake -S tslang -B "$BUILD_DIR" -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_CXX_FLAGS_RELEASE=-O0 -DNDEBUG" -Wno-dev
+        cmake --build "$BUILD_DIR" -j 4 --target tslang -- -k 0
+        "$BUILD_DIR/bin/tslang" --version
+
+  # The default library, built by this compiler from its main, with the tests that need it: the tester's
+  # (*-defaultlib-*, skipped where no library is built) and the library's own, release programs, compiled
+  # and under the JIT. A release was the first to run them, and found v0.0-pre-alpha171's errors. One job for
+  # each memory model. A release tests its packages with the library itself, so not for its call.
+  defaultlib:
+    name: Default library (Ubuntu 24.04, -mm=${{ matrix.model }})
+    needs: build
+    if: ${{ github.event_name != 'push' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        model: [gc, rc, own]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      TOOL_PATH: ${{ github.workspace }}/__build/tslang/ninja/release/bin
+      GC_LIB_PATH: ${{ github.workspace }}/3rdParty/gc/release/lib
+      LLVM_LIB_PATH: ${{ github.workspace }}/3rdParty/llvm/release/lib
+      TSLANG_LIB_PATH: ${{ github.workspace }}/__build/tslang/ninja/release/lib
+      MODEL: ${{ matrix.model }}
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Install 3rd party - LLVM ${{ env.LLVM_FULL_VERSION }}
+      shell: sh
+      run: sh ./scripts/install_llvm_prebuilt_release.sh ${{ env.LLVM_FULL_VERSION }}
+
+    - name: Install the link dependencies
+      shell: sh
+      run: |
+        printf 'nameserver 8.8.8.8\nnameserver 1.1.1.1\n' | sudo tee /etc/resolv.conf > /dev/null
+        for i in 1 2 3 4 5; do
+          sudo apt-get -o Acquire::Retries=3 update && sudo apt-get -o Acquire::Retries=3 install -y zlib1g-dev libzstd-dev libxml2-dev libcurl4-openssl-dev && exit 0
+          echo "apt-get failed (attempt $i), retrying in 30 s"; sleep 30
+        done
+        exit 1
+
+    - name: Download the build
+      uses: actions/download-artifact@v4
+      with:
+        name: ${{ env.BUILD_ARTIFACT }}
+
+    - name: Unpack the build
+      shell: sh
+      run: tar -xf build.tar && rm build.tar
+
+    - name: Build the Default Library
+      shell: bash
+      run: |
+        set -e
+        git clone --depth 1 https://github.com/ASDAlexander77/TypeScriptCompilerDefaultLib.git
+        cd TypeScriptCompilerDefaultLib
+        chmod +x ./build.sh ./tests.sh ./scripts/*.sh
+        ./build.sh release "$MODEL"
+
+    # First this model's tests, for which a library that is not found is an error, not a skip; then those
+    # that name no model.
+    - name: Test the compiler with it
+      working-directory: ${{ github.workspace }}/__build/tslang/ninja/release
+      shell: bash
+      env:
+        DEFAULT_LIB_PATH: ${{ github.workspace }}/TypeScriptCompilerDefaultLib/__build
+        TSLANG_TEST_PROGRAMS: release
+      run: |
+        code=0
+        TSLANG_REQUIRE_DEFAULT_LIB=1 ctest -j8 -C ${{ env.BUILD_TYPE }} -R "^test-(jit|compile)-$MODEL-defaultlib-" --output-on-failure --no-tests=error || code=$?
+        ctest -j8 -C ${{ env.BUILD_TYPE }} -R defaultlib -E '^test-(jit|compile)-(gc|rc|own)-defaultlib-' --output-on-failure --no-tests=error || code=$?
+        exit $code
+
+    - name: Test the library
+      if: ${{ !cancelled() }}
+      working-directory: ${{ github.workspace }}/TypeScriptCompilerDefaultLib
+      shell: bash
+      env:
+        TSLANG_TEST_CONFIG: release
+      run: ./tests.sh "$MODEL"
+
   test:
     # ctest: the JIT tests are the ones named test-jit-*; every other test is the exe leg's.
     name: Test (Ubuntu 24.04, ${{ matrix.programs }} programs, ${{ matrix.kind }})
