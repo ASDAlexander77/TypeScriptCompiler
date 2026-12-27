@@ -161,6 +161,14 @@ class ArrayLayout : public LLVMCodeHelperBase
             [&](OpBuilder &, Location) -> mlir::Value { return MemoryRealloc(data, bytes); });
     }
 
+    // the capacity of the non-null `header`, as it is now
+    mlir::Value capacityOf(mlir_ts::ArrayType arrayType, mlir::Value header)
+    {
+        TypeHelper th(rewriter);
+        auto llvmIndexType = typeConverter->convertType(th.getIndexType());
+        return headerAccess(rewriter.create<LLVM::LoadOp>(op->getLoc(), llvmIndexType, capacityAddress(arrayType, header)));
+    }
+
     // room for `needed` elements in the non-null `header` (spec section 6): when `needed` is past
     // the capacity, the data block grows to max(4, 2 * capacity, needed) elements and what lies
     // past the old capacity is zeroed. Returns the data pointer, already stored in the header.

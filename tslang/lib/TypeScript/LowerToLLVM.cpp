@@ -1643,8 +1643,11 @@ class SetLengthOfOpLowering : public TsLlvmPattern<mlir_ts::SetLengthOfOp>
                     auto header = layout.headerForUpdate(arrayType, transformed.getOp());
                     auto countPtr = layout.lengthAddress(arrayType, header);
                     mlir::Value count = rewriter.create<LLVM::LoadOp>(loc, llvmIndexType, countPtr);
+                    // (what lies past the capacity it had is zeroed by the growth: see below)
+                    auto capacityBefore = layout.capacityOf(arrayType, header);
                     auto allocated = layout.ensureCapacity(arrayType, header, newCountAsLLVMType);
-                    auto added = rewriter.create<LLVM::SubOp>(loc, llvmIndexType, ValueRange{newCountAsLLVMType, count});
+                    auto zeroedTo = rewriter.create<LLVM::UMinOp>(loc, llvmIndexType, newCountAsLLVMType, capacityBefore);
+                    auto added = rewriter.create<LLVM::SubOp>(loc, llvmIndexType, ValueRange{zeroedTo, count});
                     layout.zeroElements(arrayType, allocated, count, added);
                     rewriter.create<LLVM::StoreOp>(loc, newCountAsLLVMType, countPtr);
                     return ValueRange{};
@@ -1665,6 +1668,7 @@ class SetLengthOfOpLowering : public TsLlvmPattern<mlir_ts::SetLengthOfOp>
 
         // A longer array grows its block by doubling (a no-op while the capacity suffices), and a
         // shorter one keeps it (spec section 6).
+        auto capacityBefore = layout.capacityOf(arrayType, header);
         auto allocated = layout.ensureCapacity(arrayType, header, newCountAsLLVMType);
 
         // The slots between the old and the new length are zeroed, whichever way the length went.
@@ -1697,7 +1701,13 @@ class SetLengthOfOpLowering : public TsLlvmPattern<mlir_ts::SetLengthOfOp>
             orl.emitReleaseArrayElements(elementType, allocated, low, released);
         }
 
-        layout.zeroElements(arrayType, allocated, low, changed);
+        // ...up to the capacity the array had: what lies past it the growth has zeroed already (ensureCapacity), and a
+        // new array given its length (`result.length = n`, the default library's slice, map, concat) was zeroed twice
+        // before its elements were written (#2591). The length never was past that capacity, so a shorter array's
+        // slots are all below it.
+        auto zeroedTo = rewriter.create<LLVM::UMinOp>(loc, llvmIndexType, high, capacityBefore);
+        auto zeroed = rewriter.create<LLVM::SubOp>(loc, llvmIndexType, ValueRange{zeroedTo, low});
+        layout.zeroElements(arrayType, allocated, low, zeroed);
 
         rewriter.create<LLVM::StoreOp>(loc, newCountAsLLVMType, countAsIndexTypePtr);
 
