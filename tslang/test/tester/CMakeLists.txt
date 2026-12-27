@@ -3799,6 +3799,17 @@ endforeach()
 # ...and a base class's field is one place, whichever class it is reached through
 add_test(NAME test-compile-own-field-base-class-error COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00own_field_base_class_error.ts")
 set_tests_properties(test-compile-own-field-base-class-error PROPERTIES PASS_REGULAR_EXPRESSION "tslang\\(2080[23]\\)" FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+# texts of 16 to 63 characters are compared by words of 16 and 32 bytes (#2564)
+foreach(equal_lengths_mm gc rc none own)
+    tslang_add_test(NAME test-jit-00string_equal_lengths-${equal_lengths_mm} COMMAND test-runner -jit -mm=${equal_lengths_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_equal_lengths.ts")
+    tslang_add_test(NAME test-compile-00string_equal_lengths-${equal_lengths_mm} COMMAND test-runner -mm=${equal_lengths_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_equal_lengths.ts")
+endforeach()
+add_test(NAME test-string-equal-lengths-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00string_equal_lengths.ts"
+                 "-DMODELS=gc,rc,none,own"
+                 "-DSHAPES=same|must|load i128,same|must|load i256,same|must|load i64"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
 # a const of a negative number with a fraction keeps its minus (#2579)
 foreach(negative_const_mm gc rc none own)
     tslang_add_test(NAME test-jit-00negative_fraction_const-${negative_const_mm} COMMAND test-runner -jit -mm=${negative_const_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00negative_fraction_const.ts")
