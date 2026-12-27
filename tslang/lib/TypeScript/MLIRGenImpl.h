@@ -25676,6 +25676,58 @@ class MLIRGenImpl
         arrayOp->setAttr(OWNED_RESULT_ATTR_NAME, builder.getUnitAttr());
     }
 
+    // The room for the elements of an array literal with a spread (`[...a, x]`), made once, before they are stored
+    // (#2591): the spread's elements took a block of their length, and the element after them moved it into one of twice
+    // that. What gives no length - a string, an iterator - is left out: the array grows by it as by any push. So is a
+    // literal of one spread, which makes the room itself (mlirGenAppendArrayByEachElement), where it does.
+    void makeRoomForArrayLiteral(mlir::Location location, mlir::Value arrayRef, ArrayRef<ArrayElement> values)
+    {
+        auto isArraySpread = [](const ArrayElement &val) {
+            return val.isVariableSizeOfSpreadElement && isa<mlir_ts::ArrayType>(val.value.getType());
+        };
+
+        if (llvm::none_of(values, isArraySpread) || (values.size() == 1 && appendArrayInPlace()))
+        {
+            return;
+        }
+
+        auto indexType = builder.getIndexType();
+        int64_t known = 0;
+        mlir::Value room;
+        auto add = [&](mlir::Value count) {
+            room = room ? builder.create<mlir_ts::ArithmeticBinaryOp>(
+                                     location, indexType, builder.getI32IntegerAttr((int)SyntaxKind::PlusToken), room, count)
+                              .getResult()
+                        : count;
+        };
+
+        for (auto &val : values)
+        {
+            if (isArraySpread(val))
+            {
+                add(builder.create<mlir_ts::LengthOfOp>(location, indexType, val.value));
+            }
+            else if (!val.isSpread)
+            {
+                known++;
+            }
+            else if (auto tupleType = dyn_cast<mlir_ts::TupleType>(mth.convertConstTupleTypeToTupleType(val.value.getType())))
+            {
+                known += tupleType.size();
+            }
+        }
+
+        if (known > 0)
+        {
+            add(builder.create<mlir_ts::ConstantOp>(location, indexType, builder.getIndexAttr(known)));
+        }
+
+        // (to -mm=own's passes it is what a push is: it releases nothing)
+        auto roomOp = builder.create<mlir_ts::SetLengthOfOp>(location, arrayRef, room);
+        roomOp->setAttr(ARRAY_GROWS_ONLY_ATTR_NAME, builder.getUnitAttr());
+        roomOp->setAttr(ARRAY_ROOM_ONLY_ATTR_NAME, builder.getUnitAttr());
+    }
+
     ValueOrLogicalResult createDynamicArrayFromArrayLiteral(mlir::Location location, ArrayRef<ArrayElement> values, struct ArrayInfo arrayInfo, const GenContext &genContext)
     {
         MLIRCustomMethods cm(builder, location, compileOptions);
@@ -25686,6 +25738,8 @@ class MLIRGenImpl
                 newArrayOp, builder.getBoolAttr(false), builder.getIndexAttr(0));
 
         auto loadedVarArray = builder.create<mlir_ts::LoadOp>(location, arrType, varArray);
+
+        makeRoomForArrayLiteral(location, varArray, values);
 
         // TODO: push every element into array
         for (auto val : values)
@@ -25767,6 +25821,15 @@ class MLIRGenImpl
                     vals,
                     [this](mlir::Location location, mlir::Type type, mlir::Value value, const GenContext &genContext, bool disableStrictNullCheck) { return cast(location, type, value, genContext, disableStrictNullCheck); }, 
                     genContext);
+            }
+        }
+
+        // the length each spread gave the array: it only ever got longer
+        for (auto *user : varArray->getUsers())
+        {
+            if (isa<mlir_ts::SetLengthOfOp>(user) && !user->hasAttr(ARRAY_ROOM_ONLY_ATTR_NAME))
+            {
+                user->setAttr(ARRAY_ZEROED_PAST_LENGTH_ATTR_NAME, builder.getUnitAttr());
             }
         }
 
