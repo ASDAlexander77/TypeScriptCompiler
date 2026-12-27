@@ -1616,6 +1616,27 @@ class SetLengthOfOpLowering : public TsLlvmPattern<mlir_ts::SetLengthOfOp>
         mlir::Value newCountAsLLVMType =
             rewriter.create<mlir::index::CastUOp>(loc, llvmIndexType, op.getNewLength());
 
+        // room for what fills an array literal with a spread, before any of it is there (ARRAY_ROOM_ONLY_ATTR_NAME)
+        if (op->hasAttr(ARRAY_ROOM_ONLY_ATTR_NAME))
+        {
+            auto header = layout.headerForUpdate(arrayType, transformed.getOp());
+            mlir::Value count = rewriter.create<LLVM::LoadOp>(loc, llvmIndexType, layout.lengthAddress(arrayType, header));
+            auto needed = rewriter.create<LLVM::AddOp>(loc, llvmIndexType, ValueRange{count, newCountAsLLVMType});
+            layout.ensureCapacity(arrayType, header, needed);
+            rewriter.eraseOp(op);
+            return success();
+        }
+
+        // a spread's elements in such a literal: longer than it was, by slots that are zero
+        if (op->hasAttr(ARRAY_ZEROED_PAST_LENGTH_ATTR_NAME))
+        {
+            auto header = layout.headerForUpdate(arrayType, transformed.getOp());
+            layout.ensureCapacity(arrayType, header, newCountAsLLVMType);
+            rewriter.create<LLVM::StoreOp>(loc, newCountAsLLVMType, layout.lengthAddress(arrayType, header));
+            rewriter.eraseOp(op);
+            return success();
+        }
+
         // only growing (`a[i] = v` under -mm=own, mlirGenGrowArrayForWrite): nothing at all unless the length asked
         // for is longer, compared signed - the length a negative index asks for never is. A write inside the array
         // is then its store alone: before, every write gave a slot holding null an empty header, checked the
