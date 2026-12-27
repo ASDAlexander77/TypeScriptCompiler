@@ -3786,6 +3786,12 @@ foreach(issues_mm gc rc none)
 endforeach()
 # TSLANG 207: leftovers of 195, 196, 198 and 205 (the `any` casts and the rest of a `T | null` not under own: the test file
 # says why)
+# -mm=rc: a nested conditional's union made a wider one member by member: its object is kept (#2569)
+foreach(cond_member_mm gc rc none)
+    tslang_add_test(NAME test-jit-00conditional_union_member_kept-${cond_member_mm} COMMAND test-runner -jit -mm=${cond_member_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00conditional_union_member_kept.ts")
+    tslang_add_test(NAME test-compile-00conditional_union_member_kept-${cond_member_mm} COMMAND test-runner -mm=${cond_member_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00conditional_union_member_kept.ts")
+endforeach()
+
 foreach(issue207_mm gc rc none own)
     tslang_add_test(NAME test-jit-00tslang_issue_207-${issue207_mm} COMMAND test-runner -jit -mm=${issue207_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_207.ts")
     tslang_add_test(NAME test-compile-00tslang_issue_207-${issue207_mm} COMMAND test-runner -mm=${issue207_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_207.ts")
