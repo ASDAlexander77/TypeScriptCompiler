@@ -559,6 +559,9 @@
 // was taken to hold the closure it was given). A reader that does not know the field finds no place in it,
 // so gives the function no facts, which is what it had before.
 #define OWN_OBJECT_FACTS_DROPS_ANY "any"
+// Behind the slot type of a place a function overwrites, when it is a class's field: the class storage it is declared
+// in (OWN_DROP_FIELD_CLASSES_ATTR_NAME). Without it - a file of an older compiler - the place is any class's (#2603)
+#define OWN_OBJECT_FACTS_PLACE_CLASS " #in "
 // ...and a field `@<position> <slot type>` per place the result of a function whose result is a plain borrow of one
 // argument (`@lends("this") near(z)`) is read through from it (TSLANG 236, own's OWN_RESULT_PLACES_ATTR_NAME): an
 // importer's call then knows that a later overwrite of another place of that type leaves the borrow alone. A reader

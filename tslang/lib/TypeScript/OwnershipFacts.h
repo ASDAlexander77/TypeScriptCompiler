@@ -90,7 +90,7 @@ namespace mlir_ts = mlir::typescript;
 // something apart from that argument is not dropped by it (OwnershipInferencePass::argumentOwnsApart, TSLANG 216).
 #define OWN_DROP_FIELD_OWNERS_ATTR_NAME "__own_drop_field_owners"
 // Beside OWN_DROP_FIELDS_ATTR_NAME, one for each of its places: the class storage the field is declared in
-// (fieldOwnerStorage), or none where that is not known - an element, a tuple's field, an imported function's place.
+// (fieldOwnerStorage), or none where that is not known - an element, a tuple's field, a place of a library of an older compiler.
 // Two fields at one position, of one type, in classes apart are two places: a store into one frees nothing the other
 // holds (#2582: `this.own = new Dev()` of a Prof ended a borrow of a Sample's `device`).
 #define OWN_DROP_FIELD_CLASSES_ATTR_NAME "__own_drop_field_classes"

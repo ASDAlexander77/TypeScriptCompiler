@@ -324,7 +324,8 @@ namespace own_signature
                 auto &drops = importedFieldDrops[entry.getName().getValue()];
                 for (auto place : mlir::cast<mlir::ArrayAttr>(entry.getValue()).getAsRange<mlir::ArrayAttr>())
                 {
-                    drops.add({mlir::cast<mlir::IntegerAttr>(place[0]).getInt(), mlir::cast<mlir::TypeAttr>(place[1]).getValue()});
+                    drops.add({mlir::cast<mlir::IntegerAttr>(place[0]).getInt(), mlir::cast<mlir::TypeAttr>(place[1]).getValue()}, -1,
+                              place.size() > 2 ? mlir::cast<mlir::TypeAttr>(place[2]).getValue() : mlir::Type());
                 }
             }
         }
@@ -3170,9 +3171,9 @@ namespace own_signature
         if (callees.imported)
         {
             // what the imported module's object says (--own-facts), or nothing at all
-            for (auto place : callees.importedPlaces)
+            for (auto [place, fieldClass] : llvm::zip(callees.importedPlaces, callees.importedPlaceClasses))
             {
-                all.add(place);
+                all.add(place, -1, fieldClass);
             }
 
             return all;
@@ -3416,14 +3417,19 @@ namespace own_signature
             }
             else if (overwrites)
             {
-                // (a place once: the same field of two classes has two entries, #2582)
-                llvm::SmallVector<std::pair<int64_t, mlir::Type>, 4> written;
-                for (auto place : found->second.places)
+                // (with the class each field is declared in, #2603; a place of one class once, whoever owns it)
+                llvm::SmallVector<std::tuple<int64_t, mlir::Type, mlir::Type>, 4> written;
+                for (auto [place, fieldClass] : llvm::zip(found->second.places, found->second.classes))
                 {
-                    if (!llvm::is_contained(written, place))
+                    auto entry = std::make_tuple(place.first, place.second, fieldClass);
+                    if (!llvm::is_contained(written, entry))
                     {
-                        written.push_back(place);
+                        written.push_back(entry);
                         os << '\t' << place.first << ' ' << place.second;
+                        if (fieldClass)
+                        {
+                            os << OWN_OBJECT_FACTS_PLACE_CLASS << fieldClass;
+                        }
                     }
                 }
             }

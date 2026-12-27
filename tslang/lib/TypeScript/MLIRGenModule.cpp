@@ -2885,9 +2885,11 @@ namespace mlirgen
         llvm::SmallVector<mlir::NamedAttribute> resultPlaces;
         llvm::StringSet<> seen;
         llvm::StringSet<> localFresh;
-        // `<position> <slot type>`, or null when it does not parse here
+        // `<position> <slot type>`, with the class of the field behind it when known (OWN_OBJECT_FACTS_PLACE_CLASS), or
+        // null when it does not parse here
         auto placeOf = [&](StringRef part) -> mlir::Attribute {
-            auto [positionText, typeText] = part.split(' ');
+            auto [placeText, classText] = part.rsplit(OWN_OBJECT_FACTS_PLACE_CLASS);
+            auto [positionText, typeText] = placeText.split(' ');
             int64_t position;
             auto type = typeText.empty() ? mlir::Type() : mlir::parseType(typeText, builder.getContext());
             if (positionText.getAsInteger(10, position) || !type)
@@ -2895,7 +2897,14 @@ namespace mlirgen
                 return {};
             }
 
-            return builder.getArrayAttr({builder.getI64IntegerAttr(position), mlir::TypeAttr::get(type)});
+            llvm::SmallVector<mlir::Attribute, 3> place{builder.getI64IntegerAttr(position), mlir::TypeAttr::get(type)};
+            // (a class that does not parse is not known: any class's field then)
+            if (auto fieldClass = classText.empty() ? mlir::Type() : mlir::parseType(classText, builder.getContext()))
+            {
+                place.push_back(mlir::TypeAttr::get(fieldClass));
+            }
+
+            return builder.getArrayAttr(place);
         };
         llvm::SmallVector<StringRef> lines;
         factsText.split(lines, '\n', -1, false);
