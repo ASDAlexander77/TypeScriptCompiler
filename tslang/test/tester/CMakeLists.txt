@@ -3799,6 +3799,18 @@ endforeach()
 # ...and a base class's field is one place, whichever class it is reached through
 add_test(NAME test-compile-own-field-base-class-error COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00own_field_base_class_error.ts")
 set_tests_properties(test-compile-own-field-base-class-error PROPERTIES PASS_REGULAR_EXPRESSION "tslang\\(2080[23]\\)" FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+# a closure that calls the closures it captures is inlined where it runs (#2594)
+# (not -mm=own: it refuses a closure that escapes with a parameter it captures, 20813)
+foreach(closure_calls_mm gc rc none)
+    tslang_add_test(NAME test-jit-00closure_calls_closures-${closure_calls_mm} COMMAND test-runner -jit -mm=${closure_calls_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00closure_calls_closures.ts")
+    tslang_add_test(NAME test-compile-00closure_calls_closures-${closure_calls_mm} COMMAND test-runner -mm=${closure_calls_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00closure_calls_closures.ts")
+endforeach()
+add_test(NAME test-closure-calls-closures-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00closure_calls_closures.ts"
+                 "-DMODELS=gc,rc,none"
+                 "-DSHAPES=run|not|call double @[^ (]*f_compose"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
 # `c ? null : { n: i }` given to an `{ n: number } | null`: the object is cast, not its pointer taken (#2588)
 foreach(conditional_object_mm gc rc none own)
     tslang_add_test(NAME test-jit-00conditional_object_to_nullable-${conditional_object_mm} COMMAND test-runner -jit -mm=${conditional_object_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00conditional_object_to_nullable.ts")
