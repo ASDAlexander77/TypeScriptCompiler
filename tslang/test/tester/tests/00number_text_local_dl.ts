@@ -34,7 +34,15 @@ export function many(n: int): number {
     return c;
 }
 
+// each pass of a loop writes its own digits: the text of a pass is read by a call before the next pass writes
+// (the calls were marked as reading nothing of the stack, and every text got the last pass's digits)
+class Named { name = ""; }
+function numbered(o: Named, n: int) { for (let i = 0; i < n; i++) o.name = `${o.name}<${i}>`; }
+
 function main() {
+    const named = new Named();
+    numbered(named, 3);
+    assert(named.name == "<0><1><2>", "a loop's texts");
     assert(digits(0) == 1 && digits(-2147483648) == 11 && digits(2147483647) == 10, "digits");
     assert(fraction(0.1 + 0.2) == 38 && fraction(1e21) == 10 && fraction(-0) == 2 && fraction(NaN) == 6, "fraction");
     assert(line(7, -3) == "id=7 x=-3 ok" && line(-2147483648, 2147483647) == "id=-2147483648 x=2147483647 ok", "line");

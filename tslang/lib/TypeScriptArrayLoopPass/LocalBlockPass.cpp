@@ -31,6 +31,8 @@ struct Site
     SmallVector<AtomicRMWInst *, 2> counted;
     // `address == null ? other : address`: the address
     SmallVector<std::pair<SelectInst *, Value *>, 2> guarded;
+    // the calls given the address
+    SmallVector<CallInst *, 4> given;
 };
 
 // `address == null ? other : address` (a text that may be null read as the empty one): the address, as a block's
@@ -145,10 +147,12 @@ bool staysLocal(Site &site)
             }
 
             auto *call = dyn_cast<CallInst>(user);
-            if (!call || !call->isArgOperand(&use))
+            if (!call || !call->isArgOperand(&use) || call->isMustTailCall())
             {
                 return false;
             }
+
+            site.given.push_back(call);
 
             if (auto *intrinsic = dyn_cast<IntrinsicInst>(call))
             {
@@ -264,6 +268,14 @@ PreservedAnalyses ts::LocalBlockPass::run(Function &F, FunctionAnalysisManager &
             // where the block was made, each time: it was handed out cleared
             IRBuilder<> builder(site.alloc);
             builder.CreateMemSet(slot, ConstantInt::get(i8Ty, 0), site.bytes, Align(16));
+        }
+
+        // `tail` on a call says it reads nothing of this function's stack, which was true of a block of the heap: left on,
+        // the optimizer took what the call reads of the block for whatever was stored there last - the digits of the last
+        // pass of a loop in every text the loop made
+        for (auto *call : site.given)
+        {
+            call->setTailCall(false);
         }
 
         for (auto *freed : site.frees)
