@@ -3811,6 +3811,11 @@ add_test(NAME test-closure-calls-closures-ir
                  "-DMODELS=gc,rc,none"
                  "-DSHAPES=run|not|call double @[^ (]*f_compose"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
+# a literal beside a union already inferred for T is the union's member (#2595)
+foreach(generic_literal_mm gc rc none own)
+    tslang_add_test(NAME test-jit-00generic_literal_beside_union-${generic_literal_mm} COMMAND test-runner -jit -mm=${generic_literal_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_literal_beside_union.ts")
+    tslang_add_test(NAME test-compile-00generic_literal_beside_union-${generic_literal_mm} COMMAND test-runner -mm=${generic_literal_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_literal_beside_union.ts")
+endforeach()
 # `c ? null : { n: i }` given to an `{ n: number } | null`: the object is cast, not its pointer taken (#2588)
 foreach(conditional_object_mm gc rc none own)
     tslang_add_test(NAME test-jit-00conditional_object_to_nullable-${conditional_object_mm} COMMAND test-runner -jit -mm=${conditional_object_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00conditional_object_to_nullable.ts")
