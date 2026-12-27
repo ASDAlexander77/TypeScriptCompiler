@@ -1,6 +1,7 @@
 #ifndef MLIR_TYPESCRIPT_LOWERTOLLVMLOGIC_LOGICALORHELPER_H_
 #define MLIR_TYPESCRIPT_LOWERTOLLVMLOGIC_LOGICALORHELPER_H_
 
+#include "TypeScript/StringHash.h"
 #include "TypeScript/Config.h"
 #include "TypeScript/Defines.h"
 #include "TypeScript/Passes.h"
@@ -338,8 +339,13 @@ mlir::Value LogicOp(Operation *binOp, SyntaxKind op, mlir::Value left, mlir::Typ
             mlir::Value textAsString = builder.create<mlir_ts::DialectCastOp>(loc, stringType, text);
             mlir::Value length = builder.create<mlir_ts::StringLengthOp>(loc, builder.getIndexType(), textAsString);
             mlir::Value llvmLength = builder.create<mlir_ts::DialectCastOp>(loc, llvmIndexType, length);
-            mlir::Value one = builder.create<LLVM::ConstantOp>(loc, llvmIndexType, builder.getIntegerAttr(llvmIndexType, 1));
-            mlir::Value offset = builder.create<LLVM::AddOp>(loc, llvmLength, one);
+            // (past the text's hash, which follows its end: StringHash.h)
+            auto constantOf = [&](int64_t number) -> mlir::Value {
+                return builder.create<LLVM::ConstantOp>(loc, llvmIndexType, builder.getIntegerAttr(llvmIndexType, number));
+            };
+            mlir::Value hashAt = builder.create<LLVM::AndOp>(
+                loc, llvmIndexType, ValueRange{builder.create<LLVM::AddOp>(loc, llvmLength, constantOf(4)), constantOf(-4)});
+            mlir::Value offset = builder.create<LLVM::AddOp>(loc, hashAt, constantOf(ts_stringhash::HashBytes));
             mlir::Value name = builder.create<LLVM::GEPOp>(loc, llvmPtrType, builder.getI8Type(), text, ValueRange{offset});
             return builder.create<mlir_ts::DialectCastOp>(loc, stringType, name);
         };

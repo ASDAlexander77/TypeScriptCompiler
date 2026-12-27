@@ -226,9 +226,14 @@ class LLVMCodeHelperBase
         }
 
         blockBytes.append(CompileOptions::heapBlockCountBytes, (char)0xFF);
-        // ...the text, and after it its hash (StringHash.h). What a literal has after a zero byte is no text (#1898),
-        // and is left out: the hash stands where it would be.
+        // ...the text, and after it its hash (StringHash.h). What a literal has after a zero byte is no text (#1898):
+        // it comes after the hash, which stands where the text's end says. A symbol's name is there, which tells it
+        // from another of the same description (getOrCreateGlobalSymbol).
         blockBytes.append(ts_stringhash::textWithHash(value.take_front(textLength)));
+        if (value.size() > static_cast<size_t>(textLength) + 1)
+        {
+            blockBytes.append(value.data() + textLength + 1, value.size() - textLength - 1);
+        }
 
         // Create the global at the entry of the module.
         LLVM::GlobalOp global;
@@ -480,9 +485,19 @@ class LLVMCodeHelperBase
         auto constantOf = [&](int64_t value) -> mlir::Value {
             return rewriter.create<LLVM::ConstantOp>(loc, type, rewriter.getIntegerAttr(type, value));
         };
-        mlir::Value offset = rewriter.create<LLVM::AndOp>(
-            loc, type, ValueRange{rewriter.create<LLVM::AddOp>(loc, type, ValueRange{length, constantOf(4)}), constantOf(-4)});
-        return rewriter.create<LLVM::GEPOp>(loc, th.getPtrType(), th.getI8Type(), text, ValueRange{offset});
+        // (length & ~3) + 4, as steps forwards only: an offset that may be anything could be the count's or the
+        // length's in front of the text, and what was just stored there would be read again
+        TypeConverterHelper tch(typeConverter);
+        auto llvmIndexType = tch.convertType(th.getIndexType());
+        mlir::Value words = rewriter.create<LLVM::AndOp>(loc, type, ValueRange{length, constantOf(-4)});
+        if (type != llvmIndexType && mlir::cast<mlir::IntegerType>(type).getWidth() < mlir::cast<mlir::IntegerType>(llvmIndexType).getWidth())
+        {
+            words = rewriter.create<LLVM::ZExtOp>(loc, llvmIndexType, words);
+        }
+
+        auto forwards = LLVM::GEPNoWrapFlags::inbounds | LLVM::GEPNoWrapFlags::nuw;
+        mlir::Value past = rewriter.create<LLVM::GEPOp>(loc, th.getPtrType(), th.getI8Type(), text, ArrayRef<LLVM::GEPArg>{4}, forwards);
+        return rewriter.create<LLVM::GEPOp>(loc, th.getPtrType(), th.getI8Type(), past, ValueRange{words}, forwards);
     }
 
     mlir::Value getStringLengthPtr(mlir::Location loc, mlir::Value text)
@@ -939,8 +954,11 @@ class LLVMCodeHelperBase
         tagAccess(store.getOperation(), AliasClass::StringLength, compileOptions);
 
         // a text of this length has no hash yet (StringHash.h)
-        rewriter.create<LLVM::StoreOp>(loc, rewriter.create<LLVM::ConstantOp>(loc, th.getI32Type(), rewriter.getI32IntegerAttr(0)),
-                                       getStringHashPtr(loc, text, stored), /*alignment=*/4);
+        auto noHash = rewriter.create<LLVM::StoreOp>(
+            loc, rewriter.create<LLVM::ConstantOp>(loc, th.getI32Type(), rewriter.getI32IntegerAttr(0)),
+            getStringHashPtr(loc, text, stored), /*alignment=*/4);
+        // (so the length just stored is still known after it)
+        tagAccess(noHash.getOperation(), AliasClass::StringHash, compileOptions);
     }
 
     // the length of C's text, or of a string's that was just written by a C function
