@@ -97,7 +97,7 @@ namespace mlirgen
         // the class's own members first: an override hides its base's
         std::function<void(ClassInfo::TypePtr)> walk = [&](ClassInfo::TypePtr info) {
             auto storageType = mlir::cast<mlir_ts::ClassStorageType>(info->classType.getStorageType());
-            for (auto &field : storageType.getFields())
+            for (auto &field : keyOrderFields(storageType))
             {
                 auto name = dyn_cast_or_null<mlir::StringAttr>(field.id);
                 if (!name || llvm::any_of(info->baseClasses, [&](auto &base) { return base->fullName == name.getValue(); }))

@@ -13731,7 +13731,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             // its public members: the adapter reads them as any code outside the class would
             std::function<void(ClassInfo::TypePtr)> walk = [&](ClassInfo::TypePtr info) {
                 auto storageType = mlir::cast<mlir_ts::ClassStorageType>(info->classType.getStorageType());
-                for (auto &field : storageType.getFields())
+                for (auto &field : keyOrderFields(storageType))
                 {
                     // a base's storage, which a subclass's begins with, is no member (its id is the base's name)
                     if (auto name = dyn_cast_or_null<mlir::StringAttr>(field.id);
@@ -14632,7 +14632,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                     }
 
                     auto storageType = mlir::cast<mlir_ts::ClassStorageType>(info->classType.getStorageType());
-                    for (auto &field : storageType.getFields())
+                    for (auto &field : keyOrderFields(storageType))
                     {
                         auto fieldName = dyn_cast_or_null<mlir::StringAttr>(field.id);
                         if (fieldName && field.accessLevel == mlir_ts::AccessLevel::Public

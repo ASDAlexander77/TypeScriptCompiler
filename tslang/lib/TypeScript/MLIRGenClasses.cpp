@@ -5355,6 +5355,7 @@ namespace mlirgen
             LLVM_DEBUG(dbgs() << "\n+++ class auto-gen field: " << fieldId << " type: " << type << "");
 
             newClassPtr->declaredFields[MLIRHelper::getName(parameter->name)] = isReadonly;
+            newClassPtr->parameterProperties.insert(MLIRHelper::getName(parameter->name));
 
             if (redeclaresBaseField(newClassPtr, fieldId, type))
             {

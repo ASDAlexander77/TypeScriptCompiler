@@ -96,7 +96,7 @@ function main() {
     const u: Named = new User("u");
     const textOfUser = Text.ofValue(u);
     print(textOfUser);
-    assert(textOfUser == "{id:7,tags:['a','b',],name:'u',}", "a class's object");
+    assert(textOfUser == "{name:'u',id:7,tags:['a','b',],}", "a class's object");
     assert(Text.ofValue(u) == textOfUser && u.name == "u", "the object is only lent");
 
     const s: Sized = { name: "s", size: 2 };
@@ -111,7 +111,7 @@ function main() {
     }
 
     print(all);
-    assert(all == "{id:7,tags:['a','b',],name:'made',}{name:'literal1',extra:1,}{name:'literal2',extra:2,}", "returned");
+    assert(all == "{name:'made',id:7,tags:['a','b',],}{name:'literal1',extra:1,}{name:'literal2',extra:2,}", "returned");
 
     const tree: Tree = { label: "r", children: [{ label: "a", children: [] }, { label: "b", children: [{ label: "c", children: [] }] }] };
     print(Text.ofValue(tree));
