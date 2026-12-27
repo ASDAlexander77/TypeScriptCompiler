@@ -2403,6 +2403,16 @@ namespace own_inference
             run.slotClears.push_back({slot, clearAfter});
         }
 
+        // a local that owns the value it is declared with, moved here, and nowhere given back any more: until the move
+        // the frame holds it, which UnwindReleasePass gives back when a call before the move throws (#2606)
+        auto parameterIndex = -1;
+        if (varOp && varOp.getInitializer() && isOwningVariable(varOp) && assignments.empty() && !clearAfter && !moved.empty() &&
+            !isParameterSlot(varOp, parameterIndex))
+        {
+            setAttrTracked(varOp, OWN_MOVED_LOCAL_ATTR_NAME);
+            setAttrTracked(taker, OWN_KEPT_PARAM_TAKER_ATTR_NAME);
+        }
+
         markBoundMethodsTaking(taker, value);
         toErase.insert(moved.begin(), moved.end());
         return true;
