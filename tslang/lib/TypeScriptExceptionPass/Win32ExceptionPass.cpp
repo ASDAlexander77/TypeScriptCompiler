@@ -1006,6 +1006,17 @@ struct Win32ExceptionPassCode
                 }
             }
         }
+
+        // What leaves a region that knows no way out itself (a cleanup that ends in a `resume`) leaves the
+        // region around it too, so it goes where that one goes, not to the caller past it. A parent comes
+        // before its nested regions.
+        for (auto &region : regions)
+        {
+            if (!region.unwindDest && region.parent >= 0)
+            {
+                region.unwindDest = regions[region.parent].unwindDest;
+            }
+        }
     }
 
     static bool isCallTo(llvm::Instruction *I, StringRef name)
