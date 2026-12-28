@@ -2428,7 +2428,10 @@ class MLIRPropertyAccessCodeLogic
             if (auto constOp = effectiveVal.getDefiningOp<mlir_ts::ConstantOp>())
             {
                 auto length = cast<mlir::StringAttr>(constOp.getValueAttr()).getValue().size();
-                return V(builder.create<mlir_ts::ConstantOp>(location, builder.getI32Type(), builder.getI32IntegerAttr(length)));
+                // the type StringLengthOp gives: a function is generated more than once, and `s` of `const s = "abc"` is this
+                // constant the first time and a captured string later. As an i32 here, a closure over `s.length` had a
+                // field of 4 bytes, and 8 were stored into it
+                return V(builder.create<mlir_ts::ConstantOp>(location, builder.getIndexType(), builder.getIndexAttr(length)));
             }
 
             return builder.create<mlir_ts::StringLengthOp>(location, builder.getIndexType(), expression);

@@ -3199,7 +3199,16 @@ struct CaptureOpLowering : public TsPattern<mlir_ts::CaptureOp>
                 }
             }
 
-            assert(val.getType() == cast<mlir_ts::RefType>(fieldRef.getType()).getElementType());
+            // stored as another type, it would write past its field. Not a reference to a union the closure knows as a
+            // narrower one (`let x: number | string | boolean = "s"; x = k; const g = () => x;`): a reference all the same
+            auto isUnionRef = [](mlir::Type type) {
+                auto refType = dyn_cast<mlir_ts::RefType>(type);
+                return refType && isa<mlir_ts::UnionType>(refType.getElementType());
+            };
+            if (val.getType() != thisStoreFieldType && !(isUnionRef(val.getType()) && isUnionRef(thisStoreFieldType)))
+            {
+                return captureOp.emitError() << "a value of type " << val.getType() << " is captured as " << thisStoreFieldType;
+            }
 
             rewriter.create<mlir_ts::StoreOp>(location, val, fieldRef);
         }
