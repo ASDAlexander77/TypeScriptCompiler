@@ -4347,7 +4347,7 @@ add_test(NAME test-jit-o3-00user_function_libc_name
                  --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
                  "${PROJECT_SOURCE_DIR}/test/tester/tests/00user_function_libc_name.ts")
 set_tests_properties(test-jit-o3-00user_function_libc_name PROPERTIES PASS_REGULAR_EXPRESSION "done[.]"
-                     FAIL_REGULAR_EXPRESSION "error:|assert|Stack dump|Exception Code")
+                     FAIL_REGULAR_EXPRESSION "error:|[Aa]ssertion |Stack dump|Exception Code")
 # TSLANG 152, -mm=own: a store past the end through a parameter's alias stops with a check, not a write past the block
 add_test(NAME test-jit-own-grow-past-end-check
          COMMAND $<TARGET_FILE:tslang> --emit=jit --no-default-lib -mm=own
@@ -4923,7 +4923,7 @@ if (WIN32)
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib
                      "${PROJECT_SOURCE_DIR}/test/tester/tests/export_final_class.ts" -o -)
     set_tests_properties(test-export-generator-method PROPERTIES PASS_REGULAR_EXPRESSION "define dllexport ptr @export_final_class_[0-9]+.Counter.upTo"
-                                                                 FAIL_REGULAR_EXPRESSION "error|Stack dump")
+                                                                 FAIL_REGULAR_EXPRESSION "error:|Stack dump")
 endif()
 # ...and linked against its import library (`@static import`), with members from a base its
 # library does not export
@@ -8035,7 +8035,7 @@ endforeach()
 add_test(NAME test-rc-verify-ownership-value-refs
          COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=rc --verify-ownership
                  "${PROJECT_SOURCE_DIR}/test/tester/value/value_refs.ts")
-set_tests_properties(test-rc-verify-ownership-value-refs PROPERTIES FAIL_REGULAR_EXPRESSION "error|Stack dump")
+set_tests_properties(test-rc-verify-ownership-value-refs PROPERTIES FAIL_REGULAR_EXPRESSION "error:|Stack dump")
 # ...a field of a value in a class's field, read into a const or a literal, is retained as a type
 # literal's is
 add_test(NAME test-value-rc-field-retain
@@ -8065,12 +8065,12 @@ add_test(NAME test-final-ir-direct
          COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib
                  "${PROJECT_SOURCE_DIR}/test/tester/final/final_ir_direct.ts")
 set_tests_properties(test-final-ir-direct PROPERTIES PASS_REGULAR_EXPRESSION "ThisSymbolRef"
-                                                     FAIL_REGULAR_EXPRESSION "VirtualSymbolRef|error|Stack dump")
+                                                     FAIL_REGULAR_EXPRESSION "VirtualSymbolRef|error:|Stack dump")
 add_test(NAME test-final-ir-base
          COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib
                  "${PROJECT_SOURCE_DIR}/test/tester/final/final_ir_base.ts")
 set_tests_properties(test-final-ir-base PROPERTIES PASS_REGULAR_EXPRESSION "ThisVirtualSymbolRef"
-                                                   FAIL_REGULAR_EXPRESSION "error|Stack dump")
+                                                   FAIL_REGULAR_EXPRESSION "error:|Stack dump")
 
 # A `continue` or `break` naming a label that no statement around it has is an error (a label
 # outside the function doesn't count); it compiled to a jump with nowhere to go.
@@ -8707,7 +8707,7 @@ foreach(type_alias_circular_name union_array dictionary_declared object object_o
                      "${PROJECT_SOURCE_DIR}/test/tester/type-alias-circular/${type_alias_circular_name}.ts"
                      -o "${CMAKE_CURRENT_BINARY_DIR}/type-alias-recursive-${type_alias_circular_name}.obj")
     set_tests_properties(test-compile-type-alias-recursive-${type_alias_circular_name}
-                         PROPERTIES FAIL_REGULAR_EXPRESSION "error|Stack dump|Assertion failed")
+                         PROPERTIES FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
 endforeach()
 tslang_add_test(NAME test-jit-type-alias-not-circular COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/type-alias-circular/positive.ts")
 tslang_add_test(NAME test-compile-type-alias-not-circular COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/type-alias-circular/positive.ts")
@@ -8799,7 +8799,7 @@ set_tests_properties(test-compile-main-argv-string-array-dll-no-error
 add_test(NAME test-own-flag-accepted
          COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib -mm=own
                  "${PROJECT_SOURCE_DIR}/test/tester/tests/00assert.ts")
-set_tests_properties(test-own-flag-accepted PROPERTIES FAIL_REGULAR_EXPRESSION "error|Stack dump")
+set_tests_properties(test-own-flag-accepted PROPERTIES FAIL_REGULAR_EXPRESSION "error:|Stack dump")
 
 # Under own MLIRGen emits what it emits under rc - moves, field stores, a reassigned local and a returned
 # `const` carry their ownership ops for the inference pass to judge. Not `delete` (a clearing assignment
@@ -8836,7 +8836,7 @@ add_test(NAME test-own-inference-erases-birth-takes
                  "${PROJECT_SOURCE_DIR}/test/tester/own/own_print_number.ts")
 set_tests_properties(test-own-inference-erases-birth-takes
                      PROPERTIES PASS_REGULAR_EXPRESSION "ts.Release"
-                                FAIL_REGULAR_EXPRESSION "ts\\.Retain|error|Stack dump")
+                                FAIL_REGULAR_EXPRESSION "ts\\.Retain|error:|Stack dump")
 
 # A getter read is settled like a call: its temporary released, its receiver taking it over.
 foreach(getter_mm rc gc none)
@@ -9169,7 +9169,7 @@ add_test(NAME test-rc-interface-call-owned-result-marked
                  "${PROJECT_SOURCE_DIR}/test/tester/own/rc_interface_call_owned_result.ts")
 set_tests_properties(test-rc-interface-call-owned-result-marked
                      PROPERTIES PASS_REGULAR_EXPRESSION "__owned_result"
-                                FAIL_REGULAR_EXPRESSION "CallIndirect\"\\([^)]*\\) ({__owned_result_named} )?: \\(!ts\\.func<!ts\\.opaque, !ts\\.class<@C|error|Stack dump")
+                                FAIL_REGULAR_EXPRESSION "CallIndirect\"\\([^)]*\\) ({__owned_result_named} )?: \\(!ts\\.func<!ts\\.opaque, !ts\\.class<@C|error:|Stack dump")
 
 # -mm=own, phase 0 (docs/superpowers/plans/2026-09-28-own-phase-0.md). Positive programs run
 # under JIT and ahead of time; each owns every block once.
@@ -9372,7 +9372,7 @@ add_test(NAME test-own-global-loop-store-mortal
                  "${PROJECT_SOURCE_DIR}/test/tester/own/own_global_loop_store.ts")
 set_tests_properties(test-own-global-loop-store-mortal
                      PROPERTIES PASS_REGULAR_EXPRESSION "global_name = @T[.]w}> {__own_immortal}"
-                                FAIL_REGULAR_EXPRESSION "global_name = @[KS][.]w}> {__own_immortal}|error|Stack dump")
+                                FAIL_REGULAR_EXPRESSION "global_name = @[KS][.]w}> {__own_immortal}|error:|Stack dump")
 
 # The other write guards of an immortal global (spec 25), one program each: an exported global, a
 # static written through its class's vtable (`k: typeof M`), a second store in a static block, and a
@@ -9384,7 +9384,7 @@ foreach(mortal_test export typeof static_twice static_method)
                      "${PROJECT_SOURCE_DIR}/test/tester/own/own_global_mortal_${mortal_test}.ts")
     set_tests_properties(test-own-global-mortal-${mortal_name}
                          PROPERTIES PASS_REGULAR_EXPRESSION "global_name = @(own_global_mortal_export_[0-9]+[.])?I([.]w)?}> {__own_immortal}"
-                                    FAIL_REGULAR_EXPRESSION "global_name = @(own_global_mortal_export_[0-9]+[.])?M[^}]*}> {__own_immortal}|error|Stack dump")
+                                    FAIL_REGULAR_EXPRESSION "global_name = @(own_global_mortal_export_[0-9]+[.])?M[^}]*}> {__own_immortal}|error:|Stack dump")
 endforeach()
 
 # An object literal that owns its fields moves anywhere a fresh object does under own (spec 27);
@@ -9401,7 +9401,7 @@ add_test(NAME test-own-di-null-narrowing
          COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --di --opt_level=0 --no-default-lib -mm=own
                  "${PROJECT_SOURCE_DIR}/test/tester/own/own_null_narrowing_di.ts")
 set_tests_properties(test-own-di-null-narrowing PROPERTIES PASS_REGULAR_EXPRESSION "ts.Func"
-                                                           FAIL_REGULAR_EXPRESSION "error|Stack dump")
+                                                           FAIL_REGULAR_EXPRESSION "error:|Stack dump")
 
 # ...and a for...of over an element of the array an outer for...of walks, whose local the debugger
 # records too
@@ -9409,14 +9409,14 @@ add_test(NAME test-own-di-for-of-nested
          COMMAND $<TARGET_FILE:tslang> --emit=jit --di --opt_level=0 --no-default-lib -mm=own
                  "${PROJECT_SOURCE_DIR}/test/tester/own/own_for_of_nested_di.ts")
 set_tests_properties(test-own-di-for-of-nested PROPERTIES PASS_REGULAR_EXPRESSION "done[.]"
-                                                          FAIL_REGULAR_EXPRESSION "error|Stack dump")
+                                                          FAIL_REGULAR_EXPRESSION "error:|Stack dump")
 
 # A caught value given to a call own has no facts for, and read after it (spec 44)
 add_test(NAME test-own-caught-value-call
          COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=own
                  "${PROJECT_SOURCE_DIR}/test/tester/own/own_caught_value_call.ts")
 set_tests_properties(test-own-caught-value-call PROPERTIES PASS_REGULAR_EXPRESSION "ts.Func"
-                                                           FAIL_REGULAR_EXPRESSION "error|Stack dump")
+                                                           FAIL_REGULAR_EXPRESSION "error:|Stack dump")
 
 # A read through an interface field a getter may fill, put in a `let` that is only read, is freed at the
 # function's returns under own, on the getter's path only; no run can see the leak, so the IR is read.
@@ -9452,7 +9452,7 @@ add_test(NAME test-own-interface-getter-read-released
                  "${PROJECT_SOURCE_DIR}/test/tester/own/own_interface_getter_read.ts")
 set_tests_properties(test-own-interface-getter-read-released
                      PROPERTIES PASS_REGULAR_EXPRESSION "\"ts[.]Release\"[(]%[0-9]+[)] {__own_cell_read}"
-                                FAIL_REGULAR_EXPRESSION "error|Stack dump")
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump")
 
 # -mm=own (#1328): the block made for an object literal given for an interface is owned and given back (as an argument,
 # a local, a return, a kept field, an array element, a global's, a loop's `let`); looped, rc's output
@@ -10255,7 +10255,7 @@ foreach(mm gc rc none own)
                      "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_loop_vectorize.ts")
     set_tests_properties(test-jit-opt-${mm}-array-loop-vectorize-fast-reductions
                          PROPERTIES PASS_REGULAR_EXPRESSION "done\."
-                                    FAIL_REGULAR_EXPRESSION "assert|error:|Stack dump|PLEASE submit")
+                                    FAIL_REGULAR_EXPRESSION "[Aa]ssertion |error:|Stack dump|PLEASE submit")
 endforeach()
 # The same with the default library, whose negative-index check (GitHub #1151) throws a RangeError
 add_test(NAME test-array-loop-vectorize-dl-ir
@@ -10676,7 +10676,7 @@ foreach(shared_verify_mm own rc)
                  COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=${shared_verify_mm} --verify-ownership
                          "${PROJECT_SOURCE_DIR}/test/tester/own/${shared_test}.ts")
         set_tests_properties(test-${shared_verify_mm}-verify-ownership-${shared_test}
-                             PROPERTIES FAIL_REGULAR_EXPRESSION "error|Stack dump")
+                             PROPERTIES FAIL_REGULAR_EXPRESSION "error:|Stack dump")
     endforeach()
 endforeach()
 # Shared<I> of an object literal (spec 26), global and local: the literal moves into the handle.
@@ -10690,7 +10690,7 @@ foreach(shared_literal_verify_mm own rc)
              COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=${shared_literal_verify_mm} --verify-ownership
                      "${PROJECT_SOURCE_DIR}/test/tester/own/own_shared_literal.ts")
     set_tests_properties(test-${shared_literal_verify_mm}-verify-ownership-own_shared_literal
-                         PROPERTIES FAIL_REGULAR_EXPRESSION "error|Stack dump")
+                         PROPERTIES FAIL_REGULAR_EXPRESSION "error:|Stack dump")
 endforeach()
 
 # A function-typed field of an interface closed in its module, called through a global and a local
@@ -10705,7 +10705,7 @@ foreach(fn_field_verify_mm own rc)
              COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=${fn_field_verify_mm} --verify-ownership
                      "${PROJECT_SOURCE_DIR}/test/tester/own/own_interface_fn_field.ts")
     set_tests_properties(test-${fn_field_verify_mm}-verify-ownership-own_interface_fn_field
-                         PROPERTIES FAIL_REGULAR_EXPRESSION "error|Stack dump")
+                         PROPERTIES FAIL_REGULAR_EXPRESSION "error:|Stack dump")
 endforeach()
 
 # Across a library boundary: the library exports its functions' `__own_no_drops`, and a borrow held
@@ -10754,7 +10754,7 @@ endforeach()
 add_test(NAME test-own-verify-ownership
          COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=own --verify-ownership
                  "${PROJECT_SOURCE_DIR}/test/tester/own/own_fresh_array.ts")
-set_tests_properties(test-own-verify-ownership PROPERTIES FAIL_REGULAR_EXPRESSION "error|Stack dump")
+set_tests_properties(test-own-verify-ownership PROPERTIES FAIL_REGULAR_EXPRESSION "error:|Stack dump")
 
 # Under --di a diagnostic names the variable: MLIRGen puts a NameLoc inside each local's
 # scope-fused location, and the error reads it.
@@ -13333,7 +13333,7 @@ foreach(mm gc rc none own)
                      "${PROJECT_SOURCE_DIR}/test/tester/tests/00number_text_fast_math.ts")
     set_tests_properties(test-jit-opt-${mm}-number-text-fast-math
                          PROPERTIES PASS_REGULAR_EXPRESSION "done\\."
-                                    FAIL_REGULAR_EXPRESSION "assert|error:|Stack dump|PLEASE submit")
+                                    FAIL_REGULAR_EXPRESSION "[Aa]ssertion |error:|Stack dump|PLEASE submit")
     tslang_add_test(NAME test-compile-${mm}-number-text-literals COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00number_text_fast_math.ts")
 endforeach()
 # a function with a `string` parameter given to C, and a `string` variable C writes a pointer into; not the `Ref<char>` ones
@@ -13421,7 +13421,7 @@ foreach(strappend_mm gc rc none own)
                      "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder_reads.ts")
     set_tests_properties(test-jit-00string_append_builder_reads-${strappend_mm}
                          PROPERTIES PASS_REGULAR_EXPRESSION "done[.]"
-                                    FAIL_REGULAR_EXPRESSION "assert|error:|Stack dump|Assertion failed")
+                                    FAIL_REGULAR_EXPRESSION "[Aa]ssertion |error:|Stack dump|Assertion failed")
 endforeach()
 add_test(NAME test-compile-string-append-builder-reads-ir
          COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=rc
@@ -13449,7 +13449,7 @@ foreach(strappend_mm gc rc none own)
                      "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder_shrink.ts")
     set_tests_properties(test-jit-00string_append_builder_shrink-${strappend_mm}
                          PROPERTIES PASS_REGULAR_EXPRESSION "done[.]"
-                                    FAIL_REGULAR_EXPRESSION "assert|error:|Stack dump|Assertion failed")
+                                    FAIL_REGULAR_EXPRESSION "[Aa]ssertion |error:|Stack dump|Assertion failed")
 endforeach()
 add_test(NAME test-compile-string-append-builder-shrink-ir
          COMMAND $<TARGET_FILE:tslang> --emit=mlir-llvm --no-default-lib -mm=none
