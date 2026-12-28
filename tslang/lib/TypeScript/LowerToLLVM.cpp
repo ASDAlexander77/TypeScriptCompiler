@@ -10534,6 +10534,34 @@ struct ActualClassValueOpLowering : public TsLlvmPattern<mlir_ts::ActualClassVal
     }
 };
 
+// the function at MEMBERS_HEADER_NUMBER of the object's member table's header (#2617)
+struct ActualClassNumberOpLowering : public TsLlvmPattern<mlir_ts::ActualClassNumberOp>
+{
+    using TsLlvmPattern<mlir_ts::ActualClassNumberOp>::TsLlvmPattern;
+
+    LogicalResult matchAndRewrite(mlir_ts::ActualClassNumberOp op, Adaptor transformed,
+                                  ConversionPatternRewriter &rewriter) const final
+    {
+        auto loc = op.getLoc();
+
+        TypeHelper th(rewriter);
+        auto ptrType = th.getPtrType();
+        auto i32Type = th.getI32Type();
+        auto classValueType = getTypeConverter()->convertType(MLIRTypeHelper::getClassValueStorageType(rewriter.getContext()));
+
+        auto vtable = rewriter.create<LLVM::LoadOp>(loc, ptrType, transformed.getObject());
+        auto slot = rewriter.create<LLVM::GEPOp>(loc, ptrType, ptrType, vtable,
+                                                 ArrayRef<LLVM::GEPArg>{CLASS_VTABLE_MEMBERS_SLOT});
+        auto table = rewriter.create<LLVM::LoadOp>(loc, ptrType, slot);
+        auto headerType = LLVM::LLVMStructType::getLiteral(
+            rewriter.getContext(), {i32Type, i32Type, ptrType, ptrType, ptrType, ptrType, classValueType, ptrType}, TUPLE_TYPE_PACKED);
+        auto functionPtr = rewriter.create<LLVM::GEPOp>(loc, ptrType, headerType, table,
+                                                        ArrayRef<LLVM::GEPArg>{0, MEMBERS_HEADER_NUMBER});
+        rewriter.replaceOpWithNewOp<LLVM::LoadOp>(op, ptrType, functionPtr);
+        return success();
+    }
+};
+
 // a box on the stack, {size of a pointer, the tag, the object}, as AnyLogic's castToAny lays one out
 struct InterfaceObjectBoxOpLowering : public TsLlvmPattern<mlir_ts::InterfaceObjectBoxOp>
 {
@@ -12633,7 +12661,7 @@ void TypeScriptToLLVMLoweringPass::runOnOperation()
         LoadSaveValueLowering, ThrowUnwindOpLowering, ThrowCallOpLowering, TryEntryOpLowering,VariableOpLowering, DebugVariableOpLowering, AllocaOpLowering, InvokeOpLowering, AccessorUnwindEdgeOpLowering, 
         InvokeHybridOpLowering, VirtualSymbolRefOpLowering, ThisVirtualSymbolRefOpLowering, ThisSymbolRefOpLowering, InterfaceSymbolRefOpLowering, 
         NewInterfaceOpLowering, VTableOffsetRefOpLowering, LoadBoundRefOpLowering, StoreBoundRefOpLowering, CreateBoundRefOpLowering, 
-        CreateBoundFunctionOpLowering, GetThisOpLowering, GetMethodOpLowering, TypeOfOpLowering, TypeOfAnyOpLowering, IsTupleOfLayoutOpLowering, AnyCallAdapterOpLowering, AnyKeysAdapterOpLowering, ActualClassKeysOpLowering, ActualClassTextOpLowering, ActualClassValueOpLowering, InterfaceObjectBoxOpLowering, CheckMembersOpLowering, IsTypeTagOfOpLowering, DebuggerOpLowering,
+        CreateBoundFunctionOpLowering, GetThisOpLowering, GetMethodOpLowering, TypeOfOpLowering, TypeOfAnyOpLowering, IsTupleOfLayoutOpLowering, AnyCallAdapterOpLowering, AnyKeysAdapterOpLowering, ActualClassKeysOpLowering, ActualClassTextOpLowering, ActualClassValueOpLowering, ActualClassNumberOpLowering, InterfaceObjectBoxOpLowering, CheckMembersOpLowering, IsTypeTagOfOpLowering, DebuggerOpLowering,
         UnreachableOpLowering, SymbolCallInternalOpLowering, CallInternalOpLowering, CallHybridInternalOpLowering, 
         ReturnInternalOpLowering, GlobalConstructorOpLowering, AppendToUsedOpLowering, ExtractInterfaceThisOpLowering, 
         ExtractInterfaceVTableOpLowering, BoxOpLowering, UnboxOpLowering, DialectCastOpLowering, CreateUnionInstanceOpLowering,

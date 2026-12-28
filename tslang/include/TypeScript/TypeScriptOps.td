@@ -578,6 +578,19 @@ def TypeScript_ActualClassValueOp : TypeScript_Op<"ActualClassValue", [Pure]> {
   let results = (outs AnyType:$res);
 }
 
+def TypeScript_ActualClassNumberOp : TypeScript_Op<"ActualClassNumber", [Pure]> {
+  let summary = "the function that gives the number of an object of its actual class";
+  let description = [{
+    The function at MEMBERS_HEADER_NUMBER of the member table's header of the class $object is an instance of, `(o) =>
+    number`, or null when the class has neither a [Symbol.toPrimitive] nor a valueOf that gives a number. The object's
+    own class says it, wherever it was made: a list of the classes a module knows differs from one module to another,
+    and the functions made for a cast are merged by the linker (#2617).
+  }];
+
+  let arguments = (ins AnyType:$object);
+  let results = (outs TypeScript_Opaque:$res);
+}
+
 def TypeScript_InterfaceObjectBoxOp : TypeScript_Op<"InterfaceObjectBox"> {
   let summary = "the object an interface value holds, boxed as the type it was made of";
   let description = [{
