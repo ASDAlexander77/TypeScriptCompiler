@@ -13,6 +13,7 @@
 //   import <a .ts module the file itself imports, whose object has to be loaded beside it>
 //   dep <hash> <a file it was compiled from: itself, what it references, lib.d.ts>
 //   iface <hash> <a .ts module it imports, directly or through another: what it was compiled against>
+//   absent <a path an import was looked for at and nothing was there>
 //
 // An object is used only if every one of these still holds. The name of an object is the file's
 // name and a hash of its path and the options it was compiled with, so a run with other options
@@ -61,6 +62,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 
 #define DEBUG_TYPE "tslang"
 
@@ -315,7 +317,9 @@ struct Manifest
     std::vector<std::string> imports;
     // hash, path
     std::vector<std::pair<std::string, std::string>> deps;
-    // The modules it imports, directly or through another: the hash of their declarations (declarationsHash)
+    // where an import was looked for and nothing was: a file there now may be what the import names (#2631)
+    std::vector<std::string> absent;
+    // The modules it imports, directly or through another: the hash of their declarations (exportsHash)
     // when it was compiled, by canonical path. Their sources are not its deps: a change that leaves what a
     // module declares as it was - a body, an initializer, a default value - leaves the code of a module
     // importing it as it was too, and only the module itself is compiled again.
@@ -358,6 +362,11 @@ struct Manifest
         for (auto &[hash, path] : deps)
         {
             os << "dep " << hash << " " << path << "\n";
+        }
+
+        for (auto &path : absent)
+        {
+            os << "absent " << path << "\n";
         }
 
         for (auto &[hash, path] : interfaces)
@@ -423,6 +432,10 @@ struct Manifest
             else if (key == "exports")
             {
                 exportsHash = value.str();
+            }
+            else if (key == "absent")
+            {
+                absent.push_back(value.str());
             }
             else if (key == "import")
             {
@@ -761,7 +774,39 @@ class JitUnitBuilder
             return false;
         }
 
-        return llvm::all_of(manifest.deps, [&](auto &dep) { return fileHash(dep.second) == dep.first; });
+        return !changedFile(manifest);
+    }
+
+    // The first file the object was compiled from that is not as it was, or one that is there now where an import was
+    // looked for in vain; none: it is what compiling again would make, but for what it imports (interfacesCurrent)
+    std::optional<std::string> changedFile(const Manifest &manifest)
+    {
+        for (auto &[hash, path] : manifest.deps)
+        {
+            if (fileHash(path) != hash)
+            {
+                return path;
+            }
+        }
+
+        // (a module it imports is not there: the import may name another file now)
+        for (auto &path : manifest.imports)
+        {
+            if (!llvm::sys::fs::exists(path))
+            {
+                return path;
+            }
+        }
+
+        for (auto &path : manifest.absent)
+        {
+            if (llvm::sys::fs::exists(path))
+            {
+                return path;
+            }
+        }
+
+        return std::nullopt;
     }
 
     // The modules in the cache now, and every one they import, from the same sources as then: what a file compiled in
@@ -797,7 +842,7 @@ class JitUnitBuilder
             Manifest manifest;
             std::string text;
             if (!readManifest(path, /*isMain=*/false, manifest) ||
-                !llvm::all_of(manifest.deps, [&](auto &dep) { return fileHash(dep.second) == dep.first; }) ||
+                changedFile(manifest) ||
                 !loadDeclarations(cachePaths(path, /*isMain=*/false).first, manifest, text))
             {
                 continue;
@@ -1255,12 +1300,9 @@ class JitUnitBuilder
             return stale("compiled by another tslang");
         }
 
-        for (auto &[hash, path] : manifest.deps)
+        if (auto changed = changedFile(manifest))
         {
-            if (fileHash(path) != hash)
-            {
-                return stale(path);
-            }
+            return stale(*changed);
         }
 
         // Volatile: read, not mapped, so another run can still replace the file while this one runs
@@ -1369,6 +1411,8 @@ class JitUnitBuilder
         auto generate = [&]() {
             options.sourceImports.clear();
             options.directImports.clear();
+            options.importsNotFoundAt.clear();
+            options.importResolutionFiles.clear();
             options.sharedLibraryImports.clear();
             options.importCycle = false;
             module = nullptr;
@@ -1495,6 +1539,19 @@ class JitUnitBuilder
             auto declarations = typescript::libraryDeclarationsPath(library);
             addDep(declarations, fileHash(declarations));
         }
+
+        // how its imports were resolved: a package's package.json, and where there was nothing
+        for (auto &file : options.importResolutionFiles)
+        {
+            addDep(file.getKey(), fileHash(file.getKey()));
+        }
+
+        for (auto &path : options.importsNotFoundAt)
+        {
+            manifest.absent.push_back(path.getKey().str());
+        }
+
+        llvm::sort(manifest.absent);
 
         // the libraries whose borrow facts decided what went on the stack (borrowfacts.cpp)
         for (auto &library : options.importedBorrowFactsFiles)

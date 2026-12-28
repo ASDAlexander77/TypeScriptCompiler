@@ -34770,6 +34770,31 @@ class MLIRGenImpl
         return convertWideToUTF8(ss.str());
     }    
 
+    // Is there a file (a folder) at the path, where an import is looked for: one that is not is noted
+    // (CompileOptions::importsNotFoundAt), as the import may name another file once it is there.
+    bool isImportAt(StringRef path, bool found)
+    {
+        if (!found)
+        {
+            SmallString<256> absolute(path);
+            sys::fs::make_absolute(absolute);
+            sys::path::remove_dots(absolute, /*remove_dot_dot=*/true);
+            compileOptions.importsNotFoundAt.insert(absolute);
+        }
+
+        return found;
+    }
+
+    bool existsImportAt(StringRef path)
+    {
+        return isImportAt(path, sys::fs::exists(path));
+    }
+
+    bool isImportFileAt(StringRef path)
+    {
+        return isImportAt(path, sys::fs::is_regular_file(path));
+    }
+
     // The file an `import` of a local source module names: next to the main file, `.ts` added.
     // Without an extension, the module's file for the target comes first: `import "./m"` is m.win32.ts
     // on Windows, m.linux.ts on Linux and Android, m.<the triple's OS name>.ts elsewhere, when it
@@ -34799,7 +34824,7 @@ class MLIRGenImpl
             targetPath += ".";
             targetPath += targetOSFileSuffix();
             targetPath += ".ts";
-            if (sys::fs::exists(targetPath))
+            if (existsImportAt(targetPath))
             {
                 return targetPath.str().str();
             }
@@ -34808,7 +34833,7 @@ class MLIRGenImpl
             tsPath += ".ts";
             // (a package is not the file that imports it: `import ... from "a"` in a.ts)
             auto isPackageName = !fileName.starts_with(".") && !sys::path::has_root_path(fileName);
-            if (sys::fs::exists(tsPath) && !(isPackageName && sys::fs::equivalent(tsPath, mainSourceFileName)))
+            if (existsImportAt(tsPath) && !(isPackageName && sys::fs::equivalent(tsPath, mainSourceFileName)))
             {
                 return tsPath.str().str();
             }
@@ -34823,7 +34848,7 @@ class MLIRGenImpl
         }
 
         // `import "./b.js"` is b.ts written as it will be named once compiled to JavaScript
-        if (!sys::fs::exists(fullPath) && (extension == ".js" || extension == ".jsx" || extension == ".mjs" || extension == ".cjs"))
+        if (!existsImportAt(fullPath) && (extension == ".js" || extension == ".jsx" || extension == ".mjs" || extension == ".cjs"))
         {
             SmallString<256> withoutExtension(fullPath);
             sys::path::replace_extension(withoutExtension, "");
@@ -34831,7 +34856,7 @@ class MLIRGenImpl
             {
                 SmallString<256> path(withoutExtension);
                 path += candidate;
-                if (sys::fs::exists(path))
+                if (existsImportAt(path))
                 {
                     return path.str().str();
                 }
@@ -34848,12 +34873,12 @@ class MLIRGenImpl
     // the file importing it and each folder above. `path` is the name joined to that folder.
     std::optional<std::string> resolveModuleFile(StringRef path, StringRef specifier)
     {
-        auto asFile = [](StringRef base) -> std::optional<std::string> {
+        auto asFile = [&](StringRef base) -> std::optional<std::string> {
             for (auto candidate : {".tsx", ".d.ts"})
             {
                 SmallString<256> file(base);
                 file += candidate;
-                if (sys::fs::is_regular_file(file))
+                if (isImportFileAt(file))
                 {
                     return file.str().str();
                 }
@@ -34868,15 +34893,16 @@ class MLIRGenImpl
         auto asFolder = [&](StringRef folder) -> std::optional<std::string> {
             SmallString<256> folderKey(folder);
             sys::path::remove_dots(folderKey, true);
-            if (!sys::fs::is_directory(folder) || !foldersSeen.insert(folderKey).second)
+            if (!isImportAt(folder, sys::fs::is_directory(folder)) || !foldersSeen.insert(folderKey).second)
             {
                 return std::nullopt;
             }
 
             SmallString<256> packageJson(folder);
             sys::path::append(packageJson, "package.json");
-            if (auto buffer = MemoryBuffer::getFile(packageJson); buffer)
+            if (auto buffer = MemoryBuffer::getFile(packageJson); isImportAt(packageJson, (bool)buffer))
             {
+                compileOptions.importResolutionFiles.insert(canonicalFilePath(packageJson));
                 if (auto parsed = json::parse((*buffer)->getBuffer()))
                 {
                     if (auto *object = parsed->getAsObject())
@@ -34892,7 +34918,7 @@ class MLIRGenImpl
                             SmallString<256> entryPath(folder);
                             sys::path::append(entryPath, *entry);
                             sys::path::remove_dots(entryPath, true);
-                            if (sys::fs::is_regular_file(entryPath) && (StringRef(entryPath).ends_with(".ts")
+                            if (isImportFileAt(entryPath) && (StringRef(entryPath).ends_with(".ts")
                                                                         || StringRef(entryPath).ends_with(".tsx")))
                             {
                                 return entryPath.str().str();
@@ -34927,7 +34953,7 @@ class MLIRGenImpl
         asFileOrFolder = [&](StringRef base, bool folderToo) -> std::optional<std::string> {
             SmallString<256> tsFile(base);
             tsFile += ".ts";
-            if (sys::fs::is_regular_file(tsFile))
+            if (isImportFileAt(tsFile))
             {
                 return tsFile.str().str();
             }

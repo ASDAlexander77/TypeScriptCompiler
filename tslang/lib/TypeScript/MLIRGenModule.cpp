@@ -138,7 +138,7 @@ namespace mlirgen
             }
 
             auto specifier = convertWideToUTF8(moduleSpecifier.as<ts::StringLiteral>()->text);
-            if (sys::fs::exists(importLibraryPath(specifier)))
+            if (existsImportAt(importLibraryPath(specifier)))
             {
                 continue;
             }
@@ -320,7 +320,7 @@ namespace mlirgen
         };
 
         auto libraryPath = importLibraryPath(specifier);
-        if (sys::fs::exists(libraryPath))
+        if (existsImportAt(libraryPath))
         {
             for (auto &name : libraryModuleNames.lookup(canonicalFilePath(libraryPath)))
             {
@@ -1826,7 +1826,7 @@ namespace mlirgen
             {
                 SmallString<256> besideReferencing(referencingDir);
                 sys::path::append(besideReferencing, includeFileNameUtf8);
-                if (sys::fs::is_regular_file(besideReferencing))
+                if (isImportFileAt(besideReferencing))
                 {
                     includeBuf = sourceMgr.OpenIncludeFile(besideReferencing.str().str(), actualFilePath);
                 }
@@ -3995,7 +3995,7 @@ namespace mlirgen
             }
 
             auto specifier = convertWideToUTF8(importDeclaration->moduleSpecifier.as<ts::StringLiteral>()->text);
-            if (isAmbientModuleImport(specifier) || sys::fs::exists(importLibraryPath(specifier)))
+            if (isAmbientModuleImport(specifier) || existsImportAt(importLibraryPath(specifier)))
             {
                 continue;
             }
@@ -6218,7 +6218,7 @@ namespace mlirgen
 
                     auto specifier = convertWideToUTF8(importDeclaration->moduleSpecifier.as<ts::StringLiteral>()->text);
                     auto libraryPath = importLibraryPath(specifier);
-                    if (sys::fs::exists(libraryPath))
+                    if (existsImportAt(libraryPath))
                     {
                         imports.libraries.push_back({libraryPath, !MLIRHelper::hasDecorator(importDeclaration, "static")});
                     }
@@ -6389,7 +6389,7 @@ namespace mlirgen
         }
 
         auto fullPath = importLibraryPath(stringVal);
-        if (sys::fs::exists(fullPath))
+        if (existsImportAt(fullPath))
         {
             //auto dynamic = MLIRHelper::hasDecorator(importDeclarationAST, "dynamic");
             auto dynamic = !MLIRHelper::hasDecorator(importDeclarationAST, "static");
@@ -6588,7 +6588,7 @@ namespace mlirgen
     mlir::LogicalResult MLIRGenImpl::mlirGenImportModule(mlir::Location location, StringRef modulePath, const GenContext &genContext)
     {
         auto fullPath = importLibraryPath(modulePath);
-        if (sys::fs::exists(fullPath))
+        if (existsImportAt(fullPath))
         {
             return mlirGenImportSharedLib(location, fullPath, /*dynamic=*/true, genContext);
         }
