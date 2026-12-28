@@ -190,6 +190,32 @@ bool collectVirtualSlotFacts(mlir::ModuleOp module, VirtualSlotFacts &facts)
     return true;
 }
 
+void collectFunctionsUsedOutside(mlir::ModuleOp module, llvm::StringSet<> &names)
+{
+    // (one walker: an attribute met again is not walked again)
+    llvm::StringSet<> named;
+    mlir::AttrTypeWalker walker;
+    walker.addWalk([&](mlir::SymbolRefAttr symbol) { named.insert(symbol.getLeafReference().getValue()); });
+
+    llvm::StringSet<> defined;
+    module.walk([&](mlir::Operation *op) {
+        walker.walk(op->getAttrDictionary());
+        if (auto symbol = llvm::dyn_cast<mlir::SymbolOpInterface>(op))
+        {
+            // a function declared here may be called by what the passes make of a virtual call
+            (symbol.isDeclaration() ? named : defined).insert(symbol.getName());
+        }
+    });
+
+    for (auto &entry : named)
+    {
+        if (!defined.contains(entry.getKey()))
+        {
+            names.insert(entry.getKey());
+        }
+    }
+}
+
 ModuleClassReads collectModuleClassReads(mlir::ModuleOp module)
 {
     ModuleClassReads result;
@@ -608,7 +634,42 @@ struct ApplyUnreadVirtualSlotsPass
         applyUnreadVirtualSlots(getOperation());
     }
 };
+
+struct KeepFunctionsUsedOutsidePass
+    : public mlir::PassWrapper<KeepFunctionsUsedOutsidePass, mlir::OperationPass<mlir::ModuleOp>>
+{
+    MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(KeepFunctionsUsedOutsidePass)
+
+    KeepFunctionsUsedOutsidePass(std::shared_ptr<const llvm::StringSet<>> names) : names(std::move(names))
+    {
+    }
+
+    llvm::StringRef getArgument() const override
+    {
+        return "ts-keep-functions-used-outside";
+    }
+
+    void runOnOperation() override
+    {
+        for (auto funcOp : getOperation().getOps<mlir_ts::FuncOp>())
+        {
+            // (each module that uses an instance of a generic has its own)
+            if (funcOp.isPrivate() && !funcOp.isDeclaration() && !funcOp->hasAttr("specialization") &&
+                !funcOp->hasAttr("internal_linkage") && (!names || names->contains(funcOp.getSymName())))
+            {
+                funcOp.setPublic();
+            }
+        }
+    }
+
+    std::shared_ptr<const llvm::StringSet<>> names;
+};
 } // namespace
+
+std::unique_ptr<mlir::Pass> createKeepFunctionsUsedOutsidePass(std::shared_ptr<const llvm::StringSet<>> names)
+{
+    return std::make_unique<KeepFunctionsUsedOutsidePass>(std::move(names));
+}
 
 std::unique_ptr<mlir::Pass> createApplyUnreadVirtualSlotsPass()
 {

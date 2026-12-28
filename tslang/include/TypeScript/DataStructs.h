@@ -4,7 +4,10 @@
 #include "TypeScript/TypeScriptCompiler/Defines.h"
 #include "TypeScript/TargetInfo.h"
 
+#include "llvm/ADT/StringSet.h"
+
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -120,6 +123,10 @@ struct CompileOptions
     // (#2624). Only the driver knows, once it has generated every module (classesReadElsewhere): it then generates
     // the module again, with these.
     std::vector<std::string> classesReadByName;
+    // --emit=exe: the functions some module of the program names and does not define (collectFunctionsUsedOutside),
+    // which the module that does define them keeps external (internalizeModulePrivateFunctions, #2628). Null when the
+    // driver has not seen every module of the program.
+    std::shared_ptr<const llvm::StringSet<>> functionsUsedOutside;
     std::vector<std::string> sharedLibraryImports;
     // ...of them, those imported `@static` (not loaded at run time)
     std::vector<std::string> staticSharedLibraryImports;

@@ -6302,6 +6302,20 @@ foreach(mm gc rc none)
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/read-elsewhere.cmake")
 endforeach()
 
+# what a module uses of another that has no `export` there, under --opt (#2628) - see link-unexported.cmake
+foreach(mm gc rc none own)
+    add_test(NAME test-link-unexported-${mm}
+             COMMAND ${CMAKE_COMMAND}
+                     "-DTSLANG=$<TARGET_FILE:tslang>"
+                     "-DTESTS_DIR=${PROJECT_SOURCE_DIR}/test/tester/tests"
+                     "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/link-unexported-${mm}"
+                     "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
+                     "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                     "-DRUNTIME=$<TARGET_FILE:TypeScriptRuntime>"
+                     "-DMODEL=${mm}"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/link-unexported.cmake")
+endforeach()
+
 # a module compiled into an object of its own runs its top-level code after the modules it imports, whichever order the
 # objects are linked in - see object-start-order.cmake
 add_test(NAME test-compile-object-start-order

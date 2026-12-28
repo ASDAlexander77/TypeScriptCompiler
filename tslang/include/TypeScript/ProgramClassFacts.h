@@ -75,6 +75,14 @@ ModuleClassReads collectModuleClassReads(mlir::ModuleOp module);
 // CompileOptions::classesReadByName; that can make it read more classes, so asked again until there are none.
 std::vector<std::vector<std::string>> classesReadElsewhere(llvm::ArrayRef<const ModuleClassReads *> modules);
 
+// The functions the module names and does not define, by symbol, added to `names`: declared in it, or named by a vtable.
+// What another module of the program has to keep external.
+void collectFunctionsUsedOutside(mlir::ModuleOp module, llvm::StringSet<> &names);
+// Makes those functions public, ahead of the inliner and SymbolDCE: one of no `export` was erased once its callers in its own module
+// were inlined (the constructor of a base that is not exported, #2628). `names` null: every function may be used
+// outside (a module compiled for others to import).
+std::unique_ptr<mlir::Pass> createKeepFunctionsUsedOutsidePass(std::shared_ptr<const llvm::StringSet<>> names);
+
 // drops the facts, planning nothing (a module not of a closed program build)
 void dropVirtualSlotFacts(mlir::ModuleOp module);
 
