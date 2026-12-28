@@ -348,6 +348,12 @@ add_test(NAME test-compile-emscripten-shared-memory-features
 set_tests_properties(test-compile-emscripten-shared-memory-features
                      PROPERTIES PASS_REGULAR_EXPRESSION "target_features.*\"atomics\".*\"bulk-memory\""
                                 FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
+# wasm threads: a shared memory whichever module of a program starts the thread (#2651) - see wasm-threads-link.cmake
+add_test(NAME test-compile-wasm-threads-link
+         COMMAND ${CMAKE_COMMAND}
+                 "-DTSLANG=$<TARGET_FILE:tslang>"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/wasm-threads-link"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/wasm-threads-link.cmake")
 # Tail calls (Wasm 3.0): wasm objects have the tail-call feature, and a call right before its function's return is
 # a return_call
 add_test(NAME test-compile-wasm-tail-call

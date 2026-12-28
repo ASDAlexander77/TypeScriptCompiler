@@ -56,7 +56,8 @@ struct CompileOptions
     // exception-handling feature), its landing pads made funclets by WasmExceptionPass
     bool wasmExceptions = false;
     // a wasm program (not Emscripten) that starts threads: its memory is imported and shared, which
-    // the host's workers instantiate the module with (set when the module calls tslang_thread_spawn)
+    // the host's workers instantiate the module with (set when the module calls tslang_thread_spawn; the link looks in
+    // the other objects, exe.cpp)
     bool wasmThreads = false;
     bool isExecutable;
     bool isDLL;

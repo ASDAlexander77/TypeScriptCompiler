@@ -4,6 +4,8 @@
   imports when they are compiled with the program, and before that of those that import it: it ran before them all, and
   read values not made yet (#2649).
 - `--emit=jit`: an error in a file that several files of the program import is printed once, not for each of them (#2646).
+- A wasm program that starts a thread only in a module it imports, or in an object given with `--obj`, is linked with a
+  shared memory under `--opt` too (#2651).
 - `--split-dwarf-output=a.dwo`: a module the program imports has a file of its own, `a-one.dwo` for `one.ts`. All of them
   wrote the one file, and only the last one's debug information was left (#2650).
 - **An executable that throws, or indexes an array, compiles faster**: what reads an error held in an `any` by key is taken

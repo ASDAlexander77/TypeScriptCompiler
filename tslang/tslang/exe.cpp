@@ -8,6 +8,7 @@
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/BinaryFormat/COFF.h"
+#include "llvm/Object/ObjectFile.h"
 #include "llvm/Object/WindowsResource.h"
 #include "llvm/Support/FileUtilities.h"
 #include "llvm/Support/MemoryBuffer.h"
@@ -943,6 +944,29 @@ int buildExe(int argc, char **argv, std::string objFileName, CompileOptions &com
     return writeLibraryDeclarations(outputFilename, declarations);
 }
 
+// An object that starts a thread: the program's own module says so by its options (obj.cpp), but not a module it imports,
+// nor an object given with --obj (#2651). One that cannot be read is the linker's to refuse.
+static bool startsWasmThread(llvm::StringRef objectPath)
+{
+    auto object = llvm::object::ObjectFile::createObjectFile(objectPath);
+    if (!object)
+    {
+        llvm::consumeError(object.takeError());
+        return false;
+    }
+
+    return llvm::any_of(object->getBinary()->symbols(), [](const llvm::object::SymbolRef &symbol) {
+        auto name = symbol.getName();
+        if (!name)
+        {
+            llvm::consumeError(name.takeError());
+            return false;
+        }
+
+        return *name == "tslang_thread_spawn";
+    });
+}
+
 int linkBinary(const char *argv0, const LinkRequest &request, CompileOptions &compileOptions)
 {
     llvm::SmallVector<const char *, 256> args{argv0};
@@ -1605,7 +1629,7 @@ int linkBinary(const char *argv0, const LinkRequest &request, CompileOptions &co
                                          "--export-if-defined=__tls_size", "--export-if-defined=__wasm_init_tls"});
             }
 
-            if (compileOptions.wasmThreads)
+            if (compileOptions.wasmThreads || llvm::any_of(request.objects, startsWasmThread))
             {
                 // threads: each runs the module in a worker of its own, on the one memory, which the host
                 // makes and passes in; a shared memory needs a maximum (4 GB, 16 GB for memory64: V8's
