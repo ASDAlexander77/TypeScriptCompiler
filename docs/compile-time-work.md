@@ -569,6 +569,26 @@ a file that declared some and generated others from their sources made a generic
 (`redefinition of symbol named 'Map<si32,si32>..instanceOf'`). `TSLANG_JIT_NO_FINISHED_DECLS=1` turns it off.
 `test-jit-finished-decls`: three files at one job, objects the same with and without, a module declared.
 
+**What nothing reaches (#2626, 2026-12-28).** The routes still leave different unused code in the module: an instance of
+a library generic made in full on one is a declaration on the other. It showed in the object:
+
+- LLVM's optimizer tested a call through a pointer against a function only that code named, which kept it. What nothing
+  reaches is now dropped, and the symbols put in order, before the optimizer (`removeUnusedDefinitions`,
+  `sortModuleSymbols`).
+- A bound method's owner tag shared the descriptor of a box of its class, which names the key reader of `any` when the
+  module has one. It has a descriptor of its own (`td_<hash>b_...`).
+- Under rc and own, which calls get an unwind pad depended on every function whose address is taken; now on those
+  something reaches (`UnwindReleasePass::reachedSymbols`).
+
+`test-jit-cache-defaultlib-same-objects`: gc, rc and none, at 1, 2 and 8 jobs.
+
+**What an entry depends on (2026-12-28).** A manifest lists the modules a file imports itself (`import`, loaded beside
+it), every module it reaches (`iface`, the hash of what each exports), and where an import was looked for in vain
+(`absent`: a file there now makes the entry stale). With `--export=none` or `--embed-declarations=false` the
+declarations do not say all a module exports, so `iface` has the hash of its sources too. Under own the declarations
+carry all of the module's own facts, as an object does, and files compiled again (TSLANG 259) go in the order of their
+imports. (#2627, #2629-#2631, `test-jit-cache-imports-*`)
+
 **The declarations file is `<file>.ts.<hash>.d.ts`** (was `<object>.decls`, `declarationsPath`): its text is
 declarations, read as any .d.ts.
 

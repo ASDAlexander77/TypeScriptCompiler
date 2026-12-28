@@ -11679,6 +11679,15 @@ foreach(case direct undeclared appeared deferred)
                      "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/jit-cache-imports-${case}"
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/jit-cache-imports.cmake")
 endforeach()
+# The objects are the same at any number of jobs (#2626, jit-cache-same-objects.cmake).
+add_test(NAME test-jit-cache-defaultlib-same-objects
+         COMMAND ${CMAKE_COMMAND}
+                 "-DTSLANG=$<TARGET_FILE:tslang>"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/jit-cache-same-objects"
+                 "-DRUNTIME=$<TARGET_FILE:TypeScriptRuntime>"
+                 "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/jit-cache-same-objects.cmake")
+set_tests_properties(test-jit-cache-defaultlib-same-objects PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
 # Each file a compile reads is parsed once, imports and the files they reference too (parse-once.cmake).
 add_test(NAME test-parse-once
          COMMAND ${CMAKE_COMMAND}

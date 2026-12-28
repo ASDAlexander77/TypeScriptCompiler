@@ -50,6 +50,7 @@
 #include "llvm/Support/xxhash.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/Target/TargetMachine.h"
+#include "llvm/Transforms/IPO/GlobalDCE.h"
 
 #include "TypeScript/LibraryDeclarations.h"
 #include "TypeScript/MLIRGen.h"
@@ -284,6 +285,16 @@ void sortModuleSymbols(llvm::Module &llvmModule)
         llvmModule.removeGlobalVariable(global);
         llvmModule.insertGlobalVariable(global);
     }
+}
+
+// Before the optimizer: what nothing in the object reaches (a generic's instance only a declaration names, and the
+// helpers of `any` it asked for). How much of it there is depends on whether an import was declared from its source or
+// from its object's declarations, and the optimizer is not blind to it: a call through a pointer was tested against a
+// function only such code named, which kept the function in the object (#2626).
+void removeUnusedDefinitions(llvm::Module &llvmModule)
+{
+    llvm::ModuleAnalysisManager analyses;
+    llvm::GlobalDCEPass().run(llvmModule, analyses);
 }
 
 void weakenComdatDefinitions(llvm::Module &llvmModule)
@@ -1629,6 +1640,8 @@ class JitUnitBuilder
         llvmModule->setTargetTriple(tm.getTargetTriple());
 
         auto optimizationTiming = compileTiming().nest("LLVM optimization");
+        removeUnusedDefinitions(*llvmModule);
+        sortModuleSymbols(*llvmModule);
         auto optPipeline = getTransformer(enableOpt, optLevel, sizeLevel, options, &tm);
         auto optimizationError = optPipeline(llvmModule.get());
         optimizationTiming.stop();
