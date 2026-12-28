@@ -1,6 +1,6 @@
 import { Base } from './base';
-import { Mid, Sub } from './shapes';
-import { readAny, readTyped, write } from './reader';
+import { Mid, NumBox, Sub } from './shapes';
+import { readAny, readBox, readTyped, write } from './reader';
 
 // A module that reads an object by key sees the keys of its class, whichever module that is in (#2624)
 class Own extends Sub {
@@ -43,6 +43,14 @@ function main() {
     both("a generic class", new Part<number>(7), "p", "true 7");
     both("the base", new Base(), "a", "true 1");
     both("the base has none", new Base(), "b", "false undefined");
+
+    check("of a generic base", readBox(new NumBox(4), "unit"), "true cm");
+    check("the generic base's", readBox(new NumBox(4), "v"), "true 4");
+
+    // boxed here as itself, the same keys
+    const boxed: any = new Mid();
+    const m = "m";
+    check("boxed here", `${boxed[m]}`, "3");
 
     const own = new Own();
     write(own, "b", 5);

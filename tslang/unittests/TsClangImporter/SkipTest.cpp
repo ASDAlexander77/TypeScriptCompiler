@@ -47,13 +47,14 @@ TEST(Skip, LongDouble)
 }
 
 // A struct passed by value is its tuple, which tslang passes as the target's C ABI does (GitHub
-// #1190); a union, and a struct on a target whose C ABI isn't done (32-bit x86), are left out
+// #1190); a union, and a struct on a target whose C ABI isn't done (Windows on ARM), are left out
 TEST(Skip, StructByValue)
 {
     const char *header = "struct Point { int x; int y; };\ntypedef struct { float x, y, z; } vec3;\n"
                          "struct Point make(int x);\nint sum(struct Point p);\nvec3 scale(vec3 v, float by);\n"
                          "union Bits { int i; float f; };\nint bits(union Bits b);\n";
-    for (auto target : {windowsTarget, linuxTarget, "aarch64-linux-gnu", "wasm32-unknown-emscripten"})
+    for (auto target : {windowsTarget, linuxTarget, "aarch64-linux-gnu", "wasm32-unknown-emscripten", "i686-linux-gnu",
+                        "i686-pc-windows-msvc"})
     {
         auto out = text(header, target);
         EXPECT_THAT(out, HasSubstr("type Point = [x: s32, y: s32];")) << target;
@@ -63,9 +64,13 @@ TEST(Skip, StructByValue)
         EXPECT_THAT(out, HasSubstr("// skipped: bits \xE2\x80\x94 parameter 'b': union passed by value")) << target;
     }
 
-    auto out = text(header, "i686-linux-gnu");
-    EXPECT_THAT(out, HasSubstr("// skipped: make \xE2\x80\x94 result: struct passed by value: not done for this target's C ABI"));
-    EXPECT_THAT(out, HasSubstr("// skipped: sum \xE2\x80\x94 parameter 'p': struct passed by value: not done for this target's C ABI"));
+    // (MinGW returns a record of one float in a floating-point register, which isn't done)
+    for (auto target : {"aarch64-pc-windows-msvc", "i686-w64-windows-gnu"})
+    {
+        auto out = text(header, target);
+        EXPECT_THAT(out, HasSubstr("// skipped: make \xE2\x80\x94 result: struct passed by value: not done for this target's C ABI")) << target;
+        EXPECT_THAT(out, HasSubstr("// skipped: sum \xE2\x80\x94 parameter 'p': struct passed by value: not done for this target's C ABI")) << target;
+    }
 }
 
 TEST(Skip, FunctionLikeAndNonLiteralMacros)
