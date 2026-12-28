@@ -31,7 +31,7 @@ extern cl::opt<bool> lldbDebugInfo;
 extern cl::opt<std::string> outputFilename;
 
 std::string getDefaultOutputFileName(enum Action);
-std::unique_ptr<llvm::ToolOutputFile> getOutputStream(enum Action, std::string);
+std::unique_ptr<llvm::ToolOutputFile> getOutputStream(enum Action, std::string, llvm::raw_ostream &);
 int registerMLIRDialects(mlir::ModuleOp);
 std::string takeLibraryDeclarations(llvm::Module &, llvm::StringRef);
 namespace llvm { class TargetMachine; }
@@ -102,7 +102,7 @@ int dumpLLVMIR(enum Action emitAction, std::string outputFile, mlir::ModuleOp mo
     if (emitAction == Action::DumpLLVMIR)
     {
         // TODO: add output into file as well 
-        auto FDOut = getOutputStream(emitAction, outputFile);
+        auto FDOut = getOutputStream(emitAction, outputFile, compileOptions.messageStream());
         if (FDOut)
         {
             FDOut->os() << *llvmModule << "\n";
@@ -116,7 +116,7 @@ int dumpLLVMIR(enum Action emitAction, std::string outputFile, mlir::ModuleOp mo
 
     if (emitAction == Action::DumpByteCode)
     {
-        auto FDOut = getOutputStream(emitAction, outputFile);
+        auto FDOut = getOutputStream(emitAction, outputFile, compileOptions.messageStream());
         if (FDOut)
         {
             llvm::WriteBitcodeToFile(*llvmModule, FDOut->os());

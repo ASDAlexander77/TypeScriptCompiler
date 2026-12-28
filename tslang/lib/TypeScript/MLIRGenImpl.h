@@ -171,7 +171,8 @@ class MLIRGenImpl
                 const llvm::StringRef &pathParam, const llvm::SourceMgr &sourceMgr, CompileOptions &compileOptions)
         : builder(&const_cast<mlir::MLIRContext &>(context)), 
           sourceMgr(const_cast<llvm::SourceMgr &>(sourceMgr)),
-          sourceMgrHandler(const_cast<llvm::SourceMgr &>(sourceMgr), &const_cast<mlir::MLIRContext &>(context)),
+          sourceMgrHandler(const_cast<llvm::SourceMgr &>(sourceMgr), &const_cast<mlir::MLIRContext &>(context),
+                           compileOptions.messageStream()),
           mth(&const_cast<mlir::MLIRContext &>(context), 
             compileOptions,
             [this](StringRef name) { return getClassInfoByFullName(name); },
@@ -283,9 +284,10 @@ class MLIRGenImpl
         ReadFacts facts;
     };
 
-    // A file's text parsed, and read (lowerDefaultExports). The compiles of the JIT cache (several in one process, on
-    // threads) share their parses: a parse no other compile is using is taken from the pool (parsePool), and every
-    // parse a compile took or made goes back to it when the compile ends (~MLIRGenImpl). `count`: in filesParsed.
+    // A file's text parsed, and read (lowerDefaultExports). The compiles of a process that compiles several files
+    // (CompileOptions::sharesParses), on threads, share their parses: a parse no other compile is using is taken from the
+    // pool (parsePool), and every parse a compile took or made goes back to it when the compile ends (~MLIRGenImpl).
+    // `count`: in filesParsed.
     SourceFile parseSourceText(const std::wstring &fileName, StringRef text, StringRef canonicalPath, bool count);
 
     // the parses this compile took from the pool or made for it, with their pool keys

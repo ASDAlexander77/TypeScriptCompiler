@@ -43,7 +43,7 @@ extern cl::opt<int> sizeLevel;
 extern cl::opt<std::string> outputFilename;
 
 std::string getDefaultOutputFileName(enum Action);
-std::unique_ptr<llvm::ToolOutputFile> getOutputStream(enum Action, std::string);
+std::unique_ptr<llvm::ToolOutputFile> getOutputStream(enum Action, std::string, llvm::raw_ostream &);
 int registerMLIRDialects(mlir::ModuleOp);
 std::string takeLibraryDeclarations(llvm::Module &, llvm::StringRef);
 int writeLibraryDeclarations(llvm::StringRef, llvm::StringRef);
@@ -106,37 +106,26 @@ static cl::opt<bool> AsmVerbose("asm-verbose",
                                 cl::init(true), cl::cat(ObjOrAssemblyCategory));
 
 
+// Records that there was an error: LLVMContext without a handler prints one and goes on, and the compile succeeded
+// (#2633). Prints as it does, to the module's messages. An assembler's message comes here too.
 struct LLCDiagnosticHandler : public llvm::DiagnosticHandler {
   bool *HasError;
-  LLCDiagnosticHandler(bool *HasErrorPtr) : HasError(HasErrorPtr) {}
+  llvm::raw_ostream &Messages;
+  LLCDiagnosticHandler(bool *HasErrorPtr, llvm::raw_ostream &MessageStream)
+      : HasError(HasErrorPtr), Messages(MessageStream) {}
   bool handleDiagnostics(const llvm::DiagnosticInfo &DI) override {
-    if (DI.getKind() == llvm::DK_SrcMgr) {
-      const auto &DISM = llvm::cast<llvm::DiagnosticInfoSrcMgr>(DI);
-      const llvm::SMDiagnostic &SMD = DISM.getSMDiag();
-
-      if (SMD.getKind() == llvm::SourceMgr::DK_Error)
-        *HasError = true;
-
-      SMD.print(nullptr, llvm::errs());
-
-      // For testing purposes, we print the LocCookie here.
-      if (DISM.isInlineAsmDiag() && DISM.getLocCookie())
-        llvm::WithColor::note() << "!srcloc = " << DISM.getLocCookie() << "\n";
-
-      return true;
-    }
-
     if (DI.getSeverity() == llvm::DS_Error)
       *HasError = true;
 
     if (auto *Remark = llvm::dyn_cast<llvm::DiagnosticInfoOptimizationBase>(&DI))
-      if (!Remark->isEnabled())
+      // (a noisy one only with hotness information to sort them, as LLVMContext has it)
+      if (!Remark->isEnabled() || (Remark->isVerbose() && !Remark->getHotness()))
         return true;
 
-    llvm::DiagnosticPrinterRawOStream DP(llvm::errs());
-    llvm::errs() << llvm::LLVMContext::getDiagnosticMessagePrefix(DI.getSeverity()) << ": ";
+    llvm::DiagnosticPrinterRawOStream DP(Messages);
+    Messages << llvm::LLVMContext::getDiagnosticMessagePrefix(DI.getSeverity()) << ": ";
     DI.print(DP);
-    llvm::errs() << "\n";
+    Messages << "\n";
     return true;
   }
 };
@@ -158,7 +147,8 @@ static char mapToLevel(unsigned optLevel)
     return '0';
 }
 
-int setupTargetTriple(llvm::Module *llvmModule, std::unique_ptr<llvm::TargetMachine> &Target, llvm::TargetOptions &Options)
+int setupTargetTriple(llvm::Module *llvmModule, std::unique_ptr<llvm::TargetMachine> &Target, llvm::TargetOptions &Options,
+                      llvm::raw_ostream &messages)
 {
     auto InitializeOptions = [&](const llvm::Triple &TheTriple) {
         Options = llvm::codegen::InitTargetOptionsFromCodeGenFlags(TheTriple);
@@ -208,7 +198,7 @@ int setupTargetTriple(llvm::Module *llvmModule, std::unique_ptr<llvm::TargetMach
     TheTarget = llvm::TargetRegistry::lookupTarget(llvm::codegen::getMArch(), TheTriple, Error);
     if (!TheTarget) 
     {
-        llvm::WithColor::error(llvm::errs(), "tslang") << Error;
+        llvm::WithColor::error(messages, "tslang") << Error;
         return -1;
     }
 
@@ -216,7 +206,7 @@ int setupTargetTriple(llvm::Module *llvmModule, std::unique_ptr<llvm::TargetMach
       // considered a user error.
     if (TheTriple.isOSAIX() && RM && *RM != llvm::Reloc::PIC_)
     {
-        llvm::WithColor::error(llvm::errs(), "tslang") << "invalid relocation model, AIX only supports PIC";
+        llvm::WithColor::error(messages, "tslang") << "invalid relocation model, AIX only supports PIC";
         return -1;
     }
 
@@ -246,17 +236,11 @@ int setupTargetTriple(llvm::Module *llvmModule, std::unique_ptr<llvm::TargetMach
          FeaturesStr = llvm::codegen::getFeaturesStr();
 
     // wasm: try/catch is wasm exception handling - see WasmExceptionPass. The backend takes it from
-    // -wasm-enable-eh (which picks the wasm exception model), and the instructions from the
+    // -wasm-enable-eh (which picks the wasm exception model, prepareCodeGeneration), and the instructions from the
     // exception-handling feature. Emscripten too (GitHub #1144): without them every invoke was a call
     // and no catch was left; link it with emcc -fwasm-exceptions.
     if (TheTriple.isWasm())
     {
-        auto &registeredOptions = llvm::cl::getRegisteredOptions();
-        if (auto it = registeredOptions.find("wasm-enable-eh"); it != registeredOptions.end())
-        {
-            static_cast<llvm::cl::opt<bool> *>(it->second)->setValue(true);
-        }
-
         FeaturesStr += FeaturesStr.empty() ? "+exception-handling" : ",+exception-handling";
 
         // Tail calls (Wasm 3.0, in every current browser and Node 20+): a `tail call` the optimizer
@@ -283,7 +267,7 @@ int setupTargetTriple(llvm::Module *llvmModule, std::unique_ptr<llvm::TargetMach
     } 
     else 
     {
-        llvm::WithColor::error(llvm::errs(), "tslang") << "invalid optimization level.\n";
+        llvm::WithColor::error(messages, "tslang") << "invalid optimization level.\n";
         return 1;
     }
 
@@ -310,7 +294,7 @@ int setupTargetTriple(llvm::Module *llvmModule, std::unique_ptr<llvm::TargetMach
     }
 
     // before the target machine is made: its MCAsmInfo takes the exception model from here, and
-    // with none the code generator lowers every invoke to a call (see wasm-enable-eh above)
+    // with none the code generator lowers every invoke to a call (see prepareCodeGeneration)
     if (TheTriple.isWasm())
     {
         Options.ExceptionModel = llvm::ExceptionHandling::Wasm;
@@ -583,7 +567,7 @@ mlir::TimingScope &compileTiming();
 
 // A value copied whole (an object literal nesting others by value: `{ a: x12, b: x12, c: x12 }` is 3^13 fields)
 // that is megabytes large: instruction selection ran out of stack on its load or store. Reported instead.
-static bool reportOversizedValues(llvm::Module &module)
+static bool reportOversizedValues(llvm::Module &module, llvm::raw_ostream &messages)
 {
     constexpr uint64_t limit = 1 << 20;
     const auto &dataLayout = module.getDataLayout();
@@ -609,7 +593,7 @@ static bool reportOversizedValues(llvm::Module &module)
 
                 if (oversized)
                 {
-                    llvm::WithColor::error(llvm::errs(), "tslang")
+                    llvm::WithColor::error(messages, "tslang")
                         << "'" << function.getName() << "' copies a value of "
                         << dataLayout.getTypeAllocSize(oversized).getKnownMinValue()
                         << " bytes, too large to copy whole (an object nesting others by value?)\n";
@@ -716,45 +700,78 @@ static std::string moduleDwoPath(llvm::StringRef path, const CompileOptions &com
     return modulePath.str().str();
 }
 
+// What dumpObjOrAssembly needs of the whole process, set apart from it as modules are finished one beside another:
+// called once, before the first of them.
+void prepareCodeGeneration()
+{
+    llvm::InitializeNativeTarget();
+    llvm::InitializeNativeTargetAsmPrinter();
+
+    // the triple the modules are given (opts.cpp)
+    auto triple = llvm::Triple(TargetTriple.empty() ? llvm::sys::getDefaultTargetTriple()
+                                                    : llvm::Triple::normalize(TargetTriple));
+    if (triple.isWasm())
+    {
+        auto &registeredOptions = llvm::cl::getRegisteredOptions();
+        if (auto it = registeredOptions.find("wasm-enable-eh"); it != registeredOptions.end())
+        {
+            static_cast<llvm::cl::opt<bool> *>(it->second)->setValue(true);
+        }
+    }
+}
+
 int dumpObjOrAssembly(int argc, char **argv, enum Action emitAction, std::string outputFile, mlir::ModuleOp module, CompileOptions &compileOptions)
 {
     registerMLIRDialects(module);
 
+    auto &messages = compileOptions.messageStream();
+
     // Convert the module to LLVM IR in a new LLVM IR context.
+    // Set a diagnostic handler that doesn't exit on the first error (#2633: it has to be the module's own context)
+    bool HasError = false;
     llvm::LLVMContext llvmContext;
+    llvmContext.setDiagnosticHandler(std::make_unique<LLCDiagnosticHandler>(&HasError, messages));
     auto translationTiming = compileTiming().nest("Translation to LLVM IR");
-    auto llvmModule = mlir::translateModuleToLLVMIR(module, llvmContext);
+    std::unique_ptr<llvm::Module> llvmModule;
+    {
+        // what MLIR prints without a handler (errors alone), to the module's messages
+        mlir::ScopedDiagnosticHandler translationMessages(module.getContext(), [&](mlir::Diagnostic &diag) {
+            if (diag.getSeverity() != mlir::DiagnosticSeverity::Error)
+            {
+                return mlir::failure();
+            }
+
+            if (!llvm::isa<mlir::UnknownLoc>(diag.getLocation()))
+            {
+                messages << diag.getLocation() << ": ";
+            }
+
+            messages << "error: " << diag << '\n';
+            return mlir::success();
+        });
+        llvmModule = mlir::translateModuleToLLVMIR(module, llvmContext);
+    }
+
     translationTiming.stop();
     if (!llvmModule)
     {
-        llvm::WithColor::error(llvm::errs(), "tslang") << "Failed to emit LLVM IR\n";
+        llvm::WithColor::error(messages, "tslang") << "Failed to emit LLVM IR\n";
         return -1;
     }
 
     // The declarations an importer reads go in a file beside the object (--emit=obj) or the
     // library linked from it (--emit=dll, exe.cpp), not in the binary.
     compileOptions.libraryDeclarations = takeLibraryDeclarations(*llvmModule, memoryModelName(compileOptions.memoryModel));
-    if (::emitAction == Action::DumpObj && emitAction == Action::DumpObj)
-    {
-        if (auto result = writeLibraryDeclarations(outputFile, compileOptions.libraryDeclarations))
-        {
-            return result;
-        }
-    }
-
     if (compileOptions.constructorOrder)
     {
         joinGlobalConstructors(*llvmModule, compileOptions.constructorOrder);
     }
 
-    // Initialize LLVM targets.
-    llvm::InitializeNativeTarget();
-    llvm::InitializeNativeTargetAsmPrinter();
     //mlir::ExecutionEngine::setupTargetTriple(llvmModule.get());    
 
     llvm::TargetOptions Options;
     std::unique_ptr<llvm::TargetMachine> Target;
-    auto retCode = setupTargetTriple(llvmModule.get(), Target, Options);
+    auto retCode = setupTargetTriple(llvmModule.get(), Target, Options, messages);
     if (retCode != 0)
     {
         return retCode;
@@ -783,13 +800,13 @@ int dumpObjOrAssembly(int argc, char **argv, enum Action emitAction, std::string
     }
 
     // before the optimizer, which crashed on what the verifier reports (a GEP into an unsized struct)
-    if (!NoVerify && llvm::verifyModule(*llvmModule.get(), &llvm::errs()))
+    if (!NoVerify && llvm::verifyModule(*llvmModule.get(), &messages))
     {
-        llvm::WithColor::error(llvm::errs(), "tslang") << "the LLVM IR made for the module is not valid\n";
+        llvm::WithColor::error(messages, "tslang") << "the LLVM IR made for the module is not valid\n";
         return -1;
     }
 
-    if (reportOversizedValues(*llvmModule))
+    if (reportOversizedValues(*llvmModule, messages))
     {
         return -1;
     }
@@ -798,11 +815,17 @@ int dumpObjOrAssembly(int argc, char **argv, enum Action emitAction, std::string
     auto optPipeline = getTransformer(enableOpt, optLevel, sizeLevel, compileOptions, Target.get());
     if (auto err = optPipeline(llvmModule.get()))
     {
-        llvm::WithColor::error(llvm::errs(), "tslang") << "Failed to optimize LLVM IR " << err << "\n";
+        llvm::WithColor::error(messages, "tslang") << "Failed to optimize LLVM IR " << err << "\n";
         return -1;
     }
 
     optimizationTiming.stop();
+
+    // reported already, by the handler
+    if (HasError)
+    {
+        return 1;
+    }
 
     // a wasm program that starts a thread (Thread.spawn, new Worker) is linked with a shared memory
     if (compileOptions.wasmExceptions && !llvm::Triple(llvmModule->getTargetTriple()).isOSEmscripten() &&
@@ -829,14 +852,7 @@ int dumpObjOrAssembly(int argc, char **argv, enum Action emitAction, std::string
     //
     // generate Obj
     //
-    llvm::LLVMContext Context;
-    Context.setDiscardValueNames(DiscardValueNames);
-
-    // Set a diagnostic handler that doesn't exit on the first error
-    bool HasError = false;
-    Context.setDiagnosticHandler(std::make_unique<LLCDiagnosticHandler>(&HasError));
-
-    auto FDOut = getOutputStream(emitAction, outputFile);
+    auto FDOut = getOutputStream(emitAction, outputFile, messages);
     if (!FDOut)
     {
         return -1;
@@ -854,7 +870,7 @@ int dumpObjOrAssembly(int argc, char **argv, enum Action emitAction, std::string
         DwoOut = std::make_unique<llvm::ToolOutputFile>(dwoPath, EC, llvm::sys::fs::OF_None);
         if (EC)
         {
-            llvm::WithColor::error(llvm::errs(), "tslang") << EC.message() << ": " << dwoPath << "\n";
+            llvm::WithColor::error(messages, "tslang") << EC.message() << ": " << dwoPath << "\n";
             return -1;
         }
     }
@@ -867,16 +883,16 @@ int dumpObjOrAssembly(int argc, char **argv, enum Action emitAction, std::string
 
     PM.add(new llvm::TargetLibraryInfoWrapperPass(TLII));
 
-    if (!NoVerify && llvm::verifyModule(*llvmModule.get(), &llvm::errs()))
+    if (!NoVerify && llvm::verifyModule(*llvmModule.get(), &messages))
     {
-        llvm::WithColor::error(llvm::errs(), "tslang") << "input module cannot be verified\n";
+        llvm::WithColor::error(messages, "tslang") << "input module cannot be verified\n";
         return -1;        
     }
 
     auto fileFormat = emitAction == DumpObj ? llvm::CodeGenFileType::ObjectFile : emitAction == DumpAssembly ? llvm::CodeGenFileType::AssemblyFile : llvm::CodeGenFileType::Null;
     if (llvm::mc::getExplicitRelaxAll() && /*llvm::codegen::getFileType()*/ fileFormat != llvm::CodeGenFileType::ObjectFile)
     {
-        llvm::WithColor::warning(llvm::errs(), "tslang") << ": warning: ignoring -mc-relax-all because filetype != obj";
+        llvm::WithColor::warning(messages, "tslang") << ": warning: ignoring -mc-relax-all because filetype != obj";
     }
 
     {
@@ -899,7 +915,7 @@ int dumpObjOrAssembly(int argc, char **argv, enum Action emitAction, std::string
                         PM, *OS, DwoOut ? &DwoOut->os() : nullptr,
                         fileFormat /*llvm::codegen::getFileType()*/, true, MMIWP))
         {
-            llvm::WithColor::error(llvm::errs(), "tslang") << "target does not support generation of this file type\n";
+            llvm::WithColor::error(messages, "tslang") << "target does not support generation of this file type\n";
         }
 
         const_cast<llvm::TargetLoweringObjectFile *>(Target->getObjFileLowering())->Initialize(MMIWP->getMMI().getContext(), *Target);
@@ -912,16 +928,24 @@ int dumpObjOrAssembly(int argc, char **argv, enum Action emitAction, std::string
             PM.run(*llvmModule.get());
         }
 
-        auto HasError =((const LLCDiagnosticHandler *)(Context.getDiagHandlerPtr()))->HasError;
-        if (*HasError)
+        if (HasError)
         {
-            llvm::WithColor::error(llvm::errs(), "tslang") << "diagnostic error(s)\n";
+            llvm::WithColor::error(messages, "tslang") << "diagnostic error(s)\n";
             return 1;
         }
 
         if (BOS) 
         {
             FDOut->os() << Buffer;
+        }
+    }
+
+    // (written once the object is made: a compile that failed leaves neither, #2633)
+    if (::emitAction == Action::DumpObj && emitAction == Action::DumpObj)
+    {
+        if (auto result = writeLibraryDeclarations(outputFile, compileOptions.libraryDeclarations))
+        {
+            return result;
         }
     }
 

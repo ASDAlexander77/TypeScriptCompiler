@@ -56,6 +56,7 @@
 #include "TypeScript/MLIRGen.h"
 #include "TypeScript/ProgramClassFacts.h"
 
+#include "importscan.h"
 #include "jitcache.h"
 
 #include <algorithm>
@@ -115,20 +116,6 @@ std::string declarationsPath(llvm::StringRef objectPath)
 std::string hashString(llvm::StringRef data)
 {
     return llvm::utohexstr(llvm::xxh3_64bits(data), /*LowerCase=*/true, /*Width=*/16);
-}
-
-std::string canonicalPath(llvm::StringRef path)
-{
-    llvm::SmallString<256> canonical;
-    if (!llvm::sys::fs::real_path(path, canonical))
-    {
-        return canonical.str().str();
-    }
-
-    canonical = path;
-    llvm::sys::fs::make_absolute(canonical);
-    llvm::sys::path::remove_dots(canonical, /*remove_dot_dot=*/true);
-    return canonical.str().str();
 }
 
 // Written beside the final name and renamed over it, so a run reading the cache - another test
@@ -521,10 +508,17 @@ class JitUnitBuilder
             // it is compiled first and the others wait; so the files' imports are read from their texts instead
             // (scanImports), and every file starts now. An import cycle is the program's compile to find: then they
             // wait as before.
-            auto files = manifestCurrent(mainPath, /*isMain=*/true) ? std::vector<std::string>() : scanImports(pool);
+            ImportScan scan;
+            if (!manifestCurrent(mainPath, /*isMain=*/true))
+            {
+                scan = scanImports(mainPath, compileOptions, pool);
+                importGraph = std::move(scan.graph);
+                LLVM_DEBUG(if (scan.cycle) llvm::dbgs() << "JIT cache: the imports make a cycle, the program's file is compiled first\n";);
+            }
+
             cachedModules = cachedDeclarations();
             schedule(mainPath, /*isMain=*/true, /*useCache=*/true);
-            for (auto &file : files)
+            for (auto &file : scan.files)
             {
                 schedule(file, /*isMain=*/false, /*useCache=*/true);
             }
@@ -990,93 +984,6 @@ class JitUnitBuilder
         return declarations;
     }
 
-    // The modules the program reaches, each file's imports read from its text (directSourceImports), the files
-    // read at the same time. None if they make a cycle, or if one imports the program.
-    std::vector<std::string> scanImports(llvm::ThreadPoolInterface &pool)
-    {
-        std::mutex scanMutex;
-        std::map<std::string, std::vector<std::string>> graph;
-        std::function<void(const std::string &)> visit = [&](const std::string &path) {
-            {
-                std::lock_guard<std::mutex> lock(scanMutex);
-                if (!graph.try_emplace(path).second)
-                {
-                    return;
-                }
-            }
-
-            pool.async([&, path] {
-                auto context = createMLIRContext();
-                context->disableMultithreading();
-                auto options = compileOptions;
-                options.isJit = false;
-                auto imports = typescript::directSourceImports(*context, path, options);
-                {
-                    std::lock_guard<std::mutex> lock(scanMutex);
-                    graph[path] = imports;
-                }
-
-                for (auto &import : imports)
-                {
-                    visit(import);
-                }
-            });
-        };
-
-        visit(mainPath);
-        pool.wait();
-        importGraph = graph;
-
-        // a file met again on the way down is a cycle
-        std::map<std::string, int> state;
-        std::function<bool(const std::string &)> acyclic = [&](const std::string &path) {
-            auto &visiting = state[path];
-            if (visiting)
-            {
-                return visiting == 2;
-            }
-
-            visiting = 1;
-            for (auto &import : graph[path])
-            {
-                if (!acyclic(import))
-                {
-                    return false;
-                }
-            }
-
-            state[path] = 2;
-            return true;
-        };
-
-        if (!acyclic(mainPath))
-        {
-            LLVM_DEBUG(llvm::dbgs() << "JIT cache: the imports make a cycle, the program's file is compiled first\n";);
-            return {};
-        }
-
-        // the biggest first: the longest to compile, started last they were the last to end
-        std::vector<std::pair<uint64_t, std::string>> sized;
-        for (auto &[path, imports] : graph)
-        {
-            if (path != mainPath)
-            {
-                uint64_t size = 0;
-                llvm::sys::fs::file_size(path, size);
-                sized.push_back({size, path});
-            }
-        }
-
-        std::stable_sort(sized.begin(), sized.end(), [](auto &a, auto &b) { return a.first > b.first; });
-        std::vector<std::string> files;
-        for (auto &[size, path] : sized)
-        {
-            files.push_back(path);
-        }
-
-        return files;
-    }
-
     // the declarations a file loaded from the cache was compiled against are those of the modules it imports now
     bool interfacesCurrent(const Node &node)
     {
@@ -1483,6 +1390,7 @@ class JitUnitBuilder
         {
             LLVM_DEBUG(llvm::dbgs() << "JIT cache: " << path << " has an import cycle, compiled as one module\n";);
             options.jitCache = false;
+            options.sharesParses = false;
             if (auto error = generate())
             {
                 return error;

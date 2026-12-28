@@ -50,6 +50,8 @@
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/IR/DebugInfo.h"
+#include "llvm/IR/DiagnosticInfo.h"
+#include "llvm/IR/DiagnosticPrinter.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/IntrinsicInst.h"
@@ -4887,7 +4889,8 @@ static bool stackRecursion(llvm::Function &function)
 // gets a copy, the cycle's other functions inlined into it until it calls only itself. A kernel that waits at
 // gpuBarrier keeps the GPU's own calls (its faults are not recorded), as does a cycle that does not come to calling
 // only itself in 8 rounds of inlining.
-llvm::Error stackKernelRecursion(llvm::Module &device, const std::set<std::string> &kernelNames)
+llvm::Error stackKernelRecursion(llvm::Module &device, const std::set<std::string> &kernelNames,
+                                 llvm::raw_ostream &messages)
 {
     auto calleeOf = [](llvm::CallBase *call) {
         return llvm::dyn_cast<llvm::Function>(call->getCalledOperand()->stripPointerCasts());
@@ -4907,8 +4910,8 @@ llvm::Error stackKernelRecursion(llvm::Module &device, const std::set<std::strin
     auto reachedByBarrier = reachedFrom(barrierKernels);
     // a function left to the GPU's own calls: said, as those fail deep (CUDA's stack, about 40 calls) or give wrong
     // values (Intel's, with threads at depths of their own)
-    auto keepsGpuCalls = [](llvm::Function *function, llvm::StringRef why) {
-        llvm::WithColor::warning(llvm::errs(), "tslang")
+    auto keepsGpuCalls = [&messages](llvm::Function *function, llvm::StringRef why) {
+        llvm::WithColor::warning(messages, "tslang")
             << "'" << function->getName() << "' calls itself and runs on the GPU with the GPU's own calls, as " << why
             << ": those fail deep (CUDA's stack is about 40 calls) and Intel's give wrong values when the threads go "
                "to depths of their own (docs/gpu.md, \"Functions that call themselves\")\n";
@@ -5041,7 +5044,7 @@ llvm::Error stackKernelRecursion(llvm::Module &device, const std::set<std::strin
                 call->setCalledOperand(copy);
             }
 
-            if (llvm::verifyFunction(*copy, &llvm::errs()))
+            if (llvm::verifyFunction(*copy, &messages))
             {
                 return makeError("the GPU's loop of '" + member->getName() + "', a function that calls itself, is "
                                  "not valid (tslang's fault)");
@@ -5055,7 +5058,7 @@ llvm::Error stackKernelRecursion(llvm::Module &device, const std::set<std::strin
 llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &hostModule,
                                                                   const std::set<std::string> &kernelNames,
                                                                   const GpuArrayFields &arrayFields, bool refCounted,
-                                                                  bool owned)
+                                                                  bool owned, llvm::raw_ostream &messages)
 {
     auto device = llvm::CloneModule(hostModule);
     // (a number of 2^63 or more made an integer, #2532: a call in the host's module until its optimizer is done;
@@ -5237,7 +5240,7 @@ llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &
     // (TSLANG_GPU_STACK=0: the GPU's own calls, as before)
     if (auto stackOff = llvm::sys::Process::GetEnv("TSLANG_GPU_STACK"); !(stackOff && *stackOff == "0"))
     {
-        if (auto error = stackKernelRecursion(*device, kernelNames))
+        if (auto error = stackKernelRecursion(*device, kernelNames, messages))
         {
             return std::move(error);
         }
@@ -6113,6 +6116,55 @@ llvm::Error lowerHidden(llvm::Module &device, llvm::ArrayRef<HiddenEntry> hidden
     return llvm::Error::success();
 }
 
+// While it lives, what LLVM reports as an error in `context` (a backend's: a kernel's shared memory over AMD's limit)
+// is kept in `errors` instead of going to the context's handler, which everything else still goes to. A device module
+// shares the program's context, and its errors are its target's, not the program's (docs/gpu.md, "--gpu-arch")
+class TargetErrors
+{
+public:
+    std::string errors;
+
+    explicit TargetErrors(llvm::LLVMContext &context) : context(context)
+    {
+        auto previous = context.getDiagnosticHandler();
+        context.setDiagnosticHandler(std::make_unique<Handler>(errors, std::move(previous)));
+    }
+
+    ~TargetErrors()
+    {
+        auto handler = context.getDiagnosticHandler();
+        context.setDiagnosticHandler(std::move(static_cast<Handler *>(handler.get())->previous));
+    }
+
+private:
+    struct Handler : public llvm::DiagnosticHandler
+    {
+        std::string &errors;
+        std::unique_ptr<llvm::DiagnosticHandler> previous;
+
+        Handler(std::string &errors, std::unique_ptr<llvm::DiagnosticHandler> previous)
+            : errors(errors), previous(std::move(previous))
+        {
+        }
+
+        bool handleDiagnostics(const llvm::DiagnosticInfo &info) override
+        {
+            if (info.getSeverity() != llvm::DS_Error)
+            {
+                return previous && previous->handleDiagnostics(info);
+            }
+
+            llvm::raw_string_ostream stream(errors);
+            llvm::DiagnosticPrinterRawOStream printer(stream);
+            stream << (errors.empty() ? "" : "; ");
+            info.print(printer);
+            return true;
+        }
+    };
+
+    llvm::LLVMContext &context;
+};
+
 // the prepared device module compiled for one GPU
 llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared,
                                              const std::map<std::string, std::set<unsigned>> &launchKernels,
@@ -6120,6 +6172,7 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared,
                                              const GpuTarget &target)
 {
     auto device = llvm::CloneModule(prepared);
+    TargetErrors diagnosed(device->getContext());
     // the program's variables each kernel reads, found before a GPU's own steps change how they are read (Intel's
     // through generic pointers): the host's kinds were found the same way, on the prepared module
     std::map<std::string, std::vector<std::string>> variablesOf;
@@ -6771,6 +6824,10 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared,
     }
 
     codegen.run(*device);
+    if (!diagnosed.errors.empty())
+    {
+        return makeError(diagnosed.errors);
+    }
 
     std::string code;
     if (target.amd())
@@ -7831,7 +7888,7 @@ static void hookOwnFreesForBatches(llvm::Module &module, bool owned)
 }
 
 llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::string> &gpuArchs, bool refCounted,
-                              bool owned)
+                              bool owned, llvm::raw_ostream &messages)
 {
     mergeGpuHolds(module);
     passCollectorToBatches(module, refCounted);
@@ -8026,7 +8083,7 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
         return makeError("this tslang is built without any of LLVM's GPU backends (NVPTX, AMDGPU, SPIRV)");
     }
 
-    auto prepared = prepareDeviceModule(module, kernelNames, arrayFields, refCounted, owned);
+    auto prepared = prepareDeviceModule(module, kernelNames, arrayFields, refCounted, owned, messages);
     if (!prepared)
     {
         return prepared.takeError();
@@ -8170,7 +8227,7 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
                 return code.takeError();
             }
 
-            llvm::WithColor::warning(llvm::errs(), "tslang")
+            llvm::WithColor::warning(messages, "tslang")
                 << "the kernels are not compiled for " << target.arch << ": " << llvm::toString(code.takeError())
                 << "\n";
             continue;

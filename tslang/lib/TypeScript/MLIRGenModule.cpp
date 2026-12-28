@@ -1629,7 +1629,7 @@ namespace mlirgen
     static void markUnprocessed(SourceFile sourceFile);
 
     // The parses the compiles of this process share (parseSourceText), free ones by file name and text. Never freed:
-    // the JIT process that fills it ends after the program, and a tree's parent links keep it alive anyway.
+    // it lasts as long as the process, and a tree's parent links keep it alive anyway.
     namespace
     {
     struct ParsePool
@@ -1645,7 +1645,7 @@ namespace mlirgen
     }
     } // namespace
 
-    // Only the JIT cache compiles several files in one process; TSLANG_NO_PARSE_POOL=1 parses every file in each
+    // Only for a process that compiles several files (sharesParses); TSLANG_NO_PARSE_POOL=1 parses every file in each
     // compile, as before (to compare).
     static bool usesParsePool(const CompileOptions &compileOptions)
     {
@@ -1653,7 +1653,7 @@ namespace mlirgen
             auto value = getenv("TSLANG_NO_PARSE_POOL");
             return value && *value && *value != '0';
         }();
-        return compileOptions.jitCache && !disabled;
+        return compileOptions.sharesParses && !disabled;
     }
 
     SourceFile MLIRGenImpl::parseSourceText(const std::wstring &fileName, StringRef text, StringRef canonicalPath, bool count)

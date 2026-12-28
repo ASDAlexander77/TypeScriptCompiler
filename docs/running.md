@@ -292,6 +292,11 @@ by `--emit=obj`) are the module's, stands for it. Modules that import each other
 build too, unless one of them has code at its top level, which none of them can be compiled
 without - as with `--emit=obj`.
 
+`--emit=exe` compiles the modules at the same time, `--jobs=<n>` of them at most (default: the number of hardware
+threads; `--jobs=1` compiles them one after another). The program and the messages do not depend on it, with one
+exception: an error that ends the compiler itself (`LLVM ERROR: ...`, or a crash) may come before the error of an
+earlier module, or from a file the program turns out not to have. `--jobs=1` then shows the first error.
+
 ### Linking it yourself
 
 An object from `tslang --emit=obj --entry-point` can be linked by another tool (CMake, `link.exe`) with

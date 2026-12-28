@@ -5,6 +5,7 @@
 #include "TypeScript/TargetInfo.h"
 
 #include "llvm/ADT/StringSet.h"
+#include "llvm/Support/raw_ostream.h"
 
 #include <map>
 #include <memory>
@@ -118,6 +119,10 @@ struct CompileOptions
     // imported file is included with its bodies into the one module the JIT runs.
     bool jitCache = false;
 
+    // This process compiles several files that read the same ones: a parse is kept and used again by another compile
+    // (MLIRGenModule.cpp, parsePool). The JIT cache's, and --emit=exe's with more than one of --jobs.
+    bool sharesParses = false;
+
     // Filled while the module is generated, for the JIT cache: the .ts files imported, directly
     // or through another import, each after the ones it imports (canonical paths), and the
     // shared libraries imported, whose declarations the module was generated against.
@@ -201,6 +206,15 @@ struct CompileOptions
     // --split-dwarf-output, --emit=exe and dll: goes in the .dwo file's name, one file for each module the program
     // imports (moduleDwoPath, #2650). Empty for the program's own module.
     std::string dwoModuleName;
+
+    // Where the messages about this module are written (errors, warnings, notes), so that a module compiled beside
+    // others can hold its own (tslang/heldmessages.h). Null: stderr.
+    llvm::raw_ostream *messages = nullptr;
+
+    llvm::raw_ostream &messageStream() const
+    {
+        return messages ? *messages : llvm::errs();
+    }
 
     // Whether the Boehm runtime has to be present. Only `gc` needs it: it is the model whose
     // reclamation *is* the collector. `rc` frees through the reference counts it maintains and

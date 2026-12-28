@@ -112,6 +112,7 @@ CompileOptions prepareOptions()
     // Not for a program read from stdin, which has no folder to keep it in, nor for
     // --dump-object-file, which writes the object the JIT makes of the one module.
     compileOptions.jitCache = compileOptions.isJit && jitCache.getValue() && inputFilename != "-" && !dumpObjectFile && !checkStringLength.getValue();
+    compileOptions.sharesParses = compileOptions.jitCache;
 
     if (!outputFilename.empty())
     {

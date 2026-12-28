@@ -6306,6 +6306,33 @@ add_test(NAME test-compile-async-without-collector
                  "-DOPT=${async_without_collector_opt}"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/async-without-collector.cmake")
 
+# the order a parallel build prints its modules' messages in (tslang/heldmessages.h) - see held-messages.cmake
+add_executable(held-messages-host held-messages-host.cpp "${PROJECT_SOURCE_DIR}/tslang/heldmessages.cpp")
+target_include_directories(held-messages-host PRIVATE "${PROJECT_SOURCE_DIR}/tslang")
+target_link_libraries(held-messages-host PRIVATE LLVMSupport)
+add_test(NAME test-held-messages
+         COMMAND ${CMAKE_COMMAND}
+                 "-DHOST=$<TARGET_FILE:held-messages-host>"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/held-messages.cmake")
+
+# the scan of a program's imports (tslang/importscan.h), and that, with a thread of the pool free, it waits for its own
+# reads only
+add_executable(import-scan-host import-scan-host.cpp "${PROJECT_SOURCE_DIR}/tslang/importscan.cpp")
+target_include_directories(import-scan-host PRIVATE "${PROJECT_SOURCE_DIR}/tslang")
+target_link_libraries(import-scan-host PRIVATE MLIRIR LLVMSupport)
+add_test(NAME test-import-scan COMMAND import-scan-host)
+set_tests_properties(test-import-scan PROPERTIES TIMEOUT 120)
+
+# #2633: an assembler error in inline_asm fails the compile, and leaves no object or executable - see asm-error.cmake
+add_test(NAME test-asm-error
+         COMMAND ${CMAKE_COMMAND}
+                 "-DTSLANG=$<TARGET_FILE:tslang>"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/asm-error"
+                 "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
+                 "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                 "-DOPT=${async_without_collector_opt}"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/asm-error.cmake")
+
 # --emit=exe and dll leave no temporary object, whether they succeed or fail (#2648) - see temp-objects.cmake
 add_test(NAME test-temp-objects
          COMMAND ${CMAKE_COMMAND}
@@ -6315,6 +6342,49 @@ add_test(NAME test-temp-objects
                  "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
                  "-DOPT=${async_without_collector_opt}"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/temp-objects.cmake")
+
+# --emit=exe compiles a program's modules at the same time (--jobs): the program, the messages and the objects are those of
+# one job - see exe-jobs.cmake
+foreach(mm gc rc none)
+    add_test(NAME test-exe-jobs-${mm}
+             COMMAND ${CMAKE_COMMAND}
+                     "-DCASE=program"
+                     "-DMODEL=${mm}"
+                     "-DTSLANG=$<TARGET_FILE:tslang>"
+                     "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/exe-jobs"
+                     "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/exe-jobs-${mm}"
+                     "-DGC_LIB=${TEST_GC_LIBDIR}"
+                     "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
+                     "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                     "-DOPT=${async_without_collector_opt}"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/exe-jobs.cmake")
+endforeach()
+add_test(NAME test-exe-jobs-repeat
+         COMMAND ${CMAKE_COMMAND}
+                 "-DCASE=repeat"
+                 "-DMODEL=gc"
+                 "-DREPEATS=3"
+                 "-DTSLANG=$<TARGET_FILE:tslang>"
+                 "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/exe-jobs"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/exe-jobs-repeat"
+                 "-DGC_LIB=${TEST_GC_LIBDIR}"
+                 "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
+                 "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                 "-DOPT="
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/exe-jobs.cmake")
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|x86_64)$")
+    set(exe_jobs_x86 ON)
+endif()
+add_test(NAME test-exe-jobs-errors
+         COMMAND ${CMAKE_COMMAND}
+                 "-DCASE=errors"
+                 "-DTSLANG=$<TARGET_FILE:tslang>"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/exe-jobs-errors"
+                 "-DX86=${exe_jobs_x86}"
+                 "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
+                 "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                 "-DOPT=${async_without_collector_opt}"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/exe-jobs.cmake")
 
 # GitHub #1144 item 7c: --emit=exe compiles the .ts modules a program imports and links them - see
 # exe-imports.cmake. The options are async-without-collector's: a release or a debug build alike.
