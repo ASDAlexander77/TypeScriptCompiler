@@ -9885,6 +9885,10 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             {
                 ss << "\nif (typeof a == 'class') {\nif ((<Opaque>a) === null) return 0;\nconst cn = __class_number(a);"
                       "\nif (cn != null) return (<(o: Opaque) => number>cn)(<Opaque>a);\n}";
+                // ...and the object behind an interface value, asked as itself. (Not in the function that is inlined, below: a
+                // box a loop makes and reads back was no more left out)
+                ss << "\nif (typeof a == 'interface') return __" << stows(isSplit ? restName : helperName)
+                   << "<T>(__interface_object_box(<TYPE_ANY_INTERFACE_ALIAS>b));";
                 // an object literal's (`const o: any = { valueOf() { return 1; } }`, #1902)
                 if (withObjectValueOf)
                 {
@@ -9925,10 +9929,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         if (isSplit)
         {
             ss << S("function __") << stows(helperName) << S("<T>(a: any) : T {\nconst b = a;\n");
-            // (an interface value: the object behind it, asked as itself. Here, and not in the other function, which would call
-            // itself: -mm=own takes what a function gives itself for kept)
-            ss << S("if (typeof a == 'number') return a;\nif (typeof a == 's32') return a;\nif (typeof a == 'interface') return __")
-               << stows(restName) << S("<T>(__interface_object_box(<TYPE_ANY_INTERFACE_ALIAS>b));\nreturn __");
+            ss << S("if (typeof a == 'number') return a;\nif (typeof a == 's32') return a;\nreturn __");
             ss << stows(restName) << S("<T>(b);\n}\n");
         }
 
