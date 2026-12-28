@@ -397,12 +397,13 @@ TsType TypeMapper::mapRecordParameter(clang::QualType type)
 }
 
 // The targets whose C ABI tslang passes records by value with, and returns them with
-// (TargetInfo::cRecordAbi): x86-64 (MSVC's and SysV), AArch64 but Windows', WebAssembly
+// (TargetInfo::cRecordAbi): x86-64 (MSVC's and SysV), 32-bit x86 (MSVC's and Linux'), AArch64 but Windows',
+// WebAssembly
 static bool hasCRecordAbi(const clang::ASTContext &context)
 {
     const auto &triple = context.getTargetInfo().getTriple();
     return triple.getArch() == llvm::Triple::x86_64 || (triple.getArch() == llvm::Triple::aarch64 && !triple.isOSWindows()) ||
-           triple.isWasm();
+           (triple.getArch() == llvm::Triple::x86 && (triple.isKnownWindowsMSVCEnvironment() || triple.isOSLinux())) || triple.isWasm();
 }
 
 TsType TypeMapper::mapCRecord(clang::QualType type)

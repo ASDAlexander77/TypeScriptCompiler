@@ -8426,8 +8426,14 @@ endif()
 # x86-64 eightbytes in SSE and general purpose registers, the stack when they don't all remain;
 # MSVC x64 integers of 8 bytes, else pointers to copies and a hidden result pointer; AAPCS64
 # floating-point records in their registers; WebAssembly pointers to copies; 32-bit ARM (soft-float, as
-# Android's armeabi-v7a) results of up to 4 bytes in r0, larger ones through a hidden pointer, arguments as words
-set(crecord_triples x86_64-unknown-linux-gnu x86_64-pc-windows-msvc aarch64-unknown-linux-gnu wasm32-unknown-emscripten armv7a-linux-androideabi29)
+# Android's armeabi-v7a) results of up to 4 bytes in r0, larger ones through a hidden pointer, arguments as words;
+# 32-bit x86 arguments on the stack, results of 1, 2, 4 and 8 bytes in registers under MSVC and none on Linux (#2623)
+set(crecord_triples x86_64-unknown-linux-gnu x86_64-pc-windows-msvc aarch64-unknown-linux-gnu wasm32-unknown-emscripten armv7a-linux-androideabi29
+    i686-pc-windows-msvc i686-unknown-linux-gnu)
+set(crecord_expected_i686-pc-windows-msvc
+    "declare i64 @rec_vec2\\(float, float\\).*declare void @rec_vec3\\(ptr sret\\(\\{ float, float, float \\}\\) align 4, float, float, float\\).*declare void @rec_double2\\(ptr sret\\(\\{ double, double \\}\\) align 8, double, double\\).*declare i32 @rec_float1\\(float\\).*declare i8 @rec_byte1\\(i8 zeroext\\).*declare float @rec_vec2_weigh\\(ptr byval\\(\\{ float, float \\}\\) align 4\\).*declare double @rec_double2_weigh\\(ptr byval\\(\\{ double, double \\}\\) align 4\\)")
+set(crecord_expected_i686-unknown-linux-gnu
+    "declare void @rec_vec2\\(ptr sret\\(\\{ float, float \\}\\) align 4, float, float\\).*declare void @rec_double2\\(ptr sret\\(\\{ double, double \\}\\) align 4, double, double\\).*declare void @rec_float1\\(ptr sret\\(\\{ float \\}\\) align 4, float\\).*declare void @rec_byte1\\(ptr sret\\(\\{ i8 \\}\\) align 1, i8 zeroext\\).*declare i32 @rec_byte1_weigh\\(ptr byval\\(\\{ i8 \\}\\) align 4\\)")
 set(crecord_expected_x86_64-unknown-linux-gnu
     "declare \\{ <2 x float>, float \\} @rec_vec3\\(float, float, float\\).*declare i64 @rec_ivec2\\(i32, i32\\).*declare void @rec_float5\\(ptr sret\\(\\{ float, float, float, float, float \\}\\) align 4, float\\).*declare float @rec_vec3_weigh\\(<2 x float>, float\\).*declare double @rec_after_doubles\\(double, double, double, double, double, double, double, ptr byval\\(\\{ double, double \\}\\) align 8, double\\)")
 set(crecord_expected_x86_64-pc-windows-msvc
@@ -8454,9 +8460,9 @@ add_test(NAME test-compile-crecord-function-value
 set_tests_properties(test-compile-crecord-function-value
                      PROPERTIES PASS_REGULAR_EXPRESSION "error: a C function taking or returning a record by value can only be called, not used as a value: 'rec_vec3'"
                                 FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
-# a target whose C ABI for records isn't done (32-bit x86): an error, not a wrong call
+# a target whose C ABI for records isn't done (Windows on ARM): an error, not a wrong call
 add_test(NAME test-compile-crecord-unsupported-target
-         COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=none -mtriple=i686-pc-linux-gnu
+         COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=none -mtriple=aarch64-pc-windows-msvc
                  "${PROJECT_SOURCE_DIR}/test/tester/crecord/record_unsupported_target.ts"
                  -o "${CMAKE_CURRENT_BINARY_DIR}/crecord-unsupported-target.obj")
 set_tests_properties(test-compile-crecord-unsupported-target
