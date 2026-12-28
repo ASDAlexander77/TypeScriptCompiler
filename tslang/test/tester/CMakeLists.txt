@@ -12651,6 +12651,133 @@ if (NOT TSLANG_TEST_DEBUG_CRT_TREE)
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/borrow-facts-defaultlib.cmake")
     set_tests_properties(test-borrow-facts-defaultlib PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
 endif()
+# An executable that takes the default library's keys adapters and uses no Date has nothing of Date in it (about 115 KB of a
+# program). Against a release library: not in a Debug tree, as test-borrow-facts-defaultlib
+# (the name is what the workflows require a default library by: see error-adapters-defaultlib.cmake)
+if (NOT TSLANG_TEST_DEBUG_CRT_TREE)
+    foreach(error_adapters_mm gc rc none)
+        set(error_adapters_test test-compile-${error_adapters_mm}-defaultlib-error-adapters-numbers)
+        add_test(NAME ${error_adapters_test}
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DMM=${error_adapters_mm}"
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}/test/tester/error-adapters"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/error-adapters-numbers-${error_adapters_mm}"
+                         "-DLLVM_BIN=${LLVM_TOOLS_BINARY_DIR}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/error-adapters-numbers.cmake")
+        set_tests_properties(${error_adapters_test} PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    endforeach()
+endif()
+# An executable takes the keys adapters of the default library's Error classes from the library (--default-lib-adapters),
+# and does what it does with its own. Against a release library: not in a Debug tree, as test-borrow-facts-defaultlib
+if (NOT TSLANG_TEST_DEBUG_CRT_TREE)
+    # add_error_adapters_test(<name> <case> <memory model> [<-D...>])
+    function(add_error_adapters_test name case mm)
+        set(error_adapters_test test-compile-${mm}-defaultlib-error-adapters-${name})
+        add_test(NAME ${error_adapters_test}
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DCASE=${case}"
+                         "-DMM=${mm}"
+                         ${ARGN}
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DTSLANG_BIN=${CMAKE_BINARY_DIR}/bin"
+                         "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}/test/tester/error-adapters"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/error-adapters-${name}-${mm}"
+                         "-DLLVM_BIN=${LLVM_TOOLS_BINARY_DIR}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/error-adapters-defaultlib.cmake")
+        set_tests_properties(${error_adapters_test} PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    endfunction()
+
+    foreach(error_adapters_mm gc rc none)
+        foreach(error_adapters_case ir x86 run own-names no-marker missing-one jit-unchanged)
+            add_error_adapters_test(${error_adapters_case} ${error_adapters_case} ${error_adapters_mm})
+        endforeach()
+        # what programs do with an error held in an any, not optimized and optimized
+        foreach(error_adapters_program every_error subclass valueof merged import_main elsewhere_main base_only_main base_only_program
+                rc_loop write_loop refused_loop)
+            foreach(error_adapters_opt 0 3)
+                add_error_adapters_test(${error_adapters_program}-o${error_adapters_opt} same ${error_adapters_mm}
+                    "-DPROGRAM=${error_adapters_program}" "-DOPT=${error_adapters_opt}")
+            endforeach()
+        endforeach()
+        foreach(error_adapters_opt 0 3)
+            add_error_adapters_test(object_main-o${error_adapters_opt} same ${error_adapters_mm}
+                -DPROGRAM=object_main -DLINKED=object_reader "-DOPT=${error_adapters_opt}")
+        endforeach()
+    endforeach()
+
+    # What the library's adapters give back under rc is freed once, and not before it is used last: on a heap that sees
+    # it, which a Windows program is linked with (guard-heap.c), and by the peak memory mimalloc says.
+    if (WIN32)
+        add_library(guard-heap OBJECT guard-heap.c)
+        foreach(error_adapters_fault release retain)
+            add_library(error-adapters-fault-${error_adapters_fault} OBJECT error-adapters-fault.c)
+        endforeach()
+        target_compile_definitions(error-adapters-fault-release PRIVATE FAULT=-1)
+        target_compile_definitions(error-adapters-fault-retain PRIVATE FAULT=1)
+        # Copied, as <target>.o: the build is packed for the workflow's test jobs without its *.obj, which nothing else
+        # there reads (cmake-test-release-win.yml)
+        set(error_adapters_objects "${CMAKE_CURRENT_BINARY_DIR}/error-adapters-objects")
+        set(error_adapters_copies "")
+        foreach(error_adapters_object guard-heap error-adapters-fault-release error-adapters-fault-retain)
+            add_custom_command(OUTPUT "${error_adapters_objects}/${error_adapters_object}.o"
+                COMMAND ${CMAKE_COMMAND} -E make_directory "${error_adapters_objects}"
+                COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_OBJECTS:${error_adapters_object}>
+                        "${error_adapters_objects}/${error_adapters_object}.o"
+                DEPENDS ${error_adapters_object} $<TARGET_OBJECTS:${error_adapters_object}>
+                VERBATIM)
+            list(APPEND error_adapters_copies "${error_adapters_objects}/${error_adapters_object}.o")
+        endforeach()
+        add_custom_target(error-adapters-objects ALL DEPENDS ${error_adapters_copies})
+        add_dependencies(error-adapters-objects guard-heap error-adapters-fault-release error-adapters-fault-retain)
+
+        add_error_adapters_test(memory memory rc)
+        foreach(error_adapters_program every_error subclass import_main rc_loop write_loop refused_loop)
+            add_error_adapters_test(heap-${error_adapters_program} heap rc
+                "-DPROGRAM=${error_adapters_program}" -DOPT=0 "-DGUARD_HEAP=${error_adapters_objects}/guard-heap.o")
+        endforeach()
+        foreach(error_adapters_program write_loop refused_loop)
+            add_error_adapters_test(heap-${error_adapters_program}-o3 heap rc
+                "-DPROGRAM=${error_adapters_program}" -DOPT=3 "-DGUARD_HEAP=${error_adapters_objects}/guard-heap.o")
+        endforeach()
+        add_error_adapters_test(heap-sees heap-sees rc
+            -DOPT=0
+            "-DGUARD_HEAP=${error_adapters_objects}/guard-heap.o"
+            "-DFAULT_RELEASE=${error_adapters_objects}/error-adapters-fault-release.o"
+            "-DFAULT_RETAIN=${error_adapters_objects}/error-adapters-fault-retain.o")
+    endif()
+endif()
+# What an array's `length` written through any takes: a number of any kind, and what makes one, an object with a valueOf
+# too. Run against the real default library (whose Date is one), and its output compared.
+foreach(any_length_test any_array_length_kinds any_array_length_objects)
+foreach(any_length_mm gc rc none)
+    foreach(any_length_mode jit compile)
+        add_test(NAME test-${any_length_mode}-${any_length_mm}-defaultlib-${any_length_test}
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DMODE=${any_length_mode}"
+                         "-DMM=${any_length_mm}"
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DTSLANG_BIN=${CMAKE_BINARY_DIR}/bin"
+                         "-DTEST=${CMAKE_CURRENT_SOURCE_DIR}/defaultlib/${any_length_test}.ts"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/${any_length_test}-${any_length_mm}-${any_length_mode}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DLLVM_LIB=${defaultlib_collector_llvm_lib}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         "-DOPT=${defaultlib_collector_opt}"
+                         "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
+        set_tests_properties(test-${any_length_mode}-${any_length_mm}-defaultlib-${any_length_test} PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    endforeach()
+endforeach()
+endforeach()
 # The same site is a stack site where nothing counts, and a heap site where a Shared count would see it.
 foreach(stack_case "gc|stack" "none|stack" "rc|heap: shared-handle" "own|heap: shared-handle")
     string(FIND "${stack_case}" "|" stack_sep)

@@ -776,6 +776,30 @@ static std::string anyAdapterNameOf(mlir::Operation *op, StringRef adaptersAttrN
     return std::string();
 }
 
+// a type's keys adapter (TYPE_DESCR_KEYS): the module's own, or the default library's (ANY_KEYS_LIBRARY_ADAPTERS_ATTR_NAME),
+// declared here as nothing before the lowering names it. Only its address is taken, so its type says nothing.
+static std::string keysAdapterNameOf(LLVMCodeHelper &ch, mlir::Operation *op, mlir::Type descriptorType)
+{
+    auto name = anyAdapterNameOf(op, ANY_KEYS_ADAPTERS_ATTR_NAME, descriptorType);
+    auto parentModule = op->getParentOfType<mlir::ModuleOp>();
+    if (!name.empty() || !parentModule)
+    {
+        return name;
+    }
+
+    auto adapters = parentModule->getAttrOfType<mlir::DictionaryAttr>(ANY_KEYS_LIBRARY_ADAPTERS_ATTR_NAME);
+    auto adapterName = adapters ? adapters.getAs<mlir::StringAttr>(std::to_string(MLIRHelper::hashOfType(descriptorType)))
+                                : mlir::StringAttr();
+    if (!adapterName)
+    {
+        return name;
+    }
+
+    ch.getOrInsertFunction(adapterName.getValue(),
+                           LLVM::LLVMFunctionType::get(LLVM::LLVMVoidType::get(op->getContext()), {}, false));
+    return adapterName.getValue().str();
+}
+
 class TypeDescriptorOpLowering : public TsLlvmPattern<mlir_ts::TypeDescriptorOp>
 {
   public:
@@ -832,7 +856,7 @@ class TypeDescriptorOpLowering : public TsLlvmPattern<mlir_ts::TypeDescriptorOp>
         auto shareRoutineName = orl.getOrCreateShareRoutine(descriptorType);
 
         auto callRoutineName = anyAdapterNameOf(op, ANY_CALL_ADAPTERS_ATTR_NAME, descriptorType);
-        auto keysRoutineName = anyAdapterNameOf(op, ANY_KEYS_ADAPTERS_ATTR_NAME, descriptorType);
+        auto keysRoutineName = keysAdapterNameOf(ch, op, descriptorType);
 
         rewriter.replaceOp(op, ch.getOrCreateTypeDescriptorName(descriptorType, name,
                                                                TypeOfOpHelper::typeKindFromName(name),
@@ -12102,7 +12126,9 @@ static LogicalResult cleanupUnrealizedConversionCast(mlir::ModuleOp &module)
 // char array, NUL included, so its bytes sit in the object file where the symbol points.
 // ExportFixPass makes it dllexport on Windows, so the JIT finds it in the default library's DLL.
 // The module's own facts for importers' --own-facts (SHARED_LIB_OWN_OBJECT_FACTS) are made the same way.
-static void emitBorrowFacts(mlir::ModuleOp m, llvm::StringRef attrName = SHARED_LIB_BORROW_FACTS_ATTR_NAME)
+// So is the default library's keys-adapter marker (SHARED_LIB_KEYS_CONTRACT), but not `exported`: it is read from the
+// static library's file alone, and every program linked with that library would export it.
+static void emitBorrowFacts(mlir::ModuleOp m, llvm::StringRef attrName = SHARED_LIB_BORROW_FACTS_ATTR_NAME, bool exported = true)
 {
     auto facts = m->getAttrOfType<mlir::ArrayAttr>(attrName);
     if (!facts)
@@ -12120,7 +12146,10 @@ static void emitBorrowFacts(mlir::ModuleOp m, llvm::StringRef attrName = SHARED_
     auto arrayType = LLVM::LLVMArrayType::get(builder.getI8Type(), text.size());
     auto globalOp = builder.create<LLVM::GlobalOp>(m.getLoc(), arrayType, /*isConstant=*/true, LLVM::Linkage::External,
                                                    name, builder.getStringAttr(text));
-    globalOp.setSection(llvm::StringRef(DLL_EXPORT));
+    if (exported)
+    {
+        globalOp.setSection(llvm::StringRef(DLL_EXPORT));
+    }
 }
 
 // A program that sets a timer (setTimeout, setInterval) runs the timers' callbacks after main returns, in time order
@@ -12793,6 +12822,7 @@ void TypeScriptToLLVMLoweringPass::runOnOperation()
 
     emitBorrowFacts(m);
     emitBorrowFacts(m, SHARED_LIB_OWN_OBJECT_FACTS_ATTR_NAME);
+    emitBorrowFacts(m, SHARED_LIB_KEYS_CONTRACT_ATTR_NAME, /*exported=*/false);
 
     LLVM_DEBUG(llvm::dbgs() << "\n!! AFTER DUMP: \n" << m << "\n";);
 

@@ -76,6 +76,7 @@ namespace Dump
 CompileOptions prepareOptions();
 void readBorrowFacts(CompileOptions &);
 void readOwnFacts(CompileOptions &);
+void readLibraryKeysAdapters(CompileOptions &);
 void addOwnFactsOfObject(std::string &facts, std::vector<std::string> &files, const std::string &objectFile);
 std::string getDefaultOutputFileName(enum Action);
 std::string getDefaultExt(enum Action);
@@ -279,6 +280,11 @@ cl::opt<bool> processHeap("process-heap", cl::desc("Windows: allocate from the p
 cl::list<std::string> ownFacts{"own-facts", cl::desc("Objects (or static libraries) of the modules this one imports, compiled under -mm=own and linked with it: their ownership facts are trusted for calls into them. (used with -mm=own)"), cl::ZeroOrMore, cl::MiscFlags::CommaSeparated, cl::cat(TypeScriptCompilerBuildCategory)};
 
 cl::opt<bool> noDefaultLib("no-default-lib", cl::desc("Disable loading default lib"), cl::init(false), cl::cat(TypeScriptCompilerCategory));
+cl::opt<enum DefaultLibAdapters> defaultLibAdapters("default-lib-adapters", cl::desc("The functions that read an error held in a value of type 'any' by key: taken from the static default library, or generated in the program, which compiles slower"),
+                                       cl::values(clEnumValN(DefaultLibAdaptersAuto, "auto", "taken with --emit=exe, generated otherwise (default)")),
+                                       cl::values(clEnumValN(DefaultLibAdaptersOn, "on", "taken: the build links the static default library with the output. Not with --emit=jit or --emit=dll")),
+                                       cl::values(clEnumValN(DefaultLibAdaptersOff, "off", "generated")),
+                                       cl::init(DefaultLibAdaptersAuto), cl::cat(TypeScriptCompilerCategory));
 cl::opt<bool> enableBuiltins("builtins", cl::desc("Builtin functionality (needed if Default lib is not provided)"), cl::init(true), cl::cat(TypeScriptCompilerCategory));
 cl::opt<bool> entryPoint("entry-point", cl::desc("This file holds the program's entry point, so give it a 'main' even when its root only declares and initializes variables. Implied by --emit=jit and --emit=exe; pass it for the program's own file when building with --emit=obj and linking yourself, and leave it off for the libraries linked beside it"), cl::init(false), cl::cat(TypeScriptCompilerCategory));
 cl::opt<bool> appendGCtorsToMethod("gctors-as-method", cl::desc("Creeate method (" MLIR_GCTORS ") to initialize Static Objects instead of Global Constructors (gctors)"), cl::init(false), cl::cat(TypeScriptCompilerCategory));
@@ -922,6 +928,14 @@ int main(int argc, char **argv)
         }
     }
 
+    // neither links the static default library: the JIT loads its DLL, and a DLL is linked with it
+    if (defaultLibAdapters == DefaultLibAdaptersOn && (emitAction == Action::RunJIT || emitAction == Action::BuildDll))
+    {
+        llvm::WithColor::error(llvm::errs(), "tslang") << "--default-lib-adapters=on is not supported with --emit="
+                                                       << (emitAction == Action::RunJIT ? "jit" : "dll") << "\n";
+        return -1;
+    }
+
     // Before program arguments existed a second positional was an error; keep it one wherever
     // nothing would receive it
     if (!programArgs.empty() && (emitAction != Action::RunJIT || newVSCodeFolder || newCMakeFolder || installDefaultLibCmd))
@@ -1012,6 +1026,7 @@ int main(int argc, char **argv)
     }
 
     readBorrowFacts(compileOptions);
+    readLibraryKeysAdapters(compileOptions);
     readOwnFacts(compileOptions);
 
     // what --jit-native links is the objects the cache keeps

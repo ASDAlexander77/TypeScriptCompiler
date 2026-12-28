@@ -8,6 +8,7 @@
 
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -170,6 +171,9 @@ struct CompileOptions
     std::string importedOwnFacts;
     // the files they were read from: a JIT cache entry depends on them
     std::vector<std::string> importedOwnFactsFiles;
+    // The keys adapters (`.any_keys_<hash><type>`) the static default library this program is linked with defines, by
+    // symbol: its Error classes' are taken from it (readLibraryKeysAdapters). Empty: every adapter is generated.
+    std::set<std::string> libraryKeysAdapters;
     // an import led back to a file still being generated: the modules in the cycle cannot be
     // compiled one by one (the JIT cache then compiles the program as one module)
     bool importCycle = false;

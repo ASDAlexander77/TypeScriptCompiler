@@ -22614,6 +22614,21 @@ class MLIRGenImpl
     // the adapters of the types boxed while the module's statements were made
     void makePendingAnyKeysAdapters(const GenContext &genContext);
 
+    // the symbol makeAnyKeysAdapter's adapter of a class has
+    std::string anyKeysAdapterSymbolName(mlir::Type type);
+
+    // whether `type` is an Error class of the default library whose keys adapter the program takes from the library
+    // (CompileOptions::libraryKeysAdapters), not makes
+    bool takeLibraryKeysAdapter(mlir::Type type);
+
+    // the member tables that an adapter made here would have asked for (requestMemberTable), and one taken from the
+    // library does not by itself: without them a subclass of TypeError or RangeError was read by its base's keys
+    void requestMemberTablesOfTakenAdapter();
+
+    // the module that defines Error is the default library's: its Error classes' adapters, and the marker by which a
+    // program's compiler knows it can take them
+    void makeLibraryErrorAdapters(mlir::Location location, const GenContext &genContext);
+
     // `[Function: name]` of a function value whose function is known at run time only (#2186): asked of a function made at
     // the end of the module, which compares it with each function the module takes as a value
     static constexpr const char *FUNCTION_NAME_TEXT = ".function_name_text";

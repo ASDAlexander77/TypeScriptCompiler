@@ -2,7 +2,7 @@
 //
 //   node run_tests.mjs [options] [filter]
 //
-//   --suite=tester,defaultlib  which tests (default: both)
+//   --suite=tester,defaultlib,error-adapters  which tests (default: all)
 //                                tester      the tester's tests (tslang/test/tester/tests), as
 //                                            test-runner builds them: --no-default-lib. A test passes
 //                                            when its program exits with 0 and prints "done.".
@@ -10,6 +10,11 @@
 //                                            linked with the wasm default library, as its tests.ps1 runs
 //                                            them: a test passes when it prints "ALL DONE", writes
 //                                            nothing to stderr and exits with 0.
+//                                error-adapters  a program that throws, linked with the wasm default library: it has to
+//                                            take the keys adapter of Error from the library (--default-lib-adapters).
+//                                            wasm-ld makes a symbol nothing defines an import, so the program links
+//                                            and runs without it: none of its imports may be an adapter. Not under
+//                                            own, which makes no adapters.
 //   --triple=wasm32,wasm64     targets (default: both). `emscripten` too, not by default: wasm32-pc-emscripten,
 //                              linked by tslang itself into a standalone program (Emscripten's sysroot and the
 //                              default library's scripts/build_emscripten.* build) and run under Node's WASI
@@ -52,7 +57,7 @@ import { repo, makeSuites, loadSkips, skipReason, runProcess, lastLines, firstLi
 const here = path.dirname(fileURLToPath(import.meta.url));
 
 const options = {
-    suite: ["tester", "defaultlib"], triple: ["wasm32", "wasm64"], mm: ["none", "rc", "own"], debug: false,
+    suite: ["tester", "defaultlib", "error-adapters"], triple: ["wasm32", "wasm64"], mm: ["none", "rc", "own"], debug: false,
     jobs: os.cpus().length, out: path.join(here, "out"), timeout: 60, filter: null,
 };
 for (const arg of process.argv.slice(2))
@@ -81,6 +86,7 @@ for (const arg of process.argv.slice(2))
 const hostTests = {
     defaultlib: /^(date_|fs|process|regex|exec_index|match_object|string_(match|normalize|locale|toLocale)|number_|print(Float|Int)|json(_read|_index)?\.|atomics|thread_|worker_|message_queue|shared_array_buffer|sleep|promise|math|temporal_|error_|catch_library|uri|typed_array_float16|finalization|weakref)/,
     tester: /^(00)?(async|await|promise|for_await|top_level_await|try_|catch|throw|main_argc|number_text|print)/,
+    "error-adapters": /./,
 };
 
 if (options.mm.includes("gc"))
@@ -127,6 +133,30 @@ if (options.triple.includes("emscripten"))
 const skips = loadSkips(path.join(here, "wasm_skips.txt"), (x) => x.startsWith("wasm") || x.startsWith("emscripten"));
 const suites = makeSuites(options.defaultLibRepo);
 
+// The module when its code is made (--print-after) says that the adapter is declared, so taken; without it a program that
+// makes its own, and so imports none, would pass.
+const keysAdapter = /[.]any_keys_\d+</;
+suites["error-adapters"] = {
+    dir: path.join(repo, "tslang/test/tester/error-adapters"),
+    files: () => ["throw.ts"],
+    compileArgs: ["--nowarn", "--default-lib-adapters=auto", "--print-after=pre-isel-intrinsic-lowering"],
+    marker: (source, leg) => leg.mm === "own" ? "own makes no keys adapters" : null,
+    passed: suites.defaultlib.passed,
+    checkBuilt: (compiled, wasm) =>
+    {
+        const lines = (compiled.stdout + compiled.stderr).split(/\r?\n/).filter((line) => /^(define|declare) /.test(line) && keysAdapter.test(line));
+        if (!lines.some((line) => line.startsWith("declare ") && line.includes("<!ts.class<Error,")))
+        {
+            return "the keys adapter of Error is not taken from the default library";
+        }
+
+        const made = lines.find((line) => line.startsWith("define "));
+        if (made) return `a keys adapter is made in the program: ${made}`;
+        const missing = WebAssembly.Module.imports(new WebAssembly.Module(fs.readFileSync(wasm))).find((i) => keysAdapter.test(i.name));
+        return missing ? `the program imports ${missing.module}.${missing.name}: the default library has not got it` : null;
+    },
+};
+
 // the environment the compiler looks the default library up in, and nothing of the user's own lib paths
 const compileEnv = { DEFAULT_LIB_PATH: defaultLibPath, GC_LIB_PATH: "", LLVM_LIB_PATH: "", TSLANG_LIB_PATH: "" };
 const buildArgs = options.debug ? ["--di", "--opt_level=0"] : ["--opt"];
@@ -134,11 +164,15 @@ const buildArgs = options.debug ? ["--di", "--opt_level=0"] : ["--opt"];
 const legs = [];
 for (const suiteName of options.suite)
 {
-    if (!suites[suiteName]) { console.error(`unknown suite ${suiteName}: tester or defaultlib`); process.exit(2); }
+    if (!suites[suiteName]) { console.error(`unknown suite ${suiteName}: ${Object.keys(suites).join(", ")}`); process.exit(2); }
     for (const triple of options.triple)
+    {
+        // compiled to an object there (runOneEmscriptenPthread), which makes its own adapters by default: nothing to check
+        if (suiteName === "error-adapters" && triple === "emscripten-pthread") continue;
         for (const mm of options.mm)
             legs.push({ suiteName, suite: suites[suiteName], target: triple, triple, mm, linux: false,
                         name: `${suiteName}-${triple}-${mm}${options.debug ? "-debug" : ""}` });
+    }
 }
 
 const jobs = [];
@@ -251,6 +285,10 @@ const runOne = async ({ leg, file, outDir }) =>
     {
         return compileFailure({ leg, file, outDir }, source, firstLines(compiled.stderr + compiled.stdout, 6));
     }
+
+    // (before Node 24 a wasm64 module cannot be read either)
+    const wrong = canRun(leg) && leg.suite.checkBuilt?.(compiled, wasm);
+    if (wrong) return { leg: leg.name, file, status: "FAIL", detail: wrong };
 
     if (!canRun(leg))
     {

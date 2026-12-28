@@ -1668,6 +1668,8 @@ namespace mlirgen
                 }
             });
 
+            newClassPtr->fromDefaultLib = newClassPtr->isDeclaration && isGeneratingDefaultLib();
+
             getClassesMap().insert({namePtr, newClassPtr});
             fullNameClassesMap.insert(fullNamePtr, newClassPtr);
             moduleClasses.push_back(newClassPtr);
