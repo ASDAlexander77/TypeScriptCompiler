@@ -967,6 +967,8 @@ class OwnershipSignaturePass : public mlir::PassWrapper<OwnershipSignaturePass, 
     // interface. Only mlirGenInstanceOfThroughVTable builds a call through it. Neither destroys
     // anything.
     static bool isInstanceOfSlot(mlir::Operation *def);
+    // a class's function that gives an object's number (ts.ActualClassNumber, #2617)
+    static bool isClassNumberSlot(mlir::Operation *def);
 
     // Is every use of this function value the callee of a call - through `ts.GetMethod`, with
     // `ts.GetThis` reading the object beside it?

@@ -8508,6 +8508,16 @@ namespace mlirgen
             return V(builder.create<mlir_ts::ActualClassKeysOp>(location, getOpaqueType(), V(object)));
         }
 
+        // `__class_number(o)` of the `any` to number helper (castPrimitiveTypeFromAny): the function that gives the number
+        // of an object of the class `o` actually is, or null
+        if (callExpr == SyntaxKind::Identifier && MLIRHelper::getName(callExpr.as<Identifier>()) == ".class_number"
+            && callExpression->arguments.size() == 1)
+        {
+            auto object = mlirGen(callExpression->arguments.front(), genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(object)
+            return V(builder.create<mlir_ts::ActualClassNumberOp>(location, getOpaqueType(), V(object)));
+        }
+
         // `__interface_object_box(o)` of an interface's keys adapter (makeAnyKeysAdapter): the object it holds, as `any`
         if (callExpr == SyntaxKind::Identifier && MLIRHelper::getName(callExpr.as<Identifier>()) == ".interface_object_box"
             && callExpression->arguments.size() == 1)

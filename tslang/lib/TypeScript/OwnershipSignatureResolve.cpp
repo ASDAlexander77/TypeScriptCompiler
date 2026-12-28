@@ -456,6 +456,23 @@ namespace own_signature
             callees.instanceOf = true;
             return;
         }
+        else if (isClassNumberSlot(def))
+        {
+            // the number of an object an `any` holds (`<number>a`), given by its class's function (MEMBERS_HEADER_NUMBER):
+            // one of those of this module's classes. (A class of another module has one too, not seen here: it is taken to
+            // give a number and change nothing the caller reads, as a valueOf does)
+            callees.known = true;
+            for (auto &function : functions)
+            {
+                if (function.getKey().starts_with(".number_of_class<"))
+                {
+                    callees.known = addDefined(mlir::StringAttr::get(def->getContext(), function.getKey()), callees) && callees.known;
+                }
+            }
+
+            callees.instanceOf = callees.funcs.empty();
+            return;
+        }
         else if (auto symbol = fieldFunctions.of(def))
         {
             callees.known = addDefined(symbol, callees);
@@ -759,6 +776,12 @@ namespace own_signature
         callees.known = callees.known && llvm::all_of(callees.funcs, [&](mlir_ts::FuncOp funcOp) {
                             return !callableFromOutside(funcOp, exportsClosed) || overriddenOnlyHere(funcOp);
                         });
+    }
+
+    bool OwnershipSignaturePass::isClassNumberSlot(mlir::Operation *def)
+    {
+        auto castOp = mlir::dyn_cast_or_null<mlir_ts::CastOp>(def);
+        return castOp && castOp.getIn().getDefiningOp<mlir_ts::ActualClassNumberOp>();
     }
 
     bool OwnershipSignaturePass::isInstanceOfSlot(mlir::Operation *def)

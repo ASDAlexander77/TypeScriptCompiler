@@ -3217,7 +3217,16 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             className && (isa<mlir_ts::NumberType>(type) || isa<mlir::IntegerType, mlir::FloatType>(type)))
         {
             auto classInfo = getClassInfoByFullName(className.getValue());
-            if (classInfo && classInfo->findMethod("valueOf"))
+            // (its [Symbol.toPrimitive] is asked before it: castViaToPrimitive, which gives a number)
+            if (classInfo && classInfo->findMethod(SYMBOL_TO_PRIMITIVE))
+            {
+                if (!isa<mlir_ts::NumberType>(type))
+                {
+                    CAST_A(number, location, getNumberType(), value, genContext);
+                    return cast(location, type, number, genContext, disableStrictNullCheck);
+                }
+            }
+            else if (classInfo && classInfo->findMethod("valueOf"))
             {
                 auto result = mlirGenCallThisMethod(location, value, "valueOf", undefined, undefined, genContext);
                 EXIT_IF_FAILED_OR_NO_VALUE(result)
@@ -9667,65 +9676,6 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
 
     ValueOrLogicalResult MLIRGenImpl::castPrimitiveTypeFromAny(mlir::Location location, mlir::Type type, mlir::Value value, const GenContext &genContext)
     {
-        // the classes of the program whose valueOf gives a number, so far: a number of an `any` holding one is its
-        // valueOf's (#1837). The helper is named by how many there are, so a later cast, which knows more of them,
-        // makes its own
-        SmallVector<mlir::Type> valueOfClasses;
-        // (of them, by index, those asked by their [Symbol.toPrimitive]("number"): a cast to a number)
-        llvm::SmallDenseSet<size_t> toPrimitiveClasses;
-        if (mlir::isa<mlir_ts::NumberType>(type))
-        {
-            for (auto &classInfo : moduleClasses)
-            {
-                if (!classInfo || !classInfo->classType || !classInfo->hasRTTI || classInfo->isValue || classInfo->isCppVTable
-                    || classInfo->isDynamicImport || !fullNameGlobalsMap.count(concat(classInfo->fullName, RTTI_NAME)))
-                {
-                    continue;
-                }
-
-                // ([Symbol.toPrimitive] is asked before it, where a number is among what it gives, #2174)
-                if (auto toPrimitiveIndex = classInfo->getMethodIndex(SYMBOL_TO_PRIMITIVE); toPrimitiveIndex >= 0)
-                {
-                    auto &toPrimitive = classInfo->methods[toPrimitiveIndex];
-                    auto givesNumber = [&](mlir::Type given) {
-                        return isa<mlir_ts::NumberType, mlir::IntegerType, mlir::FloatType>(mth.stripLiteralType(given));
-                    };
-                    if (!toPrimitive.isStatic && toPrimitive.funcType && toPrimitive.funcType.getNumResults() == 1
-                        && !llvm::is_contained(valueOfClasses, classInfo->classType))
-                    {
-                        auto given = toPrimitive.funcType.getResult(0);
-                        auto unionType = dyn_cast<mlir_ts::UnionType>(given);
-                        if (unionType ? llvm::any_of(unionType.getTypes(), givesNumber) : givesNumber(given))
-                        {
-                            toPrimitiveClasses.insert(valueOfClasses.size());
-                            valueOfClasses.push_back(classInfo->classType);
-                        }
-                    }
-
-                    continue;
-                }
-
-                auto methodIndex = classInfo->getMethodIndex("valueOf");
-                if (methodIndex < 0)
-                {
-                    continue;
-                }
-
-                auto &methodInfo = classInfo->methods[methodIndex];
-                // (a number of any kind: `valueOf() { return 3; }` gives an s32, #1902)
-                if (methodInfo.isStatic || !methodInfo.funcType || methodInfo.funcType.getNumResults() != 1
-                    || !isa<mlir_ts::NumberType, mlir::IntegerType, mlir::FloatType>(mth.stripLiteralType(methodInfo.funcType.getResult(0)))
-                    || methodInfo.funcType.getNumInputs() != 1
-                    || llvm::is_contained(valueOfClasses, classInfo->classType))
-                {
-                    continue;
-                }
-
-                valueOfClasses.push_back(classInfo->classType);
-            }
-
-        }
-
         // info, we add "_" extra as scanner append "_" in front of "__";
         auto withObjectValueOf = mlir::isa<mlir_ts::NumberType>(type) && compileOptions.memoryModel != MemoryModelOwn
                                  && unboxObjectValueOfDepth == 0;
@@ -9734,8 +9684,8 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         auto inTwoParts = withObjectValueOf
                           || (mlir::isa<mlir_ts::NumberType>(type) && compileOptions.memoryModel == MemoryModelOwn
                               && unboxObjectValueOfDepth == 0);
-        auto helperName = (valueOfClasses.empty() ? std::string("unbox") : "unbox_vo" + std::to_string(valueOfClasses.size()))
-                          + (withObjectValueOf ? "_o" : inTwoParts ? "_s" : "");
+        // (the helper's body is the same in every module: one of a name is kept of a program's, whichever module's it is)
+        auto helperName = std::string("unbox") + (withObjectValueOf ? "_o" : inTwoParts ? "_s" : "");
         auto funcNameStr = "." + helperName;
         auto funcName = StringRef(funcNameStr);
 
@@ -9927,23 +9877,18 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 ss << "\nif (typeof a == 'undefined') return NaN;";
             }
 
-            // an object's number is its valueOf's (`(m as any) > 300` of a class with valueOf, #1837): asked of each
-            // class of the program whose valueOf gives a number (not through the `any`'s keys: reading them unboxes a
-            // number, which made this helper again)
+            // an object's number is its valueOf's (`(m as any) > 300` of a class with valueOf, #1837), or its
+            // [Symbol.toPrimitive]("number")'s: asked of the object, whose class's table has the function that gives it. It was
+            // asked of each class with a valueOf this module knew, and one module's helper stood for every module's (#2617).
+            // (Not through the `any`'s keys: reading them unboxes a number, which made this helper again)
             if (mlir::isa<mlir_ts::NumberType>(type))
             {
-                if (!valueOfClasses.empty())
-                {
-                    ss << "\nif (typeof a == 'class') {";
-                    for (auto [index, _] : enumerate(valueOfClasses))
-                    {
-                        ss << "\nif (a instanceof TYPE_VALUE_OF_ALIAS" << index << ") return <number>(<TYPE_VALUE_OF_ALIAS" << index
-                           << (toPrimitiveClasses.contains(index) ? ">a);" : ">a).valueOf();");
-                    }
-
-                    ss << "\n}";
-                }
-
+                ss << "\nif (typeof a == 'class') {\nif ((<Opaque>a) === null) return 0;\nconst cn = __class_number(a);"
+                      "\nif (cn != null) return (<(o: Opaque) => number>cn)(<Opaque>a);\n}";
+                // ...and the object behind an interface value, asked as itself. (Not in the function that is inlined, below: a
+                // box a loop makes and reads back was no more left out)
+                ss << "\nif (typeof a == 'interface') return __" << stows(isSplit ? restName : helperName)
+                   << "<T>(__interface_object_box(<TYPE_ANY_INTERFACE_ALIAS>b));";
                 // an object literal's (`const o: any = { valueOf() { return 1; } }`, #1902)
                 if (withObjectValueOf)
                 {
@@ -10013,11 +9958,6 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         for (auto [index, instanceOfType] : enumerate(classInstances))
         {
             funcCallGenContext.typeAliasMap.insert_or_assign("TYPE_INST_ALIAS" + std::to_string(index), instanceOfType);
-        }
-
-        for (auto [index, valueOfType] : enumerate(valueOfClasses))
-        {
-            funcCallGenContext.typeAliasMap.insert_or_assign("TYPE_VALUE_OF_ALIAS" + std::to_string(index), valueOfType);
         }
 
         // Any interface type will do to read an interface value back out of the box: they all
@@ -10205,6 +10145,66 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             {
                 eraseGeneratedFunction(oldFunc);
             }
+        }
+    }
+
+    // A cast of an `any` to an interface asks the classes this module knows, so its function is this module's own, as is each
+    // instance of a generic function that calls it: made in two modules, one was kept for both, and the objects of the other
+    // module's classes were refused (#2617). (Not a method its class's vtable names, nor what a type's descriptor names:
+    // those are merged with the vtable and the descriptor.)
+    void MLIRGenImpl::keepAnyToInterfaceCastsLocal()
+    {
+        llvm::StringMap<SmallVector<mlir_ts::FuncOp>> callersOf;
+        llvm::StringSet<> named;
+        SmallVector<mlir_ts::FuncOp> work;
+        for (auto &op : theModule.getBody()->getOperations())
+        {
+            auto funcOp = dyn_cast<mlir_ts::FuncOp>(op);
+            if (funcOp && funcOp.getName().starts_with(".unbox_interface"))
+            {
+                work.push_back(funcOp);
+            }
+        }
+
+        if (work.empty())
+        {
+            return;
+        }
+
+        for (auto &op : theModule.getBody()->getOperations())
+        {
+            auto funcOp = dyn_cast<mlir_ts::FuncOp>(op);
+            op.walk([&](mlir::Operation *inner) {
+                auto symbol = isa<mlir_ts::CallOp>(inner) ? mlir::cast<mlir_ts::CallOp>(inner).getCallee()
+                            : isa<mlir_ts::SymbolRefOp>(inner) ? mlir::cast<mlir_ts::SymbolRefOp>(inner).getIdentifier() : StringRef();
+                if (symbol.empty())
+                {
+                    return;
+                }
+
+                if (funcOp)
+                {
+                    callersOf[symbol].push_back(funcOp);
+                }
+                else
+                {
+                    named.insert(symbol);
+                }
+            });
+        }
+
+        while (!work.empty())
+        {
+            auto funcOp = work.pop_back_val();
+            if (!funcOp->hasAttr("specialization") || funcOp.getBody().empty() || named.contains(funcOp.getName())
+                || funcOp->hasAttr(ANY_CALL_ADAPTER_ATTR_NAME))
+            {
+                continue;
+            }
+
+            funcOp->removeAttr("specialization");
+            funcOp->setAttr("internal_linkage", builder.getUnitAttr());
+            llvm::append_range(work, callersOf.lookup(funcOp.getName()));
         }
     }
 

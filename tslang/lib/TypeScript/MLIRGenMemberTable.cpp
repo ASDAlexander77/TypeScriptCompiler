@@ -152,7 +152,9 @@ namespace mlirgen
             {MLIRHelper::TupleFieldName("name", builder.getContext()), getStringType(), false, mlir_ts::AccessLevel::Public},
             // MEMBERS_HEADER_CLASS_VALUE (#1974)
             {MLIRHelper::TupleFieldName("classValue", builder.getContext()), MLIRTypeHelper::getClassValueStorageType(builder.getContext()),
-             false, mlir_ts::AccessLevel::Public}};
+             false, mlir_ts::AccessLevel::Public},
+            // MEMBERS_HEADER_NUMBER (#2617)
+            {MLIRHelper::TupleFieldName("number", builder.getContext()), getOpaqueType(), false, mlir_ts::AccessLevel::Public}};
         return mlir::cast<mlir_ts::TupleType>(getTupleType(headerFields));
     }
 
@@ -361,6 +363,16 @@ namespace mlirgen
             makePendingAnyKeysAdapters(genContext);
         }
 
+        // (before the tables, which are made with the insertion point and the symbols' index of their own)
+        llvm::DenseMap<ClassInfo *, std::string> numberFunctions;
+        for (auto &[location, classInfo] : membersTableClasses)
+        {
+            if (auto name = makeClassNumberFunction(location, classInfo, genContext); !name.empty())
+            {
+                numberFunctions[classInfo.get()] = name;
+            }
+        }
+
         // the module's symbols by name, looked up once for all the classes: theModule.lookupSymbol walks the module, and
         // asked for each class it made the module's generation grow with the square of its classes (#1846)
         llvm::DenseMap<mlir::StringAttr, mlir::Operation *> symbols;
@@ -368,7 +380,7 @@ namespace mlirgen
         moduleSymbolsIndex = &symbols;
         for (auto &[location, classInfo] : membersTableClasses)
         {
-            makeMemberTable(location, classInfo, genContext);
+            makeMemberTable(location, classInfo, genContext, false, numberFunctions.lookup(classInfo.get()));
         }
 
         moduleSymbolsIndex = nullptr;
@@ -531,8 +543,58 @@ namespace mlirgen
 
     // `expected`: the table of a class of a library this module imports, as this module lays it out
     // (<class>.members_expected), to check against the library's own when it loads (mlirGenImportSharedLib)
+    // MEMBERS_HEADER_NUMBER of a class: what makes an object of it a number, where its [Symbol.toPrimitive], or its
+    // valueOf when it has none, gives one (#1837, #1902, #2174). The function's name, or nothing for any other class
+    std::string MLIRGenImpl::makeClassNumberFunction(mlir::Location location, ClassInfo::TypePtr classInfo, const GenContext &genContext)
+    {
+        if (!classInfo->classType || classInfo->isAbstract || classInfo->isStatic || classInfo->isValue || classInfo->isCppVTable)
+        {
+            return {};
+        }
+
+        auto givesNumber = [&](mlir::Type given) {
+            return isa<mlir_ts::NumberType, mlir::IntegerType, mlir::FloatType>(mth.stripLiteralType(given));
+        };
+        auto *toPrimitive = classInfo->findMethod(SYMBOL_TO_PRIMITIVE);
+        auto *method = toPrimitive ? toPrimitive : classInfo->findMethod("valueOf");
+        if (!method || method->isStatic || !method->funcType || method->funcType.getNumResults() != 1
+            || (!toPrimitive && method->funcType.getNumInputs() != 1))
+        {
+            return {};
+        }
+
+        // (a number of any kind: `valueOf() { return 3; }` gives an s32; a [Symbol.toPrimitive] often gives a union with one)
+        auto given = method->funcType.getResult(0);
+        auto unionType = toPrimitive ? dyn_cast<mlir_ts::UnionType>(given) : mlir_ts::UnionType();
+        if (unionType ? llvm::none_of(unionType.getTypes(), givesNumber) : !givesNumber(given))
+        {
+            return {};
+        }
+
+        // inside the class: a protected valueOf is called as its own code calls it
+        GenContext numberGenContext(genContext);
+        numberGenContext.thisClassType = classInfo->classType;
+        numberGenContext.typeAliasMap.insert_or_assign(".CLASS_NUMBER_T", classInfo->classType);
+
+        mlir::OpBuilder::InsertionGuard insertionGuard(builder);
+        auto funcRef = ensureSourceHelper(location, "number_of_class",
+            "function __number_of_class<TNumberOfClass>(o: TNumberOfClass): number {\n    return <number>o;\n}\n", numberGenContext);
+        if (!funcRef)
+        {
+            return {};
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        NodeArray<TypeNode> typeArguments;
+        typeArguments.push_back(nf.createTypeReferenceNode(nf.createIdentifier(S(".CLASS_NUMBER_T")).as<Node>()));
+        SmallVector<mlir::Value, 4> noOperands;
+        auto instance = mlirGenSpecialized(location, funcRef, typeArguments, noOperands, numberGenContext);
+        auto symbolRefOp = instance.failed_or_no_value() ? mlir_ts::SymbolRefOp() : V(instance).getDefiningOp<mlir_ts::SymbolRefOp>();
+        return symbolRefOp ? symbolRefOp.getIdentifierAttr().getValue().str() : std::string();
+    }
+
     void MLIRGenImpl::makeMemberTable(mlir::Location location, ClassInfo::TypePtr classInfo, const GenContext &genContext,
-                                      bool expected)
+                                      bool expected, StringRef numberFunction)
     {
         auto tableName = concat(classInfo->fullName, expected ? MEMBERS_EXPECTED_NAME : MEMBERS_NAME);
         auto entriesTableName = concat(classInfo->fullName, expected ? MEMBERS_EXPECTED_ENTRIES_NAME : MEMBERS_ENTRIES_NAME);
@@ -731,9 +793,21 @@ namespace mlirgen
                         location, classValueStorageType, part, classValue, MLIRHelper::getStructIndex(builder, partIndex));
                 }
 
+                mlir::Value number = nullOpaque();
+                if (!numberFunction.empty())
+                {
+                    if (auto numberOp = theModule.lookupSymbol<mlir_ts::FuncOp>(numberFunction))
+                    {
+                        auto symbolRefOp = builder.create<mlir_ts::SymbolRefOp>(
+                            location, numberOp.getFunctionType(),
+                            mlir::FlatSymbolRefAttr::get(builder.getContext(), numberFunction));
+                        number = builder.create<mlir_ts::CastOp>(location, getOpaqueType(), symbolRefOp);
+                    }
+                }
+
                 SmallVector<mlir::Value> values{i32((int)entries.size()), i32(0), keys, entriesValue,
                                                 V(mlirGenStringValue(location, wholeName, true)),
-                                                V(mlirGenStringValue(location, ownName, true)), classValue};
+                                                V(mlirGenStringValue(location, ownName, true)), classValue, number};
                 for (auto [fieldIndex, value] : llvm::enumerate(values))
                 {
                     headerValue = builder.create<mlir_ts::InsertPropertyOp>(

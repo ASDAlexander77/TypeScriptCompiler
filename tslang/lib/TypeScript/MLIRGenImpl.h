@@ -22778,7 +22778,8 @@ class MLIRGenImpl
     // the reads mlirGenClassKeyRead made, which a write to turns into stores
     llvm::DenseMap<mlir::Value, ClassKeyRead> classKeyReads;
     void makeMemberTable(mlir::Location location, ClassInfo::TypePtr classInfo, const GenContext &genContext,
-                         bool expected = false);
+                         bool expected = false, StringRef numberFunction = {});
+    std::string makeClassNumberFunction(mlir::Location location, ClassInfo::TypePtr classInfo, const GenContext &genContext);
     // the classes of the libraries this module imports at run time (`@dllimport('...')`), as they are declared
     SmallVector<ClassInfo::TypePtr> dynamicImportClasses;
     // ...and the library each came from (the one whose declarations were being read: currentDynamicLibrary)
@@ -29171,14 +29172,19 @@ class MLIRGenImpl
         if (!fullNameGlobalsMap.count(fullClassStaticFieldName))
         {
             // prevent double generating
-            VariableClass varClass = newClassPtr->isDeclaration ? VariableType::External : VariableType::Var;
+            // (of a class another module keeps to itself: a text of this module's own. Its symbol is that module's alone, and
+            // an `any` cast here, which may hold an object of it, did not link; `.instanceOf` compares the texts, #2617)
+            auto isExternal = newClassPtr->isDeclaration && (newClassPtr->isExport || newClassPtr->isImport || newClassPtr->isPublic);
+            MLIRValueGuard<bool> declarationModeGuard(declarationMode);
+            declarationMode &= isExternal;
+            VariableClass varClass = isExternal ? VariableType::External : VariableType::Var;
             varClass.isExport = newClassPtr->isExport;
             varClass.isImport = newClassPtr->isImport;
             varClass.isPublic = newClassPtr->isPublic;
             registerVariable(
                 location, fullClassStaticFieldName, true, varClass,
                 [&](mlir::Location location, const GenContext &genContext) {
-                    if (newClassPtr->isDeclaration)
+                    if (isExternal)
                     {
                         return std::make_tuple(staticFieldType, mlir::Value(), TypeProvided::Yes);
                     }
@@ -31501,6 +31507,7 @@ class MLIRGenImpl
                                       SmallVector<ClassInfo::TypePtr> &others);
     StringRef calleeOfCall(mlir::Value result);
     void refreshAnyToInterfaceCasts(const GenContext &genContext);
+    void keepAnyToInterfaceCastsLocal();
 
     // A class's methods are generated before its vtable is laid out (mlirGenClassMembers, then
     // mlirGenClassVirtualTableDefinition), so a method calling a virtual member of its own class has no slot for it

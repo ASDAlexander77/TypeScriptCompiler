@@ -4693,6 +4693,7 @@ namespace mlirgen
 
         // the `any` to interface casts made before a later body gave a class a vtable for the interface
         refreshAnyToInterfaceCasts(genContext);
+        keepAnyToInterfaceCastsLocal();
 
         // the member tables the class vtables name (MLIRGenMemberTable.cpp)
         makeMemberTables(genContext);

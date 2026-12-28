@@ -369,6 +369,9 @@
 // ...and the class as a value, {vtable, .new, constructor, rtti} (a class value's storage), `this.constructor` (#1974,
 // ts.ActualClassValue); nulls for a class no object is made of (abstract, static)
 #define MEMBERS_HEADER_CLASS_VALUE 6
+// ...and a function of the object that gives its number, `(o) => number`: what its [Symbol.toPrimitive]("number") or its
+// valueOf gives (ts.ActualClassNumber); null for a class with neither. An `any` made a number asks the object through it
+#define MEMBERS_HEADER_NUMBER 7
 // A class's member table, `<class>.members`: {count: i32, flags: i32, keys: the class's keys adapter
 // (TYPE_DESCR_KEYS, null when none was made), entries: ptr, rtti: the class's `.rtti` text, name: its name, `x.constructor.name`
 // (ts.ActualClassText)}, each entry {name: string, kind: i32,
