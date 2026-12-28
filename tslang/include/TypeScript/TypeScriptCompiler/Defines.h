@@ -41,6 +41,15 @@ enum MemoryModel
     MemoryModelOwn
 };
 
+// --default-lib-adapters: whether the keys adapters of the default library's Error classes are taken from it
+enum DefaultLibAdapters
+{
+    // by an executable, which this tslang links with the library it read
+    DefaultLibAdaptersAuto,
+    DefaultLibAdaptersOn,
+    DefaultLibAdaptersOff
+};
+
 // The spelling used both by the `-mm=` flag and by the shared-library marker symbol, so the
 // two can never disagree about what a model is called.
 inline const char *memoryModelName(enum MemoryModel model)

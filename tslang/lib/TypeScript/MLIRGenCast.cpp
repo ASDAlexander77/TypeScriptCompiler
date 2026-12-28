@@ -14397,9 +14397,98 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         }
     }
 
+    // as the specialization of `.any_keys_<hash>` for the type is named (appendSpecializedTypeNames)
+    std::string MLIRGenImpl::anyKeysAdapterSymbolName(mlir::Type type)
+    {
+        auto name = ".any_keys_" + std::to_string(MLIRHelper::hashOfType(type)) + "<";
+        appendTypeToSymbolName(name, type);
+        name.append(">");
+        return name;
+    }
+
+    // Error or a class derived from it
+    static bool isErrorClass(const ClassInfo::TypePtr &classInfo)
+    {
+        return classInfo->fullName == "Error" || llvm::any_of(classInfo->baseClasses, isErrorClass);
+    }
+
+    bool MLIRGenImpl::takeLibraryKeysAdapter(mlir::Type type)
+    {
+        auto classType = dyn_cast<mlir_ts::ClassType>(type);
+        if (!classType || compileOptions.libraryKeysAdapters.empty())
+        {
+            return false;
+        }
+
+        // by where the class is declared, never by its name alone: a program has a `TypeError` of its own in a namespace
+        auto classInfo = getClassInfoByFullName(classType.getName().getValue());
+        return classInfo && classInfo->fromDefaultLib && isErrorClass(classInfo) &&
+               compileOptions.libraryKeysAdapters.count(anyKeysAdapterSymbolName(type)) > 0;
+    }
+
+    void MLIRGenImpl::requestMemberTablesOfTakenAdapter()
+    {
+        // What the helpers of every such adapter throw, and so box, here if they were made here (throwTypeErrorSource; an
+        // array's bounds check). The library's own boxes are its module's: a subclass here of either is known by its
+        // member table alone, as is one in another module of the program, by what this one says it reads
+        // (VIRTUAL_SLOT_READ_BY_NAME_ATTR_NAME).
+        for (auto *name : {"TypeError", "RangeError"})
+        {
+            if (auto classInfo = getClassInfoByFullName(name); classInfo && classInfo->fromDefaultLib)
+            {
+                requestMemberTable(classInfo->classType);
+            }
+        }
+    }
+
+    void MLIRGenImpl::makeLibraryErrorAdapters(mlir::Location location, const GenContext &genContext)
+    {
+        // Not asked by whether Error is exported: the static library is built with --export=none. A program with an
+        // Error of its own and no default library is no library, and is not made to compile adapters nothing takes.
+        if (!compileOptions.noDefaultLib || compileOptions.memoryModel == MemoryModelOwn || compileOptions.isExecutable ||
+            compileOptions.isJit)
+        {
+            return;
+        }
+
+        auto errorInfo = getClassInfoByFullName("Error");
+        if (!errorInfo || errorInfo->isDeclaration)
+        {
+            return;
+        }
+
+        theModule->setAttr(SHARED_LIB_KEYS_CONTRACT_ATTR_NAME,
+                           builder.getStrArrayAttr({SHARED_LIB_KEYS_CONTRACT + std::to_string(ANY_KEYS_CONTRACT_VERSION), ""}));
+
+        // whatever the library itself boxes
+        for (auto &classInfo : moduleClasses)
+        {
+            if (!classInfo->isDeclaration && isErrorClass(classInfo))
+            {
+                ensureAnyKeysAdapter(location, classInfo->classType, genContext);
+            }
+        }
+    }
+
     void MLIRGenImpl::makeAnyKeysAdapter(mlir::Location location, mlir::Type type, const GenContext &genContext)
     {
         type = TypeOfOpHelper::typeOfBaseType(type);
+
+        // The library's: compiled there already, with all it calls. No function is declared for it here - a private one
+        // only a descriptor names is erased by SymbolDCE - the lowering declares the symbol (keysAdapterNameOf)
+        if (takeLibraryKeysAdapter(type))
+        {
+            mlir::NamedAttrList taken;
+            if (auto existing = theModule->getAttrOfType<mlir::DictionaryAttr>(ANY_KEYS_LIBRARY_ADAPTERS_ATTR_NAME))
+            {
+                taken.append(existing.getValue());
+            }
+
+            taken.set(std::to_string(MLIRHelper::hashOfType(type)), builder.getStringAttr(anyKeysAdapterSymbolName(type)));
+            theModule->setAttr(ANY_KEYS_LIBRARY_ADAPTERS_ATTR_NAME, taken.getDictionary(builder.getContext()));
+            requestMemberTablesOfTakenAdapter();
+            return;
+        }
 
         auto isArray = isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType>(type);
         // a dictionary (`{ [k: string]: T }`, an object literal with a key known only at run time): its keys are its
@@ -14802,6 +14891,9 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         // nothing calls it by name - the descriptor takes its address in TypeDescriptorOpLowering - so it is
         // public: private, SymbolDCE erased it before then (the JIT's pipeline)
         auto adapterName = symbolRefOp.getIdentifierAttr().getValue();
+        // (the name by which a program looks for it in the default library)
+        assert((!isa<mlir_ts::ClassType>(type) || isDictionary || adapterName == anyKeysAdapterSymbolName(type)) &&
+               "a class's keys adapter is not named as anyKeysAdapterSymbolName says");
         if (auto adapterOp = theModule.lookupSymbol(adapterName))
         {
             mlir::SymbolTable::setSymbolVisibility(adapterOp, mlir::SymbolTable::Visibility::Public);

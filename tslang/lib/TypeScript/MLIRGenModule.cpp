@@ -4677,6 +4677,11 @@ namespace mlirgen
             }
         }
 
+        if (isMain)
+        {
+            makeLibraryErrorAdapters(loc(module), genContext);
+        }
+
         // ...and of what the entry code boxed: made here, inside the module's own generation (after it, they
         // missed what it does next and left references unlowered)
         makePendingAnyKeysAdapters(genContext);

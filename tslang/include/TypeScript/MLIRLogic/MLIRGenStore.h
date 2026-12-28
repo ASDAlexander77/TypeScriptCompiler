@@ -937,6 +937,8 @@ struct ClassInfo
     bool isPublic;
     bool isDynamicImport;
     bool hasRTTI;
+    // declared by the default library's declarations, its code in the library the program is linked with
+    bool fromDefaultLib = false;
     // declared in a block of the module's code (`for (let i...) { class C { f = i; } }`): its members are discovered
     // where they are generated, as a function of such a block is (InternalFlags::InModuleBlock)
     bool inModuleBlock = false;
