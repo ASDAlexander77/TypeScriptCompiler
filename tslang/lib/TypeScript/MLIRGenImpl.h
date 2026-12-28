@@ -21461,7 +21461,7 @@ class MLIRGenImpl
     {
         if (!compileOptions.tracksOwnership() || genContext.ownedVars == nullptr
             || genContext.generatorSwitchOperation
-            || (genContext.allocateScopeOwnedVarsOutsideOfOperation && !genContext.currentOperation))
+            || (makesOwnedLocalInFront(genContext) && !genContext.currentOperation))
         {
             return false;
         }
@@ -21478,14 +21478,22 @@ class MLIRGenImpl
         return true;
     }
 
+    // Is an owned local made in front of the statement it is in (GenContext::currentOperation) and given its value by a
+    // store? In a `try` body, whose cleanup sees it only so, and in a `case`: its release is behind the `switch`, which
+    // the case alone does not lead to (`case 1: return take([...m, f()]);` did not compile)
+    static bool makesOwnedLocalInFront(const GenContext &genContext)
+    {
+        return genContext.allocateScopeOwnedVarsOutsideOfOperation || genContext.allocateVarsOutsideOfOperation;
+    }
+
     // -mm=own: `value` put into an owned local of its own, as `const t = value` puts it, and read back: the local owns
     // it, moves it into what keeps it as its last use, and gives it back at the end of its scope otherwise. Directly in a
-    // `try` body the local is made in front of the `try` and given the value by a store, as a declared one is
-    // (createLocalVariable), so the cleanup sees it. Only where canMakeOwnedTemporaryLocal says.
+    // `try` body or a `case` the local is made in front of the statement and given the value by a store, as a declared one
+    // is (createLocalVariable, makesOwnedLocalInFront). Only where canMakeOwnedTemporaryLocal says.
     mlir::Value ownedTemporaryLocal(mlir::Location location, mlir::Value value, const GenContext &genContext)
     {
         mlir_ts::VariableOp localOp;
-        if (genContext.allocateScopeOwnedVarsOutsideOfOperation)
+        if (makesOwnedLocalInFront(genContext))
         {
             {
                 mlir::OpBuilder::InsertionGuard insertGuard(builder);

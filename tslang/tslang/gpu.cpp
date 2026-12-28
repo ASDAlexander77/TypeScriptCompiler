@@ -819,8 +819,8 @@ void moveToAmdAddressSpaces(llvm::Module &device)
 class GenericPointerTypes : public llvm::ValueMapTypeRemapper
 {
   public:
-    static const unsigned genericSpace = 4;
-    static const unsigned globalSpace = 1;
+    static constexpr unsigned genericSpace = 4;
+    static constexpr unsigned globalSpace = 1;
 
     explicit GenericPointerTypes(llvm::LLVMContext &context) : context(context)
     {

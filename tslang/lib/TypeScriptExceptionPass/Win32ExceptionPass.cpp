@@ -772,10 +772,12 @@ struct Win32ExceptionPassCode
                 // does: `cleanupret unwind label <handler>`. Through the catch-all funclet below,
                 // which rethrows, the exception was lost whenever the function also allocated on
                 // the stack dynamically (a two-argument `print`): the handler did not catch the
-                // rethrow, and the program terminated (#457). The funclet is still built, for a
-                // cleanup with no handler here, and is left unreachable otherwise.
+                // rethrow, and the program terminated (#457). With no handler here the unwind goes on
+                // to the caller: a rethrow is an exception inside the other, 7 KB of stack for each
+                // frame it passes, so one thrown 150 calls deep overflowed the stack (JSON.parse of a
+                // text nested too deeply, under rc and own). The funclet is left unreachable.
                 auto *handlerPad = catchRegion.unwindDest;
-                CleanupReturnInst::Create(catchRegion.cleanupPad, handlerPad ? handlerPad : CSIBlock, CurrentBB);
+                CleanupReturnInst::Create(catchRegion.cleanupPad, handlerPad, CurrentBB);
 
                 // add rethrow code
 
@@ -849,13 +851,14 @@ struct Win32ExceptionPassCode
                         if (auto *II = cast<InvokeInst>(callBase))
                         {
                             // an invoke into a pad nested in this cleanup stays as it is
-                            auto *unwindTo = handlerPad ? handlerPad : CSIBlock;
-                            if (II->getUnwindDest() != unwindTo &&
+                            if (II->getUnwindDest() != handlerPad &&
                                 !isDescendantPad(catchRegionsWorkSet, catchRegion, II->getUnwindDest()))
                             {
                                 LLVM_DEBUG(llvm::dbgs() << "\n!! FIX INVOKE(cleanup): " << *callBase << "\n");
 
-                                auto newCallBase = ToInvoke(callBase, unwindTo, opBundleCleanup);
+                                // (with no handler, a call: what it throws goes to the caller too)
+                                auto *newCallBase = handlerPad ? static_cast<CallBase *>(ToInvoke(callBase, handlerPad, opBundleCleanup))
+                                                               : ToCall(II, opBundleCleanup);
                                 callBase->replaceAllUsesWith(newCallBase);
                                 callBase->eraseFromParent();
                             }
@@ -1001,6 +1004,17 @@ struct Win32ExceptionPassCode
                     region.unwindDest = nested.unwindDest;
                     break;
                 }
+            }
+        }
+
+        // What leaves a region that knows no way out itself (a cleanup that ends in a `resume`) leaves the
+        // region around it too, so it goes where that one goes, not to the caller past it. A parent comes
+        // before its nested regions.
+        for (auto &region : regions)
+        {
+            if (!region.unwindDest && region.parent >= 0)
+            {
+                region.unwindDest = regions[region.parent].unwindDest;
             }
         }
     }
@@ -1421,6 +1435,22 @@ struct Win32ExceptionPassCode
             InvokeInst::Create(CB->getFunctionType(), CB->getCalledOperand(), ContinuationBB, unwind, args, opBundle, "invoke", CurrentBB);
 
         return newInvoke;
+    }
+
+    // The invoke as a call, and a branch to where it went on to; the caller erases the invoke.
+    static CallInst *ToCall(InvokeInst *II, llvm::SmallVector<OperandBundleDef> &opBundle)
+    {
+        SmallVector<Value *> args(II->args());
+        auto *call = CallInst::Create(II->getFunctionType(), II->getCalledOperand(), args, opBundle, "", II->getIterator());
+        call->setCallingConv(II->getCallingConv());
+        call->setAttributes(II->getAttributes());
+        call->setDebugLoc(II->getDebugLoc());
+        call->copyMetadata(*II);
+
+        II->getUnwindDest()->removePredecessor(II->getParent());
+        auto *branch = BranchInst::Create(II->getNormalDest(), II->getIterator());
+        branch->setDebugLoc(II->getDebugLoc());
+        return call;
     }
 
     void cleanupEmptyBlocksWithoutPredecessors(Function &F)

@@ -410,6 +410,90 @@ jobs:
         ctest -j8 -C ${{ env.BUILD_TYPE }} @filter -T test --output-on-failure --no-tests=error
       shell: pwsh
 
+  # The default library, built by this compiler from its main, with the tests that need it: as the Linux
+  # workflow's job of this name (see there). Windows has its own exceptions and stack: json.ts overflowed it
+  # here only. On the self-hosted runner, steps of its job.
+  defaultlib:
+    name: Default library (Windows, -mm=${{ matrix.model }})
+    needs: build
+    if: ${{ github.event_name != 'push' && needs.build.outputs.self_hosted != 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        model: [gc, rc, own]
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      TOOL_PATH: ${{ github.workspace }}\__build\tslang\ninja\x64\release\bin
+      GC_LIB_PATH: ${{ github.workspace }}\3rdParty\gc\x64\release\lib
+      # the library's DLL takes the collector from gc.dll (one collector per process)
+      GC_SHARED_LIB_PATH: ${{ github.workspace }}\3rdParty\gcdll\x64\release\lib
+      LLVM_LIB_PATH: ${{ github.workspace }}\3rdParty\llvm\x64\release\lib
+      TSLANG_LIB_PATH: ${{ github.workspace }}\__build\tslang\ninja\x64\release\lib
+      MODEL: ${{ matrix.model }}
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Restore 3rd Party binaries
+      uses: actions/cache/restore@v4
+      with:
+        path: 3rdParty
+        key: ${{ runner.os }}-3rd-party-${{ env.LLVM_FULL_VERSION }}-${{ env.CACHE_VERSION }}-${{ hashFiles('scripts/install_llvm_prebuilt_release.ps1', 'scripts/llvm_prebuilt_common.ps1') }}
+
+    - name: Install 3rd party - LLVM ${{ env.LLVM_FULL_VERSION }} + MLIR
+      run: ./scripts/install_llvm_prebuilt_release.ps1 -Version ${{ env.LLVM_FULL_VERSION }}
+      shell: pwsh
+
+    - name: Download the build
+      uses: actions/download-artifact@v4
+      with:
+        name: ${{ env.BUILD_ARTIFACT }}
+
+    - name: Unpack the build
+      run: |
+        & $env:GNU_TAR -xf build.tar; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; Remove-Item build.tar
+      shell: pwsh
+
+    - name: Build the Default Library
+      shell: pwsh
+      run: |
+        git clone --depth 1 https://github.com/ASDAlexander77/TypeScriptCompilerDefaultLib.git
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        $env:VSWHERE_PATH = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+        Set-Location TypeScriptCompilerDefaultLib
+        cmd /d /c ".\build.bat release $env:MODEL"
+        exit $LASTEXITCODE
+
+    # First this model's tests, for which a library that is not found is an error, not a skip; then those
+    # that name no model.
+    - name: Test the compiler with it
+      working-directory: ${{ github.workspace }}/__build/tslang/ninja/x64/release
+      shell: pwsh
+      env:
+        DEFAULT_LIB_PATH: ${{ github.workspace }}/TypeScriptCompilerDefaultLib/__build
+        TSLANG_TEST_PROGRAMS: release
+      run: |
+        $failed = 0
+        $env:TSLANG_REQUIRE_DEFAULT_LIB = 1
+        ctest -j8 -C $env:BUILD_TYPE -R "^test-(jit|compile)-$env:MODEL-defaultlib-" --output-on-failure --no-tests=error
+        if ($LASTEXITCODE) { $failed++ }
+        $env:TSLANG_REQUIRE_DEFAULT_LIB = $null
+        ctest -j8 -C $env:BUILD_TYPE -R defaultlib -E '^test-(jit|compile)-(gc|rc|own)-defaultlib-' --output-on-failure --no-tests=error
+        if ($LASTEXITCODE) { $failed++ }
+        exit $failed
+
+    # In its own pwsh: tests.ps1 reads the library paths once, at its start.
+    - name: Test the library
+      if: ${{ !cancelled() }}
+      working-directory: ${{ github.workspace }}/TypeScriptCompilerDefaultLib
+      shell: pwsh
+      env:
+        TSLANG_TEST_CONFIG: release
+      run: |
+        pwsh -NoProfile -File .\tests.ps1 -Model $env:MODEL
+        exit $LASTEXITCODE
+
   # The exe and JIT legs on the self-hosted Windows runner, when the runner job found it free: one job, as
   # the machine takes one job at a time. Its workspace stays between runs (`clean: false`): 3rdParty (LLVM,
   # GC) and the build tree are kept, so it builds incrementally - no sccache, no build artifact. Tried on
@@ -496,6 +580,32 @@ jobs:
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
         cmake --build $env:BUILD_DIR -j $env:JOBS
 
+    # The default library, built by this compiler from its main, so that the tester's *-defaultlib-* tests run
+    # in the step below instead of skipping themselves, and then the library's own tests: as the defaultlib
+    # job does on GitHub's runners. Cloned afresh: the workspace keeps the last run's.
+    - name: Build the Default Library
+      shell: pwsh
+      env:
+        TOOL_PATH: ${{ github.workspace }}\__build\tslang\ninja\x64\release\bin
+        GC_LIB_PATH: ${{ github.workspace }}\3rdParty\gc\x64\release\lib
+        # the library's DLL takes the collector from gc.dll (one collector per process)
+        GC_SHARED_LIB_PATH: ${{ github.workspace }}\3rdParty\gcdll\x64\release\lib
+        LLVM_LIB_PATH: ${{ github.workspace }}\3rdParty\llvm\x64\release\lib
+        TSLANG_LIB_PATH: ${{ github.workspace }}\__build\tslang\ninja\x64\release\lib
+      run: |
+        # wasm-ld beside tslang, as in the released package: tslang links its programs and DLLs with it
+        # when there is no lld-link on PATH (it is the same lld)
+        Copy-Item 3rdParty\llvm\x64\release\bin\wasm-ld.exe $env:TOOL_PATH -ErrorAction Stop
+        if (Test-Path TypeScriptCompilerDefaultLib) { Remove-Item -Recurse -Force TypeScriptCompilerDefaultLib }
+        git clone --depth 1 https://github.com/ASDAlexander77/TypeScriptCompilerDefaultLib.git
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        $env:VSWHERE_PATH = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+        Set-Location TypeScriptCompilerDefaultLib
+        foreach ($mm in 'gc', 'rc', 'own') {
+          cmd /d /c ".\build.bat release $mm"
+          if ($LASTEXITCODE) { "::error::the default library ($mm) did not build"; exit $LASTEXITCODE }
+        }
+
     # The test job's legs, exe and JIT in one ctest run for each kind of program (their slowest tests
     # overlap), -mm=none's per-file variants left out as there
     - name: Test (Windows, self-hosted, exe and jit)
@@ -513,6 +623,38 @@ jobs:
           ctest "-j$env:JOBS" -C $env:BUILD_TYPE -E '^test-jit-none-|^test-compile-none-' --output-on-failure --no-tests=error
           if ($LASTEXITCODE) { $failed++; "::error::$programs programs: tests failed" }
           "::endgroup::"
+        }
+        exit $failed
+
+    # The library's own tests, release programs, compiled and under the JIT: the three models side by side,
+    # each in a copy of the library, as a test's program is written beside its source. A release tests its
+    # package so, every model and debug programs too (create-release.yml), so not for its call.
+    - name: Test the Default Library
+      if: ${{ !cancelled() && github.event_name != 'push' }}
+      shell: pwsh
+      env:
+        TSLANG_TEST_CONFIG: release
+        TOOL_PATH: ${{ github.workspace }}\__build\tslang\ninja\x64\release\bin
+        GC_LIB_PATH: ${{ github.workspace }}\3rdParty\gc\x64\release\lib
+        # the library's DLL takes the collector from gc.dll (one collector per process)
+        GC_SHARED_LIB_PATH: ${{ github.workspace }}\3rdParty\gcdll\x64\release\lib
+        LLVM_LIB_PATH: ${{ github.workspace }}\3rdParty\llvm\x64\release\lib
+        TSLANG_LIB_PATH: ${{ github.workspace }}\__build\tslang\ninja\x64\release\lib
+      run: |
+        $runs = foreach ($mm in 'gc', 'rc', 'own') {
+          $dir = "$env:RUNNER_TEMP\defaultlib-$mm"
+          if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
+          Copy-Item -Recurse TypeScriptCompilerDefaultLib $dir
+          $p = Start-Process pwsh -ArgumentList '-NoProfile', '-File', "$dir\tests.ps1", '-Model', $mm -WorkingDirectory $dir -NoNewWindow -PassThru -RedirectStandardOutput "$dir\out.txt" -RedirectStandardError "$dir\err.txt"
+          $null = $p.Handle # keeps the exit code readable
+          @{ mm = $mm; dir = $dir; process = $p }
+        }
+        $failed = 0
+        foreach ($run in $runs) {
+          $run.process.WaitForExit()
+          "::group::-mm=$($run.mm)"; Get-Content "$($run.dir)\out.txt", "$($run.dir)\err.txt"; "::endgroup::"
+          if ($run.process.ExitCode) { $failed++; "::error::the default library's tests failed under -mm=$($run.mm)"; Get-Content "$($run.dir)\out.txt" -Tail 12 }
+          Remove-Item -Recurse -Force $run.dir -ErrorAction SilentlyContinue
         }
         exit $failed
 

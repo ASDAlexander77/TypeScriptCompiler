@@ -1745,6 +1745,18 @@ static int runProgram(ProgramSymbolLookup lookup, llvm::ArrayRef<std::string> in
     return exitCode;
 }
 
+// The JIT, kept until the process is gone. Its code may still run once the program has returned: a worker of the async
+// runtime ends the coroutine whose result the program had, or does a task nobody awaits, and the process waits for both
+// in the runtime's destructor, among the exit handlers. Destroyed before that, the code went from under the worker
+// (Linux: a segmentation fault after the program's last line, now and then). A compiled program's code stays too.
+static llvm::orc::LLJIT &keepJit(std::unique_ptr<llvm::orc::LLJIT> jit)
+{
+    // (a static that is never deleted, not a leak: it can still be reached)
+    static llvm::orc::LLJIT *kept = nullptr;
+    kept = jit.release();
+    return *kept;
+}
+
 // Runs what was added to the JIT: the platform initializers, then the program (runProgram).
 static int runJitProgram(llvm::orc::LLJIT &jit, llvm::ArrayRef<std::string> initFunctions, bool hasGCtorsMethod)
 {
@@ -2007,7 +2019,7 @@ int runJit(int argc, char **argv, mlir::ModuleOp module, CompileOptions &compile
         return -1;
     }
 
-    return runJitProgram(*jit, {}, module.lookupSymbol(MLIR_GCTORS) != nullptr);
+    return runJitProgram(keepJit(std::move(jit)), {}, module.lookupSymbol(MLIR_GCTORS) != nullptr);
 }
 
 // The JIT with its cache: the program and every .ts module it imports are each an object of
@@ -2109,5 +2121,5 @@ int runJitCached(int argc, char **argv, CompileOptions &compileOptions)
         }
     }
 
-    return runJitProgram(*jit, initFunctions, hasGCtorsMethod);
+    return runJitProgram(keepJit(std::move(jit)), initFunctions, hasGCtorsMethod);
 }

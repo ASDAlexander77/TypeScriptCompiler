@@ -2172,8 +2172,12 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
             // still holds it there, and the exception would take the frame out with it (TSLANG 209). Not where the
             // call is the move, nor where a move may have run before, nor where the handler the call unwinds to may use
             // it again. A call given it that is not the move borrows it (`checkC(c); this.items.push(c);`)
-            for (auto &[slot, takers, from] : keptParams)
+            for (auto &keptParam : keptParams)
             {
+                // (named, not a structured binding: a lambda captures none of those in C++17, GCC 15 refuses it)
+                auto slot = keptParam.value;
+                auto &takers = keptParam.takers;
+                auto *from = keptParam.from;
                 // (nothing to give back yet where the call makes the parameter's default: `constructor(private m = new
                 // Map<K, V>())`, whose slot is made after it, #1756)
                 if (!(dominance.properlyDominates(from, site.call) || (from == site.call && slot.getDefiningOp() != from)))
