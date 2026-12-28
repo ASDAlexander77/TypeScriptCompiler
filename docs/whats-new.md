@@ -28,6 +28,9 @@
   library whose functions name a class of the default library can be imported (#2638).
 - `throw s.length` compiles: a number of any kind, a character, a function, a symbol or a `number | undefined` can be
   thrown. An integer over 32 bits is caught as the number it is, not as a bigint.
+- **A callback that captures something and throws leaks nothing under `-mm=rc` and `-mm=own`**: the functions its exception
+  went through gave back nothing they held. A closure over the length of a captured `const` text no longer writes past
+  its block (every memory model).
 - Under `-mm=rc` and `-mm=own` a local that a function returns on some of its ways out only is given back on the others:
   when a call in the same `try` throws, by a `return` of something else, by the other side of `c ? o : ""`. Each lost it
   every time, as a generator's local was by a call that throws before its `yield` (`-mm=own`) (#2643).

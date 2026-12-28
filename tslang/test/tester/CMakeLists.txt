@@ -12976,6 +12976,17 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
                          "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
                          -P "${CMAKE_CURRENT_SOURCE_DIR}/sanitize-address.cmake")
         set_tests_properties(test-compile-${sanitize_model}-sanitize-address-throw-number-kinds PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+        # a callback that captures, and throws through the functions that call it
+        add_test(NAME test-compile-${sanitize_model}-sanitize-address-callback-captures-throws
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DSOURCE=${PROJECT_SOURCE_DIR}/test/tester/tests/00callback_captures_throws.ts"
+                         "-DMODEL=${sanitize_model}"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/sanitize-address-callback-captures-throws-${sanitize_model}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/sanitize-address.cmake")
+        set_tests_properties(test-compile-${sanitize_model}-sanitize-address-callback-captures-throws PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
         if(sanitize_model STREQUAL "rc")
             add_test(NAME test-compile-${sanitize_model}-sanitize-address-closure-adapted
                      COMMAND ${CMAKE_COMMAND}
@@ -13510,6 +13521,11 @@ endforeach()
 foreach(mm gc rc none own)
     tslang_add_test(NAME test-jit-00throw_number_kinds-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00throw_number_kinds.ts")
     tslang_add_test(NAME test-compile-00throw_number_kinds-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00throw_number_kinds.ts")
+endforeach()
+# a callback that captures and throws; the length of a captured text, captured again
+foreach(mm gc rc none own)
+    tslang_add_test(NAME test-jit-00callback_captures_throws-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00callback_captures_throws.ts")
+    tslang_add_test(NAME test-compile-00callback_captures_throws-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00callback_captures_throws.ts")
 endforeach()
 # ...and a local that some of the ways out only return, or yield (#2643)
 foreach(mm gc rc none own)

@@ -399,14 +399,27 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
     }
 
     // the signature a function can be reached by through a pointer of `calleeType`: the same
-    // parameters and results, `this` aside (a vtable types it opaque, the method its own class)
+    // parameters and results, `this` aside (a vtable types it opaque, the method its own class). A function value
+    // (`f: () => void`) may be a closure, whose function has one parameter more in front: the box of what it captured.
+    // Not matched, a call of a callback that captures was taken not to throw, and no frame gave anything back
     static bool signatureMatches(mlir::Type calleeType, mlir_ts::FuncOp funcOp)
     {
         auto callInputs = inputsOf(calleeType);
         auto callResults = resultsOf(calleeType);
         auto funcType = funcOp.getFunctionType();
         auto funcInputs = funcType.getInputs();
-        auto funcResults = funcType.getResults();
+        if (mlir::isa<mlir_ts::HybridFunctionType>(calleeType) && funcInputs.size() == callInputs.size() + 1 &&
+            isObjectLike(funcInputs.front()))
+        {
+            funcInputs = funcInputs.drop_front();
+        }
+
+        // (`const f = () => { ... }` has no result, and is a `() => void` as it is)
+        auto withoutVoid = [](mlir::ArrayRef<mlir::Type> results) {
+            return results.size() == 1 && mlir::isa<mlir_ts::VoidType>(results.front()) ? results.drop_front() : results;
+        };
+        callResults = withoutVoid(callResults);
+        auto funcResults = withoutVoid(funcType.getResults());
         if (callInputs.size() != funcInputs.size() || callResults.size() != funcResults.size())
         {
             return false;
