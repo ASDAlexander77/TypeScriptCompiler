@@ -34582,9 +34582,10 @@ class MLIRGenImpl
     // The values the source of a helper names that are not its own: JavaScript's, and not the program's of the same name
     // (`const NaN = 1;` changed what `undefined` is as a number, with `const TypeError = 1;` nothing that throws one
     // compiled, #2620). Named with a "." in a helper, which no program can write: resolveLibraryName
+    // (not Error, which helpers name as a type too: a program with the default library can have no other)
     static bool isLibraryNameOfHelpers(const string &name)
     {
-        return name == S(NAN_NAME) || name == S(INFINITY_NAME) || name == S("Error") || name == S("TypeError") || name == S("RangeError");
+        return name == S(NAN_NAME) || name == S(INFINITY_NAME) || name == S("TypeError") || name == S("RangeError");
     }
 
     // is the node one of a helper's source, not of the program's

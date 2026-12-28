@@ -3982,8 +3982,9 @@ namespace mlirgen
             {
                 NodeArray<Expression> arguments;
                 arguments.push_back(message);
+                // (`.TypeError`: the library's, whatever the program calls TypeError, resolveLibraryName)
                 statements.push_back(nf.createThrowStatement(
-                    nf.createNewExpression(nf.createIdentifier(S("TypeError")), undefined, arguments)));
+                    nf.createNewExpression(nf.createIdentifier(S(".TypeError")), undefined, arguments)));
             }
             else
             {
