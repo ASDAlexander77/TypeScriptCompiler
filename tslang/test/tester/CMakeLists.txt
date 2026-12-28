@@ -12849,6 +12849,17 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
                              "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
                              -P "${CMAKE_CURRENT_SOURCE_DIR}/sanitize-address.cmake")
             set_tests_properties(test-compile-${sanitize_model}-sanitize-address-closure-adapted PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+            # thrown, caught beside its declaration and returned: freed twice (#2643)
+            add_test(NAME test-compile-${sanitize_model}-sanitize-address-thrown-and-returned
+                     COMMAND ${CMAKE_COMMAND}
+                             "-DTSLANG=$<TARGET_FILE:tslang>"
+                             "-DSOURCE=${PROJECT_SOURCE_DIR}/test/tester/tests/00thrown_and_returned.ts"
+                             "-DMODEL=${sanitize_model}"
+                             "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/sanitize-address-thrown-and-returned-${sanitize_model}"
+                             "-DGC_LIB=${TEST_GC_LIBDIR}"
+                             "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                             -P "${CMAKE_CURRENT_SOURCE_DIR}/sanitize-address.cmake")
+            set_tests_properties(test-compile-${sanitize_model}-sanitize-address-thrown-and-returned PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
         endif()
         # the same with debug info (`--di`): its read of each local is no use that keeps a temporary alive (-mm=own: the
         # literal a union spread copies, `[...[1, "s" + i]]`, was given back by nothing in every debug build)
