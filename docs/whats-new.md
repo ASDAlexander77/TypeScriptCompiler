@@ -26,6 +26,9 @@
   JSON of an Error), nor copied by `{ ...o }` (#2637).
 - An object file given with `--obj` reads the program's objects by key as a module of it does (#2639), and a shared
   library whose functions name a class of the default library can be imported (#2638).
+- Under `-mm=rc` and `-mm=own` a local that a function returns on some of its ways out only is given back on the others:
+  when a call in the same `try` throws, by a `return` of something else, by the other side of `c ? o : ""`. Each lost it
+  every time, as a generator's local was by a call that throws before its `yield` (`-mm=own`) (#2643).
 - `o.name += "ab"` in a loop grows the text in place, also through a method and with a call between: 50,000 appends,
   1.3 s -> 1 ms (#2488, #2494).
 - A count or a hash kept in a `number` is worked out in an integer while it stays whole and inside 2^53 (#2491,

@@ -1790,6 +1790,7 @@ class OwnershipInferencePass
     // edges into what follows the move from the paths that did not move it. Several moves on ways apart (`if (a)
     // x.push(n); else if (b) y.push(n);`, TSLANG 69): what follows any of them, from the paths that moved it on none.
     // `moves` are each move's (acquire point, taker).
+    // (a move may be a branch that hands the value to its merge along some of its edges only: moved along those)
     bool valueUnmovedEdges(mlir::Value value, mlir::Operation *definition,
                            llvm::ArrayRef<std::pair<mlir::Operation *, mlir::Operation *>> moves, mlir::Operation *release);
     llvm::SmallVector<std::pair<mlir::Operation *, mlir::Operation *>> movesOf(llvm::ArrayRef<mlir::Operation *> takers,
@@ -1917,6 +1918,12 @@ class OwnershipInferencePass
     // follows it). A release between the two - a `return`'s scope exit runs after its retain
     // and before the store into the return slot - is after the move.
     static mlir::Operation *acquirePoint(mlir::Operation *taker, mlir::Value value);
+
+    // Does the branch hand `value`, or a view of it, to the block its `index`th edge leads to?
+    static bool edgeCarries(mlir::Operation *terminator, unsigned index, mlir::Value value);
+
+    // Is `taker` a branch that hands `value` on along some of its edges, and not the others (`return c ? s : "";`)?
+    static bool movesOnSomeEdges(mlir::Operation *taker, mlir::Value value);
 
     // Did rc give this taker a reference of its own - a `ts.Retain` of the value in front of it,
     // or the `ts.RetainSlot` of an owning local declared from it? Only then is there a release on

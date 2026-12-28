@@ -221,6 +221,13 @@ namespace own_inference
             return retain;
         }
 
+        // a branch that hands the value to its merge along some of its edges: the merge takes it there. A retain before
+        // the branch is another's, or the one a text is born with (`const o = "v" + i;`)
+        if (movesOnSomeEdges(taker, value) && mergeRetainOf(taker, value))
+        {
+            return taker;
+        }
+
         mlir::Operation *first = taker;
         forEachUse(value, [&](mlir::Operation *user, mlir::Value) {
             if (mlir::isa<mlir_ts::RetainOp>(user) && user->getBlock() == taker->getBlock() &&

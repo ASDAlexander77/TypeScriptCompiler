@@ -1748,6 +1748,46 @@ inline bool emptyWhereNotMoved(mlir::Value value, mlir::Operation *definition, m
     return true;
 }
 
+// Is `ref` a field of a generator's state object that only yields (OWN_YIELDED_FIELDS_ATTR_NAME)?
+inline bool isYieldedField(mlir::Value ref)
+{
+    auto propertyRefOp = ref.getDefiningOp<mlir_ts::PropertyRefOp>();
+    if (!propertyRefOp)
+    {
+        return false;
+    }
+
+    auto recordType = propertyRefOp->getOperand(0).getType();
+    if (auto objectType = mlir::dyn_cast<mlir_ts::ObjectType>(recordType))
+    {
+        recordType = objectType.getStorageType();
+    }
+
+    if (auto storageType = mlir::dyn_cast<mlir_ts::ObjectStorageType>(recordType))
+    {
+        recordType = mlir_ts::TupleType::get(ref.getContext(), storageType.getFields());
+    }
+
+    auto module = propertyRefOp->getParentOfType<mlir::ModuleOp>();
+    auto entries = module ? module->getAttrOfType<mlir::ArrayAttr>(OWN_YIELDED_FIELDS_ATTR_NAME) : mlir::ArrayAttr();
+    if (!entries)
+    {
+        return false;
+    }
+
+    for (auto entry : entries.getAsRange<mlir::ArrayAttr>())
+    {
+        if (mlir::cast<mlir::TypeAttr>(entry[0]).getValue() == recordType &&
+            llvm::is_contained(mlir::cast<mlir::DenseI32ArrayAttr>(entry[1]).asArrayRef(),
+                               static_cast<int32_t>(propertyRefOp.getPosition())))
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 // Is this release of a field's old value a fill (TSLANG 47): the field was tested empty on the way
 // here, and nothing that may write it ran since? The test reads the field itself, or a `let` or
 // `const` declared from it that nothing assigns before the test (`let r = this.cached; if (!r) {...}`),

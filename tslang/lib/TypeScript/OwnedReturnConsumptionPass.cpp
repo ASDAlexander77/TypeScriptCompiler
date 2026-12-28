@@ -395,9 +395,54 @@ class OwnedReturnConsumptionPass
         settleModuleLocalResults(mth, module);
     }
 
+    // A `const` made here (`const s = "x" + i`, `new C()`) whose reference a `return` took over (MLIRGen, which meets the
+    // returns one by one), where some way out of its scope does not return it: as a call's result (findReceiverRetains),
+    // it keeps the reference, each `return` retains, and every way out gives it back (#2643). A `throw` of it takes the
+    // reference over as a `return` does, and retains here as one does: MLIRGen put a retain in front of neither.
+    void keepPartlyReturned(mlir::ModuleOp module)
+    {
+        llvm::SmallVector<mlir::Operation *> named;
+        module.walk([&](mlir::Operation *op) {
+            if (op->getNumResults() == 1 && op->hasAttr(OWNED_RESULT_NAMED_ATTR_NAME) && op->hasAttr(OWNED_RESULT_ATTR_NAME) &&
+                op->hasAttr(OWNED_RESULT_CONSUMED_ATTR_NAME))
+            {
+                named.push_back(op);
+            }
+        });
+
+        for (auto *op : named)
+        {
+            auto result = op->getResult(0);
+            llvm::SmallVector<mlir::Operation *> returns;
+            auto deleted = false;
+            for (auto *user : result.getUsers())
+            {
+                deleted = deleted || mlir::isa<mlir_ts::DeleteOp>(user);
+                if (mlir::isa<mlir_ts::ReturnValOp, mlir_ts::ThrowOp>(user) && user->getOperand(0) == result)
+                {
+                    returns.push_back(user);
+                }
+            }
+
+            if (deleted || returns.empty() || everyWayOutReturns(op, result) || !isReleasedAtWaysOut(op))
+            {
+                continue;
+            }
+
+            op->removeAttr(OWNED_RESULT_CONSUMED_ATTR_NAME);
+            for (auto *returnOp : returns)
+            {
+                mlir::OpBuilder builder(returnOp);
+                builder.create<mlir_ts::RetainOp>(returnOp->getLoc(), result);
+            }
+        }
+    }
+
     // What settles results within a function, once calls' results are settled (or none is a call's to settle)
     void settleModuleLocalResults(MLIRTypeHelper &mth, mlir::ModuleOp module)
     {
+        keepPartlyReturned(module);
+
         ownNewArrayArguments(mth, module);
 
         settleOwnPatternDefaults(module);
@@ -6614,6 +6659,80 @@ class OwnedReturnConsumptionPass
         return false;
     }
 
+    // Does every way out of the block `definingOp` is in, after it, return `result`? No, where that is not seen, and where
+    // one throws it, wherever that lands: the function may go on after the `catch`.
+    static bool everyWayOutReturns(mlir::Operation *definingOp, mlir::Value result)
+    {
+        auto *block = definingOp->getBlock();
+        auto others = false;
+        auto isOther = [&](mlir::Operation *nested) {
+            if (mlir::isa<mlir_ts::FuncOp>(nested))
+            {
+                return mlir::WalkResult::skip();
+            }
+
+            auto isReturn = mlir::isa<mlir_ts::ReturnValOp, mlir_ts::ReturnOp>(nested);
+            others = others || (isReturn && !llvm::is_contained(nested->getOperands(), result)) ||
+                     (mlir::isa<mlir_ts::BreakOp, mlir_ts::ContinueOp>(nested) && jumpLeavesBlock(nested, block)) ||
+                     (mlir::isa<mlir_ts::ThrowOp>(nested) &&
+                      (nested->getOperand(0) == result || !throwLandsWithin(nested, block)));
+            return others ? mlir::WalkResult::interrupt() : mlir::WalkResult::advance();
+        };
+
+        for (auto *op = definingOp->getNextNode(); op; op = op->getNextNode())
+        {
+            op->walk(isOther);
+            if (others)
+            {
+                return false;
+            }
+
+            if (alwaysReturns(op))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // Does control never come to the op after this one, a `return` on each way through it?
+    static bool alwaysReturns(mlir::Operation *op)
+    {
+        auto returnsIn = [](mlir::Region &region) {
+            return !region.empty() && llvm::any_of(region.front(), [](mlir::Operation &inner) { return alwaysReturns(&inner); });
+        };
+
+        if (auto ifOp = mlir::dyn_cast<mlir_ts::IfOp>(op))
+        {
+            return returnsIn(ifOp.getThenRegion()) && returnsIn(ifOp.getElseRegion());
+        }
+
+        if (auto tryOp = mlir::dyn_cast<mlir_ts::TryOp>(op))
+        {
+            // (a `try` with no catch lets the exception go on)
+            auto &catches = tryOp.getCatches();
+            auto noCatch = catches.empty() || &catches.front().front() == catches.front().getTerminator();
+            return returnsIn(tryOp.getBody()) && (noCatch || returnsIn(catches));
+        }
+
+        return mlir::isa<mlir_ts::ReturnValOp, mlir_ts::ReturnOp>(op);
+    }
+
+    // Would releaseDiscardedTemporaries give this value back?
+    bool isReleasedAtWaysOut(mlir::Operation *op)
+    {
+        auto funcOp = op->getParentOfType<mlir_ts::FuncOp>();
+        auto isGenerator = false;
+        if (funcOp)
+        {
+            funcOp.walk([&](mlir_ts::YieldReturnValOp) { isGenerator = true; });
+        }
+
+        BlockScan scan;
+        return !isGenerator && allUsesReleasableInOwnBlock(op, scan) && !storedIntoUnownedLocalOutside(op);
+    }
+
     // Is this retain the one a `return` of `result` took? Scope exit may release other locals
     // between the two, but nothing else may use the value before it is returned.
     static bool retainFeedsReturn(mlir_ts::RetainOp retainOp, mlir::Value result)
@@ -6648,9 +6767,12 @@ class OwnedReturnConsumptionPass
     // nothing reads the name. Any other receiver keeps its retain, and the call's +1 is given
     // back as a temporary like any other nobody took. Every `return` of it takes it over, since
     // each is on a path of its own - `if (x) return r; return r;` - and one left retaining would
-    // hand its caller two references.
+    // hand its caller two references. But only where every way out of its scope returns it: one that does not owes
+    // its release, and with the reference taken over nothing gave it - `const s = f(); if (c) return s; return "";`
+    // leaked `s`, as did a `catch` that finishes the function (#2643). There each `return` keeps its retain, and the
+    // reference is given back at every way out as a value no `return` has (releaseDiscardedTemporaries).
     // (`claim` false only asks: the declaration is not marked as the acquisition)
-    static llvm::SmallVector<mlir::Operation *> findReceiverRetains(mlir::Value result, bool claim = true)
+    llvm::SmallVector<mlir::Operation *> findReceiverRetains(mlir::Value result, bool claim = true)
     {
         auto *definingOp = result.getDefiningOp();
         if (definingOp && definingOp->hasAttr(OWNED_RESULT_NAMED_ATTR_NAME))
@@ -6663,6 +6785,11 @@ class OwnedReturnConsumptionPass
                 {
                     returned.push_back(user);
                 }
+            }
+
+            if (claim && !returned.empty() && !everyWayOutReturns(definingOp, result) && isReleasedAtWaysOut(definingOp))
+            {
+                return {};
             }
 
             return returned;

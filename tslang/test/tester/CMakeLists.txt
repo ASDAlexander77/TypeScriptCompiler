@@ -12950,6 +12950,21 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
                          "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
                          -P "${CMAKE_CURRENT_SOURCE_DIR}/sanitize-address.cmake")
         set_tests_properties(test-compile-${sanitize_model}-sanitize-address-unwind-held-di PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+        # what is returned, or yielded, on some of the ways out only, with debug info too
+        foreach(debug_info "" "-di")
+            string(REPLACE "-di" "--di" debug_flags "${debug_info}")
+            add_test(NAME test-compile-${sanitize_model}-sanitize-address-returned-on-some-ways${debug_info}
+                     COMMAND ${CMAKE_COMMAND}
+                             "-DTSLANG=$<TARGET_FILE:tslang>"
+                             "-DSOURCE=${PROJECT_SOURCE_DIR}/test/tester/tests/00returned_on_some_ways.ts"
+                             "-DMODEL=${sanitize_model}"
+                             "-DFLAGS=${debug_flags}"
+                             "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/sanitize-address-returned-on-some-ways${debug_info}-${sanitize_model}"
+                             "-DGC_LIB=${TEST_GC_LIBDIR}"
+                             "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                             -P "${CMAKE_CURRENT_SOURCE_DIR}/sanitize-address.cmake")
+            set_tests_properties(test-compile-${sanitize_model}-sanitize-address-returned-on-some-ways${debug_info} PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+        endforeach()
         if(sanitize_model STREQUAL "rc")
             add_test(NAME test-compile-${sanitize_model}-sanitize-address-closure-adapted
                      COMMAND ${CMAKE_COMMAND}
@@ -12961,6 +12976,17 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
                              "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
                              -P "${CMAKE_CURRENT_SOURCE_DIR}/sanitize-address.cmake")
             set_tests_properties(test-compile-${sanitize_model}-sanitize-address-closure-adapted PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+            # thrown, caught beside its declaration and returned: freed twice (#2643)
+            add_test(NAME test-compile-${sanitize_model}-sanitize-address-thrown-and-returned
+                     COMMAND ${CMAKE_COMMAND}
+                             "-DTSLANG=$<TARGET_FILE:tslang>"
+                             "-DSOURCE=${PROJECT_SOURCE_DIR}/test/tester/tests/00thrown_and_returned.ts"
+                             "-DMODEL=${sanitize_model}"
+                             "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/sanitize-address-thrown-and-returned-${sanitize_model}"
+                             "-DGC_LIB=${TEST_GC_LIBDIR}"
+                             "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                             -P "${CMAKE_CURRENT_SOURCE_DIR}/sanitize-address.cmake")
+            set_tests_properties(test-compile-${sanitize_model}-sanitize-address-thrown-and-returned PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
         endif()
         # the same with debug info (`--di`): its read of each local is no use that keeps a temporary alive (-mm=own: the
         # literal a union spread copies, `[...[1, "s" + i]]`, was given back by nothing in every debug build)
@@ -13469,7 +13495,14 @@ foreach(mm gc rc none own)
     tslang_add_test(NAME test-jit-00unwind_held_values-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00unwind_held_values.ts")
     tslang_add_test(NAME test-compile-00unwind_held_values-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00unwind_held_values.ts")
 endforeach()
+# ...and a local that some of the ways out only return, or yield (#2643)
+foreach(mm gc rc none own)
+    tslang_add_test(NAME test-jit-00returned_on_some_ways-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00returned_on_some_ways.ts")
+    tslang_add_test(NAME test-compile-00returned_on_some_ways-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00returned_on_some_ways.ts")
+endforeach()
 foreach(mm gc rc none)
+    tslang_add_test(NAME test-jit-00thrown_and_returned-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00thrown_and_returned.ts")
+    tslang_add_test(NAME test-compile-00thrown_and_returned-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00thrown_and_returned.ts")
     tslang_add_test(NAME test-jit-00closure_adapted_held-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00closure_adapted_held.ts")
     tslang_add_test(NAME test-compile-00closure_adapted_held-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00closure_adapted_held.ts")
 endforeach()
@@ -13739,6 +13772,8 @@ endforeach()
 add_test(NAME test-own-fallback-many-counted-reads-compile-time
          COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang> "-DWORK=${CMAKE_CURRENT_BINARY_DIR}"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/compile-time-counted-reads.cmake")
+# (it compares two times: nothing beside it)
+set_tests_properties(test-own-fallback-many-counted-reads-compile-time PROPERTIES RUN_SERIAL TRUE)
 
 # rc and -mm=own: a for-of element freed by stepping a generator given the local (#1378)
 foreach(gen_stepped_mm "-mm=rc" "-mm=own" "-mm=own --own-fallback=count")
