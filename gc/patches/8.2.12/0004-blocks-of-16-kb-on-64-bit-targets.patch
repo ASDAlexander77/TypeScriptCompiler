@@ -1,0 +1,173 @@
+Blocks of 16 KB on 64-bit targets.
+
+Every block of the heap is taken from the free blocks, threaded into a free list, swept and given back as a whole. A
+program that makes small objects and drops them pays that once for each 4 KB. With 16 KB it pays it a quarter as often, and
+objects of 4 to 8 KB become small ones with free lists of their own.
+
+What was sized by the block and should not grow with it keeps its size: the heap's increments (64 KB and 8 MB), the mark
+stacks and the work of one GC_mark_from call. Memory from mmap is aligned to a page only: it is mapped again with room to
+spare and trimmed. Where a block is larger than a page the incremental mode by page protection is refused with a warning.
+
+diff --git a/include/private/gc_priv.h b/include/private/gc_priv.h
+index 48f7a4e..b1599cb 100644
+--- a/include/private/gc_priv.h
++++ b/include/private/gc_priv.h
+@@ -393,9 +393,10 @@ EXTERN_C_BEGIN
+ 
+ 
+ # ifndef LARGE_CONFIG
+-#   define MINHINCR 16   /* Minimum heap increment, in blocks of HBLKSIZE  */
+-                         /* Must be multiple of largest page size.         */
+-#   define MAXHINCR 2048 /* Maximum heap increment, in blocks              */
++    /* Minimum and maximum heap increments, in blocks of HBLKSIZE: 64 KB   */
++    /* (must be multiple of largest page size) and 8 MB for any HBLKSIZE.  */
++#   define MINHINCR ((16 << 12) >> CPP_LOG_HBLKSIZE)
++#   define MAXHINCR ((2048 << 12) >> CPP_LOG_HBLKSIZE)
+ # else
+ #   define MINHINCR 64
+ #   define MAXHINCR 4096
+@@ -948,6 +949,10 @@ EXTERN_C_BEGIN
+ # define LOG_HBLKSIZE   ((size_t)CPP_LOG_HBLKSIZE)
+ # define HBLKSIZE ((size_t)CPP_HBLKSIZE)
+ 
++/* The work of one GC_mark_from call in bytes, and the size of the mark */
++/* stacks in entries: they go together, and do not grow with the block. */
++#define GC_MARK_UNIT 4096
++
+ #define GC_SQRT_SIZE_MAX ((((size_t)1) << (WORDSZ / 2)) - 1)
+ 
+ /* Max size objects supported by freelist (larger objects are       */
+diff --git a/include/private/gcconfig.h b/include/private/gcconfig.h
+index e560a3c..2fdc144 100644
+--- a/include/private/gcconfig.h
++++ b/include/private/gcconfig.h
+@@ -2213,6 +2213,15 @@ EXTERN_C_BEGIN
+ #   endif
+ # endif /* S390 */
+ 
++/* On 64-bit targets a block is 16 KB: it is taken, threaded into a     */
++/* free list and given back for four times as many objects as one of    */
++/* 4 KB, and objects of up to 8 KB are small ones.  A block larger than */
++/* a page needs heap memory aligned to it: Windows gives it aligned to  */
++/* 64 KB, for mmap see GC_unix_mmap_get_mem.                            */
++# if (defined(MSWIN32) || defined(USE_MMAP)) && !defined(__ILP32__)
++#   define HBLKSIZE_LARGE_OK
++# endif
++
+ # ifdef AARCH64
+ #   define MACH_TYPE "AARCH64"
+ #   ifdef __ILP32__
+@@ -2223,7 +2232,11 @@ EXTERN_C_BEGIN
+ #     define ALIGNMENT 8
+ #   endif
+ #   ifndef HBLKSIZE
+-#     define HBLKSIZE 4096
++#     ifdef HBLKSIZE_LARGE_OK
++#       define HBLKSIZE 16384
++#     else
++#       define HBLKSIZE 4096
++#     endif
+ #   endif
+ #   ifdef LINUX
+ #     if !defined(REDIRECT_MALLOC)
+@@ -2424,7 +2437,11 @@ EXTERN_C_BEGIN
+ #     define CPP_WORDSZ 64
+ #   endif
+ #   ifndef HBLKSIZE
+-#     define HBLKSIZE 4096
++#     ifdef HBLKSIZE_LARGE_OK
++#       define HBLKSIZE 16384
++#     else
++#       define HBLKSIZE 4096
++#     endif
+ #   endif
+ #   ifndef CACHE_LINE_SIZE
+ #     define CACHE_LINE_SIZE 64
+diff --git a/mark.c b/mark.c
+index 53f2f87..21c1008 100644
+--- a/mark.c
++++ b/mark.c
+@@ -66,7 +66,7 @@ GC_INNER struct obj_kind GC_obj_kinds[MAXOBJKINDS] = {
+ };
+ 
+ # ifndef INITIAL_MARK_STACK_SIZE
+-#   define INITIAL_MARK_STACK_SIZE (1*HBLKSIZE)
++#   define INITIAL_MARK_STACK_SIZE GC_MARK_UNIT
+                 /* INITIAL_MARK_STACK_SIZE * sizeof(mse) should be a    */
+                 /* multiple of HBLKSIZE.                                */
+                 /* The incremental collector actually likes a larger    */
+@@ -561,7 +561,7 @@ GC_ATTR_NO_SANITIZE_ADDR GC_ATTR_NO_SANITIZE_MEMORY GC_ATTR_NO_SANITIZE_THREAD
+ GC_INNER mse * GC_mark_from(mse *mark_stack_top, mse *mark_stack,
+                             mse *mark_stack_limit)
+ {
+-  signed_word credit = HBLKSIZE;  /* Remaining credit for marking work. */
++  signed_word credit = GC_MARK_UNIT;  /* Remaining credit for marking work. */
+   ptr_t current_p;      /* Pointer to current candidate ptr.            */
+   word current;         /* Candidate pointer.                           */
+   ptr_t limit = 0;      /* (Incl) limit of current candidate range.     */
+@@ -837,9 +837,9 @@ STATIC unsigned GC_active_count = 0;    /* Number of active helpers.    */
+ GC_INNER word GC_mark_no = 0;
+ 
+ #ifdef LINT2
+-# define LOCAL_MARK_STACK_SIZE (HBLKSIZE / 8)
++# define LOCAL_MARK_STACK_SIZE (GC_MARK_UNIT / 8)
+ #else
+-# define LOCAL_MARK_STACK_SIZE HBLKSIZE
++# define LOCAL_MARK_STACK_SIZE GC_MARK_UNIT
+         /* Under normal circumstances, this is big enough to guarantee  */
+         /* we don't overflow half of it in a single call to             */
+         /* GC_mark_from.                                                */
+diff --git a/os_dep.c b/os_dep.c
+index 94f196b..64a0089 100644
+--- a/os_dep.c
++++ b/os_dep.c
+@@ -2282,6 +2282,27 @@ void GC_register_data_segments(void)
+         ABORT("Cannot allocate executable pages");
+       return NULL;
+     }
++    if (EXPECT(((word)result & (HBLKSIZE-1)) != 0, FALSE)
++        && GC_page_size < HBLKSIZE && bytes < GC_SIZE_MAX - HBLKSIZE) {
++      /* A page is smaller than a block, and the memory does not start  */
++      /* at a block.  Map more, and give back what is around.  The next */
++      /* mapping is asked for right after this one, so it is aligned    */
++      /* unless something else is there.                                */
++      size_t before;
++
++      if (munmap(result, bytes) != 0) ABORT("munmap failed");
++      result = mmap(last_addr, bytes + HBLKSIZE,
++                    (PROT_READ | PROT_WRITE)
++                    | (GC_pages_executable ? PROT_EXEC : 0),
++                    GC_MMAP_FLAGS | OPT_MAP_ANON, zero_fd, 0/* offset */);
++      if (EXPECT(MAP_FAILED == result, FALSE)) return NULL;
++      before = (size_t)(-(signed_word)(word)result) & (HBLKSIZE-1);
++      if (before != 0 && munmap(result, before) != 0)
++        ABORT("munmap failed");
++      result = (ptr_t)result + before;
++      if (munmap((ptr_t)result + bytes, HBLKSIZE - before) != 0)
++        ABORT("munmap failed");
++    }
+     last_addr = (ptr_t)(((word)result + bytes + GC_page_size - 1)
+                         & ~(word)(GC_page_size - 1));
+ #   if !defined(LINUX)
+@@ -3452,7 +3473,9 @@ GC_API GC_push_other_roots_proc GC_CALL GC_get_push_other_roots(void)
+     GC_VERBOSE_LOG_PRINTF(
+                 "Initializing mprotect virtual dirty bit implementation\n");
+     if (GC_page_size % HBLKSIZE != 0) {
+-        ABORT("Page size not multiple of HBLKSIZE");
++        WARN("Can't turn on GC incremental mode as page size"
++             " is not multiple of HBLKSIZE\n", 0);
++        return FALSE;
+     }
+ #   ifdef GWW_VDB
+       if (GC_gww_dirty_init()) {
+@@ -4794,7 +4817,9 @@ GC_INNER GC_bool GC_dirty_init(void)
+          "exception handling bugs\n", 0);
+ # endif
+   if (GC_page_size % HBLKSIZE != 0) {
+-    ABORT("Page size not multiple of HBLKSIZE");
++    WARN("Can't turn on GC incremental mode as page size"
++         " is not multiple of HBLKSIZE\n", 0);
++    return FALSE;
+   }
+ 
+   GC_task_self = me = mach_task_self();

@@ -1,0 +1,56 @@
+Thread-local allocation: no calls for the write barrier when it is off.
+
+Each object taken from a thread's free list called GC_end_stubborn_change and GC_reachable_here (GC_noop1 without inline
+assembly). Both matter with manual VDB only: its flag is tested instead.
+
+diff --git a/include/gc_inline.h b/include/gc_inline.h
+index b2740ec..76bfb16 100644
+--- a/include/gc_inline.h
++++ b/include/gc_inline.h
+@@ -100,6 +100,15 @@ GC_API GC_ATTR_MALLOC GC_ATTR_ALLOC_SIZE(1) void * GC_CALL
+ /* is appropriate.  If granules argument is too large, we allocate with */
+ /* default_expr instead.  If we need to refill the free list, we use    */
+ /* GC_generic_malloc_many with the indicated kind.                      */
++/* The write barrier of the free list head just stored.                 */
++#ifndef GC_FAST_M_LINK_STORED
++# define GC_FAST_M_LINK_STORED(my_fl, next) \
++                do { \
++                  GC_end_stubborn_change(my_fl); \
++                  GC_reachable_here(next); \
++                } while (0)
++#endif
++
+ /* tiny_fl should be an array of GC_TINY_FREELISTS void pointers.       */
+ /* If num_direct is nonzero, and the individual free list pointers      */
+ /* are initialized to (void *)1, then we allocate num_direct granules   */
+@@ -131,8 +140,7 @@ GC_API GC_ATTR_MALLOC GC_ATTR_ALLOC_SIZE(1) void * GC_CALL
+                 init; \
+                 GC_PREFETCH_FOR_WRITE(next); \
+                 if ((kind) != GC_I_PTRFREE) { \
+-                    GC_end_stubborn_change(my_fl); \
+-                    GC_reachable_here(next); \
++                    GC_FAST_M_LINK_STORED(my_fl, next); \
+                 } \
+                 GC_ASSERT(GC_size(result) >= (granules)*GC_GRANULE_BYTES); \
+                 GC_ASSERT((kind) == GC_I_PTRFREE \
+diff --git a/thread_local_alloc.c b/thread_local_alloc.c
+index def0903..827165d 100644
+--- a/thread_local_alloc.c
++++ b/thread_local_alloc.c
+@@ -20,6 +20,16 @@
+ # error "invalid config - THREAD_LOCAL_ALLOC requires GC_THREADS"
+ #endif
+ 
++/* The barrier matters with manual VDB only.  The test of the flag here */
++/* saves two calls for each object where it is off.                     */
++#define GC_FAST_M_LINK_STORED(my_fl, next) \
++                do { \
++                  if (EXPECT(GC_manual_vdb, FALSE)) { \
++                    GC_dirty(my_fl); \
++                    REACHABLE_AFTER_DIRTY(next); \
++                  } \
++                } while (0)
++
+ #include "private/thread_local_alloc.h"
+ 
+ #include <stdlib.h>

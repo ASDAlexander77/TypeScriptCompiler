@@ -1,0 +1,27 @@
+The memory kept for large objects shrinks when they are gone.
+
+A collection that is due gives no small object a part of the most large objects ever had (GC_max_large_allocd_bytes), so a
+program done with its large objects collected several times as often. A quarter of what they do not use goes at each collection.
+
+diff --git a/reclaim.c b/reclaim.c
+index 950e486..5ff876c 100644
+--- a/reclaim.c
++++ b/reclaim.c
+@@ -671,6 +671,17 @@ GC_INNER void GC_start_reclaim(GC_bool report_if_found)
+       }
+ 
+ 
++  if (!report_if_found
++      && GC_large_allocd_bytes < GC_max_large_allocd_bytes) {
++    /* The memory large objects had at most is kept for them: a small   */
++    /* one gets no part of it once a collection is due.  They have less */
++    /* now than they had, so let a part of it go at each collection;    */
++    /* otherwise a program that is done with its large objects never    */
++    /* fills the heap again, and collects several times as often.       */
++    GC_max_large_allocd_bytes -=
++                (GC_max_large_allocd_bytes - GC_large_allocd_bytes + 3) / 4;
++  }
++
+   /* Go through all heap blocks (in hblklist) and reclaim unmarked objects */
+   /* or enqueue the block for later processing.                            */
+     GC_apply_to_all_blocks(GC_reclaim_block, (word)report_if_found);
