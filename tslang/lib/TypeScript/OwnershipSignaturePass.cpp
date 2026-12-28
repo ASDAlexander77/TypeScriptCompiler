@@ -3493,7 +3493,7 @@ namespace own_signature
         factsOp.getInitializerRegion().walk([&](mlir_ts::ConstantOp constantOp) {
             if (mlir::isa<mlir::StringAttr>(constantOp.getValue()))
             {
-                constantOp.setValueAttr(builder.getStringAttr(text));
+                constantOp.setValueAttr(builder.getStringAttr(declareObjectFacts ? objectText : text));
             }
         });
     }
@@ -4045,8 +4045,9 @@ namespace own_signature
 
 std::unique_ptr<mlir::Pass> mlir_ts::createOwnershipSignaturePass(bool executable, std::string objectFactsSymbol, bool countsFallback,
                                                                  bool exportsClosed, bool programClosed,
-                                                                 const std::vector<std::string> &extendedOutside)
+                                                                 const std::vector<std::string> &extendedOutside,
+                                                                 bool declareObjectFacts)
 {
     return std::make_unique<own_signature::OwnershipSignaturePass>(executable, std::move(objectFactsSymbol), countsFallback,
-                                                                     exportsClosed, programClosed, extendedOutside);
+                                                                     exportsClosed, programClosed, extendedOutside, declareObjectFacts);
 }

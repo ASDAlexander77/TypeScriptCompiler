@@ -6302,6 +6302,20 @@ foreach(mm gc rc none)
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/read-elsewhere.cmake")
 endforeach()
 
+# what a module uses of another that has no `export` there, under --opt (#2628) - see link-unexported.cmake
+foreach(mm gc rc none own)
+    add_test(NAME test-link-unexported-${mm}
+             COMMAND ${CMAKE_COMMAND}
+                     "-DTSLANG=$<TARGET_FILE:tslang>"
+                     "-DTESTS_DIR=${PROJECT_SOURCE_DIR}/test/tester/tests"
+                     "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/link-unexported-${mm}"
+                     "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
+                     "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                     "-DRUNTIME=$<TARGET_FILE:TypeScriptRuntime>"
+                     "-DMODEL=${mm}"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/link-unexported.cmake")
+endforeach()
+
 # a module compiled into an object of its own runs its top-level code after the modules it imports, whichever order the
 # objects are linked in - see object-start-order.cmake
 add_test(NAME test-compile-object-start-order
@@ -11655,6 +11669,25 @@ add_test(NAME test-jit-cache-references
                  "-DSOURCE_DIR=${jit_cache_dir}"
                  "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/jit-cache-references"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/jit-cache-references.cmake")
+# What a file imports, changed, taken away or first there, and own's files compiled again in the order of their imports
+# (#2627, #2629-#2631: jit-cache-imports.cmake).
+foreach(case direct undeclared appeared deferred)
+    add_test(NAME test-jit-cache-imports-${case}
+             COMMAND ${CMAKE_COMMAND}
+                     "-DTSLANG=$<TARGET_FILE:tslang>"
+                     "-DCASE=${case}"
+                     "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/jit-cache-imports-${case}"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/jit-cache-imports.cmake")
+endforeach()
+# The objects are the same at any number of jobs (#2626, jit-cache-same-objects.cmake).
+add_test(NAME test-jit-cache-defaultlib-same-objects
+         COMMAND ${CMAKE_COMMAND}
+                 "-DTSLANG=$<TARGET_FILE:tslang>"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/jit-cache-same-objects"
+                 "-DRUNTIME=$<TARGET_FILE:TypeScriptRuntime>"
+                 "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/jit-cache-same-objects.cmake")
+set_tests_properties(test-jit-cache-defaultlib-same-objects PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
 # Each file a compile reads is parsed once, imports and the files they reference too (parse-once.cmake).
 add_test(NAME test-parse-once
          COMMAND ${CMAKE_COMMAND}

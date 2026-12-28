@@ -1116,6 +1116,23 @@ int main(int argc, char **argv)
             }
         }
 
+        // the functions each module has to keep for the others (not with an object given: what it uses is not seen)
+        if (emitAction == Action::BuildExe && importsAcyclic && !compileOptions.importCycle && objs.empty() && !generated.empty())
+        {
+            auto usedOutside = std::make_shared<llvm::StringSet<>>();
+            mlir::typescript::collectFunctionsUsedOutside(*module, *usedOutside);
+            for (auto &entry : generated)
+            {
+                mlir::typescript::collectFunctionsUsedOutside(*entry->module, *usedOutside);
+            }
+
+            compileOptions.functionsUsedOutside = usedOutside;
+            for (auto &entry : generated)
+            {
+                entry->options.functionsUsedOutside = usedOutside;
+            }
+        }
+
         // #1339: the facts of every module first, then the slots made null in each by them all
         if (eraseUnreadSlots && importsAcyclic)
         {

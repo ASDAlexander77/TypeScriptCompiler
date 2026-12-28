@@ -4,7 +4,10 @@
 #include "TypeScript/TypeScriptCompiler/Defines.h"
 #include "TypeScript/TargetInfo.h"
 
+#include "llvm/ADT/StringSet.h"
+
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -115,11 +118,22 @@ struct CompileOptions
     // or through another import, each after the ones it imports (canonical paths), and the
     // shared libraries imported, whose declarations the module was generated against.
     std::vector<std::string> sourceImports;
+    // ...of them, those this module's own files import, in their order: what is loaded beside its object. The rest are
+    // the imports' own to name, and may stop being that with this module as it was (#2629).
+    std::vector<std::string> directImports;
+    // what an import's name was looked for at and not found (a file or a folder that would be taken instead, were it
+    // there), and what was read to find it (package.json): absolute paths (#2631)
+    llvm::StringSet<> importsNotFoundAt;
+    llvm::StringSet<> importResolutionFiles;
     // Classes of this module another module of the program reads by name through a base of theirs (`x[key]` of an
     // `any`, or by a key known at run time): their member tables get their keys, as if this module read them so
     // (#2624). Only the driver knows, once it has generated every module (classesReadElsewhere): it then generates
     // the module again, with these.
     std::vector<std::string> classesReadByName;
+    // --emit=exe: the functions some module of the program names and does not define (collectFunctionsUsedOutside),
+    // which the module that does define them keeps external (internalizeModulePrivateFunctions, #2628). Null when the
+    // driver has not seen every module of the program.
+    std::shared_ptr<const llvm::StringSet<>> functionsUsedOutside;
     std::vector<std::string> sharedLibraryImports;
     // ...of them, those imported `@static` (not loaded at run time)
     std::vector<std::string> staticSharedLibraryImports;

@@ -758,8 +758,7 @@ class IsNaNOpLowering : public TsLlvmPattern<mlir_ts::IsNaNOp>
 };
 
 // a type's adapter for calls through `any` (TYPE_DESCR_CALL, ANY_CALL_ADAPTERS_ATTR_NAME) or for reading its keys
-// (TYPE_DESCR_KEYS, ANY_KEYS_ADAPTERS_ATTR_NAME), when MLIRGen made one and it is still in the module; else empty. Every
-// maker of a type's descriptor gives them: the first one makes it, and all share it (#1703)
+// (TYPE_DESCR_KEYS, ANY_KEYS_ADAPTERS_ATTR_NAME), when MLIRGen made one and it is still in the module; else empty
 static std::string anyAdapterNameOf(mlir::Operation *op, StringRef adaptersAttrName, mlir::Type descriptorType)
 {
     if (auto parentModule = op->getParentOfType<mlir::ModuleOp>())
@@ -10241,10 +10240,11 @@ struct CreateBoundFunctionOpLowering : public TsLlvmPattern<mlir_ts::CreateBound
         auto shareRoutineName = orl.getOrCreateShareRoutine(thisType);
 
         LLVMCodeHelper ch(createBoundFunctionOp, rewriter, getTypeConverter(), tsLlvmContext->compileOptions);
-        return ch.getOrCreateTypeDescriptorName(
-            thisType, name, TypeOfOpHelper::typeKindFromName(name), releaseRoutineName, retainRoutineName, shareRoutineName, "",
-            TypeOfOpHelper::layoutIdOf(thisType), anyAdapterNameOf(createBoundFunctionOp, ANY_CALL_ADAPTERS_ATTR_NAME, thisType),
-            anyAdapterNameOf(createBoundFunctionOp, ANY_KEYS_ADAPTERS_ATTR_NAME, thisType));
+        // A descriptor of its own (`b`), not the one of a box of this type (TypeDescriptorOpLowering): it only gives the
+        // object back, and that one names the adapters `any` reads keys by, when the module has them - which code
+        // nothing runs can bring in or not (#2626), and which this kept in the program
+        return ch.getOrCreateTypeDescriptorName(thisType, name, TypeOfOpHelper::typeKindFromName(name), releaseRoutineName,
+                                                retainRoutineName, shareRoutineName, "b", TypeOfOpHelper::layoutIdOf(thisType));
     }
 
     LogicalResult matchAndRewrite(mlir_ts::CreateBoundFunctionOp createBoundFunctionOp, Adaptor transformed,

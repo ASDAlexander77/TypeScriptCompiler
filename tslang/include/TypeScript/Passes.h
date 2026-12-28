@@ -58,7 +58,8 @@ std::unique_ptr<mlir::Pass> createOwnershipModuleFactsPass(bool countsFallback =
 std::unique_ptr<mlir::Pass> createOwnershipSignaturePass(bool executable = false, std::string objectFactsSymbol = "",
                                                          bool countsFallback = false, bool exportsClosed = false,
                                                          bool programClosed = false,
-                                                         const std::vector<std::string> &extendedOutside = {});
+                                                         const std::vector<std::string> &extendedOutside = {},
+                                                         bool declareObjectFacts = false);
 
 /// Lets a call take over the reference its callee returned instead of retaining a second one.
 /// Runs on the whole module, after MLIRGen, because deciding which callees retain their result

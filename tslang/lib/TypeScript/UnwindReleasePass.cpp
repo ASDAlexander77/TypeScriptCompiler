@@ -24,6 +24,7 @@ using namespace ::typescript;
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringMap.h"
+#include "llvm/ADT/StringSet.h"
 
 #include <optional>
 
@@ -63,7 +64,7 @@ namespace mlir_ts = mlir::typescript;
 // rather than an exception a frame has to give its memory back for - which keeps the ray tracer's
 // interface calls free of pads; and a declared function whose name has no `.` (a C function such as
 // `sqrt`, the runtime's). An indirect call may reach any function whose address is taken and whose
-// signature matches, `this` aside. The analysis only decides where pads are added, never removes one:
+// signature matches, `this` aside, but one nothing in the module reaches (reachedSymbols). The analysis only decides where pads are added, never removes one:
 // a call wrongly taken not to throw keeps the leak it had.
 //
 // Not covered: calls inside a cleanup (a `finally`, a `using`'s disposal: an exception thrown while
@@ -454,6 +455,84 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
         return false;
     }
 
+    // The functions and globals of the module something can reach: not an instance of a generic no code names, nor an
+    // adapter of `any` for a type nothing boxes (its descriptor names it, TypeDescriptorOpLowering), and what only those
+    // name. They are not in the object, and which of them are here depends on how an import was declared (#2626).
+    static llvm::SmallVector<mlir::Operation *> reachedSymbols(mlir::ModuleOp module)
+    {
+        llvm::StringMap<mlir::Operation *> symbols;
+        llvm::StringMap<llvm::SmallVector<llvm::StringRef, 2>> adapters;
+        llvm::StringSet<> adapterNames;
+        for (auto *attrName : {ANY_CALL_ADAPTERS_ATTR_NAME, ANY_KEYS_ADAPTERS_ATTR_NAME})
+        {
+            if (auto named = module->getAttrOfType<mlir::DictionaryAttr>(attrName))
+            {
+                for (auto entry : named)
+                {
+                    auto adapter = mlir::cast<mlir::StringAttr>(entry.getValue()).getValue();
+                    adapters[entry.getName().getValue()].push_back(adapter);
+                    adapterNames.insert(adapter);
+                }
+            }
+        }
+
+        llvm::SmallVector<mlir::Operation *> reached;
+        llvm::DenseSet<mlir::Operation *> seen;
+        auto reach = [&](mlir::Operation *op) {
+            if (seen.insert(op).second)
+            {
+                reached.push_back(op);
+            }
+        };
+
+        for (auto &op : *module.getBody())
+        {
+            auto name = mlir::SymbolTable::getSymbolName(&op);
+            if (!name)
+            {
+                reach(&op);
+                continue;
+            }
+
+            symbols[name.getValue()] = &op;
+            auto globalOp = mlir::dyn_cast<mlir_ts::GlobalOp>(op);
+            auto onlyIfNamed = op.hasAttr("specialization") || adapterNames.contains(name.getValue()) ||
+                               (globalOp && (globalOp.getLinkage() == mlir::LLVM::Linkage::LinkonceODR ||
+                                             globalOp.getLinkage() == mlir::LLVM::Linkage::Private ||
+                                             globalOp.getLinkage() == mlir::LLVM::Linkage::Internal));
+            if (!onlyIfNamed)
+            {
+                reach(&op);
+            }
+        }
+
+        auto reachName = [&](llvm::StringRef name) {
+            if (auto found = symbols.find(name); found != symbols.end())
+            {
+                reach(found->second);
+            }
+        };
+
+        mlir::AttrTypeWalker walker;
+        walker.addWalk([&](mlir::SymbolRefAttr symbol) { reachName(symbol.getRootReference().getValue()); });
+        for (size_t index = 0; index < reached.size(); index++)
+        {
+            reached[index]->walk([&](mlir::Operation *op) {
+                walker.walk(op->getAttrDictionary());
+                if (auto descriptorOp = mlir::dyn_cast<mlir_ts::TypeDescriptorOp>(op))
+                {
+                    auto found = adapters.find(std::to_string(MLIRHelper::hashOfType(descriptorOp.getDescriptorType())));
+                    if (found != adapters.end())
+                    {
+                        llvm::for_each(found->second, reachName);
+                    }
+                }
+            });
+        }
+
+        return reached;
+    }
+
     void computeMayThrow(mlir::ModuleOp module)
     {
         functions.clear();
@@ -461,7 +540,15 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
         mayThrow.clear();
 
         module.walk([&](mlir_ts::FuncOp funcOp) { functions[funcOp.getName()] = funcOp; });
-        module.walk([&](mlir_ts::SymbolRefOp symbolRefOp) {
+        auto reached = reachedSymbols(module);
+        auto walkReached = [&](auto &&visit) {
+            for (auto *op : reached)
+            {
+                op->walk(visit);
+            }
+        };
+
+        walkReached([&](mlir_ts::SymbolRefOp symbolRefOp) {
             auto it = functions.find(symbolRefOp.getIdentifier());
             if (it != functions.end())
             {
@@ -472,7 +559,7 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
         // called through it (and through the thunk a Generator<T> has for it). Not seen, a call that reaches it
         // was taken not to throw, and a frame a generator's exception went through gave back nothing: `function
         // run() { const g = gen(); return sum(g); }`, 80 bytes each time `gen` threw.
-        module.walk([&](mlir_ts::ConstantOp constantOp) {
+        walkReached([&](mlir_ts::ConstantOp constantOp) {
             constantOp.getValue().walk([&](mlir::Attribute nested) {
                 if (auto symbolRef = mlir::dyn_cast<mlir::FlatSymbolRefAttr>(nested))
                 {

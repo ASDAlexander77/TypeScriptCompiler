@@ -317,7 +317,8 @@ int runMLIRPasses(mlir::MLIRContext &context, llvm::SourceMgr &sourceMgr, mlir::
                 // import cycle that --emit=exe would compile part by part (the JIT makes a cycle one module)
                 compileOptions.generateEntryPoint &&
                     (compileOptions.isJit || (compileOptions.isExecutable && !compileOptions.importCycle)),
-                compileOptions.programClosed, compileOptions.classesExtendedOutside));
+                compileOptions.programClosed, compileOptions.classesExtendedOutside,
+                /*declareObjectFacts=*/compileOptions.jitCache && compileOptions.compiledAsImport));
             // what the function passes below ask of the whole module, computed once, here, for them to
             // read: they run on several threads at once. The two nests are one adaptor (adjacent ones
             // merge), so it stays cached for both
@@ -397,6 +398,13 @@ int runMLIRPasses(mlir::MLIRContext &context, llvm::SourceMgr &sourceMgr, mlir::
             {
                 pm.addPass(mlir::createStripDebugInfoPass());
             }
+            // what other modules use stays: known in a program build, else anything of a module that is not a program's own
+            if (compileOptions.functionsUsedOutside || compileOptions.compiledAsImport ||
+                (!compileOptions.generateEntryPoint && !compileOptions.isDLL))
+            {
+                pm.addPass(mlir::typescript::createKeepFunctionsUsedOutsidePass(compileOptions.functionsUsedOutside));
+            }
+
             pm.addPass(mlir::createInlinerPass());
             pm.addPass(mlir::createSCCPPass());
             pm.addPass(mlir::createSymbolDCEPass());
@@ -692,7 +700,9 @@ static bool isCLibraryName(llvm::StringRef name, const llvm::TargetLibraryInfoIm
     return systemNames.contains(name) || name.starts_with("pthread_") || name.starts_with("sem_");
 }
 
-static void internalizeModulePrivateFunctions(llvm::Module &m, bool libcNamesOnly)
+// Nor one another module of the program uses, though it has no `export` (functionsUsedOutside, #2628): a class extending
+// an imported one has its private methods in its vtable, and calls the constructor of a base that is not exported.
+static void internalizeModulePrivateFunctions(llvm::Module &m, bool libcNamesOnly, const llvm::StringSet<> *usedOutside)
 {
     llvm::TargetLibraryInfoImpl libraryInfo(m.getTargetTriple());
     for (auto &func : m)
@@ -700,7 +710,7 @@ static void internalizeModulePrivateFunctions(llvm::Module &m, bool libcNamesOnl
         if (func.isDeclaration() || !func.hasExternalLinkage() || func.hasDLLExportStorageClass()
             || func.getName() == MAIN_ENTRY_NAME || func.getName() == mainFuncName.getValue()
             || func.hasFnAttribute("export") || func.hasFnAttribute(DLL_EXPORT) || func.hasFnAttribute(DLL_NAME)
-            || func.hasSection() || (libcNamesOnly && !isCLibraryName(func.getName(), libraryInfo)))
+            || func.hasSection() || (usedOutside && usedOutside->contains(func.getName())) || (libcNamesOnly && !isCLibraryName(func.getName(), libraryInfo)))
         {
             continue;
         }
@@ -1774,7 +1784,11 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
 
         if (compileOptions.isExecutable)
         {
-            internalizeModulePrivateFunctions(*m, /*libcNamesOnly=*/*ol == llvm::OptimizationLevel::O0);
+            // a module others import, and which functions they use is not known: none but the C library's
+            auto *usedOutside = compileOptions.functionsUsedOutside.get();
+            auto usesUnknown = !usedOutside && (compileOptions.compiledAsImport || compileOptions.importCycle);
+            internalizeModulePrivateFunctions(*m, /*libcNamesOnly=*/*ol == llvm::OptimizationLevel::O0 || usesUnknown,
+                                              usedOutside);
         }
 
         if (*ol != llvm::OptimizationLevel::O0)

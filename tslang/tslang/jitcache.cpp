@@ -10,8 +10,10 @@
 //   object <hash of the object>
 //   init <the function the file's global constructors were moved into>
 //   gctors <1 if the file has __mlir_gctors>
-//   import <a .ts module the file imports, whose object has to be loaded beside it>
-//   dep <hash> <a file it was compiled from: itself, what it references and imports, lib.d.ts>
+//   import <a .ts module the file itself imports, whose object has to be loaded beside it>
+//   dep <hash> <a file it was compiled from: itself, what it references, lib.d.ts>
+//   iface <hash> <a .ts module it imports, directly or through another: what it was compiled against>
+//   absent <a path an import was looked for at and nothing was there>
 //
 // An object is used only if every one of these still holds. The name of an object is the file's
 // name and a hash of its path and the options it was compiled with, so a run with other options
@@ -48,6 +50,7 @@
 #include "llvm/Support/xxhash.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/Target/TargetMachine.h"
+#include "llvm/Transforms/IPO/GlobalDCE.h"
 
 #include "TypeScript/LibraryDeclarations.h"
 #include "TypeScript/MLIRGen.h"
@@ -60,6 +63,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 
 #define DEBUG_TYPE "tslang"
 
@@ -92,7 +96,7 @@ std::function<llvm::Error(llvm::Module *)> getTransformer(bool, int, int, Compil
 llvm::Error addEntryThunk(llvm::Module &, llvm::StringRef);
 void addJitImageStart(llvm::Module &);
 
-#define JIT_CACHE_FORMAT "tslang-jit-cache 4"
+#define JIT_CACHE_FORMAT "tslang-jit-cache 5"
 #define JIT_CACHE_DIR "__jit"
 #define JIT_INIT_PREFIX "__tslang_jit_init_"
 
@@ -283,6 +287,16 @@ void sortModuleSymbols(llvm::Module &llvmModule)
     }
 }
 
+// Before the optimizer: what nothing in the object reaches (a generic's instance only a declaration names, and the
+// helpers of `any` it asked for). How much of it there is depends on whether an import was declared from its source or
+// from its object's declarations, and the optimizer is not blind to it: a call through a pointer was tested against a
+// function only such code named, which kept the function in the object (#2626).
+void removeUnusedDefinitions(llvm::Module &llvmModule)
+{
+    llvm::ModuleAnalysisManager analyses;
+    llvm::GlobalDCEPass().run(llvmModule, analyses);
+}
+
 void weakenComdatDefinitions(llvm::Module &llvmModule)
 {
     if (!llvmModule.getTargetTriple().isOSBinFormatELF())
@@ -307,10 +321,16 @@ struct Manifest
     bool hasGCtorsMethod = false;
     // the hash of the declarations its object exports: what a module importing it is compiled against
     std::string declarationsHash;
+    // what a module importing it depends on: the hash of those declarations, and of its own sources too when they do not
+    // say all it exports (--export=none, --embed-declarations=false: importers read the source, #2630)
+    std::string exportsHash;
+    // the modules its own files import, in their order: loaded before it. What those import is theirs to say (#2629)
     std::vector<std::string> imports;
     // hash, path
     std::vector<std::pair<std::string, std::string>> deps;
-    // The modules it imports, directly or through another: the hash of their declarations (declarationsHash)
+    // where an import was looked for and nothing was: a file there now may be what the import names (#2631)
+    std::vector<std::string> absent;
+    // The modules it imports, directly or through another: the hash of their declarations (exportsHash)
     // when it was compiled, by canonical path. Their sources are not its deps: a change that leaves what a
     // module declares as it was - a body, an initializer, a default value - leaves the code of a module
     // importing it as it was too, and only the module itself is compiled again.
@@ -322,6 +342,18 @@ struct Manifest
     // program is compiled with its classes read so (#2624)
     mlir::typescript::ModuleClassReads classReads;
 
+    // the modules it imports, directly or through another, each after those it imports
+    std::vector<std::string> reachedImports() const
+    {
+        std::vector<std::string> reached;
+        for (auto &interface : interfaces)
+        {
+            reached.push_back(interface.second);
+        }
+
+        return reached;
+    }
+
     std::string str() const
     {
         std::string text;
@@ -332,6 +364,7 @@ struct Manifest
         os << "init " << (initFunction.empty() ? "-" : initFunction) << "\n";
         os << "gctors " << (hasGCtorsMethod ? 1 : 0) << "\n";
         os << "decls " << declarationsHash << "\n";
+        os << "exports " << exportsHash << "\n";
         for (auto &import : imports)
         {
             os << "import " << import << "\n";
@@ -340,6 +373,11 @@ struct Manifest
         for (auto &[hash, path] : deps)
         {
             os << "dep " << hash << " " << path << "\n";
+        }
+
+        for (auto &path : absent)
+        {
+            os << "absent " << path << "\n";
         }
 
         for (auto &[hash, path] : interfaces)
@@ -402,6 +440,14 @@ struct Manifest
             {
                 declarationsHash = value.str();
             }
+            else if (key == "exports")
+            {
+                exportsHash = value.str();
+            }
+            else if (key == "absent")
+            {
+                absent.push_back(value.str());
+            }
             else if (key == "import")
             {
                 imports.push_back(value.str());
@@ -439,7 +485,7 @@ struct Manifest
             }
         }
 
-        return !compiler.empty() && !objectHash.empty() && !declarationsHash.empty();
+        return !compiler.empty() && !objectHash.empty() && !declarationsHash.empty() && !exportsHash.empty();
     }
 };
 
@@ -518,24 +564,40 @@ class JitUnitBuilder
 
             // The deferred files, compiled again: each module done now declared from what its object exports - its own
             // facts with it (TSLANG 259). Their errors, if any, are the ones said this time.
-            if (!failed && !deferred.empty())
+            // One that imports another waits for it (#2627): compiled again beside it, it was generated from its source
+            // once more, without its facts, and that time its errors were said.
+            while (!failed && !deferred.empty())
             {
                 auto declarations = cachedModules;
                 for (auto &[path, node] : nodes)
                 {
                     if (!node.declarations.empty())
                     {
-                        declarations[path] = {node.declarations, node.imports, node.manifest.libraries};
+                        declarations[path] = {node.declarations, node.manifest.reachedImports(), node.manifest.libraries};
                     }
                 }
 
-                auto retry = std::move(deferred);
-                deferred.clear();
-                deferredDiagnostics.clear();
-                for (auto &[path, isMain] : retry)
+                std::vector<Deferred> retry, waiting;
+                for (auto &file : deferred)
                 {
-                    LLVM_DEBUG(llvm::dbgs() << "JIT cache: " << path << " is compiled again, its imports declared\n";);
-                    schedule(path, isMain, /*useCache=*/false, &declarations);
+                    auto waits = llvm::any_of(deferred, [&](auto &other) {
+                        return other.path != file.path && llvm::is_contained(file.reached, other.path);
+                    });
+                    (waits ? waiting : retry).push_back(file);
+                }
+
+                // (each waits for another, an import cycle: all of them now)
+                if (retry.empty())
+                {
+                    retry.swap(waiting);
+                }
+
+                deferred = std::move(waiting);
+                for (auto &file : retry)
+                {
+                    LLVM_DEBUG(llvm::dbgs() << "JIT cache: " << file.path << " is compiled again, its imports declared\n";);
+                    deferredDiagnostics.erase(file.path);
+                    schedule(file.path, file.isMain, /*useCache=*/false, &declarations);
                 }
 
                 pool.wait();
@@ -575,7 +637,7 @@ class JitUnitBuilder
             for (auto &[hash, importPath] : node.manifest.interfaces)
             {
                 auto found = nodes.find(importPath);
-                hash = found != nodes.end() ? found->second.manifest.declarationsHash : "-";
+                hash = found != nodes.end() ? found->second.manifest.exportsHash : "-";
             }
 
             if (storeInCache(node.objectPath, node.manifestPath, node.manifest, *node.unit.object, node.declarations))
@@ -618,7 +680,8 @@ class JitUnitBuilder
                     auto &imported = nodes[importPath];
                     if (!imported.declarations.empty())
                     {
-                        declarations[importPath] = {imported.declarations, imported.imports, imported.manifest.libraries};
+                        declarations[importPath] = {imported.declarations, imported.manifest.reachedImports(),
+                                                    imported.manifest.libraries};
                     }
                 }
 
@@ -721,8 +784,14 @@ class JitUnitBuilder
     // The -mm=own files whose compile failed while a module they import was generated from its source, which tells
     // ownership inference nothing of what its functions destroy: compiled again once every other file is done, those
     // modules declared from what their objects export, facts and all (TSLANG 259: `this.front.load()` of an imported
-    // `Front` ended a borrow of the caller's `this.device`). By path: is it the program's file, and the errors held.
-    std::vector<std::pair<std::string, bool>> deferred;
+    // `Front` ended a borrow of the caller's `this.device`). `reached`: every module it imports. By path, the errors held.
+    struct Deferred
+    {
+        std::string path;
+        bool isMain;
+        std::vector<std::string> reached;
+    };
+    std::vector<Deferred> deferred;
     std::map<std::string, std::string> deferredDiagnostics;
 
     // The file's manifest is there, by the same compiler, and what it was compiled from is the same: it is loaded
@@ -738,7 +807,39 @@ class JitUnitBuilder
             return false;
         }
 
-        return llvm::all_of(manifest.deps, [&](auto &dep) { return fileHash(dep.second) == dep.first; });
+        return !changedFile(manifest);
+    }
+
+    // The first file the object was compiled from that is not as it was, or one that is there now where an import was
+    // looked for in vain; none: it is what compiling again would make, but for what it imports (interfacesCurrent)
+    std::optional<std::string> changedFile(const Manifest &manifest)
+    {
+        for (auto &[hash, path] : manifest.deps)
+        {
+            if (fileHash(path) != hash)
+            {
+                return path;
+            }
+        }
+
+        // (a module it imports is not there: the import may name another file now)
+        for (auto &path : manifest.imports)
+        {
+            if (!llvm::sys::fs::exists(path))
+            {
+                return path;
+            }
+        }
+
+        for (auto &path : manifest.absent)
+        {
+            if (llvm::sys::fs::exists(path))
+            {
+                return path;
+            }
+        }
+
+        return std::nullopt;
     }
 
     // The modules in the cache now, and every one they import, from the same sources as then: what a file compiled in
@@ -769,13 +870,12 @@ class JitUnitBuilder
         // each module whose own sources are those it was compiled from
         std::map<std::string, Manifest> current;
         std::map<std::string, std::string> texts;
-        for (auto &import : program.imports)
+        for (auto &path : program.reachedImports())
         {
-            auto path = canonicalPath(import);
             Manifest manifest;
             std::string text;
             if (!readManifest(path, /*isMain=*/false, manifest) ||
-                !llvm::all_of(manifest.deps, [&](auto &dep) { return fileHash(dep.second) == dep.first; }) ||
+                changedFile(manifest) ||
                 !loadDeclarations(cachePaths(path, /*isMain=*/false).first, manifest, text))
             {
                 continue;
@@ -790,12 +890,12 @@ class JitUnitBuilder
         {
             auto importsCurrent = llvm::all_of(manifest.interfaces, [&](auto &interface) {
                 auto found = current.find(interface.second);
-                return found != current.end() && found->second.declarationsHash == interface.first;
+                return found != current.end() && found->second.exportsHash == interface.first;
             });
 
             if (importsCurrent && !texts[path].empty())
             {
-                cached[path] = {texts[path], manifest.imports, manifest.libraries};
+                cached[path] = {texts[path], manifest.reachedImports(), manifest.libraries};
             }
         }
 
@@ -835,13 +935,8 @@ class JitUnitBuilder
                     continue;
                 }
 
-                std::vector<std::string> interfaces;
-                for (auto &interface : node.manifest.interfaces)
-                {
-                    interfaces.push_back(interface.second);
-                }
-
-                finished[nodePath] = {{node.declarations, node.imports, node.manifest.libraries}, std::move(interfaces)};
+                auto reached = node.manifest.reachedImports();
+                finished[nodePath] = {{node.declarations, reached, node.manifest.libraries}, reached};
             }
         }
 
@@ -988,7 +1083,7 @@ class JitUnitBuilder
         for (auto &[hash, path] : node.manifest.interfaces)
         {
             auto found = nodes.find(path);
-            if (found == nodes.end() || found->second.manifest.declarationsHash != hash)
+            if (found == nodes.end() || found->second.manifest.exportsHash != hash)
             {
                 return false;
             }
@@ -1041,7 +1136,7 @@ class JitUnitBuilder
                 // tried again once every other file is done (deferred)
                 if (result && !retryDeclarations && !node.heldDiagnostics.empty())
                 {
-                    deferred.push_back({path, isMain});
+                    deferred.push_back({path, isMain, node.manifest.reachedImports()});
                     deferredDiagnostics[path] = std::move(node.heldDiagnostics);
                     return;
                 }
@@ -1238,12 +1333,9 @@ class JitUnitBuilder
             return stale("compiled by another tslang");
         }
 
-        for (auto &[hash, path] : manifest.deps)
+        if (auto changed = changedFile(manifest))
         {
-            if (fileHash(path) != hash)
-            {
-                return stale(path);
-            }
+            return stale(*changed);
         }
 
         // Volatile: read, not mapped, so another run can still replace the file while this one runs
@@ -1351,6 +1443,9 @@ class JitUnitBuilder
         mlir::OwningOpRef<mlir::ModuleOp> module;
         auto generate = [&]() {
             options.sourceImports.clear();
+            options.directImports.clear();
+            options.importsNotFoundAt.clear();
+            options.importResolutionFiles.clear();
             options.sharedLibraryImports.clear();
             options.importCycle = false;
             module = nullptr;
@@ -1398,6 +1493,18 @@ class JitUnitBuilder
 
         manifest.classReads = mlir::typescript::collectModuleClassReads(*module);
 
+        // the modules it imports: their declarations, not their sources (Manifest::interfaces); the hashes are
+        // filled in once every file is done (build). Known before the passes: a file that fails there waits for them
+        llvm::StringSet<> depPaths;
+        for (auto &import : options.sourceImports)
+        {
+            auto importPath = canonicalPath(import);
+            if (depPaths.insert(importPath).second)
+            {
+                manifest.interfaces.push_back({"", importPath});
+            }
+        }
+
         // Under own, a module it imports generated from its source - compiled now, beside it - tells ownership
         // inference nothing of what its functions destroy: what the passes say is held, and the file compiled again
         // once that module's object, and what it exports, is there (deferred, TSLANG 259)
@@ -1420,24 +1527,20 @@ class JitUnitBuilder
         }
 
         manifest.compiler = compilerId;
-        manifest.imports = options.sourceImports;
+        // (one a library declares is not loaded)
+        for (auto &import : options.directImports)
+        {
+            if (llvm::is_contained(options.sourceImports, import))
+            {
+                manifest.imports.push_back(import);
+            }
+        }
+
         manifest.hasGCtorsMethod = isMain && (*module).lookupSymbol(MLIR_GCTORS) != nullptr;
 
         // What it was compiled from: every source file read - itself, the files it references,
         // the modules it imports (their declarations are compiled into it), lib.d.ts - and the
         // libraries it imports, whose declarations it was compiled against.
-        llvm::StringSet<> depPaths;
-        // the modules it imports: their declarations, not their sources (Manifest::interfaces); the hashes are
-        // filled in once every file is done (build)
-        for (auto &import : options.sourceImports)
-        {
-            auto importPath = canonicalPath(import);
-            if (depPaths.insert(importPath).second)
-            {
-                manifest.interfaces.push_back({"", importPath});
-            }
-        }
-
         auto addDep = [&](llvm::StringRef depPath, std::string hash) {
             if (!hash.empty() && depPaths.insert(depPath).second)
             {
@@ -1470,6 +1573,19 @@ class JitUnitBuilder
             addDep(declarations, fileHash(declarations));
         }
 
+        // how its imports were resolved: a package's package.json, and where there was nothing
+        for (auto &file : options.importResolutionFiles)
+        {
+            addDep(file.getKey(), fileHash(file.getKey()));
+        }
+
+        for (auto &path : options.importsNotFoundAt)
+        {
+            manifest.absent.push_back(path.getKey().str());
+        }
+
+        llvm::sort(manifest.absent);
+
         // the libraries whose borrow facts decided what went on the stack (borrowfacts.cpp)
         for (auto &library : options.importedBorrowFactsFiles)
         {
@@ -1498,6 +1614,18 @@ class JitUnitBuilder
         // what the modules importing it were compiled against
         auto declarations = takeLibraryDeclarations(*llvmModule, "");
         manifest.declarationsHash = hashString(declarations);
+        manifest.exportsHash = manifest.declarationsHash;
+        if (!options.embedExportDeclarations || !options.exportFilters.empty())
+        {
+            auto sources = manifest.declarationsHash;
+            for (auto &[hash, path] : manifest.deps)
+            {
+                sources += "\n" + hash;
+            }
+
+            manifest.exportsHash = hashString(sources);
+        }
+
         if (declarationsOut)
         {
             *declarationsOut = declarations;
@@ -1512,6 +1640,8 @@ class JitUnitBuilder
         llvmModule->setTargetTriple(tm.getTargetTriple());
 
         auto optimizationTiming = compileTiming().nest("LLVM optimization");
+        removeUnusedDefinitions(*llvmModule);
+        sortModuleSymbols(*llvmModule);
         auto optPipeline = getTransformer(enableOpt, optLevel, sizeLevel, options, &tm);
         auto optimizationError = optPipeline(llvmModule.get());
         optimizationTiming.stop();

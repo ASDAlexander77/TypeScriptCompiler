@@ -1,0 +1,113 @@
+# The JIT cache and what a file imports, each case (CASE) in a cache of its own, its sources written here:
+#
+# - direct (#2629): m imports b, b imports c. b no longer importing c, m (compiled before, itself as it was) no longer
+#   brings c in: its top level does not run.
+# - undeclared (#2630): with --export=none or --embed-declarations=false what a module exports is in its source alone:
+#   changed, what imports it is compiled again.
+# - appeared (#2631): a file that would be what an import names, had it been there: once it is, it is.
+# - deferred (#2627): under own, from an empty cache, a file whose import waits for one of its own to be compiled waits
+#   for it, and knows which fields a function of it overwrites.
+
+cmake_minimum_required(VERSION 3.17.3)
+
+foreach(var TSLANG CASE WORK_DIR)
+    if(NOT DEFINED ${var})
+        message(FATAL_ERROR "${var} is required")
+    endif()
+endforeach()
+
+file(REMOVE_RECURSE "${WORK_DIR}")
+file(MAKE_DIRECTORY "${WORK_DIR}")
+
+function(run label expected)
+    execute_process(COMMAND "${TSLANG}" --emit=jit --no-default-lib "--jit-cache-dir=${WORK_DIR}/cache" ${ARGN}
+                    WORKING_DIRECTORY "${WORK_DIR}"
+                    OUTPUT_VARIABLE out ERROR_VARIABLE err RESULT_VARIABLE status)
+    string(REGEX REPLACE "\r?\n" "|" out "${out}")
+    if(NOT status EQUAL 0 OR NOT "${out}" STREQUAL "${expected}" OR NOT "${err}" STREQUAL "")
+        message(FATAL_ERROR "${CASE}, ${label}: expected '${expected}': exit ${status}\n${out}\n${err}")
+    endif()
+endfunction()
+
+if(CASE STREQUAL "direct")
+    file(WRITE "${WORK_DIR}/c.ts" "print(\"c runs\");\nexport const z = 1;\n")
+    file(WRITE "${WORK_DIR}/b.ts" "import \"./c\";\nexport function f(): number { return 1; }\n")
+    file(WRITE "${WORK_DIR}/m.ts" "import { f } from \"./b\";\nfunction main() { print(f()); }\n")
+    run("with the import" "c runs|1|" -mm=none m.ts)
+    run("with it, cached" "c runs|1|" -mm=none m.ts)
+    file(WRITE "${WORK_DIR}/b.ts" "export function f(): number { return 1; }\n")
+    run("without it" "1|" -mm=none m.ts)
+    file(WRITE "${WORK_DIR}/b.ts" "import \"./c\";\nexport function f(): number { return 1; }\n")
+    run("with it again" "c runs|1|" -mm=none m.ts)
+    # (removed: nothing imports it)
+    file(WRITE "${WORK_DIR}/b.ts" "export function f(): number { return 1; }\n")
+    file(REMOVE "${WORK_DIR}/c.ts")
+    run("the file removed" "1|" -mm=none m.ts)
+elseif(CASE STREQUAL "undeclared")
+    file(WRITE "${WORK_DIR}/m.ts" "import { f } from \"./b\";\nfunction main() { f(7); }\n")
+    foreach(option --export=none --embed-declarations=false)
+        file(WRITE "${WORK_DIR}/b.ts" "export function f(a: s32): void { print(\"s32\", a); }\n")
+        run("${option}, s32" "s32 7|" -mm=none ${option} m.ts)
+        file(WRITE "${WORK_DIR}/b.ts" "export function f(a: number): void { print(\"number\", a); }\n")
+        run("${option}, number" "number 7|" -mm=none ${option} m.ts)
+        run("${option}, cached" "number 7|" -mm=none ${option} m.ts)
+    endforeach()
+elseif(CASE STREQUAL "appeared")
+    file(WRITE "${WORK_DIR}/foo.tsx" "export function f(): number { return 1; }\n")
+    file(WRITE "${WORK_DIR}/m.ts" "import { f } from \"./foo\";\nfunction main() { print(f()); }\n")
+    run("foo.tsx" "1|" -mm=none m.ts)
+    run("foo.tsx, cached" "1|" -mm=none m.ts)
+    file(WRITE "${WORK_DIR}/foo.ts" "export function f(): number { return 2; }\n")
+    run("foo.ts beside it" "2|" -mm=none m.ts)
+    file(REMOVE "${WORK_DIR}/foo.ts")
+    run("foo.ts removed" "1|" -mm=none m.ts)
+elseif(CASE STREQUAL "deferred")
+    file(WRITE "${WORK_DIR}/front.ts" "@final
+export class Front {
+    private faces: number[] = [];
+    load() { this.faces.push(2.0); }
+    count(): number { return this.faces.length; }
+}
+")
+    # (init overwrites its own `device` and nothing else)
+    file(WRITE "${WORK_DIR}/app.ts" "import { Front } from \"./front\";
+class Device { n = 3.0; }
+@final
+export class App {
+    private device: Device | null = null;
+    private front = new Front();
+    init(): number {
+        this.device = new Device();
+        const device = this.device;
+        if (!device) { return 0.0; }
+        this.front.load();
+        return device.n + this.front.count();
+    }
+}
+")
+    file(WRITE "${WORK_DIR}/prog.ts" "import { App } from \"./app\";
+class Screen { n = 5.0; }
+@final
+class Shell {
+    private screen: Screen | null = null;
+    private app = new App();
+    run(): number {
+        this.screen = new Screen();
+        const screen = this.screen;
+        if (!screen) { return 0.0; }
+        const got = this.app.init();
+        return screen.n + got;
+    }
+}
+function main() { print(new Shell().run()); }
+")
+    foreach(jobs 1 2 8)
+        file(REMOVE_RECURSE "${WORK_DIR}/cache")
+        run("${jobs} jobs" "9|" -mm=own --own-fallback=error --jit-jobs=${jobs} prog.ts)
+        run("${jobs} jobs, cached" "9|" -mm=own --own-fallback=error --jit-jobs=${jobs} prog.ts)
+    endforeach()
+else()
+    message(FATAL_ERROR "unknown CASE ${CASE}")
+endif()
+
+message(STATUS "done")
