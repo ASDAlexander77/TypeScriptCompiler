@@ -5446,12 +5446,38 @@ namespace mlirgen
         auto result = mlirGen(throwStatementAST->expression, genContext);
         EXIT_IF_FAILED_OR_NO_VALUE(result)
         auto exception = V(result);
+        // a number kind that has no exception record is thrown as the `number` it is in JavaScript: the `index` of
+        // `s.length`, an i8, an f16. An si64 (`5000000000`, `c ? s.length : 0`) as well: it has the record of a bigint,
+        // and was caught as one. An i64 or u64, which only a program that names it has, keeps that record.
+        // A character (`s[0]`) is a string
+        {
+            auto thrownType = mth.stripLiteralType(exception.getType());
+            if (auto enumType = dyn_cast<mlir_ts::EnumType>(thrownType))
+            {
+                thrownType = mth.stripLiteralType(enumType.getElementType());
+            }
+
+            auto intType = dyn_cast<mlir::IntegerType>(thrownType);
+            auto floatType = dyn_cast<mlir::FloatType>(thrownType);
+            auto asNumber = isa<mlir::IndexType>(thrownType) ||
+                            (intType && intType.getWidth() != 32 && (intType.getWidth() != 64 || intType.isSigned())) ||
+                            (floatType && floatType.getWidth() != 32 && floatType.getWidth() != 64);
+            if (asNumber || isa<mlir_ts::CharType>(thrownType))
+            {
+                auto thrown = cast(location, asNumber ? mlir::Type(getNumberType()) : mlir::Type(getStringType()), exception, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(thrown)
+                exception = V(thrown);
+            }
+        }
+
         // an object shape, an array, an interface... (`throw { code: 1 }`, `throw e` of a `{ foo } & { baz }`) has no
         // exception record of its own ("Not supported type in throw"): it is thrown boxed, as an `any` - what a
         // catch variable is. An `unknown` too: a caught error kept and thrown again (#1866)
         if (isa<mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::ArrayType, mlir_ts::ConstArrayType,
                 mlir_ts::InterfaceType, mlir_ts::ObjectType, mlir_ts::UnionType, mlir_ts::NullType,
-                mlir_ts::UndefinedType, mlir_ts::UnknownType>(exception.getType()))
+                mlir_ts::UndefinedType, mlir_ts::UnknownType, mlir_ts::OptionalType, mlir_ts::SymbolType,
+                mlir_ts::FunctionType, mlir_ts::HybridFunctionType, mlir_ts::BoundFunctionType>(
+                mth.stripLiteralType(exception.getType())))
         {
             // a literal widened first, as a variable keeps it (`{ code: 7 }` read back as a `{ code: number }`)
             if (auto wideType = mth.wideStorageType(exception.getType()); wideType != exception.getType())

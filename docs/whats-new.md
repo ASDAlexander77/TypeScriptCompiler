@@ -26,6 +26,8 @@
   JSON of an Error), nor copied by `{ ...o }` (#2637).
 - An object file given with `--obj` reads the program's objects by key as a module of it does (#2639), and a shared
   library whose functions name a class of the default library can be imported (#2638).
+- `throw s.length` compiles: a number of any kind, a character, a function, a symbol or a `number | undefined` can be
+  thrown. An integer over 32 bits is caught as the number it is, not as a bigint.
 - Under `-mm=rc` and `-mm=own` a local that a function returns on some of its ways out only is given back on the others:
   when a call in the same `try` throws, by a `return` of something else, by the other side of `c ? o : ""`. Each lost it
   every time, as a generator's local was by a call that throws before its `yield` (`-mm=own`) (#2643).
