@@ -13654,10 +13654,10 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             });
     }
 
-    // a number key, boxed as a number or as an integer (a literal given as `any`: "s32"), by its `typeof` in
-    // `kt` - not `typeof key` itself, which narrows `key` to a number whose box an s32 is not
-    static const std::string anyKeyIsNumberSource =
-        "kt == \"number\" || kt == \"s32\" || kt == \"s64\" || kt == \"u32\" || kt == \"u64\"";
+    // what the key of an adapter is: its `typeof` in `kt`, and in `isNumber` whether it is a number of any kind - a
+    // number, a literal ("s32"), an array's length ("index"), a string's ("i32"), an f32... (`__is_number_tag`). A list of
+    // the names, here and for a written value, left out 12 of the 17 (#2619)
+    static const std::string anyKeyKindSource = "const kt = typeof key;\nconst isNumber = __is_number_tag(kt);\n";
 
     // what a write through `any` checks of the value first: a number, a string or a boolean key (or element) takes
     // a value of its kind - the conversion `any` makes (a string read as a number is 0) would write what was not
@@ -13670,9 +13670,9 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             return kind.empty() ? kind : kind + " || vt == \"undefined\"";
         }
 
-        if (type && (isa<mlir_ts::NumberType>(type) || isa<mlir::IntegerType>(type)))
+        if (type && isa<mlir_ts::NumberType, mlir::IntegerType, mlir::FloatType, mlir::IndexType>(type))
         {
-            return "vt == \"number\" || vt == \"s32\" || vt == \"s64\" || vt == \"u32\" || vt == \"u64\"";
+            return "__is_number_tag(vt)";
         }
 
         if (type && isa<mlir_ts::StringType>(type))
@@ -14494,10 +14494,10 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                   "const d = <T>box;\n"
                   "if (op == " + keysOp + ") { const r: string[] = []; for (const e in d) r.push(e); return <any>r; }\n"
                   + closing +
-                  "const kt = typeof key;\n"
+                  anyKeyKindSource +
                   "let k = \"\";\n"
                   "if (kt == \"string\") k = <string>key;\n"
-                  "else if (" + anyKeyIsNumberSource + ") k = \"\" + <number>key;\n"
+                  "else if (isNumber) k = \"\" + <number>key;\n"
                   "else {\n" + notThere + "}\n"
                   // (what console.log asks: this object's keys are its entries, #2232)
                   "if (op == " + has + ") return <any>(k in d || k == \".dictionary\");\n"
@@ -14538,15 +14538,15 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                   "if (i == a.length) { a.push(value); return undefined; }\n" +
                   throwTypeErrorSource("an element of an array can only be written in its range or just past its end") + "\n";
             name = "__any_keys_array" + std::string(suffix);
-            src = "function " + name + "<T>(box: any, op: number, key: any, value: any): any {\n"
-                  "const kt = typeof key;\n"
+            src = "function " + name + "<T>(box: any, op: number, key: any, value: any): any {\n" +
+                  anyKeyKindSource +
                   "const a = <T>box;\n" +
                   fixedKeys("0", "an element of an array can't be deleted through a value of type any") +
                   "if (op == " + keysOp + ") { const r: string[] = []; for (let i = 0; i < a.length; i++) r.push(\"\" + i); return <any>r; }\n"
                   // (an index as text, as Object.keys and for...in give it: `a["1"]`, #2100)
                   "let i = -1;\n"
                   "let isIndex = false;\n"
-                  "if (" + anyKeyIsNumberSource + ") { i = <number>key; isIndex = true; }\n"
+                  "if (isNumber) { i = <number>key; isIndex = true; }\n"
                   "else if (kt == \"string\") { const s = <string>key; const n = +s; if (\"\" + n == s) { i = n; isIndex = true; } }\n"
                   "if (isIndex) {\n"
                   "const inside = i >= 0 && i < a.length && i % 1 == 0;\n"
@@ -14669,10 +14669,10 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             src += "return <any>r;\n}\n";
 
             // a number key is its text, as a tuple's position is
-            src += "const kt = typeof key;\n"
+            src += anyKeyKindSource +
                    "let k = \"\";\n"
                    "if (kt == \"string\") k = <string>key;\n"
-                   "else if (" + anyKeyIsNumberSource + ") k = \"\" + <number>key;\n"
+                   "else if (isNumber) k = \"\" + <number>key;\n"
                    "else {\n" + notThere + "}\n";
 
             // a tuple is a value: the `any` holds a copy of it, which a write would change and nothing else
@@ -14882,8 +14882,8 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                           "if (op == " + closeOp + ") return <T>undefined;\n";
             // `b`: `box` before `typeof` narrowed it
             std::string src =
-                "function __any_key<T>(box: any, op: number, key: any, value: any): T {\n"
-                "const kt = typeof key;\n"
+                "function __any_key<T>(box: any, op: number, key: any, value: any): T {\n" +
+                anyKeyKindSource +
                 "const b = box;\n"
                 "const t = typeof b;\n"
                 "if (t == \"null\" || t == \"undefined\") {\n" + noKeys +
@@ -14896,7 +14896,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 "if (op == " + closeOp + ") return <T>undefined;\n"
                 "if (op == " + set + " || op == " + deleteOp + ") " + throwTypeErrorSource("a string can't be changed") + "\n"
                 "const s = <string>b;\n"
-                "if (" + anyKeyIsNumberSource + ") {\n"
+                "if (isNumber) {\n"
                 "const i = <number>key;\n"
                 "if (i >= 0 && i < s.length && i % 1 == 0) return <T><any><string>s[i];\n"
                 "return <T>undefined;\n"

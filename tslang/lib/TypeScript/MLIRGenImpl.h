@@ -10816,7 +10816,9 @@ class MLIRGenImpl
         auto access = callee.as<PropertyAccessExpression>();
         if (access->expression != SyntaxKind::Identifier
             || MLIRHelper::getName(access->expression.as<Identifier>()) != "Array"
-            || MLIRHelper::getName(access->name) != "isArray" || symbolTable.lookup("Array").first)
+            || MLIRHelper::getName(access->name) != "isArray"
+            // (a local of the program is not what a helper names, #2620)
+            || (symbolTable.lookup("Array").first && !isNodeOfHelper(access)))
         {
             return undefined;
         }
@@ -28276,6 +28278,7 @@ class MLIRGenImpl
     }
 
     mlir::Value resolveIdentifier(mlir::Location location, StringRef name, const GenContext &genContext);
+    mlir::Value resolveLibraryName(mlir::Location location, StringRef name);
 
     ValueOrLogicalResult mlirGen(mlir::Location location, StringRef name, const GenContext &genContext);
 
@@ -34576,6 +34579,20 @@ class MLIRGenImpl
         return parsePartialStatements(src, emptyContext, true, false, false, true);
     }
 
+    // The values the source of a helper names that are not its own: JavaScript's, and not the program's of the same name
+    // (`const NaN = 1;` changed what `undefined` is as a number, with `const TypeError = 1;` nothing that throws one
+    // compiled, #2620). Named with a "." in a helper, which no program can write: resolveLibraryName
+    static bool isLibraryNameOfHelpers(const string &name)
+    {
+        return name == S(NAN_NAME) || name == S(INFINITY_NAME) || name == S("Error") || name == S("TypeError") || name == S("RangeError");
+    }
+
+    // is the node one of a helper's source, not of the program's
+    bool isNodeOfHelper(TextRange node)
+    {
+        return helperNodeSources.contains(static_cast<const void *>(node.operator->()));
+    }
+
     // `declarations`: src is a library's declarations (__decls), printed in its source order, so one
     // may name another declared after it (`interface Hit { ray: Ray }` before `Ray`). Each that fails
     // is tried again once the others are in, as a module's own statements are.
@@ -34638,6 +34655,10 @@ class MLIRGenImpl
                     if (identifier->escapedText.size() > 3 && identifier->escapedText.substr(0, 3) == S("___"))
                     {
                         identifier->escapedText = S(".") + identifier->escapedText.substr(3);
+                    }
+                    else if (isLibraryNameOfHelpers(identifier->escapedText))
+                    {
+                        identifier->escapedText = S(".") + identifier->escapedText;
                     }
                 }
             });
