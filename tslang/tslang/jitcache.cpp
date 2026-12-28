@@ -308,6 +308,10 @@ struct Manifest
     bool hasGCtorsMethod = false;
     // the hash of the declarations its object exports: what a module importing it is compiled against
     std::string declarationsHash;
+    // what a module importing it depends on: the hash of those declarations, and of its own sources too when they do not
+    // say all it exports (--export=none, --embed-declarations=false: importers read the source, #2630)
+    std::string exportsHash;
+    // the modules its own files import, in their order: loaded before it. What those import is theirs to say (#2629)
     std::vector<std::string> imports;
     // hash, path
     std::vector<std::pair<std::string, std::string>> deps;
@@ -345,6 +349,7 @@ struct Manifest
         os << "init " << (initFunction.empty() ? "-" : initFunction) << "\n";
         os << "gctors " << (hasGCtorsMethod ? 1 : 0) << "\n";
         os << "decls " << declarationsHash << "\n";
+        os << "exports " << exportsHash << "\n";
         for (auto &import : imports)
         {
             os << "import " << import << "\n";
@@ -415,6 +420,10 @@ struct Manifest
             {
                 declarationsHash = value.str();
             }
+            else if (key == "exports")
+            {
+                exportsHash = value.str();
+            }
             else if (key == "import")
             {
                 imports.push_back(value.str());
@@ -452,7 +461,7 @@ struct Manifest
             }
         }
 
-        return !compiler.empty() && !objectHash.empty() && !declarationsHash.empty();
+        return !compiler.empty() && !objectHash.empty() && !declarationsHash.empty() && !exportsHash.empty();
     }
 };
 
@@ -588,7 +597,7 @@ class JitUnitBuilder
             for (auto &[hash, importPath] : node.manifest.interfaces)
             {
                 auto found = nodes.find(importPath);
-                hash = found != nodes.end() ? found->second.manifest.declarationsHash : "-";
+                hash = found != nodes.end() ? found->second.manifest.exportsHash : "-";
             }
 
             if (storeInCache(node.objectPath, node.manifestPath, node.manifest, *node.unit.object, node.declarations))
@@ -803,7 +812,7 @@ class JitUnitBuilder
         {
             auto importsCurrent = llvm::all_of(manifest.interfaces, [&](auto &interface) {
                 auto found = current.find(interface.second);
-                return found != current.end() && found->second.declarationsHash == interface.first;
+                return found != current.end() && found->second.exportsHash == interface.first;
             });
 
             if (importsCurrent && !texts[path].empty())
@@ -996,7 +1005,7 @@ class JitUnitBuilder
         for (auto &[hash, path] : node.manifest.interfaces)
         {
             auto found = nodes.find(path);
-            if (found == nodes.end() || found->second.manifest.declarationsHash != hash)
+            if (found == nodes.end() || found->second.manifest.exportsHash != hash)
             {
                 return false;
             }
@@ -1515,6 +1524,18 @@ class JitUnitBuilder
         // what the modules importing it were compiled against
         auto declarations = takeLibraryDeclarations(*llvmModule, "");
         manifest.declarationsHash = hashString(declarations);
+        manifest.exportsHash = manifest.declarationsHash;
+        if (!options.embedExportDeclarations || !options.exportFilters.empty())
+        {
+            auto sources = manifest.declarationsHash;
+            for (auto &[hash, path] : manifest.deps)
+            {
+                sources += "\n" + hash;
+            }
+
+            manifest.exportsHash = hashString(sources);
+        }
+
         if (declarationsOut)
         {
             *declarationsOut = declarations;

@@ -11671,7 +11671,7 @@ add_test(NAME test-jit-cache-references
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/jit-cache-references.cmake")
 # What a file imports, changed, taken away or first there, and own's files compiled again in the order of their imports
 # (#2627, #2629-#2631: jit-cache-imports.cmake).
-foreach(case direct)
+foreach(case direct undeclared)
     add_test(NAME test-jit-cache-imports-${case}
              COMMAND ${CMAKE_COMMAND}
                      "-DTSLANG=$<TARGET_FILE:tslang>"
