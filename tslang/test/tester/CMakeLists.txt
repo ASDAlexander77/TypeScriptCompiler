@@ -6306,6 +6306,16 @@ add_test(NAME test-compile-async-without-collector
                  "-DOPT=${async_without_collector_opt}"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/async-without-collector.cmake")
 
+# --emit=exe and dll leave no temporary object, whether they succeed or fail (#2648) - see temp-objects.cmake
+add_test(NAME test-temp-objects
+         COMMAND ${CMAKE_COMMAND}
+                 "-DTSLANG=$<TARGET_FILE:tslang>"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/temp-objects"
+                 "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
+                 "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                 "-DOPT=${async_without_collector_opt}"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/temp-objects.cmake")
+
 # GitHub #1144 item 7c: --emit=exe compiles the .ts modules a program imports and links them - see
 # exe-imports.cmake. The options are async-without-collector's: a release or a debug build alike.
 add_test(NAME test-compile-exe-imports

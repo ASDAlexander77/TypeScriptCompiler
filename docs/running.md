@@ -277,6 +277,10 @@ Result
 Hello World!
 ```
 
+`--verbose` prints the linker's command line. It cannot be run again by hand: the objects tslang made for the build are
+temporary, and are gone once it is done. Those given with `--obj` stay, and so do the others for an Apple target with
+`--di`.
+
 ### Programs of several modules
 
 A program that imports `.ts` modules is built from its main file alone: `tslang --emit=exe main.ts`

@@ -35,6 +35,8 @@
 #include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/WithColor.h"
 #include "llvm/Support/Signals.h"
+#include "llvm/ADT/ScopeExit.h"
+#include "llvm/Support/FileUtilities.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/CodeGen/CommandFlags.h"
@@ -787,6 +789,8 @@ static int finishImportedModules(int argc, char **argv, std::vector<std::unique_
 
         auto stem = llvm::sys::path::stem(entry.import);
         auto objectFile = GetTemporaryPath(stem, getDefaultExt(Action::DumpObj));
+        // (the file is made already, empty: a failure before the object is opened would leave it)
+        llvm::FileRemover removeObject(objectFile);
         if (auto error = dumpObjOrAssembly(argc, argv, Action::DumpObj, objectFile, *entry.module, options))
         {
             return error;
@@ -795,6 +799,7 @@ static int finishImportedModules(int argc, char **argv, std::vector<std::unique_
         // written: its module and context go now, not when every import is done
         entry.module = nullptr;
         entry.context.reset();
+        removeObject.releaseFile();
 
         // ...nor one given as an object of another name: its declarations, written beside it by --emit=obj, are
         // the module's (own_facts246_lib.ts as own_facts246_gclib.obj)
@@ -1144,6 +1149,21 @@ int main(int argc, char **argv)
     std::string importDeclarations;
     auto importsCompiled = false;
 
+    // --emit=exe and dll: the temporary objects of the build, the imports' and the program's, are removed when it is
+    // done, linked or failed (#2648; those given with --obj are in neither)
+    std::string tempOutputFile;
+    llvm::scope_exit removeTemporaryObjects([&] {
+        for (auto &object : importObjects)
+        {
+            llvm::sys::fs::remove(object);
+        }
+
+        if (!tempOutputFile.empty())
+        {
+            llvm::sys::fs::remove(tempOutputFile);
+        }
+    });
+
     // #1339: an executable built from source alone is the whole program, and a method no call of any of its modules
     // names leaves its class's vtable (planUnreadVirtualSlotsOfProgram). Not with an object given (`--obj`: its calls are not
     // seen), nor a shared library loaded (its code may call the program's classes). A C library (`--lib`) reaches no
@@ -1327,7 +1347,7 @@ int main(int argc, char **argv)
         auto defaultFilePath = getDefaultOutputFileName(Action::DumpObj);
         auto fileName = llvm::sys::path::stem(defaultFilePath);
         auto ext = getDefaultExt(Action::DumpObj);
-        auto tempOutputFile = GetTemporaryPath(fileName, ext);
+        tempOutputFile = GetTemporaryPath(fileName, ext);
         compileOptions.constructorOrder = PROGRAM_CONSTRUCTOR_ORDER;
         auto result = dumpObjOrAssembly(argc, argv, Action::DumpObj, tempOutputFile, *module, compileOptions);
         if (result != 0)
@@ -1345,7 +1365,16 @@ int main(int argc, char **argv)
         }
 
         compileOptions.libraryDeclarations += importDeclarations;
-        return buildExe(argc, argv, tempOutputFile, compileOptions, importObjects);
+        auto built = buildExe(argc, argv, tempOutputFile, compileOptions, importObjects);
+        // ...but an Apple executable's debug information (--di) stays in the objects: the linker notes where they are,
+        // and a debugger or dsymutil reads them there
+        if (built == 0 && compileOptions.generateDebugInfo &&
+            llvm::Triple(compileOptions.moduleTargetTriple).isOSBinFormatMachO())
+        {
+            removeTemporaryObjects.release();
+        }
+
+        return built;
     }
 
     // Otherwise, we must be running the jit.

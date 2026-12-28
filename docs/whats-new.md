@@ -1,5 +1,8 @@
 # What's new
 
+- `--emit=exe` and `--emit=dll` remove the object files they make in the temporary folder, after the link and when the
+  build fails: each build left one per module there (#2648). For an Apple target with `--di` those of a finished build
+  stay, as the debugger reads the debug information from them.
 - A module given as an object (`--emit=obj`, then `--obj=two.obj`) runs its top-level code after that of the modules it
   imports when they are compiled with the program, and before that of those that import it: it ran before them all, and
   read values not made yet (#2649).
