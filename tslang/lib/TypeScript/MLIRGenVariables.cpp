@@ -1447,7 +1447,7 @@ namespace mlirgen
             auto varDecl = std::make_shared<VariableDeclarationDOM>(name, value.getType(), location);
             varDecl->setIgnoreCapturing();
             GenContext declareGenContext(genContext);
-            declareGenContext.insertIntoParentScope = false;
+            declareGenContext.switchCasesScope = nullptr;
             declareGenContext.declareIntoScope = nullptr;
             if (mlir::failed(declare(location, varDecl, value, declareGenContext)))
             {

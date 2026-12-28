@@ -253,7 +253,10 @@ struct GenContext
     bool arrayLiteralAsTuple = false;
     bool forceDiscover = false;
     bool discoverParamsOnly = false;
-    bool insertIntoParentScope = false;
+    // the symbol scope the cases of a `switch` share: what is declared directly in a case is visible in the later ones,
+    // so declare() puts it there and not in the case's own scope, which holds its narrowings. A name declared further
+    // in - in a block, a loop, a catch or a function of the case - stays in its own scope (#2615)
+    void *switchCasesScope = nullptr;
     mlir::Operation *currentOperation = nullptr;
     // a generator's `__switchstate` (armed with currentOperation): a local of its body is a field of the
     // generator object, and its storage goes in front of the switch, which every resume point follows - not in

@@ -7694,7 +7694,9 @@ set(crash_error_cases
     # interface for export read
     "exported_interface_computed_key.ts|exported_interface_computed_key\\.ts:2:28: error: a computed property name must be a constant"
     # ...and imported: a class of such fields given to an interface of them built a vtable thunk over no vtable
-    "computed_key_import.ts|computed_key_import_module\\.ts:3:5: error: a computed property name must be a constant")
+    "computed_key_import.ts|computed_key_import_module\\.ts:3:5: error: a computed property name must be a constant"
+    # a name a braced case declares, read in the next case: it was that case's variable (#2615)
+    "switch_case_block_name.ts|switch_case_block_name\\.ts:5:24: error: can't resolve name: w")
 foreach(crash_error_case ${crash_error_cases})
     string(FIND "${crash_error_case}" "|" crash_error_sep)
     string(SUBSTRING "${crash_error_case}" 0 ${crash_error_sep} crash_error_file)
@@ -13203,12 +13205,20 @@ foreach(mm gc rc none own)
     tslang_add_test(NAME test-compile-00array_spread_sized_once-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_spread_sized_once.ts")
     tslang_add_test(NAME test-jit-00array_spread_order-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_spread_order.ts")
     tslang_add_test(NAME test-compile-00array_spread_order-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_spread_order.ts")
-    # ...and in a `case`; an exception through many frames that give something back (Windows' stack)
-    foreach(alpha171_test 00switch_case_spread_call 00throw_through_many_frames)
+    # ...and in a `case`; an exception through many frames that give something back (Windows' stack); what a braced case
+    # declares is its own (#2615)
+    foreach(alpha171_test 00switch_case_spread_call 00throw_through_many_frames 00switch_case_block_scope)
         tslang_add_test(NAME test-jit-${alpha171_test}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${alpha171_test}.ts")
         tslang_add_test(NAME test-compile-${alpha171_test}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${alpha171_test}.ts")
     endforeach()
 endforeach()
+# ...and hides a name around the switch with no "redeclared" warning
+add_test(NAME test-compile-switch-case-block-scope-no-warning
+         COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=gc
+                 "${PROJECT_SOURCE_DIR}/test/tester/tests/00switch_case_block_scope.ts"
+                 -o "${CMAKE_CURRENT_BINARY_DIR}/switch-case-block-scope.obj")
+set_tests_properties(test-compile-switch-case-block-scope-no-warning
+                     PROPERTIES FAIL_REGULAR_EXPRESSION "warning:|error:|Stack dump|Assertion failed")
 # what a throw, or a handler that throws on, leaves the frame holding: given back once, after its last read (#2606, #2608,
 # #2609); and a named closure given as another function type (#2610; -mm=own refuses its second owner)
 foreach(mm gc rc none own)

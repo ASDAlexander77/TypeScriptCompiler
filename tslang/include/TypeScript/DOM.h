@@ -49,6 +49,9 @@ class VariableDeclarationDOM
   public:
     using TypePtr = std::shared_ptr<VariableDeclarationDOM>;
 
+    // the symbol scope the name was put in (MLIRGenImpl::declare): only compared with that of a later one, while both are open
+    const void *declaredInScope = nullptr;
+
     // a `const` that holds a function written there: its `name` and `length` (MLIRGenImpl::WrittenFunction, #2161)
     std::string functionName;
     int functionLength = -1;
