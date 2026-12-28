@@ -8518,6 +8518,17 @@ namespace mlirgen
             return V(builder.create<mlir_ts::ActualClassNumberOp>(location, getOpaqueType(), V(object)));
         }
 
+        // `__is_number_tag(t)` of a helper, t a `typeof`: whether it is of a number of any kind. (`typeof x == "number"` is
+        // that in a program; in a helper it is the name "number" alone: typeOfCompareByKind)
+        if (callExpr == SyntaxKind::Identifier && MLIRHelper::getName(callExpr.as<Identifier>()) == ".is_number_tag"
+            && callExpression->arguments.size() == 1)
+        {
+            auto tag = mlirGen(callExpression->arguments.front(), genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(tag)
+            CAST_A(tagValue, location, getStringType(), V(tag), genContext);
+            return isTagOfName(location, tagValue, "number");
+        }
+
         // `__interface_object_box(o)` of an interface's keys adapter (makeAnyKeysAdapter): the object it holds, as `any`
         if (callExpr == SyntaxKind::Identifier && MLIRHelper::getName(callExpr.as<Identifier>()) == ".interface_object_box"
             && callExpression->arguments.size() == 1)

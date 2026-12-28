@@ -6096,8 +6096,44 @@ namespace mlirgen
         return mlir::Value();
     }
 
+    // `.NaN`, `.TypeError`...: a value of JavaScript a helper's source names (isLibraryNameOfHelpers), whatever the program
+    // calls by that name. As the default library's own code names them, a generic of it made in the program
+    // (JSON.stringify with `const TypeError = 1;`). None for any other name
+    mlir::Value MLIRGenImpl::resolveLibraryName(mlir::Location location, StringRef name)
+    {
+        if ((!name.consume_front(".") && !isGeneratingDefaultLib()) || !isLibraryNameOfHelpers(stows(name.str())))
+        {
+            return mlir::Value();
+        }
+
+        if (name == NAN_NAME)
+        {
+            return getNaN(location);
+        }
+
+        if (name == INFINITY_NAME)
+        {
+            return getInfinity(location);
+        }
+
+        auto classInfo = getClassInfoByFullName(name);
+        if (!classInfo || !classInfo->classType)
+        {
+            return mlir::Value();
+        }
+
+        return builder.create<mlir_ts::ClassRefOp>(
+            location, classInfo->classType,
+            mlir::FlatSymbolRefAttr::get(builder.getContext(), classInfo->classType.getName().getValue()));
+    }
+
     mlir::Value MLIRGenImpl::resolveIdentifier(mlir::Location location, StringRef name, const GenContext &genContext)
     {
+        if (auto value = resolveLibraryName(location, name))
+        {
+            return value;
+        }
+
         auto value = resolveIdentifierAsVariable(location, name, genContext);
         if (value)
         {
