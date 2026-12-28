@@ -9577,7 +9577,7 @@ class MLIRGenImpl
             auto nothing = builder.create<mlir_ts::UndefOp>(location, safeType);
 
             GenContext narrowingGenContext(genContext);
-            narrowingGenContext.insertIntoParentScope = false;
+            narrowingGenContext.switchCasesScope = nullptr;
             narrowingGenContext.allocateVarsInContextThis = false;
             return !!registerVariable(
                 location, parameterName, false, VariableType::Const,
@@ -9858,7 +9858,7 @@ class MLIRGenImpl
         // of its `if`, past the case and the switch, while its ops did not (`input` after the switch read an
         // erased value).
         GenContext narrowingGenContext(genContext);
-        narrowingGenContext.insertIntoParentScope = false;
+        narrowingGenContext.switchCasesScope = nullptr;
         // ...and owns nothing: it is a view of the value narrowed, which keeps what it holds. Made in the region of
         // its test (`if (typeof t == "array") return t;`, `x && f(x)`), a local the scope around gives back was given
         // back where the region's values are not seen: "operand #0 does not dominate this use" of a `const_array`
@@ -11831,18 +11831,43 @@ class MLIRGenImpl
 
         auto caseBlock = clauses[index];
         auto statements = caseBlock->statements;
-        // inline block
-        // TODO: should I inline block as it is isolator of local vars?
-        // Not one that declares a `using`: that is disposed where the block ends, before a case
-        // falling through runs the next one, so the block keeps its scope (mlirGen(Block)).
-        if (statements.size() == 1)
+        auto isBreakOfSwitch = [](Statement statement) {
+            // (`break label` leaves the labelled statement: it left the switch only, and `for (;;)` never ended, #2201)
+            return (SyntaxKind)statement == SyntaxKind::BreakStatement && !statement.as<BreakStatement>()->label;
+        };
+
+        // `case 1: { ... break; }`: a block as any other, with a scope of its own - what it declares is no name of the later
+        // cases (#2615). Its `break` is the case's, a branch to the merge block and not a BreakOp: the block is generated
+        // without it and what follows it, which never runs.
+        auto hasBreak = false;
+        ts::Block caseBodyBlockAST;
+        NodeArray<Statement> caseBodyStatements;
+        if (statements.size() == 1 && (SyntaxKind)statements.front() == SyntaxKind::Block)
         {
-            auto firstStatement = statements.front();
-            if ((SyntaxKind)firstStatement == SyntaxKind::Block && !blockDeclaresUsing(firstStatement.as<ts::Block>()))
+            auto blockAST = statements.front().as<ts::Block>();
+            auto breakAt = llvm::find_if(blockAST->statements, isBreakOfSwitch);
+            if (breakAt != blockAST->statements.end())
             {
-                statements = statements.front().as<ts::Block>()->statements;
+                hasBreak = true;
+                caseBodyBlockAST = blockAST;
+                caseBodyStatements = blockAST->statements;
+                NodeArray<Statement> untilBreak;
+                untilBreak.pos = caseBodyStatements.pos;
+                untilBreak._end = caseBodyStatements._end;
+                for (auto it = blockAST->statements.begin(); it != breakAt; ++it)
+                {
+                    untilBreak.push_back(*it);
+                }
+                blockAST->statements = untilBreak;
             }
         }
+        // (the source is generated more than once)
+        auto restoreCaseBody = llvm::make_scope_exit([&]() {
+            if (caseBodyBlockAST)
+            {
+                caseBodyBlockAST->statements = caseBodyStatements;
+            }
+        });
 
         auto setPreviousCondOrJumpOp = [&](mlir::Operation *jump, mlir::Block *where) {
             if (auto condOp = dyn_cast<mlir::cf::CondBranchOp>(jump))
@@ -12024,11 +12049,9 @@ class MLIRGenImpl
                 const_cast<GenContext &>(genContext).generatedStatements.clear();
             }
 
-            auto hasBreak = false;
             for (auto statement : statements)
             {
-                // (`break label` leaves the labelled statement: it left the switch only, and `for (;;)` never ended, #2201)
-                if ((SyntaxKind)statement == SyntaxKind::BreakStatement && !statement.as<BreakStatement>()->label)
+                if (isBreakOfSwitch(statement))
                 {
                     hasBreak = true;
                     break;
@@ -15620,7 +15643,7 @@ class MLIRGenImpl
 
         auto wrappedValue = builder.create<mlir_ts::SafeCastOp>(location, declaredType, fresh, fresh);
         GenContext narrowingGenContext(genContext);
-        narrowingGenContext.insertIntoParentScope = false;
+        narrowingGenContext.switchCasesScope = nullptr;
         (void)registerVariable(
             location, name, false, VariableType::Const,
             [&](mlir::Location, const GenContext &) -> TypeValueInitType {
@@ -26585,7 +26608,7 @@ class MLIRGenImpl
         SymbolTableScopeT varScope(symbolTable);
         GenContext literalGenContext(genContext);
         literalGenContext.clearReceiverTypes();
-        literalGenContext.insertIntoParentScope = false;
+        literalGenContext.switchCasesScope = nullptr;
         literalGenContext.allocateVarsInContextThis = false;
         if (!registerVariable(location, StringRef(convertWideToUTF8(sourceName)).copy(stringAllocator), false, VariableType::Const,
                 [&](mlir::Location, const GenContext &) -> TypeValueInitType { return {value.getType(), value, TypeProvided::Yes}; },
@@ -32318,6 +32341,16 @@ class MLIRGenImpl
 
         const auto &name = var->getName();
 
+        auto *targetScope = symbolTable.getCurScope();
+        if (genContext.declareIntoScope)
+        {
+            targetScope = static_cast<SymbolTableScopeT *>(genContext.declareIntoScope);
+        }
+        else if (genContext.switchCasesScope && targetScope->getParentScope() == genContext.switchCasesScope)
+        {
+            targetScope = targetScope->getParentScope();
+        }
+
         // declared in the body of a `with` (of each around it): while it is in scope it hides the object's
         // property of its name (mlirGenWithScopeName)
         for (auto withScope = genContext.withScope; withScope; withScope = withScope->outer)
@@ -32332,10 +32365,14 @@ class MLIRGenImpl
         // it, #1732)
         if (showWarnings && !name.starts_with(".") && symbolTable.count(name) && !genContext.allocateVarsInContextThis)
         {
-            auto previousVariable = symbolTable.lookup(name).first;
+            auto previous = symbolTable.lookup(name);
+            auto previousVariable = previous.first;
             // (the same place named again is no other variable: the `.a` of two nested `for...of` over one array
             // is that array's variable, TSLANG 234)
-            if (previousVariable && previousVariable != value && previousVariable.getParentBlock() == value.getParentBlock())
+            // (nor one of a scope around this one, which the name hides: in a `switch` the storage of both is in front of it,
+            // in one block, #2615)
+            if (previousVariable && previousVariable != value && previousVariable.getParentBlock() == value.getParentBlock() &&
+                (!previous.second || previous.second->declaredInScope == targetScope))
             {
                 LLVM_DEBUG(llvm::dbgs() << "\n!! WARNING redeclaration: " << name << " = [" << value << "]\n";);
                 // TODO: find out why you have redeclared vars
@@ -32372,18 +32409,8 @@ class MLIRGenImpl
             }
         }
 
-        if (genContext.declareIntoScope)
-        {
-            symbolTable.insertIntoScope(static_cast<SymbolTableScopeT *>(genContext.declareIntoScope), name, {value, var});
-        }
-        else if (!genContext.insertIntoParentScope)
-        {
-            symbolTable.insert(name, {value, var});
-        }
-        else
-        {
-            symbolTable.insertIntoScope(symbolTable.getCurScope()->getParentScope(), name, {value, var});
-        }
+        var->declaredInScope = targetScope;
+        symbolTable.insertIntoScope(targetScope, name, {value, var});
 
         return mlir::success();
     }

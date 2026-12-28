@@ -1114,7 +1114,9 @@ namespace mlirgen
         if ((currentNamespace->isFunctionNamespace ? genContext.parentBlockContext != nullptr : true)
             && (blockAST->internalFlags & InternalFlags::BlockNamespace) != InternalFlags::BlockNamespace
             && llvm::any_of(blockAST->statements, [](Statement statement) {
-                   return statement == SyntaxKind::ClassDeclaration;
+                   return statement == SyntaxKind::ClassDeclaration || statement == SyntaxKind::FunctionDeclaration ||
+                          statement == SyntaxKind::TypeAliasDeclaration || statement == SyntaxKind::InterfaceDeclaration ||
+                          statement == SyntaxKind::EnumDeclaration;
                }))
         {
             MLIRNamespaceGuard nsGuard(currentNamespace);
@@ -2323,7 +2325,7 @@ namespace mlirgen
 
         auto wrappedValue = builder.create<mlir_ts::SafeCastOp>(location, unionType, fresh, fresh);
         GenContext narrowingGenContext(genContext);
-        narrowingGenContext.insertIntoParentScope = false;
+        narrowingGenContext.switchCasesScope = nullptr;
         (void)registerVariable(
             location, name, false, VariableType::Const,
             [&](mlir::Location, const GenContext &) -> TypeValueInitType {
@@ -4720,7 +4722,7 @@ namespace mlirgen
         switchGenContext.allocateVarsOutsideOfOperation = true;
         // in front of the TryOp when there is one, so that its cleanup region sees the storage
         switchGenContext.currentOperation = tryOp ? tryOp.getOperation() : switchOp.getOperation();
-        switchGenContext.insertIntoParentScope = true;
+        switchGenContext.switchCasesScope = symbolTable.getCurScope();
 
         // The scope the cases share, made as mlirGen(Block) makes one. The cases used to be generated
         // with a copy of the enclosing context, sharing its lists: a `using` in a case was disposed
@@ -4875,7 +4877,7 @@ namespace mlirgen
                 // symbol table scope too - gone by the time the switch's scope exit looks a
                 // `using` up by name.
                 GenContext safeCastGenContext(switchGenContext);
-                safeCastGenContext.insertIntoParentScope = false;
+                safeCastGenContext.switchCasesScope = nullptr;
                 // (nor a variable of its own in front of the switch: an assignment to the name was stored there, and lost)
                 safeCastGenContext.allocateVarsOutsideOfOperation = false;
 
@@ -4916,7 +4918,7 @@ namespace mlirgen
                 }
 
                 GenContext safeCastGenContext(switchGenContext);
-                safeCastGenContext.insertIntoParentScope = false;
+                safeCastGenContext.switchCasesScope = nullptr;
                 // (nor a variable of its own in front of the switch: an assignment to the name was stored there, and lost)
                 safeCastGenContext.allocateVarsOutsideOfOperation = false;
 
@@ -4943,7 +4945,7 @@ namespace mlirgen
                 }
 
                 GenContext safeCastGenContext(switchGenContext);
-                safeCastGenContext.insertIntoParentScope = false;
+                safeCastGenContext.switchCasesScope = nullptr;
                 // (nor a variable of its own in front of the switch: an assignment to the name was stored there, and lost)
                 safeCastGenContext.allocateVarsOutsideOfOperation = false;
 

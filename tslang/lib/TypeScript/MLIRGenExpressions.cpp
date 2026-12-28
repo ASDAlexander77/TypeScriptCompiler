@@ -2777,7 +2777,7 @@ namespace mlirgen
             // `<elements>.sort(f)`, the elements a constant of this call
             SymbolTableScopeT varScope(symbolTable);
             GenContext elementsGenContext(genContext);
-            elementsGenContext.insertIntoParentScope = false;
+            elementsGenContext.switchCasesScope = nullptr;
             elementsGenContext.allocateVarsInContextThis = false;
             elementsGenContext.ownedVars = nullptr;
             if (!registerVariable(location, ".any_array_elements", false, VariableType::Const,
@@ -4023,7 +4023,7 @@ namespace mlirgen
                 {
                     SymbolTableScopeT varScope(symbolTable);
                     GenContext targetGenContext(genContext);
-                    targetGenContext.insertIntoParentScope = false;
+                    targetGenContext.switchCasesScope = nullptr;
                     targetGenContext.allocateVarsInContextThis = false;
                     if (!registerVariable(location, ".assign_target", false, VariableType::Const,
                             [&](mlir::Location, const GenContext &) -> TypeValueInitType { return {target.getType(), target, TypeProvided::Yes}; },
@@ -4892,7 +4892,7 @@ namespace mlirgen
             auto result = mlirGen(value, valueGenContext);
             EXIT_IF_FAILED_OR_NO_VALUE(result)
             auto functionValue = V(result);
-            valueGenContext.insertIntoParentScope = false;
+            valueGenContext.switchCasesScope = nullptr;
             valueGenContext.allocateVarsInContextThis = false;
             if (!registerVariable(loc(value), StringRef(variableName).copy(stringAllocator), false, VariableType::Const,
                     [&](mlir::Location, const GenContext &) -> TypeValueInitType { return {functionValue.getType(), functionValue, TypeProvided::Yes}; },
