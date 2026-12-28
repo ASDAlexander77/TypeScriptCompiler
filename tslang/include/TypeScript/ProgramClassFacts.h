@@ -11,6 +11,8 @@
 #include "llvm/ADT/StringSet.h"
 
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace mlir
 {
@@ -58,6 +60,21 @@ bool planUnreadVirtualSlotsOfProgram(llvm::ArrayRef<mlir::ModuleOp> modules);
 // carries out the module's plan, if it has one
 void applyUnreadVirtualSlots(mlir::ModuleOp module);
 std::unique_ptr<mlir::Pass> createApplyUnreadVirtualSlotsPass();
+// What one module says of its classes for classesReadElsewhere: those it reads by name, and each class it defines a
+// member table of with its bases. Kept apart from the module: the JIT cache writes it in a file's manifest.
+struct ModuleClassReads
+{
+    std::vector<std::string> readByName;
+    std::vector<std::pair<std::string, std::vector<std::string>>> classBases;
+};
+// (before the facts are dropped; empty for a module with none)
+ModuleClassReads collectModuleClassReads(mlir::ModuleOp module);
+// For each module of a program, the classes it defines that extend one another module reads by name, while it reads
+// neither them nor their bases so: an object of such a class, read as its base there, has its base's keys only (#2624:
+// a class has its keys in its member table when its own module reads it by name). To be generated again with them as
+// CompileOptions::classesReadByName; that can make it read more classes, so asked again until there are none.
+std::vector<std::vector<std::string>> classesReadElsewhere(llvm::ArrayRef<const ModuleClassReads *> modules);
+
 // drops the facts, planning nothing (a module not of a closed program build)
 void dropVirtualSlotFacts(mlir::ModuleOp module);
 

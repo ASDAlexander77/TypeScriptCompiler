@@ -6286,6 +6286,22 @@ add_test(NAME test-compile-exe-imports
                  "-DOPT=${async_without_collector_opt}"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/exe-imports.cmake")
 
+# an object read by key in another module than its class's has its class's keys, by every route that sees the whole
+# program (#2624; -mm=own refuses a key known at run time) - see read-elsewhere.cmake
+foreach(mm gc rc none)
+    add_test(NAME test-read-elsewhere-${mm}
+             COMMAND ${CMAKE_COMMAND}
+                     "-DTSLANG=$<TARGET_FILE:tslang>"
+                     "-DTESTS_DIR=${PROJECT_SOURCE_DIR}/test/tester/tests"
+                     "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/read-elsewhere-${mm}"
+                     "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
+                     "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                     "-DRUNTIME=$<TARGET_FILE:TypeScriptRuntime>"
+                     "-DMODEL=${mm}"
+                     "-DOPT=${async_without_collector_opt}"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/read-elsewhere.cmake")
+endforeach()
+
 # a module compiled into an object of its own runs its top-level code after the modules it imports, whichever order the
 # objects are linked in - see object-start-order.cmake
 add_test(NAME test-compile-object-start-order

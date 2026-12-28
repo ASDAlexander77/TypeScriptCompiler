@@ -22791,6 +22791,7 @@ class MLIRGenImpl
     // the classes whose vtables name their tables (mlirGenClassVirtualTableDefinition)
     SmallVector<std::pair<mlir::Location, ClassInfo::TypePtr>> membersTableClasses;
     // the full names of the classes read by name (requestMemberTable)
+    // (and, given by the driver, those another module of the program reads: CompileOptions::classesReadByName)
     llvm::StringSet<> memberTableRequests;
 
     ValueOrLogicalResult mlirGenObjectBuiltin(mlir::Location location, StringRef method, NodeArray<Expression> arguments,

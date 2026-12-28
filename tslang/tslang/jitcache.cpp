@@ -51,6 +51,7 @@
 
 #include "TypeScript/LibraryDeclarations.h"
 #include "TypeScript/MLIRGen.h"
+#include "TypeScript/ProgramClassFacts.h"
 
 #include "jitcache.h"
 
@@ -91,7 +92,7 @@ std::function<llvm::Error(llvm::Module *)> getTransformer(bool, int, int, Compil
 llvm::Error addEntryThunk(llvm::Module &, llvm::StringRef);
 void addJitImageStart(llvm::Module &);
 
-#define JIT_CACHE_FORMAT "tslang-jit-cache 3"
+#define JIT_CACHE_FORMAT "tslang-jit-cache 4"
 #define JIT_CACHE_DIR "__jit"
 #define JIT_INIT_PREFIX "__tslang_jit_init_"
 
@@ -317,6 +318,9 @@ struct Manifest
     // the shared libraries it imports, and whether at run time: a module declared from its declarations
     // (declarationsPath) imports them first
     std::vector<std::pair<std::string, bool>> libraries;
+    // the classes it reads by name and those it defines, with their bases: what decides whether another module of a
+    // program is compiled with its classes read so (#2624)
+    mlir::typescript::ModuleClassReads classReads;
 
     std::string str() const
     {
@@ -346,6 +350,20 @@ struct Manifest
         for (auto &[path, dynamic] : libraries)
         {
             os << "lib " << (dynamic ? 1 : 0) << " " << path << "\n";
+        }
+
+        for (auto &name : classReads.readByName)
+        {
+            os << "reads " << name << "\n";
+        }
+
+        for (auto &[name, bases] : classReads.classBases)
+        {
+            os << "class " << name << "\n";
+            for (auto &base : bases)
+            {
+                os << "base " << base << "\n";
+            }
         }
 
         return text;
@@ -397,6 +415,18 @@ struct Manifest
             {
                 auto [dynamic, path] = value.split(' ');
                 libraries.push_back({path.str(), dynamic == "1"});
+            }
+            else if (key == "reads")
+            {
+                classReads.readByName.push_back(value.str());
+            }
+            else if (key == "class")
+            {
+                classReads.classBases.emplace_back(value.str(), std::vector<std::string>());
+            }
+            else if (key == "base" && !classReads.classBases.empty())
+            {
+                classReads.classBases.back().second.push_back(value.str());
             }
             else if (key == "iface")
             {
@@ -458,30 +488,33 @@ class JitUnitBuilder
             // A file loaded from the cache was compiled against the declarations of the modules it imports:
             // one whose declarations are not those any more - compiled again, or compiled again now - is
             // compiled again too. Its own declarations may change with it, so again until none is left.
-            while (!failed)
-            {
-                std::vector<std::pair<std::string, bool>> stale;
-                for (auto &[path, node] : nodes)
+            auto compileStale = [&] {
+                while (!failed)
                 {
-                    if (!node.compiled && !interfacesCurrent(node))
+                    std::vector<std::pair<std::string, bool>> stale;
+                    for (auto &[path, node] : nodes)
                     {
-                        stale.push_back({path, node.unit.isMain});
+                        if (!node.compiled && !interfacesCurrent(node))
+                        {
+                            stale.push_back({path, node.unit.isMain});
+                        }
                     }
-                }
 
-                if (stale.empty())
-                {
-                    break;
-                }
+                    if (stale.empty())
+                    {
+                        break;
+                    }
 
-                for (auto &[path, isMain] : stale)
-                {
-                    LLVM_DEBUG(llvm::dbgs() << "JIT cache: " << path << " is out of date: what it imports declares other things\n";);
-                    schedule(path, isMain, /*useCache=*/false);
-                }
+                    for (auto &[path, isMain] : stale)
+                    {
+                        LLVM_DEBUG(llvm::dbgs() << "JIT cache: " << path << " is out of date: what it imports declares other things\n";);
+                        schedule(path, isMain, /*useCache=*/false);
+                    }
 
-                pool.wait();
-            }
+                    pool.wait();
+                }
+            };
+            compileStale();
 
             // The deferred files, compiled again: each module done now declared from what its object exports - its own
             // facts with it (TSLANG 259). Their errors, if any, are the ones said this time.
@@ -506,6 +539,14 @@ class JitUnitBuilder
                 }
 
                 pool.wait();
+            }
+
+            // A file with a class another file reads by name through a base of it, compiled again so that the class has
+            // its keys (classesReadElsewhere, #2624). Not under own, which refuses to read by a key known at run time
+            while (!failed && compileOptions.memoryModel != MemoryModelOwn && scheduleReadElsewhere())
+            {
+                pool.wait();
+                compileStale();
             }
 
             this->pool = nullptr;
@@ -619,6 +660,49 @@ class JitUnitBuilder
     }
 
   private:
+    // true if it put a file on the pool
+    bool scheduleReadElsewhere()
+    {
+        std::vector<std::pair<std::string, bool>> files;
+        std::vector<const mlir::typescript::ModuleClassReads *> modules;
+        for (auto &[path, node] : nodes)
+        {
+            files.push_back({path, node.unit.isMain});
+            modules.push_back(&node.manifest.classReads);
+        }
+
+        std::vector<std::pair<std::string, bool>> again;
+        for (auto [index, classes] : llvm::enumerate(mlir::typescript::classesReadElsewhere(modules)))
+        {
+            auto &given = classesReadByName[files[index].first];
+            auto count = given.size();
+            for (auto &name : classes)
+            {
+                if (!llvm::is_contained(given, name))
+                {
+                    given.push_back(name);
+                }
+            }
+
+            if (given.size() != count)
+            {
+                again.push_back(files[index]);
+            }
+        }
+
+        // (once every file's classes are known: compiling reads them)
+        for (auto &[path, isMain] : again)
+        {
+            LLVM_DEBUG(llvm::dbgs() << "JIT cache: " << path << " is compiled again: another file reads its classes by name\n";);
+            schedule(path, isMain, /*useCache=*/false);
+        }
+
+        return !again.empty();
+    }
+
+    // by path, the classes of a file another reads by name (CompileOptions::classesReadByName)
+    std::map<std::string, std::vector<std::string>> classesReadByName;
+
     struct Node
     {
         JitUnit unit;
@@ -1283,6 +1367,13 @@ class JitUnitBuilder
             return compileTypeScriptFileIntoMLIR(*context, path, *sourceMgr, module, options);
         };
 
+        // compiled again with these: its warnings are said already
+        if (auto found = classesReadByName.find(path.str()); found != classesReadByName.end() && !found->second.empty())
+        {
+            options.classesReadByName = found->second;
+            options.disableWarnings = true;
+        }
+
         if (auto error = generate())
         {
             return error;
@@ -1304,6 +1395,8 @@ class JitUnitBuilder
 
             options.sourceImports.clear();
         }
+
+        manifest.classReads = mlir::typescript::collectModuleClassReads(*module);
 
         // Under own, a module it imports generated from its source - compiled now, beside it - tells ownership
         // inference nothing of what its functions destroy: what the passes say is held, and the file compiled again

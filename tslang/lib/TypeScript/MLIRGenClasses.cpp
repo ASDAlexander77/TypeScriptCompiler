@@ -7584,7 +7584,11 @@ genContext);
                         // the class's own member table (CLASS_VTABLE_MEMBERS_SLOT), made at the module's end
                         // (makeMemberTables): what reads it by name is not all known yet
                         // an imported class's table is its module's (only this module's are made here)
-                        if (!newClassPtr->isImport && !newClassPtr->isDynamicImport &&
+                        // Not a class seen by discovery: its module is thrown away, and the class asks again when it is
+                        // generated. Kept, an import included with its bodies (--jit-cache=false) made the table of a
+                        // class of the program's file at the import's end, before the class was in the module: with no
+                        // keys, though the import reads it by its base's name (#2624)
+                        if (discoveryDepth == 0 && !newClassPtr->isImport && !newClassPtr->isDynamicImport &&
                             llvm::none_of(membersTableClasses, [&](auto &pair) { return pair.second == newClassPtr; }))
                         {
                             membersTableClasses.push_back({location, newClassPtr});
