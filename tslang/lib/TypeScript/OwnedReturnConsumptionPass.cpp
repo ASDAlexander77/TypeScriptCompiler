@@ -397,7 +397,8 @@ class OwnedReturnConsumptionPass
 
     // A `const` made here (`const s = "x" + i`, `new C()`) whose reference a `return` took over (MLIRGen, which meets the
     // returns one by one), where some way out of its scope does not return it: as a call's result (findReceiverRetains),
-    // it keeps the reference, each `return` retains, and every way out gives it back (#2643)
+    // it keeps the reference, each `return` retains, and every way out gives it back (#2643). A `throw` of it takes the
+    // reference over as a `return` does, and retains here as one does: MLIRGen put a retain in front of neither.
     void keepPartlyReturned(mlir::ModuleOp module)
     {
         llvm::SmallVector<mlir::Operation *> named;
@@ -417,7 +418,7 @@ class OwnedReturnConsumptionPass
             for (auto *user : result.getUsers())
             {
                 deleted = deleted || mlir::isa<mlir_ts::DeleteOp>(user);
-                if (mlir::isa<mlir_ts::ReturnValOp>(user) && user->getOperand(0) == result && !retainPrecedes(user, result))
+                if (mlir::isa<mlir_ts::ReturnValOp, mlir_ts::ThrowOp>(user) && user->getOperand(0) == result)
                 {
                     returns.push_back(user);
                 }
@@ -6658,7 +6659,8 @@ class OwnedReturnConsumptionPass
         return false;
     }
 
-    // Does every way out of the block `definingOp` is in, after it, return `result`? No, where that is not seen.
+    // Does every way out of the block `definingOp` is in, after it, return `result`? No, where that is not seen, and where
+    // one throws it, wherever that lands: the function may go on after the `catch`.
     static bool everyWayOutReturns(mlir::Operation *definingOp, mlir::Value result)
     {
         auto *block = definingOp->getBlock();
@@ -6672,7 +6674,8 @@ class OwnedReturnConsumptionPass
             auto isReturn = mlir::isa<mlir_ts::ReturnValOp, mlir_ts::ReturnOp>(nested);
             others = others || (isReturn && !llvm::is_contained(nested->getOperands(), result)) ||
                      (mlir::isa<mlir_ts::BreakOp, mlir_ts::ContinueOp>(nested) && jumpLeavesBlock(nested, block)) ||
-                     (mlir::isa<mlir_ts::ThrowOp>(nested) && !throwLandsWithin(nested, block));
+                     (mlir::isa<mlir_ts::ThrowOp>(nested) &&
+                      (nested->getOperand(0) == result || !throwLandsWithin(nested, block)));
             return others ? mlir::WalkResult::interrupt() : mlir::WalkResult::advance();
         };
 

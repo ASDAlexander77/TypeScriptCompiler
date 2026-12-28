@@ -212,6 +212,71 @@ function fromGetter(i: number): string {
     return "c";
 }
 
+function textReturnedLast(i: number): string {
+    const o = "w" + i;
+    if (i % 2) return "c";
+    return o;
+}
+
+// ---- a `throw` of it, which takes it as a `return` does ----
+
+function thrownOrNot(i: number): string {
+    const o = new Box(i);
+    if (i % 2) throw o;
+    return "none";
+}
+
+function thrownOrReturned(i: number): Box {
+    const o = new Box(i);
+    if (i == 1) throw o;
+    if (i == 2) return o;
+    return new Box(-1);
+}
+
+function make(i: number): Box { return new Box(i); }
+
+function madeThrownOrReturned(i: number): Box {
+    const o = make(i);
+    if (i % 2) throw o;
+    return o;
+}
+
+function thrownByCatch(i: number): Box {
+    const o = new Box(i);
+    try {
+        risky(i);
+    } catch {
+        if (i == 1) throw o;
+    }
+
+    return o;
+}
+
+function textThrown(i: number): string {
+    const o = "w" + i;
+    if (i % 2) throw o;
+    return "none";
+}
+
+function boxOf(g: () => Box | string): string {
+    try {
+        const r = g();
+        return typeof r == "string" ? r : r.t;
+    } catch (e: Box) {
+        const other = new Box(100);
+        return "thrown " + e.t;
+    }
+}
+
+function textOf(g: () => string): string {
+    try {
+        return g();
+    } catch (e: string) {
+        const other = "w" + 100;
+        return "thrown " + e;
+    }
+}
+
 // ---- a `?:` ----
 
 function chosen(i: number): string {
@@ -362,6 +427,13 @@ function round(i: number) {
     check("twoLocals", twoLocals(i), "x" + (odd ? i : i + 1));
     check("everyWay", everyWay(i), "x" + i);
     check("fromGetter", fromGetter(i), odd ? "g" + i : "c");
+
+    check("textReturnedLast", textReturnedLast(i), odd ? "c" : "w" + i);
+    check("thrownOrNot", boxOf(() => thrownOrNot(i)), odd ? "thrown v" + i : "none");
+    check("thrownOrReturned", boxOf(() => thrownOrReturned(i)), i == 1 ? "thrown v1" : i == 2 ? "v2" : "v-1");
+    check("madeThrownOrReturned", boxOf(() => madeThrownOrReturned(i)), (odd ? "thrown v" : "v") + i);
+    check("thrownByCatch", boxOf(() => thrownByCatch(i)), (i == 1 ? "thrown v" : "v") + i);
+    check("textThrown", textOf(() => textThrown(i)), odd ? "thrown w" + i : "none");
 
     check("chosen", chosen(i), odd ? "x" + i : "c");
     check("chosenText", chosenText(i), odd ? "w" + i : "c");
