@@ -131,6 +131,8 @@ struct CompileOptions
     // (#2624). Only the driver knows, once it has generated every module (classesReadElsewhere): it then generates
     // the module again, with these.
     std::vector<std::string> classesReadByName;
+    // ...and an object file is linked in, which may read any of them so (#2639)
+    bool readByObjectFiles = false;
     // --emit=exe: the functions some module of the program names and does not define (collectFunctionsUsedOutside),
     // which the module that does define them keeps external (internalizeModulePrivateFunctions, #2628). Null when the
     // driver has not seen every module of the program.

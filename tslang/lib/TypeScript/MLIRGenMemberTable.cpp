@@ -348,6 +348,24 @@ namespace mlirgen
             memberTableRequests.insert(className);
         }
 
+        // ...and what an object file given to the build may, which nobody looks into: every class it may hold an object of
+        // by a base it can name (#2639)
+        if (compileOptions.readByObjectFiles)
+        {
+            for (auto &[location, classInfo] : membersTableClasses)
+            {
+                std::function<bool(ClassInfo::TypePtr)> hasBaseOthersName = [&](ClassInfo::TypePtr info) {
+                    return llvm::any_of(info->baseClasses, [&](auto &base) {
+                        return base->isExport || base->isDeclaration || base->isImport || base->isDynamicImport
+                            || defaultLibClassNames.contains(base->fullName.split('<').first) || hasBaseOthersName(base); });
+                };
+                if (hasBaseOthersName(classInfo))
+                {
+                    memberTableRequests.insert(classInfo->fullName);
+                }
+            }
+        }
+
         // the keys adapters of the classes read by name here: a table names its class's (TYPE_DESCR_KEYS). Making
         // one can box another class (a field's), which asks for its table: again until none is new. Not of a class
         // only exported: its adapter would keep all its methods linked (a library's DLL grew by a third to a half)
@@ -542,6 +560,18 @@ namespace mlirgen
                 bases.push_back(mlir::StringAttr::get(context, base->fullName));
             }
 
+            // (the library's among them have no table here to say theirs: `Own extends URIError`, read as an Error, #2640)
+            llvm::SetVector<mlir::Attribute> ancestors;
+            std::function<void(ClassInfo::TypePtr)> addAncestors = [&](ClassInfo::TypePtr info) {
+                for (auto &base : info->baseClasses)
+                {
+                    ancestors.insert(mlir::StringAttr::get(context, base->fullName));
+                    addAncestors(base);
+                }
+            };
+            addAncestors(classInfo);
+
+            globalOp->setAttr(CLASS_ANCESTORS_ATTR_NAME, mlir::ArrayAttr::get(context, ancestors.getArrayRef()));
             globalOp->setAttr(VIRTUAL_SLOT_CLASS_ATTR_NAME, mlir::StringAttr::get(context, classInfo->fullName));
             globalOp->setAttr(VIRTUAL_SLOT_BASES_ATTR_NAME, mlir::ArrayAttr::get(context, bases));
             globalOp->setAttr(VIRTUAL_SLOT_METHODS_ATTR_NAME, mlir::ArrayAttr::get(context, slots));

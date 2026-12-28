@@ -20,6 +20,12 @@
   at 256 (#2546). A `number` of 2^63 or more made an integer wraps modulo 2^32, as in JavaScript (#2532).
 - An `any` that holds numbers is not boxed on each pass of a loop, in a local, a field or through a small function:
   `x = x + 1` six million times, 123 ms -> 4 (#2489, #2500-#2504).
+- **A value typed `object` is printed, made text, walked and copied as what it holds**, and one of `object | null` is that
+  object: `${o}` was an empty line or a crash, and `Object.keys(f()!)` of a `f(): object | null` crashed (#2641). A private
+  field of a class of the default library is no key of its objects, nor is a `#field` of any (the `stackFrames` in the
+  JSON of an Error), nor copied by `{ ...o }` (#2637).
+- An object file given with `--obj` reads the program's objects by key as a module of it does (#2639), and a shared
+  library whose functions name a class of the default library can be imported (#2638).
 - `o.name += "ab"` in a loop grows the text in place, also through a method and with a call between: 50,000 appends,
   1.3 s -> 1 ms (#2488, #2494).
 - A count or a hash kept in a `number` is worked out in an integer while it stays whole and inside 2^53 (#2491,

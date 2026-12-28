@@ -339,6 +339,17 @@ class CastLogicHelper
                     return in;
                 }
 
+                // ...and so is one that may be null, `object | null`, which has no tag (#2641)
+                if (auto inUnionType = dyn_cast<mlir_ts::UnionType>(inType))
+                {
+                    MLIRTypeHelper mth(inUnionType.getContext(), compileOptions);
+                    mlir::Type baseType;
+                    if (!mth.isUnionTypeNeedsTag(loc, inUnionType, baseType) && isa<mlir_ts::ObjectType, mlir_ts::ClassType>(baseType))
+                    {
+                        return cast(in, baseType, tch.convertType(baseType), resType, resLLVMType);
+                    }
+                }
+
                 // null (and undefined) as an `object` is the null pointer: it was the address of a stack slot
                 // holding null, so `let n: object | null = null; n === null` was false (TSLANG 169)
                 if (isa<mlir_ts::NullType, mlir_ts::UndefinedType>(inType))

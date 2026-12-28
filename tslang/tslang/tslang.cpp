@@ -1046,6 +1046,8 @@ int main(int argc, char **argv)
 
     // what an imported module is compiled with, for --emit=exe and dll (compileImportedModules): as the program's
     // file is, before compiling it fills in what it found
+    // (own refuses to read by a key known at run time)
+    compileOptions.readByObjectFiles = !objs.empty() && compileOptions.memoryModel != MemoryModelOwn;
     auto importOptions = compileOptions;
 
     // If we aren't dumping the AST, then we are compiling with/to MLIR.

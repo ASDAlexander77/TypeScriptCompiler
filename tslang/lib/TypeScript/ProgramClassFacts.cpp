@@ -230,7 +230,7 @@ ModuleClassReads collectModuleClassReads(mlir::ModuleOp module)
     for (auto globalOp : module.getOps<mlir_ts::GlobalOp>())
     {
         auto className = globalOp->getAttrOfType<mlir::StringAttr>(VIRTUAL_SLOT_CLASS_ATTR_NAME);
-        auto bases = globalOp->getAttrOfType<mlir::ArrayAttr>(VIRTUAL_SLOT_BASES_ATTR_NAME);
+        auto bases = globalOp->getAttrOfType<mlir::ArrayAttr>(CLASS_ANCESTORS_ATTR_NAME);
         if (!className || !bases)
         {
             continue;
@@ -317,6 +317,7 @@ void dropVirtualSlotFacts(mlir::ModuleOp module)
     {
         globalOp->removeAttr(VIRTUAL_SLOT_CLASS_ATTR_NAME);
         globalOp->removeAttr(VIRTUAL_SLOT_BASES_ATTR_NAME);
+        globalOp->removeAttr(CLASS_ANCESTORS_ATTR_NAME);
         globalOp->removeAttr(VIRTUAL_SLOT_METHODS_ATTR_NAME);
     }
 }

@@ -4347,7 +4347,7 @@ add_test(NAME test-jit-o3-00user_function_libc_name
                  --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
                  "${PROJECT_SOURCE_DIR}/test/tester/tests/00user_function_libc_name.ts")
 set_tests_properties(test-jit-o3-00user_function_libc_name PROPERTIES PASS_REGULAR_EXPRESSION "done[.]"
-                     FAIL_REGULAR_EXPRESSION "error:|assert|Stack dump|Exception Code")
+                     FAIL_REGULAR_EXPRESSION "error:|[Aa]ssertion |Stack dump|Exception Code")
 # TSLANG 152, -mm=own: a store past the end through a parameter's alias stops with a check, not a write past the block
 add_test(NAME test-jit-own-grow-past-end-check
          COMMAND $<TARGET_FILE:tslang> --emit=jit --no-default-lib -mm=own
@@ -4822,6 +4822,32 @@ if (WIN32)
                      "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/library-class-names.cmake")
     set_tests_properties(test-library-class-names PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    # a shared library's declarations naming classes of the default library (#2638), and an object file reading an
+    # object of a subclass of one by key (#2639)
+    foreach(mm gc rc none)
+        set(library_classes_shared "-DWITH_SHARED=1")
+        if (WIN32 AND mm STREQUAL "gc")
+            # its DLL needs gc.dll
+            if (TSLANG_HAVE_SHARED_GC)
+                list(APPEND library_classes_shared "-DGC_SHARED_LIB=${TEST_GC_SHARED_PREFIX}/lib")
+            else()
+                set(library_classes_shared "-DWITH_SHARED=0")
+            endif()
+        endif()
+        add_test(NAME test-library-classes-elsewhere-${mm}-defaultlib
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DMM=${mm}"
+                         ${library_classes_shared}
+                         "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}/test/tester/library_classes_elsewhere"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/library-classes-elsewhere-${mm}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/library-classes-elsewhere.cmake")
+        set_tests_properties(test-library-classes-elsewhere-${mm}-defaultlib PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    endforeach()
     # alias-tag guards with the real default library: typed-array views, Float16, DataView (GitHub #1144 part b)
     add_test(NAME test-alias-guard-defaultlib
              COMMAND ${CMAKE_COMMAND}
@@ -4923,7 +4949,7 @@ if (WIN32)
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib
                      "${PROJECT_SOURCE_DIR}/test/tester/tests/export_final_class.ts" -o -)
     set_tests_properties(test-export-generator-method PROPERTIES PASS_REGULAR_EXPRESSION "define dllexport ptr @export_final_class_[0-9]+.Counter.upTo"
-                                                                 FAIL_REGULAR_EXPRESSION "error|Stack dump")
+                                                                 FAIL_REGULAR_EXPRESSION "error:|Stack dump")
 endif()
 # ...and linked against its import library (`@static import`), with members from a base its
 # library does not export
@@ -7105,9 +7131,9 @@ endforeach()
 
 # hunt 10 (#2038-#2057): delete of an optional property (#2055), null narrowing, text of a union with null (#2053), f.call/f.apply (#2047), new Array(n).fill of every kind of value (#2057), fill of one object (not own), one-element tuple union literal (#2050), spread of a class instance (#2051), object array field widened (#2054), generic generator over a generator (#2052), mixin of new () => object (#2045), nested function calls a later capturing one (#2049), queueMicrotask (#2038), String of an any holding an Error (#2039), optional chain read used after an optional call (#2043), text of a class with no toString (#2036, #2056), sort of a spread literal (#2041), object literal keys in written order (#2035), global for-of over any values printed (#2039), library method call keeps a global borrow (#2062), JSON.parse object cast to an object type (#2061), JSON.parse object cast to a Record (#2060), generator of integers as an Iterable<number> (#2058), a callback that calls print with more values (#2074), null | undefined as text (#2080), a method reference compared with undefined (#2081), a generic function given by name as a callback (#2076), Number.isNaN/isFinite of an any (#2082, #2086), a closure's captured local used after a call of a callback parameter (#2077), the rest of a fresh array of objects (#2079), flatMap(x => x) (#2089), patterns over iterables, dictionaries and interfaces (#2095-#2105), functions, arrays and unions out of an any (#2100, #2101, #2107), JSON.parse as an alias that holds itself (#2108), Array<T> is T[] (#2102), callbacks in a Map (#2102), nested functions calling each other (#2104), a yielding loop left early (#2106), JSON of a dictionary of unions (#2107), sums of a generator's union (#2109), same-named generator locals (#2110), generator loops over local arrays (#2111, #2114), own error causes and Promise.any errors (#2112, #2113), text in an any plus a number (#2117), destructuring assignment from an iterable (#2116), for...of over an array its body reassigns (#2119; -mm=own refuses it: the loop borrows the array), generic generators as methods and values (#2120, #2131, #2132), JSON.parse as a union of shapes and as tuples (#2121, #2122; -mm=own reads neither out of an any), rest tuples and rest functions (#2124, #2130, #2135; -mm=own calls no any), typeof over null and undefined, self-passing arrows, array lengths, a class's type from an arrow (#2126, #2128, #2129, #2133; -mm=own refuses the captured counter), JSON.stringify and Object.values of unions with a dictionary, a union asserted to its class (#2118, #2123; -mm=own: Object.values borrows), console.log of maps and sets of arrays and objects (#2134), console.log laid out as Node (#2137, #2139-#2147), nested values (#2144), then of unions (#2136, #2150), small ones (#2138, #2151, #2153-#2155), unions, tuples of rest parameters and recursive types of hunt 15 (own refuses its return() of an async generator), small fixes of hunt 15, typed arrays of iterables, Set of an iterable class, class names, accessors, spreads, bigint in any, function names, generators printed (#2177, #2184, #2186, #2188, #2189, #2192, #2194, #2195), any with optional fields, recursive types in any and JSON, prototype calls, closures, literals and objects a callback returns, mapped types, timer arguments (#2178, #2179, #2180, #2183, #2185, #2190, #2191, #2197)
 # ...keys of an Error subclass read in another module (#2624)
-foreach(hunt10_test read_elsewhere_errors program_named_as_library for_of_object_in_arrow math_inlined union_arrays_loop json_unions_of_arrays json_empty_arrays_nested value_routes_plain value_routes_objects loops_left_early recursive_tuples recursive_tuples_in_map methods_assigned dictionaries_held_differently_hunt25 iterate_any_hunt25 small_things_hunt25 closures_and_routes_hunt25 regex_unmatched_groups regex_typed_groups everyday_fixes_hunt24 objects_hunt24 iterators_closed_hunt24 unread_const_timer_hunt24 everyday_fixes_hunt23 objects_hunt23 callbacks_hunt22 everyday_fixes_hunt22 objects_hunt22 everyday_fixes_hunt21 objects_hunt21 everyday_fixes_hunt20 objects_hunt20 everyday_fixes_hunt19 generators_and_keys_hunt19 everyday_fixes_hunt18 any_objects_hunt18 delete_optional_property null_union_text_and_narrowing function_call_apply new_array_fill_values new_array_fill_shared one_element_tuple_union_literal spread_class_instance object_array_field_widened generic_generator_over_generator mixin_object_constraint nested_function_calls_later_capturing queue_microtask any_error_to_string optional_chain_read_then_optional_call class_without_to_string_text spread_literal_sorted object_literal_member_order any_values_printed_at_global_scope library_method_call_keeps_global_borrow json_parse_cast_to_object_type json_parse_cast_to_record generator_of_integers_as_iterable_number then_callback_calls_print join_null_undefined method_reference_compared_with_undefined generic_function_as_callback number_isnan_isfinite_of_any closure_capture_across_callback_call rest_of_fresh_array flat_map_identity iterable_destructuring_and_records any_holds_functions_and_arrays any_to_recursive_alias array_generic_is_array_type array_of_callbacks_in_map functions_calling_each_other_nested generator_left_early_closes_inner json_of_record_of_unions generator_union_local_sums generator_same_named_locals generator_loops_over_local_array error_cause_and_promise_any_errors any_text_plus_number destructuring_assignment_from_iterable for_of_over_reassigned_array generic_generators_as_values json_as_unions_and_tuples rest_tuples_and_functions small_inferences_hunt13 json_of_unions_with_objects console_log_of_collections console_log_layout console_log_nested then_of_unions small_inferences_hunt14 unions_and_inference_hunt15 small_fixes_hunt15 typed_array_sources_hunt15 everyday_fixes_hunt16 any_and_mapped_types_hunt16 everyday_fixes_hunt17 console_table_hunt17 objects_and_closures_hunt17)
+foreach(hunt10_test read_elsewhere_errors read_elsewhere_uri_error read_elsewhere_type_error object_typed_and_private_keys program_named_as_library for_of_object_in_arrow math_inlined union_arrays_loop json_unions_of_arrays json_empty_arrays_nested value_routes_plain value_routes_objects loops_left_early recursive_tuples recursive_tuples_in_map methods_assigned dictionaries_held_differently_hunt25 iterate_any_hunt25 small_things_hunt25 closures_and_routes_hunt25 regex_unmatched_groups regex_typed_groups everyday_fixes_hunt24 objects_hunt24 iterators_closed_hunt24 unread_const_timer_hunt24 everyday_fixes_hunt23 objects_hunt23 callbacks_hunt22 everyday_fixes_hunt22 objects_hunt22 everyday_fixes_hunt21 objects_hunt21 everyday_fixes_hunt20 objects_hunt20 everyday_fixes_hunt19 generators_and_keys_hunt19 everyday_fixes_hunt18 any_objects_hunt18 delete_optional_property null_union_text_and_narrowing function_call_apply new_array_fill_values new_array_fill_shared one_element_tuple_union_literal spread_class_instance object_array_field_widened generic_generator_over_generator mixin_object_constraint nested_function_calls_later_capturing queue_microtask any_error_to_string optional_chain_read_then_optional_call class_without_to_string_text spread_literal_sorted object_literal_member_order any_values_printed_at_global_scope library_method_call_keeps_global_borrow json_parse_cast_to_object_type json_parse_cast_to_record generator_of_integers_as_iterable_number then_callback_calls_print join_null_undefined method_reference_compared_with_undefined generic_function_as_callback number_isnan_isfinite_of_any closure_capture_across_callback_call rest_of_fresh_array flat_map_identity iterable_destructuring_and_records any_holds_functions_and_arrays any_to_recursive_alias array_generic_is_array_type array_of_callbacks_in_map functions_calling_each_other_nested generator_left_early_closes_inner json_of_record_of_unions generator_union_local_sums generator_same_named_locals generator_loops_over_local_array error_cause_and_promise_any_errors any_text_plus_number destructuring_assignment_from_iterable for_of_over_reassigned_array generic_generators_as_values json_as_unions_and_tuples rest_tuples_and_functions small_inferences_hunt13 json_of_unions_with_objects console_log_of_collections console_log_layout console_log_nested then_of_unions small_inferences_hunt14 unions_and_inference_hunt15 small_fixes_hunt15 typed_array_sources_hunt15 everyday_fixes_hunt16 any_and_mapped_types_hunt16 everyday_fixes_hunt17 console_table_hunt17 objects_and_closures_hunt17)
 foreach(hunt10_mm gc rc own)
-    if(";${hunt10_test};" MATCHES ";(read_elsewhere_errors|program_named_as_library|json_empty_arrays_nested|value_routes_plain|value_routes_objects|recursive_tuples_in_map|methods_assigned|iterate_any_hunt25|closures_and_routes_hunt25|objects_hunt24|iterators_closed_hunt24|unread_const_timer_hunt24|objects_hunt23|everyday_fixes_hunt22|objects_hunt22|new_array_fill_shared|iterable_destructuring_and_records|any_holds_functions_and_arrays|any_to_recursive_alias|array_generic_is_array_type|array_of_callbacks_in_map|functions_calling_each_other_nested|generator_left_early_closes_inner|for_of_over_reassigned_array|json_as_unions_and_tuples|rest_tuples_and_functions|small_inferences_hunt13|json_of_unions_with_objects|console_log_of_collections|console_log_nested|unions_and_inference_hunt15|objects_and_closures_hunt17|any_and_mapped_types_hunt16|any_objects_hunt18|generators_and_keys_hunt19|objects_hunt20|objects_hunt21);" AND hunt10_mm STREQUAL "own")
+    if(";${hunt10_test};" MATCHES ";(read_elsewhere_errors|read_elsewhere_uri_error|read_elsewhere_type_error|object_typed_and_private_keys|program_named_as_library|json_empty_arrays_nested|value_routes_plain|value_routes_objects|recursive_tuples_in_map|methods_assigned|iterate_any_hunt25|closures_and_routes_hunt25|objects_hunt24|iterators_closed_hunt24|unread_const_timer_hunt24|objects_hunt23|everyday_fixes_hunt22|objects_hunt22|new_array_fill_shared|iterable_destructuring_and_records|any_holds_functions_and_arrays|any_to_recursive_alias|array_generic_is_array_type|array_of_callbacks_in_map|functions_calling_each_other_nested|generator_left_early_closes_inner|for_of_over_reassigned_array|json_as_unions_and_tuples|rest_tuples_and_functions|small_inferences_hunt13|json_of_unions_with_objects|console_log_of_collections|console_log_nested|unions_and_inference_hunt15|objects_and_closures_hunt17|any_and_mapped_types_hunt16|any_objects_hunt18|generators_and_keys_hunt19|objects_hunt20|objects_hunt21);" AND hunt10_mm STREQUAL "own")
         continue()
     endif()
     foreach(hunt10_mode jit compile)
@@ -8035,7 +8061,7 @@ endforeach()
 add_test(NAME test-rc-verify-ownership-value-refs
          COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=rc --verify-ownership
                  "${PROJECT_SOURCE_DIR}/test/tester/value/value_refs.ts")
-set_tests_properties(test-rc-verify-ownership-value-refs PROPERTIES FAIL_REGULAR_EXPRESSION "error|Stack dump")
+set_tests_properties(test-rc-verify-ownership-value-refs PROPERTIES FAIL_REGULAR_EXPRESSION "error:|Stack dump")
 # ...a field of a value in a class's field, read into a const or a literal, is retained as a type
 # literal's is
 add_test(NAME test-value-rc-field-retain
@@ -8065,12 +8091,12 @@ add_test(NAME test-final-ir-direct
          COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib
                  "${PROJECT_SOURCE_DIR}/test/tester/final/final_ir_direct.ts")
 set_tests_properties(test-final-ir-direct PROPERTIES PASS_REGULAR_EXPRESSION "ThisSymbolRef"
-                                                     FAIL_REGULAR_EXPRESSION "VirtualSymbolRef|error|Stack dump")
+                                                     FAIL_REGULAR_EXPRESSION "VirtualSymbolRef|error:|Stack dump")
 add_test(NAME test-final-ir-base
          COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib
                  "${PROJECT_SOURCE_DIR}/test/tester/final/final_ir_base.ts")
 set_tests_properties(test-final-ir-base PROPERTIES PASS_REGULAR_EXPRESSION "ThisVirtualSymbolRef"
-                                                   FAIL_REGULAR_EXPRESSION "error|Stack dump")
+                                                   FAIL_REGULAR_EXPRESSION "error:|Stack dump")
 
 # A `continue` or `break` naming a label that no statement around it has is an error (a label
 # outside the function doesn't count); it compiled to a jump with nowhere to go.
@@ -8707,7 +8733,7 @@ foreach(type_alias_circular_name union_array dictionary_declared object object_o
                      "${PROJECT_SOURCE_DIR}/test/tester/type-alias-circular/${type_alias_circular_name}.ts"
                      -o "${CMAKE_CURRENT_BINARY_DIR}/type-alias-recursive-${type_alias_circular_name}.obj")
     set_tests_properties(test-compile-type-alias-recursive-${type_alias_circular_name}
-                         PROPERTIES FAIL_REGULAR_EXPRESSION "error|Stack dump|Assertion failed")
+                         PROPERTIES FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
 endforeach()
 tslang_add_test(NAME test-jit-type-alias-not-circular COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/type-alias-circular/positive.ts")
 tslang_add_test(NAME test-compile-type-alias-not-circular COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/type-alias-circular/positive.ts")
@@ -8799,7 +8825,7 @@ set_tests_properties(test-compile-main-argv-string-array-dll-no-error
 add_test(NAME test-own-flag-accepted
          COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib -mm=own
                  "${PROJECT_SOURCE_DIR}/test/tester/tests/00assert.ts")
-set_tests_properties(test-own-flag-accepted PROPERTIES FAIL_REGULAR_EXPRESSION "error|Stack dump")
+set_tests_properties(test-own-flag-accepted PROPERTIES FAIL_REGULAR_EXPRESSION "error:|Stack dump")
 
 # Under own MLIRGen emits what it emits under rc - moves, field stores, a reassigned local and a returned
 # `const` carry their ownership ops for the inference pass to judge. Not `delete` (a clearing assignment
@@ -8836,7 +8862,7 @@ add_test(NAME test-own-inference-erases-birth-takes
                  "${PROJECT_SOURCE_DIR}/test/tester/own/own_print_number.ts")
 set_tests_properties(test-own-inference-erases-birth-takes
                      PROPERTIES PASS_REGULAR_EXPRESSION "ts.Release"
-                                FAIL_REGULAR_EXPRESSION "ts\\.Retain|error|Stack dump")
+                                FAIL_REGULAR_EXPRESSION "ts\\.Retain|error:|Stack dump")
 
 # A getter read is settled like a call: its temporary released, its receiver taking it over.
 foreach(getter_mm rc gc none)
@@ -9169,7 +9195,7 @@ add_test(NAME test-rc-interface-call-owned-result-marked
                  "${PROJECT_SOURCE_DIR}/test/tester/own/rc_interface_call_owned_result.ts")
 set_tests_properties(test-rc-interface-call-owned-result-marked
                      PROPERTIES PASS_REGULAR_EXPRESSION "__owned_result"
-                                FAIL_REGULAR_EXPRESSION "CallIndirect\"\\([^)]*\\) ({__owned_result_named} )?: \\(!ts\\.func<!ts\\.opaque, !ts\\.class<@C|error|Stack dump")
+                                FAIL_REGULAR_EXPRESSION "CallIndirect\"\\([^)]*\\) ({__owned_result_named} )?: \\(!ts\\.func<!ts\\.opaque, !ts\\.class<@C|error:|Stack dump")
 
 # -mm=own, phase 0 (docs/superpowers/plans/2026-09-28-own-phase-0.md). Positive programs run
 # under JIT and ahead of time; each owns every block once.
@@ -9372,7 +9398,7 @@ add_test(NAME test-own-global-loop-store-mortal
                  "${PROJECT_SOURCE_DIR}/test/tester/own/own_global_loop_store.ts")
 set_tests_properties(test-own-global-loop-store-mortal
                      PROPERTIES PASS_REGULAR_EXPRESSION "global_name = @T[.]w}> {__own_immortal}"
-                                FAIL_REGULAR_EXPRESSION "global_name = @[KS][.]w}> {__own_immortal}|error|Stack dump")
+                                FAIL_REGULAR_EXPRESSION "global_name = @[KS][.]w}> {__own_immortal}|error:|Stack dump")
 
 # The other write guards of an immortal global (spec 25), one program each: an exported global, a
 # static written through its class's vtable (`k: typeof M`), a second store in a static block, and a
@@ -9384,7 +9410,7 @@ foreach(mortal_test export typeof static_twice static_method)
                      "${PROJECT_SOURCE_DIR}/test/tester/own/own_global_mortal_${mortal_test}.ts")
     set_tests_properties(test-own-global-mortal-${mortal_name}
                          PROPERTIES PASS_REGULAR_EXPRESSION "global_name = @(own_global_mortal_export_[0-9]+[.])?I([.]w)?}> {__own_immortal}"
-                                    FAIL_REGULAR_EXPRESSION "global_name = @(own_global_mortal_export_[0-9]+[.])?M[^}]*}> {__own_immortal}|error|Stack dump")
+                                    FAIL_REGULAR_EXPRESSION "global_name = @(own_global_mortal_export_[0-9]+[.])?M[^}]*}> {__own_immortal}|error:|Stack dump")
 endforeach()
 
 # An object literal that owns its fields moves anywhere a fresh object does under own (spec 27);
@@ -9401,7 +9427,7 @@ add_test(NAME test-own-di-null-narrowing
          COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --di --opt_level=0 --no-default-lib -mm=own
                  "${PROJECT_SOURCE_DIR}/test/tester/own/own_null_narrowing_di.ts")
 set_tests_properties(test-own-di-null-narrowing PROPERTIES PASS_REGULAR_EXPRESSION "ts.Func"
-                                                           FAIL_REGULAR_EXPRESSION "error|Stack dump")
+                                                           FAIL_REGULAR_EXPRESSION "error:|Stack dump")
 
 # ...and a for...of over an element of the array an outer for...of walks, whose local the debugger
 # records too
@@ -9409,14 +9435,14 @@ add_test(NAME test-own-di-for-of-nested
          COMMAND $<TARGET_FILE:tslang> --emit=jit --di --opt_level=0 --no-default-lib -mm=own
                  "${PROJECT_SOURCE_DIR}/test/tester/own/own_for_of_nested_di.ts")
 set_tests_properties(test-own-di-for-of-nested PROPERTIES PASS_REGULAR_EXPRESSION "done[.]"
-                                                          FAIL_REGULAR_EXPRESSION "error|Stack dump")
+                                                          FAIL_REGULAR_EXPRESSION "error:|Stack dump")
 
 # A caught value given to a call own has no facts for, and read after it (spec 44)
 add_test(NAME test-own-caught-value-call
          COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=own
                  "${PROJECT_SOURCE_DIR}/test/tester/own/own_caught_value_call.ts")
 set_tests_properties(test-own-caught-value-call PROPERTIES PASS_REGULAR_EXPRESSION "ts.Func"
-                                                           FAIL_REGULAR_EXPRESSION "error|Stack dump")
+                                                           FAIL_REGULAR_EXPRESSION "error:|Stack dump")
 
 # A read through an interface field a getter may fill, put in a `let` that is only read, is freed at the
 # function's returns under own, on the getter's path only; no run can see the leak, so the IR is read.
@@ -9452,7 +9478,7 @@ add_test(NAME test-own-interface-getter-read-released
                  "${PROJECT_SOURCE_DIR}/test/tester/own/own_interface_getter_read.ts")
 set_tests_properties(test-own-interface-getter-read-released
                      PROPERTIES PASS_REGULAR_EXPRESSION "\"ts[.]Release\"[(]%[0-9]+[)] {__own_cell_read}"
-                                FAIL_REGULAR_EXPRESSION "error|Stack dump")
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump")
 
 # -mm=own (#1328): the block made for an object literal given for an interface is owned and given back (as an argument,
 # a local, a return, a kept field, an array element, a global's, a loop's `let`); looped, rc's output
@@ -10255,7 +10281,7 @@ foreach(mm gc rc none own)
                      "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_loop_vectorize.ts")
     set_tests_properties(test-jit-opt-${mm}-array-loop-vectorize-fast-reductions
                          PROPERTIES PASS_REGULAR_EXPRESSION "done\."
-                                    FAIL_REGULAR_EXPRESSION "assert|error:|Stack dump|PLEASE submit")
+                                    FAIL_REGULAR_EXPRESSION "[Aa]ssertion |error:|Stack dump|PLEASE submit")
 endforeach()
 # The same with the default library, whose negative-index check (GitHub #1151) throws a RangeError
 add_test(NAME test-array-loop-vectorize-dl-ir
@@ -10676,7 +10702,7 @@ foreach(shared_verify_mm own rc)
                  COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=${shared_verify_mm} --verify-ownership
                          "${PROJECT_SOURCE_DIR}/test/tester/own/${shared_test}.ts")
         set_tests_properties(test-${shared_verify_mm}-verify-ownership-${shared_test}
-                             PROPERTIES FAIL_REGULAR_EXPRESSION "error|Stack dump")
+                             PROPERTIES FAIL_REGULAR_EXPRESSION "error:|Stack dump")
     endforeach()
 endforeach()
 # Shared<I> of an object literal (spec 26), global and local: the literal moves into the handle.
@@ -10690,7 +10716,7 @@ foreach(shared_literal_verify_mm own rc)
              COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=${shared_literal_verify_mm} --verify-ownership
                      "${PROJECT_SOURCE_DIR}/test/tester/own/own_shared_literal.ts")
     set_tests_properties(test-${shared_literal_verify_mm}-verify-ownership-own_shared_literal
-                         PROPERTIES FAIL_REGULAR_EXPRESSION "error|Stack dump")
+                         PROPERTIES FAIL_REGULAR_EXPRESSION "error:|Stack dump")
 endforeach()
 
 # A function-typed field of an interface closed in its module, called through a global and a local
@@ -10705,7 +10731,7 @@ foreach(fn_field_verify_mm own rc)
              COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=${fn_field_verify_mm} --verify-ownership
                      "${PROJECT_SOURCE_DIR}/test/tester/own/own_interface_fn_field.ts")
     set_tests_properties(test-${fn_field_verify_mm}-verify-ownership-own_interface_fn_field
-                         PROPERTIES FAIL_REGULAR_EXPRESSION "error|Stack dump")
+                         PROPERTIES FAIL_REGULAR_EXPRESSION "error:|Stack dump")
 endforeach()
 
 # Across a library boundary: the library exports its functions' `__own_no_drops`, and a borrow held
@@ -10754,7 +10780,7 @@ endforeach()
 add_test(NAME test-own-verify-ownership
          COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=own --verify-ownership
                  "${PROJECT_SOURCE_DIR}/test/tester/own/own_fresh_array.ts")
-set_tests_properties(test-own-verify-ownership PROPERTIES FAIL_REGULAR_EXPRESSION "error|Stack dump")
+set_tests_properties(test-own-verify-ownership PROPERTIES FAIL_REGULAR_EXPRESSION "error:|Stack dump")
 
 # Under --di a diagnostic names the variable: MLIRGen puts a NameLoc inside each local's
 # scope-fused location, and the error reads it.
@@ -13460,7 +13486,7 @@ foreach(mm gc rc none own)
                      "${PROJECT_SOURCE_DIR}/test/tester/tests/00number_text_fast_math.ts")
     set_tests_properties(test-jit-opt-${mm}-number-text-fast-math
                          PROPERTIES PASS_REGULAR_EXPRESSION "done\\."
-                                    FAIL_REGULAR_EXPRESSION "assert|error:|Stack dump|PLEASE submit")
+                                    FAIL_REGULAR_EXPRESSION "[Aa]ssertion |error:|Stack dump|PLEASE submit")
     tslang_add_test(NAME test-compile-${mm}-number-text-literals COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00number_text_fast_math.ts")
 endforeach()
 # a function with a `string` parameter given to C, and a `string` variable C writes a pointer into; not the `Ref<char>` ones
@@ -13548,7 +13574,7 @@ foreach(strappend_mm gc rc none own)
                      "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder_reads.ts")
     set_tests_properties(test-jit-00string_append_builder_reads-${strappend_mm}
                          PROPERTIES PASS_REGULAR_EXPRESSION "done[.]"
-                                    FAIL_REGULAR_EXPRESSION "assert|error:|Stack dump|Assertion failed")
+                                    FAIL_REGULAR_EXPRESSION "[Aa]ssertion |error:|Stack dump|Assertion failed")
 endforeach()
 add_test(NAME test-compile-string-append-builder-reads-ir
          COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=rc
@@ -13576,7 +13602,7 @@ foreach(strappend_mm gc rc none own)
                      "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder_shrink.ts")
     set_tests_properties(test-jit-00string_append_builder_shrink-${strappend_mm}
                          PROPERTIES PASS_REGULAR_EXPRESSION "done[.]"
-                                    FAIL_REGULAR_EXPRESSION "assert|error:|Stack dump|Assertion failed")
+                                    FAIL_REGULAR_EXPRESSION "[Aa]ssertion |error:|Stack dump|Assertion failed")
 endforeach()
 add_test(NAME test-compile-string-append-builder-shrink-ir
          COMMAND $<TARGET_FILE:tslang> --emit=mlir-llvm --no-default-lib -mm=none

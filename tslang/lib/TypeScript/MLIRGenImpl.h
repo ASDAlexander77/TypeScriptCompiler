@@ -11350,6 +11350,21 @@ class MLIRGenImpl
     // the keys `for...in` walks in an object literal's or a tuple's type (MLIRGenStatements.cpp)
     bool forInFieldKeys(mlir::Type type, SmallVector<std::string> &keys, bool withSymbols = false);
 
+    // Is a field of a class a key of its objects, as JavaScript has them: a `#field` is not, nor a private field of a class of
+    // the default library, which is how that is made (the `stackFrames` of an Error, #2637)
+    bool isKeyOfClass(mlir::Type type, const mlir_ts::FieldInfo &field)
+    {
+        auto name = dyn_cast_or_null<mlir::StringAttr>(field.id);
+        if (name && name.getValue().starts_with("#"))
+        {
+            return false;
+        }
+
+        auto className = isa<mlir_ts::ClassType>(type) ? mlir::cast<mlir_ts::ClassType>(type).getName().getValue()
+                                                       : mlir::cast<mlir_ts::ClassStorageType>(type).getName().getValue();
+        return field.accessLevel != mlir_ts::AccessLevel::Private || !defaultLibClassNames.contains(className.split('<').first);
+    }
+
     // The fields of a class's storage in the order of its keys. The storage has a constructor's parameter properties
     // where the constructor is declared, among the fields - a layout the declaration of a library's class repeats, so
     // it stays; JavaScript assigns them before any field initializer runs, so they are the class's first keys
@@ -13045,6 +13060,28 @@ class MLIRGenImpl
     }
 
     // an interface, or one that may be null or undefined (`I | null`)
+    // `object`: of what it holds, nothing is known here
+    static bool isUntypedObject(mlir::Type type)
+    {
+        auto objectType = dyn_cast_or_null<mlir_ts::ObjectType>(type);
+        return objectType && isa<mlir_ts::AnyType>(objectType.getStorageType());
+    }
+
+    // ...which in every model but -mm=own is the box an `any` is (cast), so what reads one reads it as that
+    bool isBoxedObject(mlir::Type type)
+    {
+        return compileOptions.memoryModel != MemoryModelOwn && isUntypedObject(type);
+    }
+
+    // ...or a null pointer: `object | null`
+    bool isBoxedObjectOrNull(mlir::Type type)
+    {
+        auto unionType = dyn_cast_or_null<mlir_ts::UnionType>(type);
+        return unionType && llvm::any_of(unionType.getTypes(), [&](mlir::Type member) { return isBoxedObject(member); })
+            && llvm::all_of(unionType.getTypes(), [&](mlir::Type member) {
+                   return isBoxedObject(member) || isa<mlir_ts::NullType>(member); });
+    }
+
     bool isInterfaceOrMissing(mlir::Type type)
     {
         type = mth.stripOptionalType(type);
@@ -27635,8 +27672,9 @@ class MLIRGenImpl
                                         continue;
                                     }
 
+                                    // (nor a field that is no key of it, as in `for...in`: forInFieldKeys)
                                     if (auto name = dyn_cast_or_null<mlir::StringAttr>(fieldInfo.id);
-                                        name && name.getValue().starts_with("."))
+                                        name && (name.getValue().starts_with(".") || !isKeyOfClass(ofClassType, fieldInfo)))
                                     {
                                         continue;
                                     }
@@ -32650,6 +32688,12 @@ class MLIRGenImpl
         return mangleCppName(declaration, llvm::Triple(compileOptions.moduleTargetTriple), context, symbol, error);
     }
 
+    // a class of the default library this module is compiled with (none while that is compiled itself)
+    bool isDefaultLibClass(ClassInfo::TypePtr classInfo)
+    {
+        return defaultLibClassNames.contains(classInfo->fullName);
+    }
+
     bool isAddedToExport(mlir::Type type)
     {
         if (stage != Stages::SourceGeneration)
@@ -32786,6 +32830,13 @@ class MLIRGenImpl
                     return true;
                 }
 
+                // The default library's, as every program has it: declared again, a program importing this library's
+                // declarations was refused a class of that name (#1417, #2638)
+                if (isDefaultLibClass(classInfo))
+                {
+                    return true;
+                }
+
                 // Under the JIT cache, a class this module only declares - another module's, imported - is that
                 // module's to export: declared by both, a module declaring the two from their declarations defined
                 // its symbols (`..instanceOf`) twice. (A library keeps it: an importer of the library alone needs it.)
@@ -32803,7 +32854,8 @@ class MLIRGenImpl
                 auto name = valueType.getName().getValue();
                 if (auto classInfo = getClassInfoByFullName(name))
                 {
-                    if (!(compileOptions.jitCache && (classInfo->isDeclaration || classInfo->isImport)))
+                    if (!isDefaultLibClass(classInfo)
+                        && !(compileOptions.jitCache && (classInfo->isDeclaration || classInfo->isImport)))
                     {
                         addClassDeclarationToExport(classInfo);
                     }

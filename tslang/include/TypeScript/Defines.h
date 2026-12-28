@@ -797,6 +797,8 @@
 #define VIRTUAL_SLOT_READ_BY_NAME_ATTR_NAME "tslang.virtual_slot_read_by_name"
 #define VIRTUAL_SLOT_CLASS_ATTR_NAME "tslang.virtual_slot_class"
 #define VIRTUAL_SLOT_BASES_ATTR_NAME "tslang.virtual_slot_bases"
+// ...and every class it extends, those of a library too
+#define CLASS_ANCESTORS_ATTR_NAME "tslang.class_ancestors"
 #define VIRTUAL_SLOT_METHODS_ATTR_NAME "tslang.virtual_slot_methods"
 // ...and the driver's plan, carried out after -mm=own's passes: on a vtable, the positions of the slots to make null;
 // on the module, the functions to make private

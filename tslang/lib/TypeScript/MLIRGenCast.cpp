@@ -2169,7 +2169,7 @@ function __table_layout<TTableLayout>(__text: TTableLayout, __header: string, __
         }
 
         // (an `unknown` is a box as an `any` is: printed "[object Object]", #2281)
-        if (isa<mlir_ts::UnknownType>(value.getType()))
+        if (isa<mlir_ts::UnknownType>(value.getType()) || isBoxedObject(value.getType()))
         {
             CAST(value, location, getAnyType(), value, genContext);
         }
@@ -2257,6 +2257,12 @@ function __table_layout<TTableLayout>(__text: TTableLayout, __header: string, __
         const GenContext &genContext)
     {
         auto stringType = getStringType();
+        // an `object` (a field, an element): the box an `any` is (#2641)
+        if (isBoxedObject(value.getType()))
+        {
+            CAST(value, location, getAnyType(), value, genContext);
+        }
+
         auto type = value.getType();
         auto plainType = mth.stripLiteralType(type);
 
@@ -3645,6 +3651,34 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             }
         }
 
+        // `object | null` is that box or a null pointer: what is given to one is boxed first, unless it is null. The object
+        // itself was put in its place, and read as a box (#2641)
+        if (auto unionType = dyn_cast<mlir_ts::UnionType>(type); unionType && isBoxedObjectOrNull(type)
+            && !isBoxedObjectOrNull(valueType) && !isBoxedObject(valueType)
+            && !isa<mlir_ts::NullType, mlir_ts::UndefinedType, mlir_ts::OptionalType>(valueType))
+        {
+            auto valueUnion = dyn_cast<mlir_ts::UnionType>(valueType);
+            if (valueUnion && llvm::any_of(valueUnion.getTypes(), [](mlir::Type member) { return isa<mlir_ts::NullType>(member); }))
+            {
+                return callInspectHelper(location, "object_or_null",
+                    "function __object_or_null<TObjectOrNull>(__v: TObjectOrNull): object | null {\n"
+                    "    if (__v === null) return null;\n"
+                    "    const __object: object = __v!;\n"
+                    "    return __object;\n"
+                    "}\n",
+                    value, genContext);
+            }
+
+            for (auto member : unionType.getTypes())
+            {
+                if (isBoxedObject(member))
+                {
+                    CAST_A(objectValue, location, member, value, genContext);
+                    return cast(location, type, objectValue, genContext, disableStrictNullCheck);
+                }
+            }
+        }
+
         // ...and one given to a union with one function type in it is that one (`new N(n => n * 2)` of `(v: Fn | string)`, #2283)
         if (isa<mlir_ts::UnionType>(type) && mth.isAnyFunctionType(valueType) && isGenericFunctionReference(value))
         {
@@ -4547,6 +4581,23 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             if (isa<mlir_ts::AnyType>(valueType))
             {
                 return callAnyStringHelper(location, value, false, false, genContext);
+            }
+
+            // an `object` is that box too: its bytes were taken for a text's (#2641)...
+            if (isBoxedObject(valueType))
+            {
+                CAST_A(anyValue, location, getAnyType(), value, genContext);
+                return callAnyStringHelper(location, anyValue, false, false, genContext);
+            }
+
+            // ...and under -mm=own the object's address, which says nothing of what is there
+            if (isUntypedObject(valueType))
+            {
+                return callInspectHelper(location, "object_string",
+                    "function __object_string<TObjectString>(__v: TObjectString): string {\n"
+                    "    return __v === null ? \"null\" : \"[object Object]\";\n"
+                    "}\n",
+                    value, genContext);
             }
 
             // a dictionary: its `toString` is an entry of it, which it may not have and which is no function
