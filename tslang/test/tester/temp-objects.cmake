@@ -20,6 +20,8 @@ file(WRITE "${WORK_DIR}/good.ts" "export function fine() {\n}\n")
 # an ownership error: the passes find it, once the modules before are written (-mm=own)
 set(not_owned "class Item {\n    n = 1;\n}\nclass Box {\n    item: Item | null = null;\n}\nexport function broken(b: Box) {\n    const i = new Item();\n    b.item = i;\n    const c = new Box();\n    c.item = i;\n    print(c.item.n);\n}\n")
 file(WRITE "${WORK_DIR}/bad.ts" "${not_owned}")
+# an assembler error (#2633), under -mm=none: its modules are compiled at the same time
+file(WRITE "${WORK_DIR}/bad-asm.ts" "export function broken() {\n    inline_asm(\"bogus\", \"\");\n}\n")
 file(WRITE "${WORK_DIR}/given.ts" "export function given() {\n}\n")
 file(WRITE "${WORK_DIR}/passes.ts" "import './good';\n\nfunction main() {\n    fine();\n}\n")
 file(WRITE "${WORK_DIR}/library.ts" "import './good';\n\nexport function twice() {\n    fine();\n    fine();\n}\n")
@@ -27,6 +29,8 @@ file(WRITE "${WORK_DIR}/library.ts" "import './good';\n\nexport function twice()
 file(WRITE "${WORK_DIR}/import-fails.ts" "import './good';\nimport './bad';\n\nfunction main() {\n    fine();\n}\n")
 # the program fails after its imports are written
 file(WRITE "${WORK_DIR}/program-fails.ts" "import './good';\n\n${not_owned}\nfunction main() {\n    fine();\n}\n")
+file(WRITE "${WORK_DIR}/import-fails-asm.ts" "import './good';\nimport './bad-asm';\n\nfunction main() {\n    fine();\n    broken();\n}\n")
+file(WRITE "${WORK_DIR}/program-fails-asm.ts" "import './good';\n\nfunction main() {\n    fine();\n    inline_asm(\"bogus\", \"\");\n}\n")
 # the link fails after every object is written
 file(WRITE "${WORK_DIR}/link-fails.ts" "import './good';\n\ndeclare function nowhere(): void;\n\nfunction main() {\n    fine();\n    nowhere();\n}\n")
 
@@ -96,6 +100,9 @@ function(leaves_nothing label expected)
     set(failures "${failures}${problems}" PARENT_SCOPE)
 endfunction()
 
+# (x86 says "invalid", AArch64 "unrecognized")
+set(assembler_error "(invalid|unrecognized) instruction mnemonic")
+
 if(NOT (APPLE AND "--di" IN_LIST OPT))
     leaves_nothing(exe "" --emit=exe passes.ts -o=passes${exe_ext})
     leaves_nothing(library "" --emit=dll library.ts -o=library${dll_ext})
@@ -107,6 +114,13 @@ leaves_nothing(march-imports "${target_error}" --march=bogus --emit=exe passes.t
 leaves_nothing(march "${target_error}" --march=bogus --emit=exe given.ts -o=march${exe_ext})
 
 leaves_nothing(link "(unresolved external symbol|undefined reference|[Uu]ndefined symbol)" --emit=exe link-fails.ts -o=link${exe_ext} --obj=given${obj_ext})
+
+leaves_nothing(import-asm "${assembler_error}" --emit=exe import-fails-asm.ts -o=import-asm${exe_ext})
+# (one after another, so that `good` is written before `bad-asm` fails)
+leaves_nothing(import-in-order "${assembler_error}" --jobs=1 --emit=exe import-fails-asm.ts -o=import-in-order${exe_ext})
+leaves_nothing(program-asm "${assembler_error}" --emit=exe program-fails-asm.ts -o=program-asm${exe_ext})
+# a library's imports are compiled one at a time, after the library's own object
+leaves_nothing(dll-asm "${assembler_error}" --emit=dll import-fails-asm.ts -o=dll-asm${dll_ext})
 
 set(model own)
 set(own_error "cannot be stored, returned or captured")

@@ -52,6 +52,8 @@
 #include "TypeScript/DataStructs.h"
 #include "TypeScript/Defines.h"
 
+#include "programbuild.h"
+
 #ifdef _MSC_VER
 #include "llvm/Support/Allocator.h"
 
@@ -96,6 +98,7 @@ int applyProjectConfig(bool);
 int dumpLLVMIR(mlir::ModuleOp, CompileOptions&);
 int dumpObjOrAssembly(int, char **, enum Action, std::string, mlir::ModuleOp, CompileOptions&);
 int dumpObjOrAssembly(int, char **, mlir::ModuleOp, CompileOptions&);
+void prepareCodeGeneration();
 int buildExe(int, char **, std::string, CompileOptions&, const std::vector<std::string> &);
 std::string readObjectDeclarations(llvm::StringRef);
 int runJit(int, char **, mlir::ModuleOp, CompileOptions&);
@@ -225,6 +228,10 @@ cl::opt<bool> wholeProgram{"whole-program", cl::desc("Take the modules compiled 
 cl::opt<std::string> jitCacheDir{"jit-cache-dir", cl::desc("--emit=jit: the folder the JIT cache keeps its objects in (default: '__jit' beside each source file)"), cl::value_desc("folder"), cl::cat(TypeScriptCompilerCategory)};
 
 cl::opt<unsigned> jitJobs{"jit-jobs", cl::desc("--emit=jit: how many files of the program the JIT cache compiles at the same time (default: the number of hardware threads)"), cl::value_desc("n"), cl::init(0), cl::cat(TypeScriptCompilerCategory)};
+
+cl::opt<unsigned> jobs{"jobs", cl::desc("--emit=exe: how many modules of the program are compiled at the same time (default: the number of hardware threads; 1: one after another). The result is the same. Not with -mm=own, --obj or modules that import each other, which are compiled one after another"), cl::value_desc("n"), cl::init(0), cl::cat(TypeScriptCompilerBuildCategory)};
+// For tests: the objects are written there, and stay
+cl::opt<std::string> keepObjects{"keep-objects", cl::Hidden, cl::desc("--emit=exe: the folder to write each module's object to, as <place>_<file name>.obj (.o), and leave it in; the program's place is after its imports"), cl::value_desc("folder"), cl::cat(TypeScriptCompilerBuildCategory)};
 
 cl::opt<bool> verbose{"verbose", cl::desc("Verbose output: print the linker's command line and what else is run"), cl::init(false), cl::cat(TypeScriptCompilerDebugCategory)};
 // the linker's own failure message says "use -v to see invocation" (TSLANG_ISSUES 36)
@@ -577,24 +584,37 @@ static void initializeTargets()
 
 #undef TSLANG_INITIALIZE_TARGET
 
-// --emit=exe and dll: the .ts modules the program imports (GitHub #1144), each compiled into an object of its own
-// and linked with the program, whose object only declares what they define. Each is compiled as --emit=obj
-// compiles a module linked beside the program (the JIT cache compiles them so too): no entry point, its top level
-// run from its global constructors, what it imports declared only - in `imports`, the order generation found
-// them, each after those it imports. A module already given as an object (`--obj=`, of its name or with its
-// declarations beside it) is not linked again; a DLL declares what its modules export as well as its own.
-//
-// `importDeclarations` gets their declarations, for the program's (once its object is written: writing it sets them).
-// Two steps, so that a program build under own sees every module before any is compiled (plan
-// own-whole-program-facts Task 3): generateImportedModules, then finishImportedModules.
-struct GeneratedImport
+int generateModule(GeneratedImport &entry, CompileOptions options, const std::vector<std::string> &classesReadByName)
 {
-    std::string import;
-    std::unique_ptr<mlir::MLIRContext> context;
-    std::unique_ptr<llvm::SourceMgr> sourceMgr;
-    mlir::OwningOpRef<mlir::ModuleOp> module;
-    CompileOptions options;
-};
+    entry.module = nullptr;
+    entry.options = std::move(options);
+    entry.options.classesReadByName = classesReadByName;
+    auto disableWarnings = entry.options.disableWarnings;
+    // (its warnings are said already)
+    entry.options.disableWarnings = disableWarnings || !classesReadByName.empty();
+    entry.context = createMLIRContext();
+    if (!entry.contextThreads)
+    {
+        entry.context->disableMultithreading();
+    }
+
+    entry.sourceMgr = std::make_unique<llvm::SourceMgr>();
+    auto generationTiming = compileTiming().nest("MLIR generation");
+    auto error = compileTypeScriptFileIntoMLIR(*entry.context, entry.import, *entry.sourceMgr, entry.module, entry.options);
+    entry.options.disableWarnings = disableWarnings;
+    return error;
+}
+
+int generateImportedModule(GeneratedImport &entry, const CompileOptions &baseOptions,
+                           const std::vector<std::string> &classesReadByName)
+{
+    auto options = baseOptions;
+    options.generateEntryPoint = false;
+    options.compiledAsImport = true;
+    options.sourceImports.clear();
+    options.sharedLibraryImports.clear();
+    return generateModule(entry, std::move(options), classesReadByName);
+}
 
 // The module's name in its .dwo file's: of two of one name, in two folders, the later one's is numbered
 static std::string dwoModuleNameOf(const std::string &import, const std::vector<std::string> &imports)
@@ -658,28 +678,16 @@ static int constructorOrderOf(const GeneratedImport &entry, const std::vector<st
     return inOrder(FIRST_IMPORT_BEFORE_OBJECT_CONSTRUCTOR_ORDER, IMPORTER_OBJECT_CONSTRUCTOR_ORDER);
 }
 
-// The module of `entry.import`. `classesReadByName`: generated again, for the other modules that read these classes of it
-// (generateReadElsewhere)
-static int generateImportedModule(GeneratedImport &entry, const CompileOptions &baseOptions,
-                                  const std::vector<std::string> &classesReadByName = {})
-{
-    entry.module = nullptr;
-    entry.options = baseOptions;
-    entry.options.generateEntryPoint = false;
-    entry.options.compiledAsImport = true;
-    entry.options.sourceImports.clear();
-    entry.options.sharedLibraryImports.clear();
-    entry.options.classesReadByName = classesReadByName;
-    // (its warnings are said already)
-    entry.options.disableWarnings = baseOptions.disableWarnings || !classesReadByName.empty();
-    entry.context = createMLIRContext();
-    entry.sourceMgr = std::make_unique<llvm::SourceMgr>();
-    auto generationTiming = compileTiming().nest("MLIR generation");
-    auto error = compileTypeScriptFileIntoMLIR(*entry.context, entry.import, *entry.sourceMgr, entry.module, entry.options);
-    entry.options.disableWarnings = baseOptions.disableWarnings;
-    return error;
-}
-
+// --emit=exe and dll: the .ts modules the program imports (GitHub #1144), each compiled into an object of its own
+// and linked with the program, whose object only declares what they define. Each is compiled as --emit=obj
+// compiles a module linked beside the program (the JIT cache compiles them so too): no entry point, its top level
+// run from its global constructors, what it imports declared only - in `imports`, the order generation found
+// them, each after those it imports. A module already given as an object (`--obj=`, of its name or with its
+// declarations beside it) is not linked again; a DLL declares what its modules export as well as its own.
+//
+// `importDeclarations` gets their declarations, for the program's (once its object is written: writing it sets them).
+// Two steps, so that a program build under own sees every module before any is compiled (plan
+// own-whole-program-facts Task 3): generateImportedModules, then finishImportedModules.
 static int generateImportedModules(const std::vector<std::string> &imports, const CompileOptions &baseOptions,
                                    std::vector<std::unique_ptr<GeneratedImport>> &generated)
 {
@@ -704,10 +712,9 @@ static int generateImportedModules(const std::vector<std::string> &imports, cons
 }
 
 // The modules of a program with a class another of them reads by name through a base of it, generated again so that the
-// class has its keys (classesReadElsewhere, #2624). `generateProgram` generates the program's own module so; `module` is it.
-static int generateReadElsewhere(mlir::OwningOpRef<mlir::ModuleOp> &module, const CompileOptions &importOptions,
-                                 std::vector<std::unique_ptr<GeneratedImport>> &generated,
-                                 llvm::function_ref<int(const std::vector<std::string> &)> generateProgram)
+// class has its keys (classesReadElsewhere, #2624). `module` is the program's own.
+static int generateReadElsewhere(mlir::OwningOpRef<mlir::ModuleOp> &module,
+                                 std::vector<std::unique_ptr<GeneratedImport>> &generated, GenerateAgain generateAgain)
 {
     // the program's first, then each import's
     std::vector<mlir::typescript::ModuleClassReads> reads;
@@ -726,7 +733,7 @@ static int generateReadElsewhere(mlir::OwningOpRef<mlir::ModuleOp> &module, cons
             modules.push_back(&entry);
         }
 
-        auto again = false;
+        llvm::SmallVector<size_t> again;
         for (auto [index, classes] : llvm::enumerate(mlir::typescript::classesReadElsewhere(modules)))
         {
             // (each class is given once: it is then one its module reads)
@@ -739,30 +746,193 @@ static int generateReadElsewhere(mlir::OwningOpRef<mlir::ModuleOp> &module, cons
                 }
             }
 
-            if (given[index].size() == count)
+            if (given[index].size() != count)
             {
-                continue;
+                again.push_back(index);
             }
-
-            again = true;
-            if (auto error = index == 0 ? generateProgram(given[index])
-                                        : generateImportedModule(*generated[index - 1], importOptions, given[index]))
-            {
-                return error;
-            }
-
-            reads[index] = mlir::typescript::collectModuleClassReads(index == 0 ? *module : *generated[index - 1]->module);
         }
 
-        if (!again)
+        if (again.empty())
         {
             return 0;
+        }
+
+        if (auto error = generateAgain(again, given))
+        {
+            return error;
+        }
+
+        for (auto index : again)
+        {
+            reads[index] = mlir::typescript::collectModuleClassReads(index == 0 ? *module : *generated[index - 1]->module);
         }
     }
 }
 
-// `ownFacts`, when given: the own facts of each import, compiled before, put on each later one and returned for the
-// program's module (plan own-whole-program-facts Task 2).
+// Read before the passes lower it away: a program that loads a tslang shared library has to
+// share that library's garbage collector, so linking needs to know. See exe.cpp.
+// Not a library `@dllimport("name")` names on a function: it is not one of tslang's, and shares nothing.
+void findSharedLibraries(mlir::ModuleOp module, CompileOptions &compileOptions)
+{
+    module.walk([&](mlir::typescript::LoadLibraryPermanentlyOp op) {
+        if (!op.getNative())
+        {
+            compileOptions.importsSharedLibrary = true;
+        }
+    });
+}
+
+// #1339: an executable built from source alone is the whole program, and a method no call of any of its modules
+// names leaves its class's vtable (planUnreadVirtualSlotsOfProgram). Not with an object given (`--obj`: its calls are not
+// seen), nor a shared library loaded (its code may call the program's classes). A C library (`--lib`) reaches no
+// class of the program but through one of its own, which a class of the program then extends (and is kept). An
+// IR or object dump is one module of a program unknown: only with --whole-program, and only a file importing no
+// .ts module.
+static bool erasesUnreadSlots(const CompileOptions &compileOptions)
+{
+    auto programBuild = emitAction == Action::BuildExe && objs.empty() && compileOptions.sharedLibraryImports.empty() &&
+                        !compileOptions.importsSharedLibrary && !compileOptions.importCycle;
+    auto singleModuleDump = (emitAction == Action::DumpLLVMIR || emitAction == Action::DumpByteCode ||
+                             emitAction == Action::DumpObj || emitAction == Action::DumpAssembly) &&
+                            objs.empty() && compileOptions.sourceImports.empty() &&
+                            compileOptions.sharedLibraryImports.empty() && !compileOptions.importsSharedLibrary;
+    return wholeProgram.getNumOccurrences() > 0 ? wholeProgram && (programBuild || singleModuleDump) : programBuild;
+}
+
+// A program whose modules may read each other's classes by name (generateReadElsewhere): not under own, which
+// refuses to read by a key known at run time
+static bool readsClassesOfModules(const CompileOptions &compileOptions)
+{
+    return emitAction == Action::BuildExe && compileOptions.memoryModel != MemoryModelOwn &&
+           !compileOptions.sourceImports.empty() && !compileOptions.importCycle;
+}
+
+int runProgramSteps(mlir::OwningOpRef<mlir::ModuleOp> &module, CompileOptions &compileOptions,
+                    std::vector<std::unique_ptr<GeneratedImport>> &generated, GenerateAgain generateAgain)
+{
+    // (before the program's is generated again)
+    auto eraseUnreadSlots = erasesUnreadSlots(compileOptions);
+    auto importsAcyclic = llvm::none_of(generated, [](auto &entry) { return entry->options.importCycle; });
+    if (readsClassesOfModules(compileOptions) && importsAcyclic)
+    {
+        if (auto error = generateReadElsewhere(module, generated, generateAgain))
+        {
+            return error;
+        }
+    }
+
+    // the functions each module has to keep for the others (not with an object given: what it uses is not seen)
+    if (emitAction == Action::BuildExe && importsAcyclic && !compileOptions.importCycle && objs.empty() && !generated.empty())
+    {
+        auto usedOutside = std::make_shared<llvm::StringSet<>>();
+        mlir::typescript::collectFunctionsUsedOutside(*module, *usedOutside);
+        for (auto &entry : generated)
+        {
+            mlir::typescript::collectFunctionsUsedOutside(*entry->module, *usedOutside);
+        }
+
+        compileOptions.functionsUsedOutside = usedOutside;
+        for (auto &entry : generated)
+        {
+            entry->options.functionsUsedOutside = usedOutside;
+        }
+    }
+
+    // #1339: the facts of every module first, then the slots made null in each by them all
+    if (eraseUnreadSlots && importsAcyclic)
+    {
+        llvm::SmallVector<mlir::ModuleOp> modules{*module};
+        for (auto &entry : generated)
+        {
+            modules.push_back(*entry->module);
+        }
+
+        mlir::typescript::planUnreadVirtualSlotsOfProgram(modules);
+    }
+
+    return 0;
+}
+
+// Where the object of a module is written: in the temporary folder, or by --keep-objects
+static std::string moduleObjectPath(llvm::StringRef name, size_t place)
+{
+    auto extension = getDefaultExt(Action::DumpObj);
+    if (keepObjects.empty())
+    {
+        return GetTemporaryPath(name, extension);
+    }
+
+    // (one that cannot be made is said when the object is opened)
+    llvm::sys::fs::create_directories(keepObjects);
+    llvm::SmallString<256> path(keepObjects);
+    llvm::sys::path::append(path, llvm::Twine(place) + "_" + name + "." + extension);
+    return path.str().str();
+}
+
+void removeModuleObject(llvm::StringRef object)
+{
+    if (keepObjects.empty() && !object.empty())
+    {
+        llvm::sys::fs::remove(object);
+    }
+}
+
+bool programNeedsObjects(const CompileOptions &compileOptions)
+{
+    return compileOptions.generateDebugInfo &&
+           llvm::Triple(compileOptions.moduleTargetTriple).isOSBinFormatMachO();
+}
+
+// `name` and `place`: its object's (moduleObjectPath)
+static int finishModule(int argc, char **argv, GeneratedImport &entry, int constructorOrder, llvm::StringRef name,
+                        size_t place, FinishedModule &finished)
+{
+    auto &options = entry.options;
+    if (auto error = runMLIRPasses(*entry.context, *entry.sourceMgr, entry.module, options))
+    {
+        return error;
+    }
+
+    options.constructorOrder = constructorOrder;
+    auto objectFile = moduleObjectPath(name, place);
+    // (the file is made already, empty: a failure before the object is opened would leave it)
+    llvm::FileRemover removeObject(objectFile);
+    if (auto error = dumpObjOrAssembly(argc, argv, Action::DumpObj, objectFile, *entry.module, options))
+    {
+        return error;
+    }
+
+    // written: its module and context go now, not when every import is done
+    entry.module = nullptr;
+    entry.context.reset();
+
+    removeObject.releaseFile();
+    finished = {objectFile, options.libraryDeclarations};
+    return 0;
+}
+
+int finishImportedModule(int argc, char **argv, GeneratedImport &entry, const std::vector<std::string> &imports,
+                         FinishedModule &finished)
+{
+    entry.options.dwoModuleName = dwoModuleNameOf(entry.import, imports);
+    size_t place = llvm::find(imports, entry.import) - imports.begin();
+    return finishModule(argc, argv, entry, constructorOrderOf(entry, imports), llvm::sys::path::stem(entry.import), place,
+                        finished);
+}
+
+// (the name its object has)
+static std::string programObjectName()
+{
+    return llvm::sys::path::stem(getDefaultOutputFileName(Action::DumpObj)).str();
+}
+
+int finishProgramModule(int argc, char **argv, GeneratedImport &entry, size_t imports, FinishedModule &finished)
+{
+    return finishModule(argc, argv, entry, PROGRAM_CONSTRUCTOR_ORDER, programObjectName(), imports, finished);
+}
+
+// `imports`: the program's, those of `generated` among them. `ownFacts`, when given: the own facts of each import,
+// compiled before, put on each later one and returned for the program's module (plan own-whole-program-facts Task 2).
 static int finishImportedModules(int argc, char **argv, std::vector<std::unique_ptr<GeneratedImport>> &generated,
                                  const std::vector<std::string> &imports,
                                  std::string &importDeclarations, std::vector<std::string> &importObjects,
@@ -779,42 +949,26 @@ static int finishImportedModules(int argc, char **argv, std::vector<std::unique_
             typescript::addImportedOwnFactsToModule(*entry.module, options.importedOwnFacts);
         }
 
-        if (auto error = runMLIRPasses(*entry.context, *entry.sourceMgr, entry.module, options))
+        FinishedModule finished;
+        if (auto error = finishImportedModule(argc, argv, entry, imports, finished))
         {
             return error;
         }
-
-        options.constructorOrder = constructorOrderOf(entry, imports);
-        options.dwoModuleName = dwoModuleNameOf(entry.import, imports);
-
-        auto stem = llvm::sys::path::stem(entry.import);
-        auto objectFile = GetTemporaryPath(stem, getDefaultExt(Action::DumpObj));
-        // (the file is made already, empty: a failure before the object is opened would leave it)
-        llvm::FileRemover removeObject(objectFile);
-        if (auto error = dumpObjOrAssembly(argc, argv, Action::DumpObj, objectFile, *entry.module, options))
-        {
-            return error;
-        }
-
-        // written: its module and context go now, not when every import is done
-        entry.module = nullptr;
-        entry.context.reset();
-        removeObject.releaseFile();
 
         // ...nor one given as an object of another name: its declarations, written beside it by --emit=obj, are
         // the module's (own_facts246_lib.ts as own_facts246_gclib.obj)
-        if (!options.libraryDeclarations.empty() &&
-            llvm::any_of(objs, [&](const std::string &obj) { return readObjectDeclarations(obj) == options.libraryDeclarations; }))
+        if (!finished.declarations.empty() &&
+            llvm::any_of(objs, [&](const std::string &obj) { return readObjectDeclarations(obj) == finished.declarations; }))
         {
-            llvm::sys::fs::remove(objectFile);
+            llvm::sys::fs::remove(finished.object);
             continue;
         }
 
-        importObjects.push_back(objectFile);
-        importDeclarations += options.libraryDeclarations;
+        importObjects.push_back(finished.object);
+        importDeclarations += finished.declarations;
         if (ownFacts)
         {
-            addOwnFactsOfObject(*ownFacts, ownFactsFiles, objectFile);
+            addOwnFactsOfObject(*ownFacts, ownFactsFiles, finished.object);
         }
     }
 
@@ -1111,6 +1265,20 @@ int main(int argc, char **argv)
         return runJitCached(argc, argv, compileOptions);
     }
 
+    // once, before a module is finished, and only where an object or assembly is made: an LLVM IR dump for wasm fails
+    // with the exception model this sets
+    if (emitAction == Action::DumpObj || emitAction == Action::DumpAssembly || emitAction == Action::BuildExe ||
+        emitAction == Action::BuildDll)
+    {
+        prepareCodeGeneration();
+    }
+
+    return buildsInParallel(compileOptions) ? buildProgram(argc, argv, compileOptions)
+                                            : compileOneAfterAnother(argc, argv, std::move(compileOptions));
+}
+
+int compileOneAfterAnother(int argc, char **argv, CompileOptions compileOptions)
+{
     // what an imported module is compiled with, for --emit=exe and dll (compileImportedModules): as the program's
     // file is, before compiling it fills in what it found
     // (own refuses to read by a key known at run time)
@@ -1132,15 +1300,7 @@ int main(int argc, char **argv)
         }
     }
 
-    // Read before the passes lower it away: a program that loads a tslang shared library has to
-    // share that library's garbage collector, so linking needs to know. See exe.cpp.
-    // Not a library `@dllimport("name")` names on a function: it is not one of tslang's, and shares nothing.
-    module->walk([&](mlir::typescript::LoadLibraryPermanentlyOp op) {
-        if (!op.getNative())
-        {
-            compileOptions.importsSharedLibrary = true;
-        }
-    });
+    findSharedLibraries(*module, compileOptions);
 
     // Under own, a program build compiles the .ts modules it imports first, and its module gets their facts: a call
     // into them is then known to free what it frees, as with --own-facts (plan own-whole-program-facts Task 2). They
@@ -1155,37 +1315,16 @@ int main(int argc, char **argv)
     llvm::scope_exit removeTemporaryObjects([&] {
         for (auto &object : importObjects)
         {
-            llvm::sys::fs::remove(object);
+            removeModuleObject(object);
         }
 
-        if (!tempOutputFile.empty())
-        {
-            llvm::sys::fs::remove(tempOutputFile);
-        }
+        removeModuleObject(tempOutputFile);
     });
-
-    // #1339: an executable built from source alone is the whole program, and a method no call of any of its modules
-    // names leaves its class's vtable (planUnreadVirtualSlotsOfProgram). Not with an object given (`--obj`: its calls are not
-    // seen), nor a shared library loaded (its code may call the program's classes). A C library (`--lib`) reaches no
-    // class of the program but through one of its own, which a class of the program then extends (and is kept). An
-    // IR or object dump is one module of a program unknown: only with --whole-program, and only a file importing no
-    // .ts module.
-    auto programBuild = emitAction == Action::BuildExe && objs.empty() && compileOptions.sharedLibraryImports.empty() &&
-                        !compileOptions.importsSharedLibrary && !compileOptions.importCycle;
-    auto singleModuleDump = (emitAction == Action::DumpLLVMIR || emitAction == Action::DumpByteCode ||
-                             emitAction == Action::DumpObj || emitAction == Action::DumpAssembly) &&
-                            objs.empty() && compileOptions.sourceImports.empty() &&
-                            compileOptions.sharedLibraryImports.empty() && !compileOptions.importsSharedLibrary;
-    auto eraseUnreadSlots = wholeProgram.getNumOccurrences() > 0 ? wholeProgram && (programBuild || singleModuleDump)
-                                                                 : programBuild;
 
     auto ownProgramBuild =
         compileOptions.memoryModel == MemoryModelOwn && (emitAction == Action::BuildExe || emitAction == Action::BuildDll);
-    // ...and a program whose modules may read each other's classes by name (generateReadElsewhere): not under own, which
-    // refuses to read by a key known at run time
-    auto modulesOfProgram = emitAction == Action::BuildExe && compileOptions.memoryModel != MemoryModelOwn &&
-                            !compileOptions.sourceImports.empty() && !compileOptions.importCycle;
-    if (ownProgramBuild || modulesOfProgram || (eraseUnreadSlots && emitAction == Action::BuildExe))
+    auto eraseUnreadSlots = erasesUnreadSlots(compileOptions);
+    if (ownProgramBuild || readsClassesOfModules(compileOptions) || (eraseUnreadSlots && emitAction == Action::BuildExe))
     {
         std::vector<std::unique_ptr<GeneratedImport>> generated;
         if (auto error = generateImportedModules(compileOptions.sourceImports, importOptions, generated))
@@ -1193,56 +1332,34 @@ int main(int argc, char **argv)
             return error;
         }
 
-        auto importsAcyclic = llvm::none_of(generated, [](auto &entry) { return entry->options.importCycle; });
-        if (modulesOfProgram && importsAcyclic)
+        auto generateProgram = [&](const std::vector<std::string> &classesReadByName) {
+            auto importsSharedLibrary = compileOptions.importsSharedLibrary;
+            module = nullptr;
+            compileOptions = importOptions;
+            compileOptions.classesReadByName = classesReadByName;
+            // (its warnings are said already)
+            compileOptions.disableWarnings = true;
+            auto generationTiming = compileTiming().nest("MLIR generation");
+            auto error = compileTypeScriptFileIntoMLIR(mlirContext, sourceMgr, module, compileOptions);
+            compileOptions.disableWarnings = importOptions.disableWarnings;
+            compileOptions.importsSharedLibrary = importsSharedLibrary;
+            return error;
+        };
+        auto generateAgain = [&](llvm::ArrayRef<size_t> places, llvm::ArrayRef<std::vector<std::string>> classesReadByName) {
+            for (auto place : places)
+            {
+                if (auto error = place == 0 ? generateProgram(classesReadByName[0])
+                                            : generateImportedModule(*generated[place - 1], importOptions, classesReadByName[place]))
+                {
+                    return error;
+                }
+            }
+
+            return 0;
+        };
+        if (auto error = runProgramSteps(module, compileOptions, generated, generateAgain))
         {
-            auto generateProgram = [&](const std::vector<std::string> &classesReadByName) {
-                auto importsSharedLibrary = compileOptions.importsSharedLibrary;
-                module = nullptr;
-                compileOptions = importOptions;
-                compileOptions.classesReadByName = classesReadByName;
-                // (its warnings are said already)
-                compileOptions.disableWarnings = true;
-                auto generationTiming = compileTiming().nest("MLIR generation");
-                auto error = compileTypeScriptFileIntoMLIR(mlirContext, sourceMgr, module, compileOptions);
-                compileOptions.disableWarnings = importOptions.disableWarnings;
-                compileOptions.importsSharedLibrary = importsSharedLibrary;
-                return error;
-            };
-
-            if (auto error = generateReadElsewhere(module, importOptions, generated, generateProgram))
-            {
-                return error;
-            }
-        }
-
-        // the functions each module has to keep for the others (not with an object given: what it uses is not seen)
-        if (emitAction == Action::BuildExe && importsAcyclic && !compileOptions.importCycle && objs.empty() && !generated.empty())
-        {
-            auto usedOutside = std::make_shared<llvm::StringSet<>>();
-            mlir::typescript::collectFunctionsUsedOutside(*module, *usedOutside);
-            for (auto &entry : generated)
-            {
-                mlir::typescript::collectFunctionsUsedOutside(*entry->module, *usedOutside);
-            }
-
-            compileOptions.functionsUsedOutside = usedOutside;
-            for (auto &entry : generated)
-            {
-                entry->options.functionsUsedOutside = usedOutside;
-            }
-        }
-
-        // #1339: the facts of every module first, then the slots made null in each by them all
-        if (eraseUnreadSlots && importsAcyclic)
-        {
-            llvm::SmallVector<mlir::ModuleOp> modules{*module};
-            for (auto &entry : generated)
-            {
-                modules.push_back(*entry->module);
-            }
-
-            mlir::typescript::planUnreadVirtualSlotsOfProgram(modules);
+            return error;
         }
 
         std::string importFacts;
@@ -1344,10 +1461,7 @@ int main(int argc, char **argv)
 
     if (emitAction == Action::BuildExe || emitAction == Action::BuildDll)
     {
-        auto defaultFilePath = getDefaultOutputFileName(Action::DumpObj);
-        auto fileName = llvm::sys::path::stem(defaultFilePath);
-        auto ext = getDefaultExt(Action::DumpObj);
-        tempOutputFile = GetTemporaryPath(fileName, ext);
+        tempOutputFile = moduleObjectPath(programObjectName(), compileOptions.sourceImports.size());
         compileOptions.constructorOrder = PROGRAM_CONSTRUCTOR_ORDER;
         auto result = dumpObjOrAssembly(argc, argv, Action::DumpObj, tempOutputFile, *module, compileOptions);
         if (result != 0)
@@ -1366,10 +1480,7 @@ int main(int argc, char **argv)
 
         compileOptions.libraryDeclarations += importDeclarations;
         auto built = buildExe(argc, argv, tempOutputFile, compileOptions, importObjects);
-        // ...but an Apple executable's debug information (--di) stays in the objects: the linker notes where they are,
-        // and a debugger or dsymutil reads them there
-        if (built == 0 && compileOptions.generateDebugInfo &&
-            llvm::Triple(compileOptions.moduleTargetTriple).isOSBinFormatMachO())
+        if (built == 0 && programNeedsObjects(compileOptions))
         {
             removeTemporaryObjects.release();
         }

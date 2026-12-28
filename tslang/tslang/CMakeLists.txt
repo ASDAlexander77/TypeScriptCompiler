@@ -89,6 +89,8 @@ add_llvm_executable(tslang
     dump.cpp 
     jit.cpp 
     jitcache.cpp 
+    importscan.cpp
+    programbuild.cpp
     jitnative.cpp
     obj.cpp 
     exe.cpp 
@@ -104,6 +106,7 @@ add_llvm_executable(tslang
     defaultlibadapters.cpp
     project.cpp
     gpu.cpp
+    heldmessages.cpp
     # gpuLaunch's launchers, for the JIT (jit.cpp): an executable links them from TypeScriptAsyncRuntime
     ../lib/TypeScriptAsyncRuntime/GpuRuntime.c
     ../lib/TypeScriptAsyncRuntime/NpuRuntime.c

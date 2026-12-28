@@ -226,7 +226,7 @@ referenced file is parsed once for both passes (`parsedReferences`) and not at a
 
 The edited program's object and every cached object are the same as before (jobs 1 and 16). Still
 parsed whole on every recompile, outside the program's compile: each file once, in parallel, to order
-the compiles (`scanImports` in jitcache.cpp).
+the compiles (`scanImports` in importscan.cpp).
 
 ## 7. Cheap dry runs, phase 2 A: void without a dry run (2026-12)
 

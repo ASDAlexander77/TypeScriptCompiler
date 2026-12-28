@@ -144,6 +144,22 @@ endif()
 # own code object and for a family's
 if ("AMDGPU" IN_LIST LLVM_TARGETS_TO_BUILD)
     set(gpu_any_backend TRUE)
+    # what only the backend can tell, a kernel's two shared arrays being over AMD's 64 KB together: an error for a GPU
+    # named in --gpu-arch, and one of the defaults left out with a warning (no lld needed: it fails before the link)
+    set(shared_over_amd -DTSLANG=$<TARGET_FILE:tslang> "-DSOURCE=${gpu_compile_dir}/shared_over_amd.ts")
+    add_test(NAME test-gpu-error-shared-over-amd
+             COMMAND ${CMAKE_COMMAND} ${shared_over_amd} -DARCH=gfx11-generic
+                     "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/shared-over-amd"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/shared-over-amd.cmake")
+    set_tests_properties(test-gpu-error-shared-over-amd PROPERTIES TIMEOUT 120)
+    # (the object needs a GPU left to compile for)
+    if ("NVPTX" IN_LIST LLVM_TARGETS_TO_BUILD OR "SPIRV" IN_LIST LLVM_TARGETS_TO_BUILD)
+        add_test(NAME test-gpu-compile-shared-over-amd-default
+                 COMMAND ${CMAKE_COMMAND} ${shared_over_amd}
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/shared-over-amd-default"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/shared-over-amd.cmake")
+        set_tests_properties(test-gpu-compile-shared-over-amd-default PROPERTIES TIMEOUT 120)
+    endif()
     find_program(TSLANG_GPU_LLD NAMES ld.lld HINTS "${LLVM_TOOLS_BINARY_DIR}" NO_DEFAULT_PATH)
     if (TSLANG_GPU_LLD)
         execute_process(COMMAND "${TSLANG_GPU_LLD}" --version RESULT_VARIABLE gpu_lld_result OUTPUT_QUIET ERROR_QUIET)

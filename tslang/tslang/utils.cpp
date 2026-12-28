@@ -203,7 +203,8 @@ std::string getDefaultOutputFileName(enum Action emitAction)
     return fileNameResult;
 }
 
-std::unique_ptr<llvm::ToolOutputFile> getOutputStream(enum Action emitAction, std::string outputFilename)
+std::unique_ptr<llvm::ToolOutputFile> getOutputStream(enum Action emitAction, std::string outputFilename,
+                                                      llvm::raw_ostream &messages)
 {
     // Open the file.
     std::error_code EC;
@@ -216,7 +217,7 @@ std::unique_ptr<llvm::ToolOutputFile> getOutputStream(enum Action emitAction, st
     auto FDOut = std::make_unique<llvm::ToolOutputFile>(outputFilename, EC, openFlags);
     if (EC)
     {
-        llvm::WithColor::error(llvm::errs(), "tslang") << EC.message() << "\n";
+        llvm::WithColor::error(messages, "tslang") << EC.message() << "\n";
         return nullptr;
     }
 
