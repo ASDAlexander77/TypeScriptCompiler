@@ -61,7 +61,7 @@ static bool isStaticLinkInput(llvm::StringRef file)
 // the code it links is the archive of the first `-l` it names that sits beside it. Read as the script,
 // it published nothing: an own program built with --emit=exe got no facts of the library, and every
 // call into it might destroy anything. Any other file is itself.
-static std::string staticDefaultLibFactsFile(const std::string &file)
+std::string staticDefaultLibFactsFile(const std::string &file)
 {
     if (!llvm::sys::fs::is_regular_file(file) || isStaticLinkInput(file))
     {

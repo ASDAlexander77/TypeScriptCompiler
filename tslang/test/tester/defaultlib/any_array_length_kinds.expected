@@ -1,0 +1,26 @@
+array's length 2 2
+string's length 2 2
+any's length 2 2
+number 2 2
+literal 1 1
+f32 2 2
+f64 2 2
+i8 2 2
+s8 2 2
+u8 2 2
+i16 2 2
+s16 2 2
+u16 2 2
+i32 2 2
+s32 2 2
+u32 2 2
+i64 2 2
+s64 2 2
+u64 2 2
+bigint 2 2
+string 1 1
+empty string 0 0
+true 1 1
+false 0 0
+null 0 0
+done.

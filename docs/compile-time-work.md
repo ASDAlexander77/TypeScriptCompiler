@@ -595,3 +595,58 @@ declarations, read as any .d.ts.
 **What it gives, as expected small:** golden_line cold at 16 jobs, 20 of the 73 compiles declare their imports
 (the others start before their imports are done: the biggest first); dry runs summed 12.6 -> 11.6 s, wall 8.3 ->
 8.2 s. The program's compile, the longest, starts first and gains nothing.
+
+## 14. Keys adapters of the Error classes taken from the default library (2026-12-28)
+
+**The chain.** A program with one `throw new Error("x")` compiled most of the support code for `any`:
+
+1. What is thrown may be caught as `any`, so its exception record has a function that boxes it.
+2. The box's type descriptor names the class's keys adapter, `.any_keys_<hash><type>`: `e["name"]`, `"name" in e`,
+   `Object.keys(e)`.
+3. The adapter uses the helpers that make text of an `any`, read its keys and unbox it.
+4. Those throw TypeError and RangeError, whose adapters use the same helpers.
+
+An array index starts the same chain: its bounds check throws RangeError.
+
+**What is taken.** The static default library has the adapters of `Error` and of its classes derived from it. An
+executable declares those and links them. Only classes that the default library declares are taken, never by name alone: a
+program's own `NS.TypeError` or subclass of `Error` still gets an adapter of its own. For gc, rc and none; not with
+`-mm=own`, `--atomic-rc` or `--no-default-lib`. The library's symbols are read before the program is compiled
+(`readLibraryKeysAdapters`, tslang/tslang/defaultlibadapters.cpp). When the library, its marker or one adapter is missing, that
+adapter is generated as before, with no message.
+
+**The option.** `--default-lib-adapters=auto|on|off`. `auto`, the default, takes them with `--emit=exe` only; the JIT and
+object files generate theirs. `on` takes them for the other outputs too, and the build has to link the static default
+library. That is for measuring: `on` for object files is not a supported use yet. It is an error with `--emit=jit` and
+`--emit=dll`. `off` generates them.
+
+**The contract version.** The library says what its adapters are by a symbol, `__tskeys_contract_<version>`; a compiler takes
+them only from a library with its own version. Raise `ANY_KEYS_CONTRACT_VERSION` (Defines.h) when any of these changes: an
+adapter's signature, an `ANY_KEYS_OP_*` number, the layout of a box, who owns an adapter's result, a type descriptor's
+record (`TYPE_DESCR_*`), the vtable's slot of the member table (`CLASS_VTABLE_MEMBERS_SLOT`), or that table's header
+(`MEMBERS_HEADER_*`). A library built before is then not used for this until it is built again.
+
+**Measured** (Windows x64, Release compiler, `-mm=gc --opt --opt_level=3`, the best of 5, `off` and `auto` by turns on an
+idle machine; the programs are in `tslang/test/tester/error-adapters`). "Before the link" is the total of `--mlir-timing`
+with `--emit=obj`, "whole" the wall time of `--emit=exe`. IR lines are of `--emit=llvm --opt_level=0`. For `auto`, the IR lines
+and the time before the link were taken with `on`, as `auto` generates with those outputs.
+
+| Program | | IR lines | Before the link | Whole | Executable |
+| --- | --- | --- | --- | --- | --- |
+| throw.ts | `off` | 25,037 | 0.912 s | 1.082 s | 485,888 |
+| | `auto` | 2,611 | 0.242 s | 0.398 s | 489,472 (+0.7%) |
+| indexer.ts | `off` | 22,672 | 0.874 s | 1.017 s | 481,792 |
+| | `auto` | 3,199 | 0.264 s | 0.413 s | 485,376 (+0.7%) |
+| map.ts | `off` | 29,203 | 1.143 s | 1.313 s | 501,248 |
+| | `auto` | 7,009 | 0.478 s | 0.621 s | 505,856 (+0.9%) |
+| every_error.ts | `off` | 54,616 | 2.159 s | 2.270 s | 583,168 |
+| | `auto` | 27,047 | 1.397 s | 1.550 s | 591,360 (+1.4%) |
+
+rc and none gain too: throw.ts whole 1.349 -> 0.406 s under rc, 1.053 -> 0.384 s under none. A program of three
+modules, one of them generated twice as another reads its subclass of `Error` by key (elsewhere_main.ts): 3.50 -> 2.91 s
+under gc, 4.44 -> 3.82 s under rc.
+
+**The cost is size.** The library's adapters are linked with all they call. The four programs of the table grow by 0.34
+to 1.43% on Windows and by 0.03 to 3.33% on Linux (x86-64), over gc, rc and none. The most is every_error.ts under none
+on Windows (610,304 -> 619,008 bytes) and throw.ts under none on Linux (248,880 -> 257,168 bytes). rc_loop.ts and
+elsewhere_main.ts are within the same ranges.

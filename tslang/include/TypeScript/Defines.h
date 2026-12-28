@@ -363,6 +363,8 @@
 #define CLASS_VTABLE_INSTANCEOF_SLOT 0
 // ...and then the address of its member table (MLIRGenMemberTable.cpp, MEMBERS_NAME): a subclass's
 // vtable holds its own, so an object's table is its actual class's. Not in a @cpp class's vtable.
+// (the default library's keys adapters read this slot and the header below: a change of either raises
+// ANY_KEYS_CONTRACT_VERSION)
 #define CLASS_VTABLE_MEMBERS_SLOT 1
 #define MEMBERS_HEADER_RTTI 4
 #define MEMBERS_HEADER_NAME 5
@@ -481,6 +483,9 @@
 // module attribute: the adapter made for each tuple, class, interface or array type boxed in the module,
 // by the type's MLIRHelper::hashOfType (TYPE_DESCR_KEYS)
 #define ANY_KEYS_ADAPTERS_ATTR_NAME "ts.any_keys_adapters"
+// ...and of the default library's Error classes, those the default library has: not in the module, their symbols are
+// declared where a descriptor names them (MLIRGenImpl::takeLibraryKeysAdapter)
+#define ANY_KEYS_LIBRARY_ADAPTERS_ATTR_NAME "ts.any_keys_library_adapters"
 #define NEW_METHOD_NAME ".new"
 #define NEW_CTOR_METHOD_NAME ".new_ctor"
 // the fields of a class value's storage tuple (ClassValueType), beside NEW_METHOD_NAME
@@ -561,6 +566,12 @@
 #define SHARED_LIB_OWN_OBJECT_FACTS "__tsownfacts_"
 // [symbol name, text]: set by OwnershipSignaturePass, made into the symbol by the LLVM lowering
 #define SHARED_LIB_OWN_OBJECT_FACTS_ATTR_NAME "ts.own_object_facts"
+// The default library's keys adapters (TYPE_DESCR_KEYS) are taken by a program only where its compiler and the library's
+// agree on what one is: the library says so by a symbol of this name with ANY_KEYS_CONTRACT_VERSION after it, and
+// a program's compiler looks for the one of its own version (tslang/defaultlibadapters.cpp).
+#define SHARED_LIB_KEYS_CONTRACT "__tskeys_contract_"
+// [symbol name, text]: set by MLIRGen (makeLibraryErrorAdapters), made into the symbol by the LLVM lowering
+#define SHARED_LIB_KEYS_CONTRACT_ATTR_NAME "ts.keys_contract"
 // a module attribute: { name -> [[position, slot type]...] } of the functions --own-facts says
 // overwrite only those places
 #define SHARED_LIB_OWN_DROP_FIELDS_ATTR_NAME "ts.own_imported_drop_fields"
@@ -946,6 +957,7 @@
 // (and GpuRuntime.c's GpuTypeRecord says it again).
 // Fields may be added, but never reordered or resized, and a new one goes immediately before
 // the name's length, as the block header has to stay last - see TYPE_DESCR_BLOCK_HEADER.
+// (the default library's keys adapters read it too: a change of the record raises ANY_KEYS_CONTRACT_VERSION)
 #define TYPE_DESCR_KIND 0
 // For a tuple, an id of its layout - its fields' names and types (TypeOfOpHelper::layoutIdOf) -
 // for an interface, an id of its name (which interface a union of interfaces holds, every one's tag
@@ -996,6 +1008,11 @@
 // Object.preventExtensions, seal, freeze of an `any`: a dictionary closed as far as `value` (1, 2, 3); any other value
 // as it was
 #define ANY_KEYS_OP_CLOSE 6
+// What a program and the default library it takes adapters from (SHARED_LIB_KEYS_CONTRACT) agree on. Raise it when any
+// of these changes: an adapter's signature, an ANY_KEYS_OP_* number, the layout of a box, who owns an adapter's result,
+// a type descriptor's record (TYPE_DESCR_*), the vtable's slot of the member table (CLASS_VTABLE_MEMBERS_SLOT), or that
+// table's header (MEMBERS_HEADER_*).
+#define ANY_KEYS_CONTRACT_VERSION 1
 // The two halves of a heap block's header (CompileOptions::heapBlockHeaderBytes), 32 bits each. First the length of
 // the name: a tag is read as a string (below), and a string's length is there
 #define TYPE_DESCR_TEXT_LENGTH 7

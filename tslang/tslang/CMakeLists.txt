@@ -101,6 +101,7 @@ add_llvm_executable(tslang
     cmake.cpp
     defaultlib.cpp
     borrowfacts.cpp
+    defaultlibadapters.cpp
     project.cpp
     gpu.cpp
     # gpuLaunch's launchers, for the JIT (jit.cpp): an executable links them from TypeScriptAsyncRuntime

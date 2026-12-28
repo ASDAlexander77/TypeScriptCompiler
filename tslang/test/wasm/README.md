@@ -75,7 +75,7 @@ expression matches, async tasks, C++ exceptions in flight) stays on the thread t
 
 ## The tests
 
-    node run_tests.mjs [--suite=tester,defaultlib] [--triple=wasm32,wasm64] [--mm=none,rc,own] [--debug] [--host-tests] [-j<n>] [filter]
+    node run_tests.mjs [--suite=tester,defaultlib,error-adapters] [--triple=wasm32,wasm64] [--mm=none,rc,own] [--debug] [--host-tests] [-j<n>] [filter]
 
 For each triple and model, this compiles the tests and runs each program under Node. The summary
 and every failure are written to `out/results.txt`.
@@ -86,6 +86,9 @@ and every failure are written to `out/results.txt`.
   the wasm default library and run in that repository, with `tests/<name>.stdin` as standard input.
   A test passes when it prints `ALL DONE`, writes nothing to stderr and exits with 0, as `tests.ps1`
   checks.
+- `error-adapters`: a program that throws (`tslang/test/tester/error-adapters/throw.ts`) takes the function that reads an
+  error by key from the wasm default library (`--default-lib-adapters`), and does not import it: `wasm-ld` makes an
+  import of a symbol nothing defines, and the program links and runs all the same. Not under `-mm=own`.
 
 Some tests are skipped, each with its reason:
 
@@ -99,7 +102,7 @@ those two models every wasm compile error counts as a failure.
 
 ## In CI
 
-Every pull request runs both suites on wasm64, and on Emscripten, under rc and own, on Windows and
+Every pull request runs the suites on wasm64, and on Emscripten, under rc and own, on Windows and
 Linux, release and `--debug`, against a wasm default library built from TypeScriptCompilerDefaultLib's
 main with the compiler under test (`.github/workflows/cmake-test-release-*.yml`). wasm32 runs only
 the tests that go through the JavaScript host (`--host-tests`): Emscripten covers 32-bit pointers and

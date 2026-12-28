@@ -66,7 +66,9 @@ namespace mlir_ts = mlir::typescript;
 // rather than an exception a frame has to give its memory back for - which keeps the ray tracer's
 // interface calls free of pads; and a declared function whose name has no `.` (a C function such as
 // `sqrt`, the runtime's). An indirect call may reach any function whose address is taken and whose
-// signature matches, `this` aside, but one nothing in the module reaches (reachedSymbols). The analysis only decides where pads are added, never removes one:
+// signature matches, `this` aside, but one nothing in the module reaches (reachedSymbols) - and a keys adapter of the
+// default library, which the module does not have (isKeysAdapterSignature). The analysis only decides
+// where pads are added, never removes one:
 // a call wrongly taken not to throw keeps the leak it had.
 //
 // Not covered: calls inside a cleanup (a `finally`, a `using`'s disposal: an exception thrown while
@@ -81,6 +83,8 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
     llvm::StringMap<mlir_ts::FuncOp> functions;
     llvm::DenseSet<mlir::Operation *> addressTaken;
     llvm::DenseSet<mlir::Operation *> mayThrow;
+    // the module names keys adapters the default library has (ANY_KEYS_LIBRARY_ADAPTERS_ATTR_NAME)
+    bool takesLibraryKeysAdapters = false;
     int nextTryId = 0x40000000;
 
   public:
@@ -420,6 +424,16 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
         return llvm::equal(callResults, funcResults);
     }
 
+    // the signature of a keys adapter (TYPE_DESCR_KEYS): `(box: any, op: number, key: any, value: any) => any`
+    static bool isKeysAdapterSignature(mlir::Type calleeType)
+    {
+        auto inputs = inputsOf(calleeType);
+        auto results = resultsOf(calleeType);
+        return inputs.size() == 4 && results.size() == 1 && mlir::isa<mlir_ts::AnyType>(inputs[0]) &&
+               mlir::isa<mlir_ts::NumberType>(inputs[1]) && mlir::isa<mlir_ts::AnyType>(inputs[2]) &&
+               mlir::isa<mlir_ts::AnyType>(inputs[3]) && mlir::isa<mlir_ts::AnyType>(results[0]);
+    }
+
     bool calleeMayThrow(llvm::StringRef name)
     {
         auto it = functions.find(name);
@@ -444,6 +458,13 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
         if (mlir::isa<mlir_ts::CallInternalOp, mlir_ts::InvokeOp>(op) && op->getNumOperands() > 0)
         {
             auto calleeType = op->getOperand(0).getType();
+            // the library's adapters throw as those made here do, and are no functions of the module to be found among
+            // the candidates: only a descriptor names them, once lowered (keysAdapterNameOf)
+            if (takesLibraryKeysAdapters && isKeysAdapterSignature(calleeType))
+            {
+                return true;
+            }
+
             for (auto *candidate : addressTaken)
             {
                 auto funcOp = mlir::cast<mlir_ts::FuncOp>(candidate);
@@ -540,6 +561,7 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
         functions.clear();
         addressTaken.clear();
         mayThrow.clear();
+        takesLibraryKeysAdapters = module->hasAttr(ANY_KEYS_LIBRARY_ADAPTERS_ATTR_NAME);
 
         module.walk([&](mlir_ts::FuncOp funcOp) { functions[funcOp.getName()] = funcOp; });
         auto reached = reachedSymbols(module);

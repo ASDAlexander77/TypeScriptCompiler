@@ -1,5 +1,11 @@
 # What's new
 
+- **An executable that throws, or indexes an array, compiles faster**: what reads an error held in an `any` by key is taken
+  from the default library, not compiled again in every program. One `throw`: 1.08 s -> 0.40 (`--emit=exe --opt
+  --opt_level=3`, Windows, best of 5). **The default library has to be built again with this version to benefit**; with an
+  older one a program compiles as before. The programs measured grow by 0.3 to 1.4% on
+  Windows and by up to 3.3% on Linux. `--default-lib-adapters=off` turns it off
+  ([compile-time-work.md](compile-time-work.md), section 14).
 - Loops over arrays and typed arrays are vectorized in many more forms, and are ahead of Node on most: sums, maximums,
   `Math.max` and clamps, stencils, loops that count down or go two elements at a time, a number made an integer
   (`| 0`, `Math.floor`), `some` and `every`. `o[i] = a[i] + b[i] * r` over Float64Arrays: 78 ms -> 18 (Node 42); the
