@@ -1736,9 +1736,14 @@ namespace own_inference
                 // release only past one move or the other (TSLANG 69)
                 // ...or, moved by this one taker, released on the edges that did not move it (TSLANG 81):
                 // `const c = new C(); if (c.read()) this.items.push(c);`
-                if (!dominance->properlyDominates(acquire, release) &&
+                // ...a branch that hands the value to its merge on one of its edges only (`return c ? s : "";`, the
+                // block of the side that names it folded away) is before the release on every way, and did not move it
+                // on the other edge (#2643)
+                auto onSomeEdges = acquire == taker && movesOnSomeEdges(taker, value);
+                if ((onSomeEdges || !dominance->properlyDominates(acquire, release)) &&
                     !emptyWhereNotMoved(value, definition, acquire, release) &&
-                    !(definition && takers.size() > 1 && !reachableAfter(definition, release, takers)) &&
+                    !(definition && takers.size() > 1 && !reachableAfter(definition, release, takers) &&
+                      llvm::none_of(takers, [&](mlir::Operation *other) { return movesOnSomeEdges(other, value); })) &&
                     !valueUnmovedEdges(value, definition, movesOf(takers, value), release))
                 {
                     reportMovedOnSomePaths(taker, release, name);

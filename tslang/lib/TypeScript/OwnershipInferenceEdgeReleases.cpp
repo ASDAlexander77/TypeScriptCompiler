@@ -521,6 +521,21 @@ namespace own_inference
         return true;
     }
 
+    bool OwnershipInferencePass::edgeCarries(mlir::Operation *terminator, unsigned index, mlir::Value value)
+    {
+        auto branchOp = mlir::dyn_cast<mlir::BranchOpInterface>(terminator);
+        auto root = rootOf(value);
+        return branchOp && llvm::any_of(branchOp.getSuccessorOperands(index).getForwardedOperands(),
+                                        [&](mlir::Value operand) { return rootOf(operand) == root; });
+    }
+
+    bool OwnershipInferencePass::movesOnSomeEdges(mlir::Operation *taker, mlir::Value value)
+    {
+        auto carrying = llvm::count_if(llvm::seq<unsigned>(0, taker->getNumSuccessors()),
+                                       [&](unsigned index) { return edgeCarries(taker, index, value); });
+        return carrying > 0 && carrying < taker->getNumSuccessors();
+    }
+
     bool OwnershipInferencePass::valueUnmovedEdges(mlir::Value value, mlir::Operation *definition,
                                                    llvm::ArrayRef<std::pair<mlir::Operation *, mlir::Operation *>> moves,
                                                    mlir::Operation *release)
@@ -533,6 +548,8 @@ namespace own_inference
         }
 
         llvm::SmallPtrSet<mlir::Block *, 4> moveBlocks;
+        // (those that end in the move itself, a branch that hands the value on along some of its edges)
+        llvm::SmallPtrSet<mlir::Block *, 4> movedOnEdges;
         for (auto [acquire, taker] : moves)
         {
             if (acquire->getParentRegion() != &body)
@@ -541,7 +558,16 @@ namespace own_inference
             }
 
             moveBlocks.insert(acquire->getBlock());
+            if (acquire == taker && movesOnSomeEdges(taker, value))
+            {
+                movedOnEdges.insert(acquire->getBlock());
+            }
         }
+
+        auto movesAlong = [&](mlir::Block *block, unsigned index) {
+            return moveBlocks.contains(block) &&
+                   (!movedOnEdges.contains(block) || edgeCarries(block->getTerminator(), index, value));
+        };
 
         // what follows the moves, while this value is the one the definition made: the blocks a move
         // reaches, not through the definition again (a loop's next turn makes another), and only those
@@ -551,7 +577,13 @@ namespace own_inference
         llvm::SmallVector<mlir::Block *> work;
         for (auto *moveBlock : moveBlocks)
         {
-            work.append(moveBlock->getSuccessors().begin(), moveBlock->getSuccessors().end());
+            for (auto index : llvm::seq<unsigned>(0, moveBlock->getNumSuccessors()))
+            {
+                if (movesAlong(moveBlock, index))
+                {
+                    work.push_back(moveBlock->getSuccessor(index));
+                }
+            }
         }
 
         while (!work.empty())
@@ -616,15 +648,14 @@ namespace own_inference
         auto placedBefore = false;
         for (auto &block : body)
         {
-            if (after.contains(&block) || moveBlocks.contains(&block) ||
-                !dominance->dominates(definition, block.getTerminator()))
+            if (after.contains(&block) || !dominance->dominates(definition, block.getTerminator()))
             {
                 continue;
             }
 
             for (auto index : llvm::seq<unsigned>(0, block.getNumSuccessors()))
             {
-                if (!after.contains(block.getSuccessor(index)))
+                if (!after.contains(block.getSuccessor(index)) || movesAlong(&block, index))
                 {
                     continue;
                 }

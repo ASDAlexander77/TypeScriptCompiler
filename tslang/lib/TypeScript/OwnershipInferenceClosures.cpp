@@ -484,41 +484,7 @@ namespace own_inference
 
     bool OwnershipInferencePass::isYieldedField(mlir::Value ref)
     {
-        auto propertyRefOp = ref.getDefiningOp<mlir_ts::PropertyRefOp>();
-        if (!propertyRefOp)
-        {
-            return false;
-        }
-
-        auto recordType = propertyRefOp->getOperand(0).getType();
-        if (auto objectType = mlir::dyn_cast<mlir_ts::ObjectType>(recordType))
-        {
-            recordType = objectType.getStorageType();
-        }
-
-        if (auto storageType = mlir::dyn_cast<mlir_ts::ObjectStorageType>(recordType))
-        {
-            recordType = mlir_ts::TupleType::get(&getContext(), storageType.getFields());
-        }
-
-        auto module = getFunction()->getParentOfType<mlir::ModuleOp>();
-        auto entries = module ? module->getAttrOfType<mlir::ArrayAttr>(OWN_YIELDED_FIELDS_ATTR_NAME) : mlir::ArrayAttr();
-        if (!entries)
-        {
-            return false;
-        }
-
-        for (auto entry : entries.getAsRange<mlir::ArrayAttr>())
-        {
-            if (mlir::cast<mlir::TypeAttr>(entry[0]).getValue() == recordType &&
-                llvm::is_contained(mlir::cast<mlir::DenseI32ArrayAttr>(entry[1]).asArrayRef(),
-                                   static_cast<int32_t>(propertyRefOp.getPosition())))
-            {
-                return true;
-            }
-        }
-
-        return false;
+        return own_facts::isYieldedField(ref);
     }
 
     bool OwnershipInferencePass::isBorrowingField(mlir::Value ref)

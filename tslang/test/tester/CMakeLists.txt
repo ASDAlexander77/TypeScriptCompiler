@@ -12823,6 +12823,21 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
                          "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
                          -P "${CMAKE_CURRENT_SOURCE_DIR}/sanitize-address.cmake")
         set_tests_properties(test-compile-${sanitize_model}-sanitize-address-unwind-held-di PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+        # what is returned, or yielded, on some of the ways out only, with debug info too
+        foreach(debug_info "" "-di")
+            string(REPLACE "-di" "--di" debug_flags "${debug_info}")
+            add_test(NAME test-compile-${sanitize_model}-sanitize-address-returned-on-some-ways${debug_info}
+                     COMMAND ${CMAKE_COMMAND}
+                             "-DTSLANG=$<TARGET_FILE:tslang>"
+                             "-DSOURCE=${PROJECT_SOURCE_DIR}/test/tester/tests/00returned_on_some_ways.ts"
+                             "-DMODEL=${sanitize_model}"
+                             "-DFLAGS=${debug_flags}"
+                             "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/sanitize-address-returned-on-some-ways${debug_info}-${sanitize_model}"
+                             "-DGC_LIB=${TEST_GC_LIBDIR}"
+                             "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                             -P "${CMAKE_CURRENT_SOURCE_DIR}/sanitize-address.cmake")
+            set_tests_properties(test-compile-${sanitize_model}-sanitize-address-returned-on-some-ways${debug_info} PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+        endforeach()
         if(sanitize_model STREQUAL "rc")
             add_test(NAME test-compile-${sanitize_model}-sanitize-address-closure-adapted
                      COMMAND ${CMAKE_COMMAND}
@@ -13341,6 +13356,11 @@ set_tests_properties(test-compile-switch-case-block-scope-no-warning
 foreach(mm gc rc none own)
     tslang_add_test(NAME test-jit-00unwind_held_values-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00unwind_held_values.ts")
     tslang_add_test(NAME test-compile-00unwind_held_values-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00unwind_held_values.ts")
+endforeach()
+# ...and a local that some of the ways out only return, or yield (#2643)
+foreach(mm gc rc none own)
+    tslang_add_test(NAME test-jit-00returned_on_some_ways-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00returned_on_some_ways.ts")
+    tslang_add_test(NAME test-compile-00returned_on_some_ways-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00returned_on_some_ways.ts")
 endforeach()
 foreach(mm gc rc none)
     tslang_add_test(NAME test-jit-00closure_adapted_held-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00closure_adapted_held.ts")
