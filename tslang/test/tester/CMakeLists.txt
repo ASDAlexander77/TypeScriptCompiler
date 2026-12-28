@@ -11669,6 +11669,16 @@ add_test(NAME test-jit-cache-references
                  "-DSOURCE_DIR=${jit_cache_dir}"
                  "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/jit-cache-references"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/jit-cache-references.cmake")
+# What a file imports, changed, taken away or first there, and own's files compiled again in the order of their imports
+# (#2627, #2629-#2631: jit-cache-imports.cmake).
+foreach(case direct)
+    add_test(NAME test-jit-cache-imports-${case}
+             COMMAND ${CMAKE_COMMAND}
+                     "-DTSLANG=$<TARGET_FILE:tslang>"
+                     "-DCASE=${case}"
+                     "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/jit-cache-imports-${case}"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/jit-cache-imports.cmake")
+endforeach()
 # Each file a compile reads is parsed once, imports and the files they reference too (parse-once.cmake).
 add_test(NAME test-parse-once
          COMMAND ${CMAKE_COMMAND}

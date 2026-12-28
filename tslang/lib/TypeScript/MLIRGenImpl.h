@@ -35448,6 +35448,8 @@ class MLIRGenImpl
     // inside it. Unlike emittedFiles it survives discovery, so an import cycle (a imports b
     // imports a) stops instead of recursing until the stack overflows.
     llvm::StringSet<> filesInProgress;
+    // how many imports deep the file being generated is: 0 for the module's own (CompileOptions::directImports)
+    int importNesting = 0;
 
     // The declaration symbols (__decls_<moduleSymbolSuffix>, and the _generic_ one) of the files
     // in filesInProgress. A library imported while one of them is generated must not declare that

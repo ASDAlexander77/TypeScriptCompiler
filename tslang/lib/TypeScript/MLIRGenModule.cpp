@@ -5282,6 +5282,10 @@ namespace mlirgen
 
         auto fullPath = includeFilePath(filePath);
         auto canonicalPath = canonicalFilePath(fullPath);
+        if (importNesting == 0 && !llvm::is_contained(compileOptions.directImports, canonicalPath))
+        {
+            compileOptions.directImports.push_back(canonicalPath);
+        }
 
         // the file being recorded reached this one: its globals come with it (replayImportGlobals)
         auto *recordingUnit = recordingImportUnit();
@@ -5359,6 +5363,10 @@ namespace mlirgen
                 return *declared;
             }
         }
+
+        // what it imports is its own import, not this module's
+        MLIRValueGuard<int> importNestingGuard(importNesting);
+        importNesting++;
 
         filesInProgress.insert(canonicalPath);
         declSymbolsInProgress.insert(declSymbol);
@@ -5495,6 +5503,10 @@ namespace mlirgen
     {
         MLIRNamespaceGuard rootGuard(currentNamespace);
         currentNamespace = rootNamespace;
+
+        // (a file it references may import)
+        MLIRValueGuard<int> importNestingGuard(importNesting);
+        importNesting++;
 
         auto &moduleDeclarations = compileOptions.moduleDeclarations;
         auto found = moduleDeclarations.find(canonicalPath.str());
