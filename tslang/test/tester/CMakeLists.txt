@@ -13645,6 +13645,8 @@ endforeach()
 add_test(NAME test-own-fallback-many-counted-reads-compile-time
          COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang> "-DWORK=${CMAKE_CURRENT_BINARY_DIR}"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/compile-time-counted-reads.cmake")
+# (it compares two times: nothing beside it)
+set_tests_properties(test-own-fallback-many-counted-reads-compile-time PROPERTIES RUN_SERIAL TRUE)
 
 # rc and -mm=own: a for-of element freed by stepping a generator given the local (#1378)
 foreach(gen_stepped_mm "-mm=rc" "-mm=own" "-mm=own --own-fallback=count")
