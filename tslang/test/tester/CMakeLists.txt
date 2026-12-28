@@ -6354,6 +6354,27 @@ add_test(NAME test-compile-object-start-order
                  "-DOPT=${async_without_collector_opt}"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/object-start-order.cmake")
 
+# ...and after those compiled with the program it is given to (#2649) - see object-import-order.cmake
+add_test(NAME test-compile-object-import-order
+         COMMAND ${CMAKE_COMMAND}
+                 "-DTSLANG=$<TARGET_FILE:tslang>"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/object-import-order"
+                 "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
+                 "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                 "-DOPT=${async_without_collector_opt}"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/object-import-order.cmake")
+
+# --split-dwarf-output: a .dwo file for each module (#2650) - see split-dwarf-modules.cmake
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_test(NAME test-compile-split-dwarf-modules
+             COMMAND ${CMAKE_COMMAND}
+                     "-DTSLANG=$<TARGET_FILE:tslang>"
+                     "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/split-dwarf-modules"
+                     "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
+                     "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/split-dwarf-modules.cmake")
+endif()
+
 # #1339: --emit=exe leaves out of the vtables, and the executable, the methods no module of the program calls - see
 # unread-virtual-slots-exe.cmake
 add_test(NAME test-compile-exe-unread-virtual-slots
@@ -11695,6 +11716,12 @@ add_test(NAME test-jit-cache-references
                  "-DSOURCE_DIR=${jit_cache_dir}"
                  "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/jit-cache-references"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/jit-cache-references.cmake")
+# An error of a file several compiles of the program read is said once (#2646: jit-cache-error-once.cmake).
+add_test(NAME test-jit-cache-error-once
+         COMMAND ${CMAKE_COMMAND}
+                 "-DTSLANG=$<TARGET_FILE:tslang>"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/jit-cache-error-once"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/jit-cache-error-once.cmake")
 # What a file imports, changed, taken away or first there, and own's files compiled again in the order of their imports
 # (#2627, #2629-#2631: jit-cache-imports.cmake).
 foreach(case direct undeclared appeared deferred)

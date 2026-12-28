@@ -1,3 +1,4 @@
+#include "TypeScript/DiagnosticHelper.h"
 #include "TypeScript/Version.h"
 #include "TypeScript/Config.h"
 #include "TypeScript/TypeScriptDialect.h"
@@ -593,6 +594,68 @@ struct GeneratedImport
     CompileOptions options;
 };
 
+// The module's name in its .dwo file's: of two of one name, in two folders, the later one's is numbered
+static std::string dwoModuleNameOf(const std::string &import, const std::vector<std::string> &imports)
+{
+    auto stem = llvm::sys::path::stem(import);
+    auto name = stem.str();
+    auto same = 0;
+    for (auto &other : imports)
+    {
+        if (other == import)
+        {
+            break;
+        }
+
+        // (files whose names differ in case only are one on Windows and macOS)
+        if (llvm::sys::path::stem(other).equals_insensitive(stem))
+        {
+            same++;
+        }
+    }
+
+    return same ? name + "." + std::to_string(same + 1) : name;
+}
+
+// The module is linked from an object given with --obj, of its name
+static bool givenAsObject(llvm::StringRef import)
+{
+    auto stem = llvm::sys::path::stem(import);
+    return llvm::any_of(objs, [&](const std::string &obj) { return llvm::sys::path::stem(obj) == stem; });
+}
+
+// Where the top-level code of a module compiled with the program runs: after that of the modules it imports and before
+// the program's (#1543). `imports`: the program's, each after those it imports.
+//
+// An object given has its place already, IMPORTER_OBJECT_CONSTRUCTOR_ORDER and its import depth, or before that when it
+// imports none. What it imports has to run before it, and what imports it after (#2649).
+static int constructorOrderOf(const GeneratedImport &entry, const std::vector<std::string> &imports)
+{
+    auto place = static_cast<int>(llvm::find(imports, entry.import) - imports.begin());
+    auto inOrder = [&](int first, int end) { return (std::min)(first + place, end - 1); };
+
+    // one of another name: which module it is is not known yet (finishImportedModules)
+    auto givenByAnotherName = llvm::any_of(objs, [&](const std::string &obj) {
+        auto stem = llvm::sys::path::stem(obj);
+        return llvm::none_of(imports, [&](const std::string &import) { return llvm::sys::path::stem(import) == stem; }) &&
+               !readObjectDeclarations(obj).empty();
+    });
+    auto givenAfter = llvm::any_of(llvm::drop_begin(imports, (std::min)(static_cast<size_t>(place), imports.size())),
+                                   [](const std::string &import) { return givenAsObject(import); });
+    if (!givenByAnotherName && !givenAfter)
+    {
+        return inOrder(FIRST_IMPORT_CONSTRUCTOR_ORDER, PROGRAM_CONSTRUCTOR_ORDER);
+    }
+
+    // it may import one given: at its own depth, as if it were an object too
+    if (givenByAnotherName || llvm::any_of(entry.options.sourceImports, [](const std::string &import) { return givenAsObject(import); }))
+    {
+        return (std::min)(IMPORTER_OBJECT_CONSTRUCTOR_ORDER + entry.options.importDepth, FIRST_IMPORT_CONSTRUCTOR_ORDER - 1);
+    }
+
+    return inOrder(FIRST_IMPORT_BEFORE_OBJECT_CONSTRUCTOR_ORDER, IMPORTER_OBJECT_CONSTRUCTOR_ORDER);
+}
+
 // The module of `entry.import`. `classesReadByName`: generated again, for the other modules that read these classes of it
 // (generateReadElsewhere)
 static int generateImportedModule(GeneratedImport &entry, const CompileOptions &baseOptions,
@@ -620,8 +683,7 @@ static int generateImportedModules(const std::vector<std::string> &imports, cons
 {
     for (auto &import : imports)
     {
-        auto stem = llvm::sys::path::stem(import);
-        if (llvm::any_of(objs, [&](const std::string &obj) { return llvm::sys::path::stem(obj) == stem; }))
+        if (givenAsObject(import))
         {
             continue;
         }
@@ -700,6 +762,7 @@ static int generateReadElsewhere(mlir::OwningOpRef<mlir::ModuleOp> &module, cons
 // `ownFacts`, when given: the own facts of each import, compiled before, put on each later one and returned for the
 // program's module (plan own-whole-program-facts Task 2).
 static int finishImportedModules(int argc, char **argv, std::vector<std::unique_ptr<GeneratedImport>> &generated,
+                                 const std::vector<std::string> &imports,
                                  std::string &importDeclarations, std::vector<std::string> &importObjects,
                                  std::string *ownFacts = nullptr)
 {
@@ -719,10 +782,8 @@ static int finishImportedModules(int argc, char **argv, std::vector<std::unique_
             return error;
         }
 
-        // its top-level code runs after that of the modules it imports and before the program's (#1543): the imports
-        // come here in that order
-        static auto constructorOrder = FIRST_IMPORT_CONSTRUCTOR_ORDER;
-        options.constructorOrder = (std::min)(constructorOrder++, PROGRAM_CONSTRUCTOR_ORDER - 1);
+        options.constructorOrder = constructorOrderOf(entry, imports);
+        options.dwoModuleName = dwoModuleNameOf(entry.import, imports);
 
         auto stem = llvm::sys::path::stem(entry.import);
         auto objectFile = GetTemporaryPath(stem, getDefaultExt(Action::DumpObj));
@@ -768,7 +829,7 @@ static int compileImportedModules(int argc, char **argv, const std::vector<std::
             return error;
         }
 
-        if (auto error = finishImportedModules(argc, argv, generated, importDeclarations, importObjects))
+        if (auto error = finishImportedModules(argc, argv, generated, imports, importDeclarations, importObjects))
         {
             return error;
         }
@@ -1041,6 +1102,7 @@ int main(int argc, char **argv)
     // The JIT with its cache compiles each file it needs by itself, and only if it has to.
     if (emitAction == Action::RunJIT && compileOptions.jitCache)
     {
+        compileOptions.saidDiagnostics = std::make_shared<SaidDiagnostics>();
         return runJitCached(argc, argv, compileOptions);
     }
 
@@ -1049,6 +1111,7 @@ int main(int argc, char **argv)
     // (own refuses to read by a key known at run time)
     compileOptions.readByObjectFiles = !objs.empty() && compileOptions.memoryModel != MemoryModelOwn;
     auto importOptions = compileOptions;
+    importOptions.findImportDepth = importOptions.findImportDepth || !objs.empty();
 
     // If we aren't dumping the AST, then we are compiling with/to MLIR.
     auto mlirContextPtr = createMLIRContext();
@@ -1197,7 +1260,7 @@ int main(int argc, char **argv)
             }
         }
 
-        if (auto error = finishImportedModules(argc, argv, generated, importDeclarations, importObjects,
+        if (auto error = finishImportedModules(argc, argv, generated, compileOptions.sourceImports, importDeclarations, importObjects,
                                                ownProgramBuild ? &importFacts : nullptr))
         {
             return error;
