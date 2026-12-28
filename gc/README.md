@@ -75,6 +75,37 @@ cmake -S gc/test/late_module -B <build> -DGCINST=<the collector's install folder
 cmake --build <build> --config Release
 ```
 
+**0004 - blocks of 16 KB on 64-bit targets.** Every block of the heap is taken from the free blocks,
+threaded into a free list, swept and given back as a whole. A program that makes small objects and
+drops them paid that once for each 4 KB; with 16 KB it pays a quarter as often, and objects of 4 to
+8 KB become small ones with free lists of their own (#2591). On x86-64 and arm64, on Windows and
+where memory comes from `mmap`; elsewhere, wasm included, blocks stay 4 KB. The collector's
+incremental mode, which protects pages of the block's size and which tslang does not use, is refused
+with a warning there.
+
+**0005 - thread-local allocation tests for the write barrier.** Each object taken from a thread's
+free list called two functions that matter only with the manual write barrier. Its flag is tested
+instead.
+
+**0006 - the reserve for large objects shrinks.** A collection that is due gives no small object a
+part of the most memory large objects ever had. A program done with its large objects therefore
+collected several times as often as its heap needed, and with 0004 more programs did. A quarter of
+what they no longer use goes at each collection.
+
+Windows, ms (best of several), 0001 to 0003 against all six:
+
+| Program | Before | With 0004-0006 |
+| --- | --- | --- |
+| short-lived objects of three numbers | 64 | 46 |
+| the same beside 1M kept objects | 53 | 41 |
+| `a.slice(0, 8)` | 173 | 125 |
+| `substring(i, i + 40)` | 99 | 76 |
+| `a + '-' + b`, its length read | 79 | 67 |
+| `JSON.parse` to an array of records | 52 | 44 |
+| arrays of 100K-400K numbers and small objects in turns | 53 | 56 |
+
+Memory at its most is the same or lower, but for a few MB more in the last program.
+
 ## A new patch, a new release
 
 Change the files of a copy of the release, and write the difference with paths from the release's
