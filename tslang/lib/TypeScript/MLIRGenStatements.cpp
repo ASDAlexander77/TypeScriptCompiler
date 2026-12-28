@@ -3571,7 +3571,6 @@ namespace mlirgen
                 {
                     return;
                 }
-
                 for (auto &field : keyOrderFields(classStorageType))
                 {
                     if (isa<mlir_ts::ClassStorageType>(field.type))
@@ -3582,6 +3581,12 @@ namespace mlirgen
 
                     auto name = dyn_cast_or_null<mlir::StringAttr>(field.id);
                     if (!name || name.getValue().starts_with("."))
+                    {
+                        continue;
+                    }
+
+                    // (`#field in x` asks for one that is no key, with symbols)
+                    if (!withSymbols && !isKeyOfClass(classStorageType, field))
                     {
                         continue;
                     }
@@ -3939,7 +3944,8 @@ namespace mlirgen
             return mlir::failure();
         }
 
-        if (iteratedType && (isa<mlir_ts::AnyType, mlir_ts::UnknownType>(iteratedType) || interfaceValue || dictionary))
+        if (iteratedType && (isa<mlir_ts::AnyType, mlir_ts::UnknownType>(iteratedType) || isBoxedObject(iteratedType)
+                             || interfaceValue || dictionary))
         {
             auto iteratedLocation = loc(forInStatementAST->expression);
             auto iterated = mlirGen(forInStatementAST->expression, genContext);

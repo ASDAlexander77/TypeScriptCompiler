@@ -61,7 +61,7 @@ bool planUnreadVirtualSlotsOfProgram(llvm::ArrayRef<mlir::ModuleOp> modules);
 void applyUnreadVirtualSlots(mlir::ModuleOp module);
 std::unique_ptr<mlir::Pass> createApplyUnreadVirtualSlotsPass();
 // What one module says of its classes for classesReadElsewhere: those it reads by name, and each class it defines a
-// member table of with its bases. Kept apart from the module: the JIT cache writes it in a file's manifest.
+// member table of with every class it extends. Kept apart from the module: the JIT cache writes it in a file's manifest.
 struct ModuleClassReads
 {
     std::vector<std::string> readByName;
