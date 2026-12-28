@@ -562,7 +562,18 @@ namespace typescript
                     os << ", ";
                 }
 
-                os << baseClass->fullName;
+                // a generic's, as source names it: `Box<number>`, not `Box<!ts.number>`, which does not parse (#2624)
+                std::string genericName;
+                SmallVector<mlir::Type> typeArgs;
+                if (getClassSpecialization && getClassSpecialization(baseClass->classType, genericName, typeArgs))
+                {
+                    print(baseClass->classType);
+                }
+                else
+                {
+                    os << baseClass->fullName;
+                }
+
                 any = true;
             }
         }

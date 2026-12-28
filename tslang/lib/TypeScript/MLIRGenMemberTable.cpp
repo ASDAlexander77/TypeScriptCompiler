@@ -342,11 +342,18 @@ namespace mlirgen
             return;
         }
 
+        // what another module of the program reads by name through a base, as the driver found (#2624)
+        for (auto &className : compileOptions.classesReadByName)
+        {
+            memberTableRequests.insert(className);
+        }
+
         // the keys adapters of the classes read by name here: a table names its class's (TYPE_DESCR_KEYS). Making
         // one can box another class (a field's), which asks for its table: again until none is new. Not of a class
         // only exported: its adapter would keep all its methods linked (a library's DLL grew by a third to a half)
         // for an importer reading an object of it held as a base by key, which reads it by the base's keys instead
-        // (the table's keys are null)
+        // (the table's keys are null). In a program built from its sources the driver sees that importer, and has this
+        // module generated again with the class in classesReadByName; a library's is read by what is built later
         llvm::SmallPtrSet<ClassInfo *, 8> ensured;
         for (auto changed = true; changed;)
         {

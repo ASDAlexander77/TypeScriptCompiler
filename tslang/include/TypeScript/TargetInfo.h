@@ -62,9 +62,11 @@ struct TargetInfo
 
     // How the C ABI passes a record (a tuple) to a declared C function by value, and returns one
     // (LowerToLLVM's classifyCFunctionAbi, after clang's WinX86_64ABIInfo / X86_64ABIInfo /
-    // AArch64ABIInfo / ARMABIInfo / WebAssemblyABIInfo): MSVC x64, SysV x86-64, AAPCS64, 32-bit ARM
-    // with the base (soft-float) standard - Android's armeabi-v7a among them - WebAssembly, or none
-    // it does that for (an error).
+    // AArch64ABIInfo / ARMABIInfo / WebAssemblyABIInfo / X86_32ABIInfo): MSVC x64, SysV x86-64, AAPCS64,
+    // 32-bit ARM with the base (soft-float) standard - Android's armeabi-v7a among them - WebAssembly,
+    // 32-bit x86 (MSVC's, which returns a small record in registers, and Linux' and Android's, which return
+    // every one through a hidden pointer), or none it does that for (an error). MinGW and the BSDs on 32-bit
+    // x86 are none: they return a record of a single float or double in a floating-point register.
     enum class CRecordAbi
     {
         None,
@@ -72,7 +74,9 @@ struct TargetInfo
         SysVX86_64,
         AAPCS64,
         AAPCS32,
-        WebAssembly
+        WebAssembly,
+        MicrosoftX86,
+        SysVX86
     };
     CRecordAbi cRecordAbi = CRecordAbi::None;
 
@@ -112,6 +116,8 @@ struct TargetInfo
                           : target.getArch() == llvm::Triple::aarch64 && !target.isOSWindows() ? CRecordAbi::AAPCS64
                           : (target.isARM() || target.isThumb()) && !target.isOSWindows() && !armHardFloat ? CRecordAbi::AAPCS32
                           : target.isWasm()                                                     ? CRecordAbi::WebAssembly
+                          : x86_32 && msvc                                                      ? CRecordAbi::MicrosoftX86
+                          : x86_32 && target.isOSLinux()                                        ? CRecordAbi::SysVX86
                                                                                                 : CRecordAbi::None;
 
         return info;

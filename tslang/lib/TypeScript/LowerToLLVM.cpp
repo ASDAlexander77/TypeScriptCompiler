@@ -3516,7 +3516,10 @@ static mlir::SymbolRefAttr addComdatSelector(mlir::ModuleOp module, StringRef na
 //   ([N x float] as an argument, {float, ...} as a result); any other of up to 16 bytes in one or
 //   two 64-bit registers; a bigger one by a pointer to a copy, returned through X8 (`sret`);
 // - WebAssembly (Emscripten): a record of a single field as that field; any other by a pointer to
-//   a copy (`byval`), returned through a hidden pointer (`sret`).
+//   a copy (`byval`), returned through a hidden pointer (`sret`);
+// - 32-bit x86 (X86_32ABIInfo): every record argument whole on the stack (`byval`, aligned to 4: clang's
+//   pieces of one are the same words there); a result of 1, 2, 4 or 8 bytes as an integer of its size
+//   (EAX, EDX) under MSVC, any other - and on Linux every one - through a hidden pointer (`sret`).
 // The call copies a record into a zeroed slot and loads its pieces from there, and reads a result
 // back the same way (lowerCCallArgs, cCallResult). Any other target is an error, not a wrong call.
 struct CValueAbi
@@ -3790,6 +3793,17 @@ static mlir::LogicalResult classifyCRecord(Operation *op, mlir::Type tsType, boo
         }
 
         return inMemory();
+    case TargetInfo::CRecordAbi::MicrosoftX86:
+        if (isResult && (out.size == 1 || out.size == 2 || out.size == 4 || out.size == 8))
+        {
+            out.kind = CValueAbi::Kind::Pieces;
+            out.pieces.push_back(mlir::IntegerType::get(context, out.size * 8));
+            return mlir::success();
+        }
+
+        return inMemory();
+    case TargetInfo::CRecordAbi::SysVX86:
+        return inMemory();
     case TargetInfo::CRecordAbi::None:
         break;
     }
@@ -3879,6 +3893,8 @@ static mlir::LogicalResult classifyCFunctionAbi(Operation *op, mlir::TypeRange t
                      mlir::NamedAttribute(name(LLVM::LLVMDialect::getAlignAttrName()),
                                           mlir::IntegerAttr::get(mlir::IntegerType::get(context, 64),
                                                                  abi == TargetInfo::CRecordAbi::SysVX86_64 ? std::max<uint64_t>(8, param.align)
+                                                                 : abi == TargetInfo::CRecordAbi::MicrosoftX86 || abi == TargetInfo::CRecordAbi::SysVX86
+                                                                     ? uint64_t(4)
                                                                  : abi == TargetInfo::CRecordAbi::AAPCS32
                                                                      ? std::clamp<uint64_t>(param.align, 4, 8)
                                                                      : param.align))}));

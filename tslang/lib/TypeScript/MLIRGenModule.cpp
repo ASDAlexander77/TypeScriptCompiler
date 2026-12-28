@@ -4695,8 +4695,13 @@ namespace mlirgen
         refreshAnyToInterfaceCasts(genContext);
         keepAnyToInterfaceCastsLocal();
 
-        // the member tables the class vtables name (MLIRGenMemberTable.cpp)
-        makeMemberTables(genContext);
+        // the member tables the class vtables name (MLIRGenMemberTable.cpp): of every file in the module at once, at the
+        // program's end. At the end of an import included with its bodies (--jit-cache=false), a class of it that a
+        // later import reads by key had no keys (#2624)
+        if (isMain)
+        {
+            makeMemberTables(genContext);
+        }
 
         clearTempModule();
 

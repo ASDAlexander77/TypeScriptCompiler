@@ -6286,6 +6286,22 @@ add_test(NAME test-compile-exe-imports
                  "-DOPT=${async_without_collector_opt}"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/exe-imports.cmake")
 
+# an object read by key in another module than its class's has its class's keys, by every route that sees the whole
+# program (#2624; -mm=own refuses a key known at run time) - see read-elsewhere.cmake
+foreach(mm gc rc none)
+    add_test(NAME test-read-elsewhere-${mm}
+             COMMAND ${CMAKE_COMMAND}
+                     "-DTSLANG=$<TARGET_FILE:tslang>"
+                     "-DTESTS_DIR=${PROJECT_SOURCE_DIR}/test/tester/tests"
+                     "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/read-elsewhere-${mm}"
+                     "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
+                     "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                     "-DRUNTIME=$<TARGET_FILE:TypeScriptRuntime>"
+                     "-DMODEL=${mm}"
+                     "-DOPT=${async_without_collector_opt}"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/read-elsewhere.cmake")
+endforeach()
+
 # a module compiled into an object of its own runs its top-level code after the modules it imports, whichever order the
 # objects are linked in - see object-start-order.cmake
 add_test(NAME test-compile-object-start-order
@@ -7074,9 +7090,10 @@ endforeach()
 endforeach()
 
 # hunt 10 (#2038-#2057): delete of an optional property (#2055), null narrowing, text of a union with null (#2053), f.call/f.apply (#2047), new Array(n).fill of every kind of value (#2057), fill of one object (not own), one-element tuple union literal (#2050), spread of a class instance (#2051), object array field widened (#2054), generic generator over a generator (#2052), mixin of new () => object (#2045), nested function calls a later capturing one (#2049), queueMicrotask (#2038), String of an any holding an Error (#2039), optional chain read used after an optional call (#2043), text of a class with no toString (#2036, #2056), sort of a spread literal (#2041), object literal keys in written order (#2035), global for-of over any values printed (#2039), library method call keeps a global borrow (#2062), JSON.parse object cast to an object type (#2061), JSON.parse object cast to a Record (#2060), generator of integers as an Iterable<number> (#2058), a callback that calls print with more values (#2074), null | undefined as text (#2080), a method reference compared with undefined (#2081), a generic function given by name as a callback (#2076), Number.isNaN/isFinite of an any (#2082, #2086), a closure's captured local used after a call of a callback parameter (#2077), the rest of a fresh array of objects (#2079), flatMap(x => x) (#2089), patterns over iterables, dictionaries and interfaces (#2095-#2105), functions, arrays and unions out of an any (#2100, #2101, #2107), JSON.parse as an alias that holds itself (#2108), Array<T> is T[] (#2102), callbacks in a Map (#2102), nested functions calling each other (#2104), a yielding loop left early (#2106), JSON of a dictionary of unions (#2107), sums of a generator's union (#2109), same-named generator locals (#2110), generator loops over local arrays (#2111, #2114), own error causes and Promise.any errors (#2112, #2113), text in an any plus a number (#2117), destructuring assignment from an iterable (#2116), for...of over an array its body reassigns (#2119; -mm=own refuses it: the loop borrows the array), generic generators as methods and values (#2120, #2131, #2132), JSON.parse as a union of shapes and as tuples (#2121, #2122; -mm=own reads neither out of an any), rest tuples and rest functions (#2124, #2130, #2135; -mm=own calls no any), typeof over null and undefined, self-passing arrows, array lengths, a class's type from an arrow (#2126, #2128, #2129, #2133; -mm=own refuses the captured counter), JSON.stringify and Object.values of unions with a dictionary, a union asserted to its class (#2118, #2123; -mm=own: Object.values borrows), console.log of maps and sets of arrays and objects (#2134), console.log laid out as Node (#2137, #2139-#2147), nested values (#2144), then of unions (#2136, #2150), small ones (#2138, #2151, #2153-#2155), unions, tuples of rest parameters and recursive types of hunt 15 (own refuses its return() of an async generator), small fixes of hunt 15, typed arrays of iterables, Set of an iterable class, class names, accessors, spreads, bigint in any, function names, generators printed (#2177, #2184, #2186, #2188, #2189, #2192, #2194, #2195), any with optional fields, recursive types in any and JSON, prototype calls, closures, literals and objects a callback returns, mapped types, timer arguments (#2178, #2179, #2180, #2183, #2185, #2190, #2191, #2197)
-foreach(hunt10_test program_named_as_library for_of_object_in_arrow math_inlined union_arrays_loop json_unions_of_arrays json_empty_arrays_nested value_routes_plain value_routes_objects loops_left_early recursive_tuples recursive_tuples_in_map methods_assigned dictionaries_held_differently_hunt25 iterate_any_hunt25 small_things_hunt25 closures_and_routes_hunt25 regex_unmatched_groups regex_typed_groups everyday_fixes_hunt24 objects_hunt24 iterators_closed_hunt24 unread_const_timer_hunt24 everyday_fixes_hunt23 objects_hunt23 callbacks_hunt22 everyday_fixes_hunt22 objects_hunt22 everyday_fixes_hunt21 objects_hunt21 everyday_fixes_hunt20 objects_hunt20 everyday_fixes_hunt19 generators_and_keys_hunt19 everyday_fixes_hunt18 any_objects_hunt18 delete_optional_property null_union_text_and_narrowing function_call_apply new_array_fill_values new_array_fill_shared one_element_tuple_union_literal spread_class_instance object_array_field_widened generic_generator_over_generator mixin_object_constraint nested_function_calls_later_capturing queue_microtask any_error_to_string optional_chain_read_then_optional_call class_without_to_string_text spread_literal_sorted object_literal_member_order any_values_printed_at_global_scope library_method_call_keeps_global_borrow json_parse_cast_to_object_type json_parse_cast_to_record generator_of_integers_as_iterable_number then_callback_calls_print join_null_undefined method_reference_compared_with_undefined generic_function_as_callback number_isnan_isfinite_of_any closure_capture_across_callback_call rest_of_fresh_array flat_map_identity iterable_destructuring_and_records any_holds_functions_and_arrays any_to_recursive_alias array_generic_is_array_type array_of_callbacks_in_map functions_calling_each_other_nested generator_left_early_closes_inner json_of_record_of_unions generator_union_local_sums generator_same_named_locals generator_loops_over_local_array error_cause_and_promise_any_errors any_text_plus_number destructuring_assignment_from_iterable for_of_over_reassigned_array generic_generators_as_values json_as_unions_and_tuples rest_tuples_and_functions small_inferences_hunt13 json_of_unions_with_objects console_log_of_collections console_log_layout console_log_nested then_of_unions small_inferences_hunt14 unions_and_inference_hunt15 small_fixes_hunt15 typed_array_sources_hunt15 everyday_fixes_hunt16 any_and_mapped_types_hunt16 everyday_fixes_hunt17 console_table_hunt17 objects_and_closures_hunt17)
+# ...keys of an Error subclass read in another module (#2624)
+foreach(hunt10_test read_elsewhere_errors program_named_as_library for_of_object_in_arrow math_inlined union_arrays_loop json_unions_of_arrays json_empty_arrays_nested value_routes_plain value_routes_objects loops_left_early recursive_tuples recursive_tuples_in_map methods_assigned dictionaries_held_differently_hunt25 iterate_any_hunt25 small_things_hunt25 closures_and_routes_hunt25 regex_unmatched_groups regex_typed_groups everyday_fixes_hunt24 objects_hunt24 iterators_closed_hunt24 unread_const_timer_hunt24 everyday_fixes_hunt23 objects_hunt23 callbacks_hunt22 everyday_fixes_hunt22 objects_hunt22 everyday_fixes_hunt21 objects_hunt21 everyday_fixes_hunt20 objects_hunt20 everyday_fixes_hunt19 generators_and_keys_hunt19 everyday_fixes_hunt18 any_objects_hunt18 delete_optional_property null_union_text_and_narrowing function_call_apply new_array_fill_values new_array_fill_shared one_element_tuple_union_literal spread_class_instance object_array_field_widened generic_generator_over_generator mixin_object_constraint nested_function_calls_later_capturing queue_microtask any_error_to_string optional_chain_read_then_optional_call class_without_to_string_text spread_literal_sorted object_literal_member_order any_values_printed_at_global_scope library_method_call_keeps_global_borrow json_parse_cast_to_object_type json_parse_cast_to_record generator_of_integers_as_iterable_number then_callback_calls_print join_null_undefined method_reference_compared_with_undefined generic_function_as_callback number_isnan_isfinite_of_any closure_capture_across_callback_call rest_of_fresh_array flat_map_identity iterable_destructuring_and_records any_holds_functions_and_arrays any_to_recursive_alias array_generic_is_array_type array_of_callbacks_in_map functions_calling_each_other_nested generator_left_early_closes_inner json_of_record_of_unions generator_union_local_sums generator_same_named_locals generator_loops_over_local_array error_cause_and_promise_any_errors any_text_plus_number destructuring_assignment_from_iterable for_of_over_reassigned_array generic_generators_as_values json_as_unions_and_tuples rest_tuples_and_functions small_inferences_hunt13 json_of_unions_with_objects console_log_of_collections console_log_layout console_log_nested then_of_unions small_inferences_hunt14 unions_and_inference_hunt15 small_fixes_hunt15 typed_array_sources_hunt15 everyday_fixes_hunt16 any_and_mapped_types_hunt16 everyday_fixes_hunt17 console_table_hunt17 objects_and_closures_hunt17)
 foreach(hunt10_mm gc rc own)
-    if(";${hunt10_test};" MATCHES ";(program_named_as_library|json_empty_arrays_nested|value_routes_plain|value_routes_objects|recursive_tuples_in_map|methods_assigned|iterate_any_hunt25|closures_and_routes_hunt25|objects_hunt24|iterators_closed_hunt24|unread_const_timer_hunt24|objects_hunt23|everyday_fixes_hunt22|objects_hunt22|new_array_fill_shared|iterable_destructuring_and_records|any_holds_functions_and_arrays|any_to_recursive_alias|array_generic_is_array_type|array_of_callbacks_in_map|functions_calling_each_other_nested|generator_left_early_closes_inner|for_of_over_reassigned_array|json_as_unions_and_tuples|rest_tuples_and_functions|small_inferences_hunt13|json_of_unions_with_objects|console_log_of_collections|console_log_nested|unions_and_inference_hunt15|objects_and_closures_hunt17|any_and_mapped_types_hunt16|any_objects_hunt18|generators_and_keys_hunt19|objects_hunt20|objects_hunt21);" AND hunt10_mm STREQUAL "own")
+    if(";${hunt10_test};" MATCHES ";(read_elsewhere_errors|program_named_as_library|json_empty_arrays_nested|value_routes_plain|value_routes_objects|recursive_tuples_in_map|methods_assigned|iterate_any_hunt25|closures_and_routes_hunt25|objects_hunt24|iterators_closed_hunt24|unread_const_timer_hunt24|objects_hunt23|everyday_fixes_hunt22|objects_hunt22|new_array_fill_shared|iterable_destructuring_and_records|any_holds_functions_and_arrays|any_to_recursive_alias|array_generic_is_array_type|array_of_callbacks_in_map|functions_calling_each_other_nested|generator_left_early_closes_inner|for_of_over_reassigned_array|json_as_unions_and_tuples|rest_tuples_and_functions|small_inferences_hunt13|json_of_unions_with_objects|console_log_of_collections|console_log_nested|unions_and_inference_hunt15|objects_and_closures_hunt17|any_and_mapped_types_hunt16|any_objects_hunt18|generators_and_keys_hunt19|objects_hunt20|objects_hunt21);" AND hunt10_mm STREQUAL "own")
         continue()
     endif()
     foreach(hunt10_mode jit compile)
@@ -8426,8 +8443,14 @@ endif()
 # x86-64 eightbytes in SSE and general purpose registers, the stack when they don't all remain;
 # MSVC x64 integers of 8 bytes, else pointers to copies and a hidden result pointer; AAPCS64
 # floating-point records in their registers; WebAssembly pointers to copies; 32-bit ARM (soft-float, as
-# Android's armeabi-v7a) results of up to 4 bytes in r0, larger ones through a hidden pointer, arguments as words
-set(crecord_triples x86_64-unknown-linux-gnu x86_64-pc-windows-msvc aarch64-unknown-linux-gnu wasm32-unknown-emscripten armv7a-linux-androideabi29)
+# Android's armeabi-v7a) results of up to 4 bytes in r0, larger ones through a hidden pointer, arguments as words;
+# 32-bit x86 arguments on the stack, results of 1, 2, 4 and 8 bytes in registers under MSVC and none on Linux (#2623)
+set(crecord_triples x86_64-unknown-linux-gnu x86_64-pc-windows-msvc aarch64-unknown-linux-gnu wasm32-unknown-emscripten armv7a-linux-androideabi29
+    i686-pc-windows-msvc i686-unknown-linux-gnu)
+set(crecord_expected_i686-pc-windows-msvc
+    "declare i64 @rec_vec2\\(float, float\\).*declare void @rec_vec3\\(ptr sret\\(\\{ float, float, float \\}\\) align 4, float, float, float\\).*declare void @rec_double2\\(ptr sret\\(\\{ double, double \\}\\) align 8, double, double\\).*declare i32 @rec_float1\\(float\\).*declare i8 @rec_byte1\\(i8 zeroext\\).*declare float @rec_vec2_weigh\\(ptr byval\\(\\{ float, float \\}\\) align 4\\).*declare double @rec_double2_weigh\\(ptr byval\\(\\{ double, double \\}\\) align 4\\)")
+set(crecord_expected_i686-unknown-linux-gnu
+    "declare void @rec_vec2\\(ptr sret\\(\\{ float, float \\}\\) align 4, float, float\\).*declare void @rec_double2\\(ptr sret\\(\\{ double, double \\}\\) align 4, double, double\\).*declare void @rec_float1\\(ptr sret\\(\\{ float \\}\\) align 4, float\\).*declare void @rec_byte1\\(ptr sret\\(\\{ i8 \\}\\) align 1, i8 zeroext\\).*declare i32 @rec_byte1_weigh\\(ptr byval\\(\\{ i8 \\}\\) align 4\\)")
 set(crecord_expected_x86_64-unknown-linux-gnu
     "declare \\{ <2 x float>, float \\} @rec_vec3\\(float, float, float\\).*declare i64 @rec_ivec2\\(i32, i32\\).*declare void @rec_float5\\(ptr sret\\(\\{ float, float, float, float, float \\}\\) align 4, float\\).*declare float @rec_vec3_weigh\\(<2 x float>, float\\).*declare double @rec_after_doubles\\(double, double, double, double, double, double, double, ptr byval\\(\\{ double, double \\}\\) align 8, double\\)")
 set(crecord_expected_x86_64-pc-windows-msvc
@@ -8454,9 +8477,9 @@ add_test(NAME test-compile-crecord-function-value
 set_tests_properties(test-compile-crecord-function-value
                      PROPERTIES PASS_REGULAR_EXPRESSION "error: a C function taking or returning a record by value can only be called, not used as a value: 'rec_vec3'"
                                 FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
-# a target whose C ABI for records isn't done (32-bit x86): an error, not a wrong call
+# a target whose C ABI for records isn't done (Windows on ARM): an error, not a wrong call
 add_test(NAME test-compile-crecord-unsupported-target
-         COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=none -mtriple=i686-pc-linux-gnu
+         COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=none -mtriple=aarch64-pc-windows-msvc
                  "${PROJECT_SOURCE_DIR}/test/tester/crecord/record_unsupported_target.ts"
                  -o "${CMAKE_CURRENT_BINARY_DIR}/crecord-unsupported-target.obj")
 set_tests_properties(test-compile-crecord-unsupported-target
@@ -13206,13 +13229,21 @@ foreach(mm gc rc none own)
     tslang_add_test(NAME test-jit-00array_spread_order-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_spread_order.ts")
     tslang_add_test(NAME test-compile-00array_spread_order-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_spread_order.ts")
     # ...and in a `case`; an exception through many frames that give something back (Windows' stack); what a braced case
-    # declares is its own (#2615)
+    # declares is its own (#2615); a string or an array as an interface with a length (#2622)
     foreach(alpha171_test 00switch_case_spread_call 00throw_through_many_frames 00switch_case_block_scope
-                         00any_number_of_object 00program_named_nan)
+                         00any_number_of_object 00program_named_nan 00length_of_interface_symbols)
         tslang_add_test(NAME test-jit-${alpha171_test}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${alpha171_test}.ts")
         tslang_add_test(NAME test-compile-${alpha171_test}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${alpha171_test}.ts")
     endforeach()
 endforeach()
+# ...whose class has no symbol starting with `.L`: private to the assembler, it has no entry in the object's table, and
+# link.exe refuses the object (#2622)
+add_test(NAME test-compile-no-assembler-private-names
+         COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=rc
+                 "${PROJECT_SOURCE_DIR}/test/tester/tests/00length_of_interface_symbols.ts" -o -)
+set_tests_properties(test-compile-no-assembler-private-names
+                     PROPERTIES PASS_REGULAR_EXPRESSION "ValueLength"
+                                FAIL_REGULAR_EXPRESSION "@\"\\.L;error:|Stack dump|Assertion failed")
 # a number of every kind as a key and as a value written through an `any` (#2619; -mm=own has no `x[k]` of an `any`)
 foreach(mm gc rc none)
     tslang_add_test(NAME test-jit-00any_number_kinds-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_number_kinds.ts")

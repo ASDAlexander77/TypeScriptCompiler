@@ -190,6 +190,99 @@ bool collectVirtualSlotFacts(mlir::ModuleOp module, VirtualSlotFacts &facts)
     return true;
 }
 
+ModuleClassReads collectModuleClassReads(mlir::ModuleOp module)
+{
+    ModuleClassReads result;
+    if (auto readByName = module->getAttrOfType<mlir::ArrayAttr>(VIRTUAL_SLOT_READ_BY_NAME_ATTR_NAME))
+    {
+        for (auto name : readByName.getAsRange<mlir::StringAttr>())
+        {
+            result.readByName.push_back(name.getValue().str());
+        }
+    }
+
+    for (auto globalOp : module.getOps<mlir_ts::GlobalOp>())
+    {
+        auto className = globalOp->getAttrOfType<mlir::StringAttr>(VIRTUAL_SLOT_CLASS_ATTR_NAME);
+        auto bases = globalOp->getAttrOfType<mlir::ArrayAttr>(VIRTUAL_SLOT_BASES_ATTR_NAME);
+        if (!className || !bases)
+        {
+            continue;
+        }
+
+        auto &entry = result.classBases.emplace_back(className.getValue().str(), std::vector<std::string>());
+        for (auto base : bases.getAsRange<mlir::StringAttr>())
+        {
+            entry.second.push_back(base.getValue().str());
+        }
+    }
+
+    return result;
+}
+
+std::vector<std::vector<std::string>> classesReadElsewhere(llvm::ArrayRef<const ModuleClassReads *> modules)
+{
+    llvm::StringMap<llvm::StringSet<>> bases;
+    llvm::StringMap<size_t> readers;
+    std::vector<llvm::StringSet<>> readHere(modules.size());
+    for (auto [index, module] : llvm::enumerate(modules))
+    {
+        for (auto &name : module->readByName)
+        {
+            if (readHere[index].insert(name).second)
+            {
+                readers[name]++;
+            }
+        }
+
+        for (auto &[name, itsBases] : module->classBases)
+        {
+            for (auto &base : itsBases)
+            {
+                bases[name].insert(base);
+            }
+        }
+    }
+
+    std::vector<std::vector<std::string>> result(modules.size());
+    for (auto [index, module] : llvm::enumerate(modules))
+    {
+        for (auto &[name, itsBases] : module->classBases)
+        {
+            // the class, then every class it extends
+            llvm::SmallVector<llvm::StringRef> pending{name};
+            llvm::StringSet<> seen;
+            auto here = false;
+            auto elsewhere = false;
+            while (!pending.empty() && !here)
+            {
+                auto current = pending.pop_back_val();
+                if (!seen.insert(current).second)
+                {
+                    continue;
+                }
+
+                here = readHere[index].contains(current);
+                elsewhere = elsewhere || (current != name && readers.contains(current));
+                if (auto found = bases.find(current); found != bases.end())
+                {
+                    for (auto &base : found->second)
+                    {
+                        pending.push_back(base.getKey());
+                    }
+                }
+            }
+
+            if (elsewhere && !here)
+            {
+                result[index].push_back(name);
+            }
+        }
+    }
+
+    return result;
+}
+
 void dropVirtualSlotFacts(mlir::ModuleOp module)
 {
     module->removeAttr(VIRTUAL_SLOT_READS_ATTR_NAME);

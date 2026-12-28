@@ -22791,6 +22791,7 @@ class MLIRGenImpl
     // the classes whose vtables name their tables (mlirGenClassVirtualTableDefinition)
     SmallVector<std::pair<mlir::Location, ClassInfo::TypePtr>> membersTableClasses;
     // the full names of the classes read by name (requestMemberTable)
+    // (and, given by the driver, those another module of the program reads: CompileOptions::classesReadByName)
     llvm::StringSet<> memberTableRequests;
 
     ValueOrLogicalResult mlirGenObjectBuiltin(mlir::Location location, StringRef method, NodeArray<Expression> arguments,
@@ -32868,6 +32869,14 @@ class MLIRGenImpl
         declExports << ss.str().str();
     }
 
+    // Is the declaration written in the file, so that its text there is what an export says of it. One of another module's
+    // declarations (parsePartialSource) has its positions in that text: that module declares it to who imports this one. Cut
+    // out of this file by those positions it was whatever stood there (`class NumBox extends Box<number> { publ`, #2624)
+    bool isTextOfFile(TextRange declaration, ts::SourceFile file)
+    {
+        return !isNodeOfHelper(declaration) && static_cast<size_t>(declaration->_end) <= file->text.length();
+    }
+
     void addInterfaceSourceToExport(InterfaceInfo::TypePtr interfaceInfo, InterfaceDeclaration interfaceDeclarationAST)
     {
         if (isAddedToExport(interfaceInfo->interfaceType))
@@ -32876,8 +32885,7 @@ class MLIRGenImpl
         }
 
         // re-declared from another module's embedded declarations: not this file's text
-        auto declEnd = static_cast<size_t>(interfaceDeclarationAST->_end);
-        if (declEnd > sourceFile->text.length())
+        if (!isTextOfFile(interfaceDeclarationAST, sourceFile))
         {
             return;
         }
@@ -33127,8 +33135,7 @@ class MLIRGenImpl
         // carries its own `export` keyword verbatim, but at that point `sourceFile` is
         // the ambient/outer file, not the "partial" buffer parsePartialStatements
         // actually parsed this declaration from.
-        auto declEnd = static_cast<size_t>(genericFunctionInfo->functionDeclaration->_end);
-        if (declEnd > genericFunctionInfo->sourceFile->text.length())
+        if (!isTextOfFile(genericFunctionInfo->functionDeclaration, genericFunctionInfo->sourceFile))
         {
             return;
         }
@@ -33175,8 +33182,7 @@ class MLIRGenImpl
         // re-declaration one level removed like this is also simply wrong (the importer
         // isn't meant to re-export M's generics further) - bounds-check and skip rather
         // than let getTextOfNodeFromSourceText's substr throw std::out_of_range.
-        auto declEnd = static_cast<size_t>(genericClassInfo->classDeclaration->_end);
-        if (declEnd > genericClassInfo->sourceFile->text.length())
+        if (!isTextOfFile(genericClassInfo->classDeclaration, genericClassInfo->sourceFile))
         {
             return;
         }
@@ -33215,8 +33221,7 @@ class MLIRGenImpl
         // carries its own `export` keyword verbatim, but at that point `sourceFile` is
         // the ambient/outer file, not the "partial" buffer parsePartialStatements
         // actually parsed this declaration from.
-        auto declEnd = static_cast<size_t>(genericInterfaceInfo->interfaceDeclaration->_end);
-        if (declEnd > genericInterfaceInfo->sourceFile->text.length())
+        if (!isTextOfFile(genericInterfaceInfo->interfaceDeclaration, genericInterfaceInfo->sourceFile))
         {
             return;
         }
@@ -33251,8 +33256,7 @@ class MLIRGenImpl
         // carries its own `export` keyword verbatim, but at that point `sourceFile` is
         // the ambient/outer file, not the "partial" buffer parsePartialStatements
         // actually parsed this declaration from.
-        auto declEnd = static_cast<size_t>(typeAliasDeclarationAST->_end);
-        if (declEnd > sourceFile->text.length())
+        if (!isTextOfFile(typeAliasDeclarationAST, sourceFile))
         {
             return;
         }
@@ -34655,6 +34659,14 @@ class MLIRGenImpl
                     auto identifier = node.as<Identifier>();
                     if (identifier->escapedText.size() > 3 && identifier->escapedText.substr(0, 3) == S("___"))
                     {
+                        // `.L...` is a name private to the assembler (ELF's prefix, LLVM's on Windows too): the symbols
+                        // of a class or a function so named get no entry in the object's table, and link.exe refuses the
+                        // sections they are in ("no symbol for COMDAT section", LNK1143, #2622)
+                        if (identifier->escapedText[3] == S('L'))
+                        {
+                            llvm::report_fatal_error("a compiler's helper is named '__L...', a name private to the assembler");
+                        }
+
                         identifier->escapedText = S(".") + identifier->escapedText.substr(3);
                     }
                     else if (isLibraryNameOfHelpers(identifier->escapedText))

@@ -5081,12 +5081,13 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         {
             MLIRLocationGuard vgLoc(overwriteLoc);
             overwriteLoc = location;
-            std::string src = "class __LengthOf<T> {\n"
+            // (`__ValueLength`, not `__LengthOf`: parsePartialStatements says which names a helper can't have)
+            std::string src = "class __ValueLength<T> {\n"
                               "v: T;\n"
                               "constructor(v: T) { this.v = v; }\n"
                               "get length(): number { return this.v.length; }\n"
                               "}\n"
-                              "function __length_of<T, I>(v: T): I { return <I>new __LengthOf<T>(v); }\n";
+                              "function __length_of<T, I>(v: T): I { return <I>new __ValueLength<T>(v); }\n";
             if (mlir::failed(parsePartialStatements(stows(src))))
             {
                 return mlir::failure();

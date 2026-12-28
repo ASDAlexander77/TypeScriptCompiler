@@ -587,6 +587,28 @@ struct GeneratedImport
     CompileOptions options;
 };
 
+// The module of `entry.import`. `classesReadByName`: generated again, for the other modules that read these classes of it
+// (generateReadElsewhere)
+static int generateImportedModule(GeneratedImport &entry, const CompileOptions &baseOptions,
+                                  const std::vector<std::string> &classesReadByName = {})
+{
+    entry.module = nullptr;
+    entry.options = baseOptions;
+    entry.options.generateEntryPoint = false;
+    entry.options.compiledAsImport = true;
+    entry.options.sourceImports.clear();
+    entry.options.sharedLibraryImports.clear();
+    entry.options.classesReadByName = classesReadByName;
+    // (its warnings are said already)
+    entry.options.disableWarnings = baseOptions.disableWarnings || !classesReadByName.empty();
+    entry.context = createMLIRContext();
+    entry.sourceMgr = std::make_unique<llvm::SourceMgr>();
+    auto generationTiming = compileTiming().nest("MLIR generation");
+    auto error = compileTypeScriptFileIntoMLIR(*entry.context, entry.import, *entry.sourceMgr, entry.module, entry.options);
+    entry.options.disableWarnings = baseOptions.disableWarnings;
+    return error;
+}
+
 static int generateImportedModules(const std::vector<std::string> &imports, const CompileOptions &baseOptions,
                                    std::vector<std::unique_ptr<GeneratedImport>> &generated)
 {
@@ -602,23 +624,71 @@ static int generateImportedModules(const std::vector<std::string> &imports, cons
         generated.push_back(std::make_unique<GeneratedImport>());
         auto &entry = *generated.back();
         entry.import = import;
-        entry.options = baseOptions;
-        entry.options.generateEntryPoint = false;
-        entry.options.compiledAsImport = true;
-        entry.options.sourceImports.clear();
-        entry.options.sharedLibraryImports.clear();
-        entry.context = createMLIRContext();
-        entry.sourceMgr = std::make_unique<llvm::SourceMgr>();
+        if (auto error = generateImportedModule(entry, baseOptions))
         {
-            auto generationTiming = compileTiming().nest("MLIR generation");
-            if (auto error = compileTypeScriptFileIntoMLIR(*entry.context, import, *entry.sourceMgr, entry.module, entry.options))
-            {
-                return error;
-            }
+            return error;
         }
     }
 
     return 0;
+}
+
+// The modules of a program with a class another of them reads by name through a base of it, generated again so that the
+// class has its keys (classesReadElsewhere, #2624). `generateProgram` generates the program's own module so; `module` is it.
+static int generateReadElsewhere(mlir::OwningOpRef<mlir::ModuleOp> &module, const CompileOptions &importOptions,
+                                 std::vector<std::unique_ptr<GeneratedImport>> &generated,
+                                 llvm::function_ref<int(const std::vector<std::string> &)> generateProgram)
+{
+    // the program's first, then each import's
+    std::vector<mlir::typescript::ModuleClassReads> reads;
+    std::vector<std::vector<std::string>> given(generated.size() + 1);
+    reads.push_back(mlir::typescript::collectModuleClassReads(*module));
+    for (auto &entry : generated)
+    {
+        reads.push_back(mlir::typescript::collectModuleClassReads(*entry->module));
+    }
+
+    while (true)
+    {
+        std::vector<const mlir::typescript::ModuleClassReads *> modules;
+        for (auto &entry : reads)
+        {
+            modules.push_back(&entry);
+        }
+
+        auto again = false;
+        for (auto [index, classes] : llvm::enumerate(mlir::typescript::classesReadElsewhere(modules)))
+        {
+            // (each class is given once: it is then one its module reads)
+            auto count = given[index].size();
+            for (auto &name : classes)
+            {
+                if (!llvm::is_contained(given[index], name))
+                {
+                    given[index].push_back(name);
+                }
+            }
+
+            if (given[index].size() == count)
+            {
+                continue;
+            }
+
+            again = true;
+            if (auto error = index == 0 ? generateProgram(given[index])
+                                        : generateImportedModule(*generated[index - 1], importOptions, given[index]))
+            {
+                return error;
+            }
+
+            reads[index] = mlir::typescript::collectModuleClassReads(index == 0 ? *module : *generated[index - 1]->module);
+        }
+
+        if (!again)
+        {
+            return 0;
+        }
+    }
 }
 
 // `ownFacts`, when given: the own facts of each import, compiled before, put on each later one and returned for the
@@ -1011,7 +1081,11 @@ int main(int argc, char **argv)
 
     auto ownProgramBuild =
         compileOptions.memoryModel == MemoryModelOwn && (emitAction == Action::BuildExe || emitAction == Action::BuildDll);
-    if (ownProgramBuild || (eraseUnreadSlots && emitAction == Action::BuildExe))
+    // ...and a program whose modules may read each other's classes by name (generateReadElsewhere): not under own, which
+    // refuses to read by a key known at run time
+    auto modulesOfProgram = emitAction == Action::BuildExe && compileOptions.memoryModel != MemoryModelOwn &&
+                            !compileOptions.sourceImports.empty() && !compileOptions.importCycle;
+    if (ownProgramBuild || modulesOfProgram || (eraseUnreadSlots && emitAction == Action::BuildExe))
     {
         std::vector<std::unique_ptr<GeneratedImport>> generated;
         if (auto error = generateImportedModules(compileOptions.sourceImports, importOptions, generated))
@@ -1019,8 +1093,31 @@ int main(int argc, char **argv)
             return error;
         }
 
+        auto importsAcyclic = llvm::none_of(generated, [](auto &entry) { return entry->options.importCycle; });
+        if (modulesOfProgram && importsAcyclic)
+        {
+            auto generateProgram = [&](const std::vector<std::string> &classesReadByName) {
+                auto importsSharedLibrary = compileOptions.importsSharedLibrary;
+                module = nullptr;
+                compileOptions = importOptions;
+                compileOptions.classesReadByName = classesReadByName;
+                // (its warnings are said already)
+                compileOptions.disableWarnings = true;
+                auto generationTiming = compileTiming().nest("MLIR generation");
+                auto error = compileTypeScriptFileIntoMLIR(mlirContext, sourceMgr, module, compileOptions);
+                compileOptions.disableWarnings = importOptions.disableWarnings;
+                compileOptions.importsSharedLibrary = importsSharedLibrary;
+                return error;
+            };
+
+            if (auto error = generateReadElsewhere(module, importOptions, generated, generateProgram))
+            {
+                return error;
+            }
+        }
+
         // #1339: the facts of every module first, then the slots made null in each by them all
-        if (eraseUnreadSlots && llvm::none_of(generated, [](auto &entry) { return entry->options.importCycle; }))
+        if (eraseUnreadSlots && importsAcyclic)
         {
             llvm::SmallVector<mlir::ModuleOp> modules{*module};
             for (auto &entry : generated)

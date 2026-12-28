@@ -115,6 +115,11 @@ struct CompileOptions
     // or through another import, each after the ones it imports (canonical paths), and the
     // shared libraries imported, whose declarations the module was generated against.
     std::vector<std::string> sourceImports;
+    // Classes of this module another module of the program reads by name through a base of theirs (`x[key]` of an
+    // `any`, or by a key known at run time): their member tables get their keys, as if this module read them so
+    // (#2624). Only the driver knows, once it has generated every module (classesReadElsewhere): it then generates
+    // the module again, with these.
+    std::vector<std::string> classesReadByName;
     std::vector<std::string> sharedLibraryImports;
     // ...of them, those imported `@static` (not loaded at run time)
     std::vector<std::string> staticSharedLibraryImports;

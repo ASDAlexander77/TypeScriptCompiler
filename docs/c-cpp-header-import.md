@@ -60,10 +60,13 @@ exception. These cost time in real ports because nothing reports them:
   2, 4 or 8 bytes, else by a pointer to a copy and through a hidden result pointer; on AArch64
   a record of up to four floats or doubles in floating-point registers, another of up to 16
   bytes in one or two 64-bit registers, else by a pointer; on WebAssembly a one-field record as
-  its field, else by a pointer to a copy. This holds for a function declared at the top level
+  its field, else by a pointer to a copy; on 32-bit ARM (soft-float, Android's armeabi-v7a) as
+  words, a result over 4 bytes through a hidden pointer; on 32-bit x86 on the stack, a result of
+  1, 2, 4 or 8 bytes in registers under MSVC, any other (on Linux and Android every one) through a
+  hidden pointer. This holds for a function declared at the top level
   with `declare function` and called by name. Its fields can be integers, pointers, `f32` and
-  `f64`. On any other target (32-bit x86, 32-bit ARM), and for a call through the function's
-  value, it is a compile error rather than a wrong call.
+  `f64`. On any other target (Windows on ARM, MinGW on 32-bit x86), and for a call through the
+  function's value, it is a compile error rather than a wrong call.
 
 So "integration with C libraries" reduces to one missing piece: **automatically
 generating the `.d.ts` (or in-memory) declarations from headers** — a bindings
