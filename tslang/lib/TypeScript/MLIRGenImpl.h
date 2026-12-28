@@ -186,6 +186,7 @@ class MLIRGenImpl
           overwriteLoc(mlir::UnknownLoc::get(builder.getContext())),
           generatedNodesAnchor(mlir::UnknownLoc::get(builder.getContext()))
     {
+        sourceMgrHandler.said = compileOptions.saidDiagnostics;
         setCompileOptions(builder.getContext(), compileOptions);
 
         rootNamespace = currentNamespace = std::make_shared<NamespaceInfo>();

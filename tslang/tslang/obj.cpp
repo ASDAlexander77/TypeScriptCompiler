@@ -21,6 +21,7 @@
 
 #include "llvm/TargetParser/Host.h"
 #include "llvm/Support/ToolOutputFile.h"
+#include "llvm/Support/Path.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/TargetSelect.h"
 #include "llvm/Support/PrettyStackTrace.h"
@@ -700,6 +701,21 @@ static void joinGlobalConstructors(llvm::Module &module, int order)
     list->eraseFromParent();
 }
 
+// The .dwo file of a module: `path` for the program's own, `a-one.dwo` for `a.dwo` and the module `one` it imports. All
+// of them wrote the one file, and the last module's debug information was all that was left (#2650)
+static std::string moduleDwoPath(llvm::StringRef path, const CompileOptions &compileOptions)
+{
+    if (path.empty() || compileOptions.dwoModuleName.empty())
+    {
+        return path.str();
+    }
+
+    llvm::SmallString<256> modulePath(llvm::sys::path::parent_path(path));
+    llvm::sys::path::append(modulePath, llvm::sys::path::stem(path) + "-" + compileOptions.dwoModuleName +
+                                            llvm::sys::path::extension(path));
+    return modulePath.str().str();
+}
+
 int dumpObjOrAssembly(int argc, char **argv, enum Action emitAction, std::string outputFile, mlir::ModuleOp module, CompileOptions &compileOptions)
 {
     registerMLIRDialects(module);
@@ -832,10 +848,13 @@ int dumpObjOrAssembly(int argc, char **argv, enum Action emitAction, std::string
     std::unique_ptr<llvm::ToolOutputFile> DwoOut;
     if (!SplitDwarfOutputFile.empty()) {
         std::error_code EC;
-        DwoOut = std::make_unique<llvm::ToolOutputFile>(SplitDwarfOutputFile, EC, llvm::sys::fs::OF_None);
+        auto dwoPath = moduleDwoPath(SplitDwarfOutputFile, compileOptions);
+        // (the name the object has for it)
+        Target->Options.MCOptions.SplitDwarfFile = moduleDwoPath(SplitDwarfFile, compileOptions);
+        DwoOut = std::make_unique<llvm::ToolOutputFile>(dwoPath, EC, llvm::sys::fs::OF_None);
         if (EC)
         {
-            llvm::WithColor::error(llvm::errs(), "tslang") << EC.message() << SplitDwarfOutputFile << "\n";
+            llvm::WithColor::error(llvm::errs(), "tslang") << EC.message() << ": " << dwoPath << "\n";
             return -1;
         }
     }

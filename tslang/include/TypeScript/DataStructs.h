@@ -12,6 +12,8 @@
 #include <string>
 #include <vector>
 
+class SaidDiagnostics;
+
 // -mm=own, --own-fallback: what inference does where it cannot prove a move or a borrow.
 enum class OwnFallback
 {
@@ -54,7 +56,8 @@ struct CompileOptions
     // exception-handling feature), its landing pads made funclets by WasmExceptionPass
     bool wasmExceptions = false;
     // a wasm program (not Emscripten) that starts threads: its memory is imported and shared, which
-    // the host's workers instantiate the module with (set when the module calls tslang_thread_spawn)
+    // the host's workers instantiate the module with (set when the module calls tslang_thread_spawn; the link looks in
+    // the other objects, exe.cpp)
     bool wasmThreads = false;
     bool isExecutable;
     bool isDLL;
@@ -181,7 +184,8 @@ struct CompileOptions
     // constructors are made one, of this priority (obj.cpp, joinGlobalConstructors). 0: each keeps its own
     int constructorOrder = 0;
     // how deep the module's imports of source modules go (MLIRGenImpl::importDepthOf): 0 with none. Found only for
-    // --emit=obj and asm (findImportDepth), whose object runs its top-level code by it
+    // --emit=obj and asm (findImportDepth), whose object runs its top-level code by it, and for the modules compiled
+    // with a program an object is given to (#2649)
     bool findImportDepth = false;
     int importDepth = 0;
     // -mm=own, a program build (plan own-whole-program-facts Task 3): the driver compiled every module of the program
@@ -192,6 +196,11 @@ struct CompileOptions
     // Not null: the diagnostics the passes report are written here, not printed - a module the JIT cache may compile
     // again once what it imports is compiled, whose first errors may not be its last (TSLANG 259)
     std::string *heldPassDiagnostics = nullptr;
+    // Not null: what generating the program's other files printed, not printed again (DiagnosticHelper.h, #2646)
+    std::shared_ptr<SaidDiagnostics> saidDiagnostics;
+    // --split-dwarf-output, --emit=exe and dll: goes in the .dwo file's name, one file for each module the program
+    // imports (moduleDwoPath, #2650). Empty for the program's own module.
+    std::string dwoModuleName;
 
     // Whether the Boehm runtime has to be present. Only `gc` needs it: it is the model whose
     // reclamation *is* the collector. `rc` frees through the reference counts it maintains and

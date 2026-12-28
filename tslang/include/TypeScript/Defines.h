@@ -1094,5 +1094,8 @@
 // runs after the modules it imports whichever order the objects are linked in; below the orders of --emit=exe
 #define IMPORTER_OBJECT_CONSTRUCTOR_ORDER 40000
 #define PROGRAM_CONSTRUCTOR_ORDER 60000
+// --emit=exe and dll with such an object given (--obj): the modules it may import, compiled with the program, from here
+// in turn, below it (#2649)
+#define FIRST_IMPORT_BEFORE_OBJECT_CONSTRUCTOR_ORDER 30000
 
 #endif // DEFINES_H_

@@ -97,8 +97,32 @@ static std::string withCodeAtEnd(llvm::StringRef text)
     return rest;
 }
 
+bool SaidDiagnostics::first(mlir::Diagnostic &diag)
+{
+    if (!diag.getLocation()->findInstanceOf<mlir::FileLineColLoc>())
+    {
+        return true;
+    }
+
+    std::string key;
+    llvm::raw_string_ostream os(key);
+    os << static_cast<int>(diag.getSeverity()) << " " << diag.getLocation() << " " << diag.str();
+    for (auto &note : diag.getNotes())
+    {
+        os << "\n" << note.getLocation() << " " << note.str();
+    }
+
+    std::lock_guard<std::mutex> lock(mutex);
+    return said.insert(key).second;
+}
+
 void SourceMgrDiagnosticHandlerEx::emit(mlir::Diagnostic &diag)
 {
+    if (said && !said->first(diag))
+    {
+        return;
+    }
+
     // names as the program has them, not with their module (withoutModuleNames)
     auto text = diag.str();
     auto shown = withCodeAtEnd(::typescript::withoutModuleNames(text));

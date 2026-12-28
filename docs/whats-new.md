@@ -1,5 +1,16 @@
 # What's new
 
+- `--emit=exe` and `--emit=dll` remove the object files they make in the temporary folder, after the link and when the
+  build fails: each build left one per module there (#2648). For an Apple target with `--di` those of a finished build
+  stay, as the debugger reads the debug information from them.
+- A module given as an object (`--emit=obj`, then `--obj=two.obj`) runs its top-level code after that of the modules it
+  imports when they are compiled with the program, and before that of those that import it: it ran before them all, and
+  read values not made yet (#2649).
+- `--emit=jit`: an error in a file that several files of the program import is printed once, not for each of them (#2646).
+- A wasm program that starts a thread only in a module it imports, or in an object given with `--obj`, is linked with a
+  shared memory under `--opt` too (#2651).
+- `--split-dwarf-output=a.dwo`: a module the program imports has a file of its own, `a-one.dwo` for `one.ts`. All of them
+  wrote the one file, and only the last one's debug information was left (#2650).
 - **An executable that throws, or indexes an array, compiles faster**: what reads an error held in an `any` by key is taken
   from the default library, not compiled again in every program. One `throw`: 1.08 s -> 0.40 (`--emit=exe --opt
   --opt_level=3`, Windows, best of 5). **The default library has to be built again with this version to benefit**; with an
