@@ -13206,13 +13206,21 @@ foreach(mm gc rc none own)
     tslang_add_test(NAME test-jit-00array_spread_order-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_spread_order.ts")
     tslang_add_test(NAME test-compile-00array_spread_order-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_spread_order.ts")
     # ...and in a `case`; an exception through many frames that give something back (Windows' stack); what a braced case
-    # declares is its own (#2615)
+    # declares is its own (#2615); a string or an array as an interface with a length (#2622)
     foreach(alpha171_test 00switch_case_spread_call 00throw_through_many_frames 00switch_case_block_scope
-                         00any_number_of_object 00program_named_nan)
+                         00any_number_of_object 00program_named_nan 00length_of_interface_symbols)
         tslang_add_test(NAME test-jit-${alpha171_test}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${alpha171_test}.ts")
         tslang_add_test(NAME test-compile-${alpha171_test}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${alpha171_test}.ts")
     endforeach()
 endforeach()
+# ...whose class has no symbol starting with `.L`: private to the assembler, it has no entry in the object's table, and
+# link.exe refuses the object (#2622)
+add_test(NAME test-compile-no-assembler-private-names
+         COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=rc
+                 "${PROJECT_SOURCE_DIR}/test/tester/tests/00length_of_interface_symbols.ts" -o -)
+set_tests_properties(test-compile-no-assembler-private-names
+                     PROPERTIES PASS_REGULAR_EXPRESSION "ValueLength"
+                                FAIL_REGULAR_EXPRESSION "@\"\\.L;error:|Stack dump|Assertion failed")
 # a number of every kind as a key and as a value written through an `any` (#2619; -mm=own has no `x[k]` of an `any`)
 foreach(mm gc rc none)
     tslang_add_test(NAME test-jit-00any_number_kinds-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_number_kinds.ts")

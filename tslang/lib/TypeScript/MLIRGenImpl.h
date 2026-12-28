@@ -34655,6 +34655,14 @@ class MLIRGenImpl
                     auto identifier = node.as<Identifier>();
                     if (identifier->escapedText.size() > 3 && identifier->escapedText.substr(0, 3) == S("___"))
                     {
+                        // `.L...` is a name private to the assembler (ELF's prefix, LLVM's on Windows too): the symbols
+                        // of a class or a function so named get no entry in the object's table, and link.exe refuses the
+                        // sections they are in ("no symbol for COMDAT section", LNK1143, #2622)
+                        if (identifier->escapedText[3] == S('L'))
+                        {
+                            llvm::report_fatal_error("a compiler's helper is named '__L...', a name private to the assembler");
+                        }
+
                         identifier->escapedText = S(".") + identifier->escapedText.substr(3);
                     }
                     else if (isLibraryNameOfHelpers(identifier->escapedText))
