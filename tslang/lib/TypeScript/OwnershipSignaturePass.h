@@ -67,11 +67,13 @@ class OwnershipSignaturePass : public mlir::PassWrapper<OwnershipSignaturePass, 
     // imports), or a program's with no import cycle (--emit=exe compiles each module of a cycle by itself)
     // `programClosed`, `extendedOutside`: the module is part of a program the driver built whole, and these are the
     // classes of it another module extends (CompileOptions::programClosed, plan own-whole-program-facts Task 4)
+    // `declareObjectFacts`: the facts exported beside the declarations are all an object would say, not only the
+    // functions that destroy nothing: a module of the JIT cache, which another declares from them (#2627)
     explicit OwnershipSignaturePass(bool executable = false, std::string objectFactsSymbol = "", bool countsFallback = false,
                                     bool exportsClosed = false, bool programClosed = false,
-                                    const std::vector<std::string> &extendedOutside = {})
+                                    const std::vector<std::string> &extendedOutside = {}, bool declareObjectFacts = false)
         : executable(executable), objectFactsSymbol(std::move(objectFactsSymbol)), countsFallback(countsFallback),
-          exportsClosed(exportsClosed), programClosed(programClosed)
+          exportsClosed(exportsClosed), programClosed(programClosed), declareObjectFacts(declareObjectFacts)
     {
         for (auto &name : extendedOutside)
         {
@@ -81,6 +83,7 @@ class OwnershipSignaturePass : public mlir::PassWrapper<OwnershipSignaturePass, 
 
     bool executable = false;
     std::string objectFactsSymbol;
+    bool declareObjectFacts;
     bool countsFallback = false;
     bool exportsClosed = false;
     bool programClosed = false;

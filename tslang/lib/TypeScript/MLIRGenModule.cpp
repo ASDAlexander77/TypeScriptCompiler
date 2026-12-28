@@ -5683,7 +5683,13 @@ namespace mlirgen
 
         if (!ownFacts.empty())
         {
-            addImportedOwnNoDrops(ownFacts);
+            // (all that is known so far: what is not a name alone replaces what the module has)
+            if (declaredOwnFacts.find(ownFacts) == std::string::npos)
+            {
+                declaredOwnFacts += ownFacts;
+            }
+
+            addImportedOwnObjectFacts(compileOptions.importedOwnFacts + declaredOwnFacts);
         }
 
         for (auto &module : modules)

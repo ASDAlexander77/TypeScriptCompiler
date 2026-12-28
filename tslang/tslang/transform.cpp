@@ -317,7 +317,8 @@ int runMLIRPasses(mlir::MLIRContext &context, llvm::SourceMgr &sourceMgr, mlir::
                 // import cycle that --emit=exe would compile part by part (the JIT makes a cycle one module)
                 compileOptions.generateEntryPoint &&
                     (compileOptions.isJit || (compileOptions.isExecutable && !compileOptions.importCycle)),
-                compileOptions.programClosed, compileOptions.classesExtendedOutside));
+                compileOptions.programClosed, compileOptions.classesExtendedOutside,
+                /*declareObjectFacts=*/compileOptions.jitCache && compileOptions.compiledAsImport));
             // what the function passes below ask of the whole module, computed once, here, for them to
             // read: they run on several threads at once. The two nests are one adaptor (adjacent ones
             // merge), so it stays cached for both

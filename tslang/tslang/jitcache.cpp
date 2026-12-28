@@ -553,7 +553,9 @@ class JitUnitBuilder
 
             // The deferred files, compiled again: each module done now declared from what its object exports - its own
             // facts with it (TSLANG 259). Their errors, if any, are the ones said this time.
-            if (!failed && !deferred.empty())
+            // One that imports another waits for it (#2627): compiled again beside it, it was generated from its source
+            // once more, without its facts, and that time its errors were said.
+            while (!failed && !deferred.empty())
             {
                 auto declarations = cachedModules;
                 for (auto &[path, node] : nodes)
@@ -564,13 +566,27 @@ class JitUnitBuilder
                     }
                 }
 
-                auto retry = std::move(deferred);
-                deferred.clear();
-                deferredDiagnostics.clear();
-                for (auto &[path, isMain] : retry)
+                std::vector<Deferred> retry, waiting;
+                for (auto &file : deferred)
                 {
-                    LLVM_DEBUG(llvm::dbgs() << "JIT cache: " << path << " is compiled again, its imports declared\n";);
-                    schedule(path, isMain, /*useCache=*/false, &declarations);
+                    auto waits = llvm::any_of(deferred, [&](auto &other) {
+                        return other.path != file.path && llvm::is_contained(file.reached, other.path);
+                    });
+                    (waits ? waiting : retry).push_back(file);
+                }
+
+                // (each waits for another, an import cycle: all of them now)
+                if (retry.empty())
+                {
+                    retry.swap(waiting);
+                }
+
+                deferred = std::move(waiting);
+                for (auto &file : retry)
+                {
+                    LLVM_DEBUG(llvm::dbgs() << "JIT cache: " << file.path << " is compiled again, its imports declared\n";);
+                    deferredDiagnostics.erase(file.path);
+                    schedule(file.path, file.isMain, /*useCache=*/false, &declarations);
                 }
 
                 pool.wait();
@@ -757,8 +773,14 @@ class JitUnitBuilder
     // The -mm=own files whose compile failed while a module they import was generated from its source, which tells
     // ownership inference nothing of what its functions destroy: compiled again once every other file is done, those
     // modules declared from what their objects export, facts and all (TSLANG 259: `this.front.load()` of an imported
-    // `Front` ended a borrow of the caller's `this.device`). By path: is it the program's file, and the errors held.
-    std::vector<std::pair<std::string, bool>> deferred;
+    // `Front` ended a borrow of the caller's `this.device`). `reached`: every module it imports. By path, the errors held.
+    struct Deferred
+    {
+        std::string path;
+        bool isMain;
+        std::vector<std::string> reached;
+    };
+    std::vector<Deferred> deferred;
     std::map<std::string, std::string> deferredDiagnostics;
 
     // The file's manifest is there, by the same compiler, and what it was compiled from is the same: it is loaded
@@ -1103,7 +1125,7 @@ class JitUnitBuilder
                 // tried again once every other file is done (deferred)
                 if (result && !retryDeclarations && !node.heldDiagnostics.empty())
                 {
-                    deferred.push_back({path, isMain});
+                    deferred.push_back({path, isMain, node.manifest.reachedImports()});
                     deferredDiagnostics[path] = std::move(node.heldDiagnostics);
                     return;
                 }

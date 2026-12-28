@@ -35474,6 +35474,8 @@ class MLIRGenImpl
     // inside it. Unlike emittedFiles it survives discovery, so an import cycle (a imports b
     // imports a) stops instead of recursing until the stack overflows.
     llvm::StringSet<> filesInProgress;
+    // the own facts of the modules declared from what their objects export, as an object says them
+    std::string declaredOwnFacts;
     // how many imports deep the file being generated is: 0 for the module's own (CompileOptions::directImports)
     int importNesting = 0;
 
