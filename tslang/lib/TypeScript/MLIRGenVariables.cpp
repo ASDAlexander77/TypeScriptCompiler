@@ -602,6 +602,25 @@ namespace mlirgen
         takeOwnershipOfLocal(location, variableDeclarationInfo, genContext);
 
         auto varDecl = variableDeclarationInfo.createVariableDeclaration(location, genContext);
+
+        // A generator's variable is one field for all turns of a loop, and the closures made in the loop borrowed that field:
+        // each saw the last turn's value (`for (const x of a) fs.push(() => x)`, #2682). One that nothing changes once it is
+        // made is copied into the closure instead. (Not a value a closure could change in place, a tuple or a @value class's;
+        // -mm=own copies only what has no owner)
+        if (varDecl->getGeneratorField() && varDecl->getCaptureByReference() && !variableDeclarationInfo.needsIdentityStorage)
+        {
+            auto type = mth.stripOptionalType(varDecl->getType());
+            auto unionType = dyn_cast<mlir_ts::UnionType>(type);
+            auto types = unionType ? unionType.getTypes() : llvm::ArrayRef<mlir::Type>(type);
+            auto changedInPlace = llvm::any_of(types, llvm::IsaPred<mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::ValueType,
+                                                                    mlir_ts::ConstArrayType, mlir_ts::ConstArrayValueType>);
+            if (!changedInPlace
+                && (compileOptions.memoryModel != MemoryModelOwn || !mth.ownsHeapMemory(location, varDecl->getType()))
+                && generatorClosuresSeeOneValue(genContext.functionBody, variableDeclarationInfo.variableName.str()))
+            {
+                varDecl->setCaptureByValue();
+            }
+        }
         varDecl->functionName = declaredConstFunction.name;
         varDecl->functionLength = declaredConstFunction.length;
         varDecl->rejectedPromise = !declaredRejectedPromise.empty() && declaredRejectedPromise == variableDeclarationInfo.variableName;

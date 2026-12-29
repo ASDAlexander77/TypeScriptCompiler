@@ -929,6 +929,7 @@ namespace mlirgen
         carryGenContext.isLoopBodyScope = false;
         carryGenContext.labelledScopeLabel.clear();
         carryGenContext.isSwitchScope = false;
+        endSwitchHoisting(carryGenContext);
         carryGenContext.isUnwindCleanupScope = false;
         carryGenContext.isLoop = false;
         auto carryUsingVars = std::make_unique<SmallVector<ts::VariableDeclarationDOM::TypePtr>>();

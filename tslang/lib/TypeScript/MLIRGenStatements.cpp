@@ -1048,8 +1048,90 @@ namespace mlirgen
         return result;
     }
 
+    // `{ const f = () => n; const n = 7; f(); }`: the function is made after the `n` it reads (it was "can't resolve name: n",
+    // #2683). Making one does nothing else, so it can stand behind the declaration when nothing up to there names it. In
+    // a function's own body the declaration is hoisted instead (declareFunctionVars)
+    void MLIRGenImpl::moveClosuresAfterWhatTheyRead(NodeArray<Statement> &statements)
+    {
+        auto names = [](Node node, const std::string &name) {
+            auto found = false;
+            ts::visitPreorder(node, [&](Node inner) {
+                found |= inner == SyntaxKind::Identifier && MLIRHelper::getName(inner.as<Identifier>()) == name;
+                return !found;
+            });
+            return found;
+        };
+
+        // (from the last: a function that reads another one moves behind it after that one has moved)
+        for (auto index = static_cast<int>(statements.size()) - 2; index >= 0; index--)
+        {
+            auto statement = statements[index];
+            std::string made;
+            if (statement == SyntaxKind::FunctionDeclaration && statement.as<FunctionDeclaration>()->name)
+            {
+                made = MLIRHelper::getName(statement.as<FunctionDeclaration>()->name);
+            }
+            else if (statement == SyntaxKind::VariableStatement)
+            {
+                auto list = statement.as<VariableStatement>()->declarationList;
+                if ((list->flags & NodeFlags::BlockScoped) == NodeFlags::None || list->declarations.size() != 1)
+                {
+                    continue;
+                }
+
+                auto declaration = list->declarations.front();
+                if (declaration->name != SyntaxKind::Identifier
+                    || (declaration->initializer != SyntaxKind::ArrowFunction && declaration->initializer != SyntaxKind::FunctionExpression))
+                {
+                    continue;
+                }
+
+                made = MLIRHelper::getName(declaration->name);
+            }
+            else
+            {
+                continue;
+            }
+
+            auto last = index;
+            for (auto later = index + 1; later < static_cast<int>(statements.size()); later++)
+            {
+                if (statements[later] != SyntaxKind::VariableStatement
+                    || (statements[later].as<VariableStatement>()->declarationList->flags & NodeFlags::BlockScoped) == NodeFlags::None)
+                {
+                    continue;
+                }
+
+                for (auto declaration : statements[later].as<VariableStatement>()->declarationList->declarations)
+                {
+                    if (declaration->name == SyntaxKind::Identifier
+                        && MLIRGenImpl::closureNames(statement, MLIRHelper::getName(declaration->name)))
+                    {
+                        last = later;
+                    }
+                }
+            }
+
+            auto used = false;
+            for (auto between = index + 1; between <= last && !used; between++)
+            {
+                used = names(statements[between], made);
+            }
+
+            if (last > index && !used)
+            {
+                std::rotate(statements.begin() + index, statements.begin() + index + 1, statements.begin() + last + 1);
+            }
+        }
+    }
+
     mlir::LogicalResult MLIRGenImpl::mlirGen(ts::Block blockAST, const GenContext &genContext, int skipStatements)
     {
+        if (skipStatements == 0 && genContext.parentBlockContext != nullptr)
+        {
+            moveClosuresAfterWhatTheyRead(blockAST->statements);
+        }
+
         if (skipStatements == 0)
         {
             hoistNestedMixins(blockAST->statements);
@@ -1183,6 +1265,7 @@ namespace mlirgen
         genContextUsing.labelledScopeLabel.clear();
         // nor the switch's, when this block is a case's
         genContextUsing.isSwitchScope = false;
+        endSwitchHoisting(genContextUsing);
         genContextUsing.isUnwindCleanupScope = false;
         genContextUsing.isLoop = false;
         stopHoistingAtLoopBody(genContext, genContextUsing);
@@ -1241,6 +1324,7 @@ namespace mlirgen
         auto tryOp = builder.create<mlir_ts::TryOp>(location);
 
         GenContext tryGenContext(genContext);
+        endSwitchHoisting(tryGenContext);
         tryGenContext.allocateScopeOwnedVarsOutsideOfOperation = true;
         tryGenContext.currentOperation = tryOp;
         // The copy stands for the scope it was made from, which may be a `try`'s finally guard (a
@@ -2998,6 +3082,7 @@ namespace mlirgen
         branchContext.isLoop = false;
         branchContext.labelledScopeLabel.clear();
         branchContext.isSwitchScope = false;
+        endSwitchHoisting(branchContext);
         branchContext.isUnwindCleanupScope = false;
         stopHoistingAtLoopBody(genContext, branchContext);
 
@@ -3443,6 +3528,12 @@ namespace mlirgen
                                                        || !compileOptions.tracksOwnership()
                                                        || (compileOptions.isRefCounted() && !loopGenContext.allocateVarsInContextThis)
                                                        || ownStringCopy);
+                        // (a generator's that its closures take the value of: each has the iteration's without a copy, #2682)
+                        if (outer.second && outer.second->getGeneratorField() && !outer.second->getCaptureByReference())
+                        {
+                            continue;
+                        }
+
                         if (!outerRefType || !outer.second || !copied ||
                             (own && assignedInBody && !mth.isValueType(outerRefType.getElementType())))
                         {
@@ -4543,6 +4634,7 @@ namespace mlirgen
         labelledContext.labelledScopeLabel = label;
         labelledContext.isLoopBodyScope = false;
         labelledContext.isSwitchScope = false;
+        endSwitchHoisting(labelledContext);
         labelledContext.isUnwindCleanupScope = false;
 
         auto usingVars = std::make_unique<SmallVector<ts::VariableDeclarationDOM::TypePtr>>();
@@ -5343,6 +5435,199 @@ namespace mlirgen
         return found;
     }
 
+    // Yes when nothing but its declaration, or the step of the `for` that declares it, assigns `name`, and every closure
+    // that names it stands behind its declaration, in the scope of it: one made before (`const g = () => x; const x = 1;`),
+    // a function declaration, which is made where its block begins, and a function that calls itself see it later.
+    // The names are compared as text; a "no" leaves the closure with the field.
+    bool MLIRGenImpl::generatorClosuresSeeOneValue(Node functionBody, const std::string &name)
+    {
+        if (!functionBody || !closureNames(functionBody, name))
+        {
+            return false;
+        }
+
+        auto isName = [&](Node node) {
+            return node == SyntaxKind::Identifier && MLIRHelper::getName(node.as<Identifier>()) == name;
+        };
+
+        // (`x`, or in the pattern of `[x, y] = ...`)
+        std::function<bool(Node)> targets = [&](Node target) {
+            target = stripParentheses(target.as<Expression>());
+            if (target != SyntaxKind::ArrayLiteralExpression && target != SyntaxKind::ObjectLiteralExpression)
+            {
+                return isName(target);
+            }
+
+            auto found = false;
+            ts::VisitorAST names([&](Node node) { found |= isName(node); });
+            names.visit(target);
+            return found;
+        };
+
+        auto hasParameter = [&](Node function) {
+            auto found = false;
+            ts::FuncT<> each = [&](Node child) -> Node {
+                if (child == SyntaxKind::Parameter)
+                {
+                    SmallVector<std::string> names;
+                    collectBindingPatternNames(child.as<ParameterDeclaration>()->name, names);
+                    found |= isName(child.as<ParameterDeclaration>()->name) || llvm::is_contained(names, name);
+                }
+
+                return undefined;
+            };
+            ts::ArrayFuncT<> eachOf = [&](NodeArray<Node> array) -> Node {
+                for (auto child : array)
+                {
+                    each(child);
+                }
+
+                return undefined;
+            };
+            ts::forEachChild(function, each, eachOf);
+            return found;
+        };
+
+        // (a parameter of the name hides it, and the `x` of `p.x` is a property's)
+        auto reads = [&](Node function) {
+            auto found = false;
+            std::set<int> properties;
+            ts::visitPreorder(function, [&](Node node) {
+                if (node == SyntaxKind::PropertyAccessExpression)
+                {
+                    properties.insert(node.as<PropertyAccessExpression>()->name->pos.pos);
+                }
+
+                found |= isName(node) && !properties.count(node->pos.pos);
+                return !found && !hasParameter(node);
+            });
+            return found;
+        };
+
+        auto seesOne = true;
+        // the scopes around the node visited: is `name` declared in it by now?
+        llvm::SmallVector<bool, 8> declared{false};
+        std::function<void(Node)> visit;
+        ts::FuncT<> visitNode = [&](Node child) -> Node {
+            visit(child);
+            return undefined;
+        };
+        ts::ArrayFuncT<> visitArray = [&](NodeArray<Node> array) -> Node {
+            for (auto child : array)
+            {
+                visit(child);
+            }
+
+            return undefined;
+        };
+        visit = [&](Node node) {
+            if (!node || !seesOne)
+            {
+                return;
+            }
+
+            switch ((SyntaxKind)node)
+            {
+            case SyntaxKind::ArrowFunction:
+            case SyntaxKind::FunctionExpression:
+            case SyntaxKind::MethodDeclaration:
+            case SyntaxKind::GetAccessor:
+            case SyntaxKind::SetAccessor:
+            case SyntaxKind::Constructor:
+            case SyntaxKind::ClassExpression:
+                if (hasParameter(node))
+                {
+                    return;
+                }
+
+                if (!llvm::is_contained(declared, true) && reads(node))
+                {
+                    seesOne = false;
+                    return;
+                }
+
+                break;
+            case SyntaxKind::FunctionDeclaration:
+            case SyntaxKind::ClassDeclaration:
+                if (reads(node))
+                {
+                    seesOne = false;
+                    return;
+                }
+
+                break;
+            case SyntaxKind::VariableDeclaration: {
+                auto declaration = node.as<VariableDeclaration>();
+                visit(declaration->name);
+                visit(declaration->initializer);
+                SmallVector<std::string> names;
+                collectBindingPatternNames(declaration->name, names);
+                declared.back() = declared.back() || isName(declaration->name) || llvm::is_contained(names, name);
+                return;
+            }
+            case SyntaxKind::BinaryExpression: {
+                auto binary = node.as<BinaryExpression>();
+                seesOne = !ts::isAssignmentOperator(binary->operatorToken) || !targets(binary->left);
+                break;
+            }
+            case SyntaxKind::PrefixUnaryExpression: {
+                auto unary = node.as<PrefixUnaryExpression>();
+                seesOne = (unary->_operator != SyntaxKind::PlusPlusToken && unary->_operator != SyntaxKind::MinusMinusToken)
+                          || !targets(unary->operand);
+                break;
+            }
+            case SyntaxKind::PostfixUnaryExpression:
+                seesOne = !targets(node.as<PostfixUnaryExpression>()->operand);
+                break;
+            case SyntaxKind::ForOfStatement: {
+                auto initializer = node.as<ForOfStatement>()->initializer;
+                seesOne = initializer == SyntaxKind::VariableDeclarationList || !targets(initializer);
+                break;
+            }
+            case SyntaxKind::ForInStatement: {
+                auto initializer = node.as<ForInStatement>()->initializer;
+                seesOne = initializer == SyntaxKind::VariableDeclarationList || !targets(initializer);
+                break;
+            }
+            default:
+                break;
+            }
+
+            auto opensScope = node == SyntaxKind::Block || node == SyntaxKind::CaseBlock || node == SyntaxKind::CatchClause ||
+                              node == SyntaxKind::ForStatement || node == SyntaxKind::ForOfStatement ||
+                              node == SyntaxKind::ForInStatement;
+            if (opensScope)
+            {
+                declared.push_back(false);
+            }
+
+            if (node == SyntaxKind::ForStatement)
+            {
+                auto forStatement = node.as<ForStatement>();
+                visit(forStatement->initializer);
+                visit(forStatement->condition);
+                // the step gives the next turn a variable of its own
+                if (!declared.back() || closureNames(forStatement->incrementor, name))
+                {
+                    visit(forStatement->incrementor);
+                }
+
+                visit(forStatement->statement);
+            }
+            else
+            {
+                ts::forEachChild(node, visitNode, visitArray);
+            }
+
+            if (opensScope)
+            {
+                declared.pop_back();
+            }
+        };
+        visit(functionBody);
+        return seesOne;
+    }
+
     // -mm=own, `throw e` of a generator's variable (mlirGen(ThrowStatement)): may the throw take what `e` holds, leaving
     // the variable a number? Yes when nothing can read it afterwards: the throw is in no `try` of the generator, which
     // it then ends, or the generator names `e` nowhere else but to assign it (`e = x`, its declaration) and no loop
@@ -6119,6 +6404,7 @@ namespace mlirgen
         auto tryOp = builder.create<mlir_ts::TryOp>(location);
 
         GenContext tryGenContext(genContext);
+        endSwitchHoisting(tryGenContext);
         // TODO: why do I need to allocate variables outside of "try" block?
         // well - short answer: to get access to vars in nested blocks for example 'cleanup'
         tryGenContext.allocateScopeOwnedVarsOutsideOfOperation = true;

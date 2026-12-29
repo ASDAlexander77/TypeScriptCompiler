@@ -2509,6 +2509,23 @@ class MLIRGenImpl
         return mlir::success();
     }
 
+    // A scope in a switch's case (a block, a loop's body, a `try`, a labelled statement): its variables are its own and
+    // stand where it does. Only the variables the cases share stand in front of the switch: there, one of a block was
+    // one variable for all turns of a loop in the case (`case 1: for (...) { let d = i; fs.push(() => d); }`, #2681),
+    // and its cell was given back by no other case (#2680).
+    static void endSwitchHoisting(GenContext &body)
+    {
+        // (a generator's locals are fields of its object, and what the frame holds has to dominate its resume points)
+        if (!body.allocateVarsOutsideOfOperation || body.generatorSwitchOperation)
+        {
+            return;
+        }
+
+        body.allocateVarsOutsideOfOperation = false;
+        body.allocateScopeOwnedVarsOutsideOfOperation = false;
+        body.currentOperation = nullptr;
+    }
+
     // Whether an exception out of a scope opened in this context lands on a TryOp's landing pad
     // in this function: some scope between here and the function is a TryOp's body.
     // A loop's body, made without a TryOp of its own: its locals are not hoisted out in front of a
@@ -5939,6 +5956,12 @@ class MLIRGenImpl
 
     // Does a function inside `node` name `name`? Compared as text: a "yes" too many costs a local.
     static bool closureNames(Node node, const std::string &name);
+
+    static void moveClosuresAfterWhatTheyRead(NodeArray<Statement> &statements);
+
+    // Does a closure of the generator with this body see the variable `name` as it is where the closure is made, always?
+    // Then it takes a copy (#2682)
+    bool generatorClosuresSeeOneValue(Node functionBody, const std::string &name);
 
     // Is the code being generated in the body of the TryOp that owned locals are hoisted in front of, not in its
     // catch clause or `finally`? Only the body has a cleanup region, which sees nothing declared in the body.
@@ -9619,9 +9642,16 @@ class MLIRGenImpl
     {
         auto text = print(access);
         std::string place;
+        auto inText = false;
         for (size_t index = 0; index < text.size(); index++)
         {
-            auto next = index + 1 < text.size() ? text[index + 1] : '\0';
+            // (a key's text, `m["a?.b"].c`, is not a chain)
+            if (text[index] == '"')
+            {
+                inText = !inText;
+            }
+
+            auto next = index + 1 < text.size() && !inText ? text[index + 1] : '\0';
             if (text[index] == '?' && next == '.')
             {
                 // (`a?.[0]` is `a[0]`)
@@ -10836,7 +10866,8 @@ class MLIRGenImpl
             llvm::copy_if(unionType.getTypes(), std::back_inserter(members), [&](mlir::Type member) {
                 return !isFalse(member) && !isa<mlir_ts::NullType, mlir_ts::UndefinedType>(member);
             });
-            if (!members.empty() && (llvm::any_of(unionType.getTypes(), isFalse) || isOptionalOfNullable(exprEval)))
+            if (!members.empty() && (llvm::any_of(unionType.getTypes(), isFalse)
+                                     || (exprVal == SyntaxKind::PropertyAccessExpression && isOptionalOfNullable(exprEval))))
             {
                 auto truthyType = members.size() == 1 ? members.front() : getUnionType(members);
                 if (!inverse)
@@ -11127,6 +11158,14 @@ class MLIRGenImpl
         // a guard to a type tslang computed as `never` (`this is State<C> & { value: V }`, an intersection it can't
         // express) is not a test that nothing passes: it narrows nothing, rather than the value to nothing
         if (isa<mlir_ts::NeverType>(typePredicateType.getElementType()))
+        {
+            return mlir::success();
+        }
+
+        // nor is one to a union with `any` in it, which every value is of (the default library's reduce asks whether an
+        // element is of the accumulator's type: `(acc: any, k) => acc?.[k]` from an `{ a: 1 }`)
+        if (auto unionType = dyn_cast<mlir_ts::UnionType>(mth.stripOptionalType(typePredicateType.getElementType()));
+            unionType && llvm::any_of(unionType.getTypes(), llvm::IsaPred<mlir_ts::AnyType>))
         {
             return mlir::success();
         }

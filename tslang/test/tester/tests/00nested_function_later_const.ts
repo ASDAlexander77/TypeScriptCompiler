@@ -19,6 +19,23 @@ function deeper(k: number): number {
 }
 
 // a name of its own is not the one outside
+// ...and in a block of the function (#2683)
+function inBlocks(k: number): number {
+    let r = 0;
+    for (let i = 0; i < k; i++) {
+        const a = () => b() + 1;
+        const b = () => n * 2;
+        function c(): number { return n + m; }
+        const n = i + 1;
+        const m = 10;
+        r = r * 100 + a() + c();
+    }
+
+    if (k == 2) { function later() { return late; } const late = 7; r += later(); }
+    switch (k) { case 2: { const s = () => t; const t = k * 3; r += s(); } }
+    return r;
+}
+
 function shadowed(): number {
     function f(value: number): number { return value + 1; }
     const value = 40;
@@ -39,5 +56,6 @@ function main() {
         assert(text() == "q13", "again");
     }
 
+    assert(inBlocks(2) == 1430, "in blocks");
     print("done.");
 }

@@ -3,6 +3,8 @@
 - **A field narrowed by a test and then given another value is read as what it holds**: `if (typeof o.p === "string") {
   o.p = 5; print(o.p); }` crashed, the number taken for the address of a text; the same for a write in a branch or a loop,
   and for one of `o` (#2670). After `if (this.p === null) { this.p = make(); this.p.x }` it is narrowed to what it was given.
+- **A closure made in a loop inside a `switch`'s case has the variables of its own turn**: `case 1: for (const x of [4, 5, 6])
+  fs.push(() => x);` gave `6,6,6` (#2681). The same in a generator, for a variable that is not assigned again (#2682).
 - An element of a tuple or an array is narrowed by a test, as a field is: `if (t[1] !== null) t[1][0]` (#2676). A test of `a.b?.c` or `a.b!.c` narrows
   `a.b.c` (#2679).
 - **A `for await` left early closes its iterator**, and so does a `for...of` whose body awaits: the `finally` of a
@@ -30,7 +32,8 @@
 - `-mm=own`: `const before = text; for (...) text = text + "z"; print(before)` compiles inside a `try` as it does outside
   one (#2669).
 - `new Map(otherMap)` and `new Set(otherSet)` compile (#2663).
-- A function declared in another one reads a `const` declared after it (#2662).
+- A function declared in another one reads a `const` declared after it (#2662); in a nested block one, an arrow function too,
+  does as well (#2683).
 - `anyValue + true` is a text or a number, as in JavaScript: it was NaN, or an error (#2661).
 - A static field with a written type whose initializer calls what is declared after it (`static value: number = C.make();
   static make() { ... }`) is set: it stayed 0, and the call did not run (#2656).
