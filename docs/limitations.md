@@ -1,0 +1,156 @@
+# Limits, and differences from Node
+
+tslang compiles TypeScript to native code. Most everyday TypeScript gives the output Node gives, but it
+is not a drop-in replacement for Node or for `tsc`. This page lists what is missing and what behaves
+differently, so you can check your program against it first.
+
+Every entry was run on 2026-12-29 with a build of `main` (`2a08da9b1`, Windows x64, `-mm=gc` unless it
+says otherwise) and compared with Node 26. An entry with an issue number is a bug, not a decision; other open bugs are in
+the [issue tracker](https://github.com/ASDAlexander77/TypeScriptCompiler/issues).
+
+**Read these first.** They change results, and most give no message:
+
+1. [A variable that starts as a whole number is a 32-bit integer](#numbers): write `: number`.
+2. [Reading an array past its end is not checked](#arrays).
+3. [Strings are measured in UTF-8 bytes](#strings), not UTF-16 units.
+4. [An `async` function runs on through an `await` of a value that is ready](#async).
+5. [A missing `return` and some other type errors are not reported](#type-checking): run `tsc --noEmit --strict` too.
+
+## Numbers
+
+A variable, field, array or parameter with no written type that starts as a whole number is a 32-bit
+integer (`s32`), not a `number`:
+
+| Code | Node | tslang |
+| --- | --- | --- |
+| `let s = 0; s += 0.5;` | `0.5` | `0` (warning 20553) |
+| `const o = { n: 0 }; o.n = 0.5;` | `0.5` | `0`, no warning |
+| `class X { a = 1 }`, then `x.a = 2.5` | `2.5` | `2` (warning 20553) |
+| `const a = [1, 2]; a.push(2.5);` | `[1, 2, 2.5]` | `[1, 2, 2]`, no warning |
+| `function f(a = 1) { return a; }  f(2.5)` | `2.5` | `2`, no warning |
+| `let a = 100000; a * a` | `10000000000` | `1410065408` |
+| `let a = 1, z = 0; a % z` | `NaN` | the program ends |
+| `class X { a = 1 }` given to `interface I { a: number }` | works | compile error 20433 |
+
+Write the type and all of them give Node's result: `let s: number = 0`, `{ n: number }`, `a: number = 1`,
+`const a: number[] = [1, 2]`. Division always gives a fraction: `7 / 2` is `3.5`.
+
+- `typeof` of such an integer gives `"s32"`. The comparison `typeof x === "number"` is still true.
+- `bigint` is a 64-bit signed integer. A larger literal is a compile error; arithmetic past the end wraps
+  around, and `BigInt("...")` of a larger number gives the largest 64-bit one.
+
+## Arrays
+
+- **A read past the end, or at a negative index, is not checked.** It gives whatever is in memory there, or
+  crashes. So `const k = a[i]; if (k !== undefined)` does not protect you: compare `i` with `a.length`.
+  With [`--check-reads`](running.md#checking-array-reads---check-reads) such a read throws a `RangeError`.
+- A store at a negative index throws. A store past the end grows the array, as in Node.
+- There are no holes and no `undefined` in a `number[]`: the new elements of `new Array<number>(3)`, or of
+  `a[5] = 1` on an empty array, are `0`.
+- A typed array gives `0` past its end, not `undefined`.
+- **A tuple is a value, not a reference.** `const q = p; q[0] = 9` does not change `p`. A write that would be lost
+  like that is compile error 20895; copy with `[...p]` if you want a copy.
+
+## Strings
+
+- **`length`, `s[i]`, `slice`, `indexOf`, `charCodeAt` and `padEnd` count UTF-8 bytes.** For ASCII text there is
+  no difference. `"héllo😀".length` is `10`, in Node `7`. `for (const c of s)`, `[...s]` and
+  `Array.from(s)` give whole characters.
+- `s[i]` past the end is not `undefined` ([#2699](https://github.com/ASDAlexander77/TypeScriptCompiler/issues/2699)). Compare `i` with `s.length`, or use `s.at(i)` or `s.charAt(i)`,
+  which work as in Node.
+- A string cannot hold the character `"\0"`: it ends there.
+
+## Objects and classes
+
+- **There are no prototypes.** `Object.getPrototypeOf`, `Object.create(proto)`, and adding methods to
+  `Array.prototype` are compile errors.
+- **An object has the keys of its type.** A new key on `{ a: 1 }` held as `any` throws a `TypeError`. For keys
+  known only at run time use `Record<string, T>`, `Map`, or an empty `{}` typed `any`.
+- `Object.keys` follows the order of the declared type, not the order the literal was written in.
+- `Object.defineProperty` takes only a plain value, no getter or setter. `Proxy` does not exist.
+- `console.log` of a class instance prints `[object Object]`. Give the class a `toString()`.
+- A static field written through a subclass changes the base class's field.
+- A class declared inside a function has one set of static fields for the whole program, not one per call.
+- A field that a test narrowed is checked if a function was called since. If the call changed its type, reading it
+  throws a `TypeError`; Node reads the new value.
+- Decorators written as functions are a compile error, since they would never be called.
+- A program's class cannot have the name of a library class, such as `Map`.
+
+## Functions and generators
+
+- `arguments.length` counts the declared parameters that have a value. Extra arguments are not counted, nor is an
+  explicit `undefined`.
+- A function has `name` and `length`, but no `toString()`, and you cannot add properties to it.
+- `yield` inside a larger expression, and `yield` in a `catch` block, are compile errors. Assign it first:
+  `const y = yield 1; const x = 1 + y;`.
+- A `var` read before its line gives its type's empty value (`0` for an integer), not `undefined`.
+- `eval`, `new Function(...)` and `import()` do not exist: there is no compiler in the finished program.
+
+## Async
+
+- **`new Promise((resolve, reject) => ...)` and `Promise.withResolvers` are not supported**, so a callback API
+  cannot be wrapped in a promise. `async` functions, `then`, `catch`, `finally`, `Promise.all`, `race`,
+  `allSettled`, `resolve` and `reject`, `for await` and top-level `await` work.
+- **An `await` of a value that is ready does not pause the function.** The caller waits until the function
+  really has to:
+
+  ```ts
+  async function f(n: number) { console.log("a" + n); await Promise.resolve(); console.log("b" + n); }
+  f(1); f(2); console.log("sync");
+  // Node:   a1 a2 sync b1 b2
+  // tslang: a1 b1 a2 b2 sync
+  ```
+- An `async` function called without `await`, whose promise nobody keeps, throws at the call. In Node the caller goes on
+  and the error is an unhandled rejection. Write `await f()` or `f().catch(...)`.
+
+## Errors that end the program
+
+These throw something you can catch in Node. In tslang the process ends:
+
+- using a member of `null` or `undefined` that the types did not show, such as `map.get("x")!.v`
+  (use `map.get("x")?.v`)
+- running out of stack in a recursion that is too deep
+- `a % 0` of two integers, see [Numbers](#numbers) ([#2698](https://github.com/ASDAlexander77/TypeScriptCompiler/issues/2698))
+
+## Type checking
+
+tslang needs the types to generate code, and reports most type errors. It is not a full type checker. These compile
+and run, though `tsc --strict` refuses them:
+
+| Not reported | What happens |
+| --- | --- |
+| A path through a function that ends without `return` | the result is an arbitrary value ([#2700](https://github.com/ASDAlexander77/TypeScriptCompiler/issues/2700)) |
+| A `string \| null` result given to a `string` | the variable holds `null` |
+| Writing a `readonly` property | it is written |
+| `new` of an abstract class | the object is made |
+| A property the type does not have, in an object literal | it is ignored |
+
+**Run `tsc --noEmit --strict` on your sources as well.**
+
+## Modules and Node's library
+
+- `import` reads TypeScript, JSON and ES module `.js` files by relative path. **Packages from `node_modules`, Node's
+  modules (`"fs"`, `"timers/promises"`) and CommonJS (`require`, `module.exports`) are not supported.**
+- The [default library](https://github.com/ASDAlexander77/TypeScriptCompilerDefaultLib/) has a global `fs` (synchronous) and
+  `process` instead. In `process` they are functions: `process.argv()`, `process.platform()`,
+  `process.getEnv("PATH")`. There is no `process.exitCode`; call `process.exit(code)`. See
+  [process / fs](https://github.com/ASDAlexander77/TypeScriptCompilerDefaultLib/blob/main/docs/process-fs.md).
+- Not there: `Buffer`, `AbortController`, `EventTarget`, `crypto`, `Intl.PluralRules`.
+- `Intl.NumberFormat` ignores the language: `"de-DE"` prints `1,234.5`.
+- `localeCompare` ignores its language argument.
+
+## Memory models
+
+The entries above hold for every model. In addition:
+
+| Model | Limits |
+| --- | --- |
+| `-mm=rc` | Objects that refer to each other in a cycle are never freed ([why, and what to do](memory-models.md#reference-cycles-are-not-collected)). `WeakMap`, `WeakSet` and `WeakRef` need `-mm=gc`. |
+| `-mm=own` | Refuses programs whose ownership it cannot prove, so much ordinary TypeScript needs changes ([readiness](own-readiness.md), [rules](own-rules.md)). No reading of an `any` by key, no calling an `any`, no `setTimeout`, no `WeakMap` or `WeakSet`. |
+| `-mm=none` | Nothing is ever freed. |
+
+WebAssembly has no `-mm=gc`; see [WebAssembly](wasm.md).
+
+## Releases
+
+All releases are pre-releases (`v0.0-pre-alpha`). There is no stable version yet, and a new one can change behaviour.
