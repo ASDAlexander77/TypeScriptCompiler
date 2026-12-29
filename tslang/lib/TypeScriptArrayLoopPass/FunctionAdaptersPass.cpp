@@ -278,6 +278,8 @@ class Builder
     void defineSameFunction(Function *function)
     {
         auto *original = originalFunction();
+        // (with --di its declaration is given one, which only a function of the source has)
+        function->setSubprogram(nullptr);
         makeShared(function);
         function->addFnAttr(Attribute::NoUnwind);
         auto *entry = BasicBlock::Create(context, "entry", function);
