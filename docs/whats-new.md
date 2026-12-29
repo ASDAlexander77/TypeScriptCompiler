@@ -1,5 +1,8 @@
 # What's new
 
+- A static field with a written type whose initializer calls what is declared after it (`static value: number = C.make();
+  static make() { ... }`) is set: it stayed 0, and the call did not run (#2656).
+- `--emit=jit -mm=own`: the warnings of a file that imports a module not in the JIT cache yet are printed (#2657).
 - `--emit=exe` and `--emit=dll` remove the object files they make in the temporary folder, after the link and when the
   build fails: each build left one per module there (#2648). For an Apple target with `--di` those of a finished build
   stay, as the debugger reads the debug information from them.

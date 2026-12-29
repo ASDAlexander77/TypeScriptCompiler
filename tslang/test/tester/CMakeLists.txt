@@ -3721,7 +3721,7 @@ endforeach()
 # 161 (`"1.50" === 1.5` of a `number | string` is false), 133 (a rest parameter typed as a tuple) and
 # 114 (`arguments` with a rest or destructured parameter)
 foreach(issues_mm gc rc none own)
-    foreach(issue_test 00tslang_issue_108 00tslang_issue_147 00tslang_issue_161 00tslang_issue_133 00tslang_issue_114 00union_shape_reads 00union_first_field_tag 00union_classes_no_tag 00tslang_issue_165 00tslang_issue_166 00tslang_issue_167 00tslang_issue_168 00tslang_issue_169 00tslang_issue_171 00tslang_issue_191 00expando_function_properties 00ambient_module_import 00static_init_order 00tslang_issue_192 00tslang_issue_193 00narrowing_after_assign 00tslang_issue_194 00tslang_issue_195 00tslang_issue_196 00tslang_issue_197 00tslang_issue_198 00tslang_issue_199 00tslang_issue_200 00tslang_issue_201 00tslang_issue_202 00tslang_issue_204)
+    foreach(issue_test 00tslang_issue_108 00tslang_issue_147 00tslang_issue_161 00tslang_issue_133 00tslang_issue_114 00union_shape_reads 00union_first_field_tag 00union_classes_no_tag 00tslang_issue_165 00tslang_issue_166 00tslang_issue_167 00tslang_issue_168 00tslang_issue_169 00tslang_issue_171 00tslang_issue_191 00expando_function_properties 00ambient_module_import 00static_init_order 00static_init_calls_later 00tslang_issue_192 00tslang_issue_193 00narrowing_after_assign 00tslang_issue_194 00tslang_issue_195 00tslang_issue_196 00tslang_issue_197 00tslang_issue_198 00tslang_issue_199 00tslang_issue_200 00tslang_issue_201 00tslang_issue_202 00tslang_issue_204)
         tslang_add_test(NAME test-jit-${issue_test}-${issues_mm} COMMAND test-runner -jit -mm=${issues_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${issue_test}.ts")
         tslang_add_test(NAME test-compile-${issue_test}-${issues_mm} COMMAND test-runner -mm=${issues_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${issue_test}.ts")
     endforeach()
@@ -11808,6 +11808,12 @@ add_test(NAME test-jit-cache-error-once
                  "-DTSLANG=$<TARGET_FILE:tslang>"
                  "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/jit-cache-error-once"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/jit-cache-error-once.cmake")
+# Under own, the warnings of a file that imports a module not in the cache yet are said (#2657: jit-cache-warnings.cmake).
+add_test(NAME test-jit-cache-warnings
+         COMMAND ${CMAKE_COMMAND}
+                 "-DTSLANG=$<TARGET_FILE:tslang>"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/jit-cache-warnings"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/jit-cache-warnings.cmake")
 # What a file imports, changed, taken away or first there, and own's files compiled again in the order of their imports
 # (#2627, #2629-#2631: jit-cache-imports.cmake).
 foreach(case direct undeclared appeared deferred)
@@ -13089,6 +13095,17 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
                          "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
                          -P "${CMAKE_CURRENT_SOURCE_DIR}/sanitize-address.cmake")
         set_tests_properties(test-compile-${sanitize_model}-sanitize-address-throw-number-kinds PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+        # static fields whose initializers call what is declared later (#2656)
+        add_test(NAME test-compile-${sanitize_model}-sanitize-address-static-init-calls-later
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DSOURCE=${PROJECT_SOURCE_DIR}/test/tester/tests/00static_init_calls_later.ts"
+                         "-DMODEL=${sanitize_model}"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/sanitize-address-static-init-calls-later-${sanitize_model}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/sanitize-address.cmake")
+        set_tests_properties(test-compile-${sanitize_model}-sanitize-address-static-init-calls-later PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
         # a callback that captures, and throws through the functions that call it
         add_test(NAME test-compile-${sanitize_model}-sanitize-address-callback-captures-throws
                  COMMAND ${CMAKE_COMMAND}
