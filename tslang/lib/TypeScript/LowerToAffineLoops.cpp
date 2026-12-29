@@ -3399,6 +3399,8 @@ void AddTsAffineLegalOps(ConversionTarget &target)
     target.addLegalDialect<arith::ArithDialect>();
     target.addLegalDialect<cf::ControlFlowDialect>();
     target.addLegalDialect<func::FuncDialect>();
+    // (the integer a switch on a number is made of: mlirGenSwitchSelector)
+    target.addLegalOp<mlir::LLVM::FreezeOp>();
 
     // We also define the TypeScript dialect as Illegal so that the conversion will fail
     // if any of these operations are *not* converted. Given that we actually want

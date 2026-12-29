@@ -5740,10 +5740,31 @@ namespace mlirgen
             coveredSwitches.erase(switchNode);
         }
 
+        // the whole cases of a switch on a number
+        llvm::SmallDenseSet<int64_t> selectorValues;
+        mlir::Value switchSelector;
+        if (isa<mlir_ts::NumberType, mlir::Float64Type>(mth.stripLiteralType(switchValue.getType())))
+        {
+            for (auto literal : caseLiterals)
+            {
+                if (auto whole = wholeNumberOf(literal))
+                {
+                    selectorValues.insert(*whole);
+                }
+            }
+
+            if (!selectorValues.empty())
+            {
+                mlir::OpBuilder::InsertionGuard guard(builder);
+                builder.setInsertionPoint(switchOp);
+                switchSelector = mlirGenSwitchSelector(location, switchValue, selectorValues);
+            }
+        }
+
         // process without default
         for (int index = 0; index < clauses.size(); index++)
         {
-            if (mlir::failed(mlirGenSwitchCase(location, switchExpr, switchValue, clauses, index, mergeBlock,
+            if (mlir::failed(mlirGenSwitchCase(location, switchExpr, switchValue, switchSelector, selectorValues, clauses, index, mergeBlock,
                                                defaultBlock, pendingConditions, pendingBranches,
                                                previousConditionOrFirstBranchOp, safeCastLogic, switchGenContext)))
             {
