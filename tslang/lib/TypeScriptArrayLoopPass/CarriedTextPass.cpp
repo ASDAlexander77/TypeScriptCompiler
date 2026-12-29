@@ -53,6 +53,8 @@ struct Append
     Text *result = nullptr;
     // the copies of the source's characters to the start
     SmallVector<CallBase *, 2> copies;
+    // the copies of the source's characters further on in it: `s += s`
+    SmallVector<CallBase *, 2> copiesAgain;
     bool changed = false;
 };
 
@@ -89,6 +91,8 @@ class Web
     DenseMap<Value *, Text *> textOf;
     DenseMap<CallInst *, Append *> appendOf;
     SmallVector<Text *, 8> work;
+    // copies of all of a text to somewhere that is not the start of a new one
+    SmallVector<std::pair<Text *, CallBase *>, 2> otherCopies;
     bool whole = true;
 
   public:
@@ -118,6 +122,21 @@ class Web
         if (!whole || appends.empty() || texts.size() > MAX_TEXTS || appends.size() > MAX_APPENDS)
         {
             return false;
+        }
+
+        for (auto [text, call] : otherCopies)
+        {
+            auto *to = call->getArgOperand(copyOf(call)->to);
+            while (auto *address = dyn_cast<GetElementPtrInst>(to))
+            {
+                to = address->getPointerOperand();
+            }
+
+            auto *append = appendOf.lookup(dyn_cast<CallInst>(to));
+            if (append && append->source == text)
+            {
+                append->copiesAgain.push_back(call);
+            }
         }
 
         for (auto &append : appends)
@@ -230,9 +249,15 @@ class Web
     void copyFrom(Text *text, Value *from, CallBase *call, const Copy &copy, bool wholeText)
     {
         text->points.push_back(call);
-        auto *block = wholeText ? blockOf(call->getArgOperand(copy.to)) : nullptr;
-        if (!block || !isLengthOf(call->getArgOperand(copy.count), from))
+        if (!wholeText || !isLengthOf(call->getArgOperand(copy.count), from))
         {
+            return;
+        }
+
+        auto *block = blockOf(call->getArgOperand(copy.to));
+        if (!block)
+        {
+            otherCopies.push_back({text, call});
             return;
         }
 
@@ -521,8 +546,9 @@ class Web
             auto after = reached(here, def->getParent());
             for (auto *point : text->points)
             {
-                // (its own copies of the source's characters: taken out where the block is the source's)
-                if (append && text.get() == append->source && is_contained(append->copies, point))
+                // (its own copies of the source's characters: taken out, or read from the new text, where the block is the source's)
+                if (append && text.get() == append->source
+                    && (is_contained(append->copies, point) || is_contained(append->copiesAgain, point)))
                 {
                     continue;
                 }
@@ -611,6 +637,14 @@ class Web
             auto operand = copyOf(copy)->count;
             auto *count = copy->getArgOperand(operand);
             copy->setArgOperand(operand, SelectInst::Create(copied, count, ConstantInt::get(count->getType(), 0), "", copy->getIterator()));
+        }
+
+        for (auto *copy : append.copiesAgain)
+        {
+            auto operand = copyOf(copy)->from;
+            builder.SetInsertPoint(copy);
+            auto *start = builder.CreatePtrAdd(either, builder.getInt64(HEADER_BYTES));
+            copy->setArgOperand(operand, builder.CreateSelect(copied, copy->getArgOperand(operand), start));
         }
 
         block->replaceAllUsesWith(either);
