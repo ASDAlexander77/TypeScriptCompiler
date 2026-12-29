@@ -3186,6 +3186,7 @@ namespace mlirgen
             SyntaxKind::SwitchStatement,
             SyntaxKind::ThrowStatement,
             SyntaxKind::TryStatement,
+            SyntaxKind::WithStatement,
             SyntaxKind::Block,
             SyntaxKind::DebuggerStatement
         };

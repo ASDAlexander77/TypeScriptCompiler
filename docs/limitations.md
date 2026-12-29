@@ -14,7 +14,7 @@ the [issue tracker](https://github.com/ASDAlexander77/TypeScriptCompiler/issues)
 2. [Reading an array past its end is not checked](#arrays).
 3. [Strings are measured in UTF-8 bytes](#strings), not UTF-16 units.
 4. [An `async` function runs on through an `await` of a value that is ready](#async).
-5. [A missing `return` and some other type errors are not reported](#type-checking): run `tsc --noEmit --strict` too.
+5. [Some type errors are not reported](#type-checking): run `tsc --noEmit --strict` too.
 
 ## Numbers
 
@@ -29,13 +29,15 @@ integer (`s32`), not a `number`:
 | `const a = [1, 2]; a.push(2.5);` | `[1, 2, 2.5]` | `[1, 2, 2]`, no warning |
 | `function f(a = 1) { return a; }  f(2.5)` | `2.5` | `2`, no warning |
 | `let a = 100000; a * a` | `10000000000` | `1410065408` |
-| `let a = 1, z = 0; a % z` | `NaN` | the program ends |
+| `let a = 1, z = 0; a %= z; a` | `NaN` | `0`: an integer can't hold `NaN` |
 | `class X { a = 1 }` given to `interface I { a: number }` | works | compile error 20433 |
 
 Write the type and all of them give Node's result: `let s: number = 0`, `{ n: number }`, `a: number = 1`,
 `const a: number[] = [1, 2]`. Division always gives a fraction: `7 / 2` is `3.5`.
 
 - `typeof` of such an integer gives `"s32"`. The comparison `typeof x === "number"` is still true.
+- `a % 0` is `NaN`, but `0` where an integer is stored, and for 64-bit integers (`s64`, `u64`, or a variable that
+  starts above 2147483647).
 - `bigint` is a 64-bit signed integer. A larger literal is a compile error; arithmetic past the end wraps
   around, and `BigInt("...")` of a larger number gives the largest 64-bit one.
 
@@ -56,8 +58,8 @@ Write the type and all of them give Node's result: `let s: number = 0`, `{ n: nu
 - **`length`, `s[i]`, `slice`, `indexOf`, `charCodeAt` and `padEnd` count UTF-8 bytes.** For ASCII text there is
   no difference. `"héllo😀".length` is `10`, in Node `7`. `for (const c of s)`, `[...s]` and
   `Array.from(s)` give whole characters.
-- `s[i]` past the end is not `undefined` ([#2699](https://github.com/ASDAlexander77/TypeScriptCompiler/issues/2699)). Compare `i` with `s.length`, or use `s.at(i)` or `s.charAt(i)`,
-  which work as in Node.
+- `s[i]` past the end is `undefined`, also in a `const c = s[i]`, but a place that holds a `string` cannot say so: in a
+  `let` that is assigned again, a field, or an element of a `string[]` it is `""`. Write `let c: string | undefined = s[i]`. And `s[i] === ""` is `true` there, in Node `false`.
 - A string cannot hold the character `"\0"`: it ends there.
 
 ## Objects and classes
@@ -111,7 +113,6 @@ These throw something you can catch in Node. In tslang the process ends:
 - using a member of `null` or `undefined` that the types did not show, such as `map.get("x")!.v`
   (use `map.get("x")?.v`)
 - running out of stack in a recursion that is too deep
-- `a % 0` of two integers, see [Numbers](#numbers) ([#2698](https://github.com/ASDAlexander77/TypeScriptCompiler/issues/2698))
 
 ## Type checking
 
@@ -120,7 +121,7 @@ and run, though `tsc --strict` refuses them:
 
 | Not reported | What happens |
 | --- | --- |
-| A path through a function that ends without `return` | the result is an arbitrary value ([#2700](https://github.com/ASDAlexander77/TypeScriptCompiler/issues/2700)) |
+| A path through an `async` function that ends without `return` (in any other function it is error 20900) | the promise gives an arbitrary value |
 | A `string \| null` result given to a `string` | the variable holds `null` |
 | Writing a `readonly` property | it is written |
 | `new` of an abstract class | the object is made |

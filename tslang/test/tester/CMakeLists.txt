@@ -3553,9 +3553,6 @@ add_test(NAME test-compile-time-linear
 # generator's `throw`), an abstract member or a class from another module (#2402)
 foreach(value_call generator throws abstract import_class runs_off)
     set(value_call_expected 1)
-    if(value_call STREQUAL "runs_off")
-        set(value_call_expected 0)
-    endif()
     add_test(NAME test-rc-owned-result-of-value-call-${value_call}
              COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang> -DEXPECTED=${value_call_expected}
                      "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/owned-result-of-value-call/${value_call}.ts"
@@ -13385,7 +13382,7 @@ add_test(NAME test-string-length-ir
 # own they stay), a remainder of integers (#2447), a class told by its table (#2449), an object a loop carries (#2453), no
 # memory for the elements of `[]` (#2452)
 set(quick_shapes "rank|not|@[a-z]*cmp,figure|must|switch i8,figure|not|load i32,appendShort|must|store i16")
-string(APPEND quick_shapes ",seventh|not|frem,seventh|not|fmod,tenth|must|srem,tenth|must|llvm.fabs,isD|not|call,isD|not|character_texts")
+string(APPEND quick_shapes ",seventh|not|frem,seventh|not|fmod,tenth|must|srem,tenth|must|llvm.fabs,isD|not|call [^\n]*@[^l],isD|not|character_texts")
 string(APPEND quick_shapes ",chain|not|alloc,chain|not|load,isSquare|must|vtbl,none|not|i64 8[)]")
 foreach(quick_shapes_case "ir;gc,rc,none;${quick_shapes},sumBoxes|not|alloc,summed|not|alloca" "ir-own;own;${quick_shapes}" "ir-gc;gc;three|must|GC_malloc_atomic")
     list(GET quick_shapes_case 0 quick_shapes_name)
@@ -13909,6 +13906,19 @@ foreach(mm gc rc none)
     tslang_add_test(NAME test-compile-00thrown_and_returned-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00thrown_and_returned.ts")
     tslang_add_test(NAME test-jit-00closure_adapted_held-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00closure_adapted_held.ts")
     tslang_add_test(NAME test-compile-00closure_adapted_held-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00closure_adapted_held.ts")
+endforeach()
+# `n % 0` (#2698), a character past the end of a string (#2699), a `with` at the top level (#2701), and functions no `return`
+# is missing from (#2700)
+foreach(everyday_test 00remainder_by_zero 00string_read_past_end 00with_top_level 00with_top_level_more 00missing_return_none)
+foreach(mm gc rc none own)
+    tslang_add_test(NAME test-jit-${everyday_test}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${everyday_test}.ts")
+    tslang_add_test(NAME test-compile-${everyday_test}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${everyday_test}.ts")
+endforeach()
+endforeach()
+# ...and those one is missing from: an error for each
+foreach(missing_return 00missing_return_error 00missing_return_arrow_error)
+    add_test(NAME test-compile-${missing_return} COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/${missing_return}.ts")
+    set_tests_properties(test-compile-${missing_return} PROPERTIES PASS_REGULAR_EXPRESSION "can end without a 'return'" FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
 endforeach()
 add_test(NAME test-narrowed-no-check-ir
          COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>

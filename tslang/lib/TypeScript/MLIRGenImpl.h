@@ -5147,9 +5147,11 @@ class MLIRGenImpl
 
     mlir::LogicalResult adjustGlobalVariableType(mlir::Location location, struct VariableDeclarationInfo &variableDeclarationInfo, const GenContext &genContext)
     {
-        // (a character is held as a string, as a `let`'s is: `const c = s[0];` was read as the first byte of its address)
+        // (a character is held as it is, for `c === undefined` to tell that there was none; one that may be missing, of a
+        // pattern, as a string)
         if (variableDeclarationInfo.isConst
             && (variableDeclarationInfo.typeProvided == TypeProvided::Yes
+                || isa<mlir_ts::CharType>(variableDeclarationInfo.type)
                 || mth.characterAsString(variableDeclarationInfo.type) == variableDeclarationInfo.type))
         {
             // Same const-array widening as adjustLocalVariableType, for a module-level
@@ -5186,6 +5188,12 @@ class MLIRGenImpl
 
         auto actualType = variableDeclarationInfo.typeProvided == TypeProvided::Yes
             ? type : mth.characterAsString(mth.wideStorageType(type));
+
+        // (a `const` beside top-level code is made as a `var`, and read by the type it has as a `const`, above)
+        if (isa<mlir_ts::CharType>(type) && variableDeclarationInfo.varClass.writtenOnce && !variableDeclarationInfo.varClass.exportedConst)
+        {
+            actualType = type;
+        }
 
         // an exported `const` is stored as a `let` but never assigned: a string literal keeps its literal type, as in
         // TypeScript - `{ kind: KA, method(a) {...} }` for a union told apart by `kind` picks the member it names (TSLANG 193)
@@ -8498,6 +8506,8 @@ class MLIRGenImpl
 
     mlir::LogicalResult mlirGenFunctionCaptures(mlir::Location location, FunctionPrototypeDOM::TypePtr funcProto, const GenContext &genContext);
 
+    mlir::LogicalResult checkReturnsAtEnd(FunctionLikeDeclarationBase functionAST, mlir::Type returnType, const GenContext &genContext);
+
     mlir::LogicalResult mlirGenFunctionBody(FunctionLikeDeclarationBase functionLikeDeclarationBaseAST,
                                             StringRef name, mlir_ts::FuncOp funcOp, FunctionPrototypeDOM::TypePtr funcProto,
                                             const GenContext &genContext);
@@ -9256,6 +9266,12 @@ class MLIRGenImpl
     // the switches with a case for every member of the union switched on, as found when each is generated: what follows one
     // is not reached when its cases all return (#2310)
     llvm::DenseSet<const void *> coveredSwitches;
+
+    // the statements that call a function returning `never`: what follows one is not reached
+    llvm::DenseSet<const void *> neverCalls;
+
+    // whether the statement being made calls one (not from a function written in it)
+    bool calledNever = false;
 
     // the helper function whose field of a type of the program is being cast (`<TYPE_FIELD_ALIAS0>d["users"]` of
     // `.unbox_interface`): cast as the program's own cast is - an array of objects JSON.parse made was read as one of the
@@ -12630,7 +12646,8 @@ class MLIRGenImpl
                 condition = V((*compared));
             }
             else if (MLIRTypeHelper::holdsValueType(switchValue.getType()) || MLIRTypeHelper::holdsValueType(caseValue.getType()) ||
-                isa<mlir_ts::UnionType>(switchValue.getType()))
+                isa<mlir_ts::UnionType>(switchValue.getType()) ||
+                (mayBeMissingCharacter(switchValue) && isa<mlir_ts::UndefinedType>(caseValue.getType())))
             {
                 auto compared = mlirGenBinaryValues(location, SyntaxKind::EqualsEqualsEqualsToken, switchValue, caseValue, genContext);
                 EXIT_IF_FAILED_OR_NO_VALUE(compared)
@@ -13376,6 +13393,11 @@ class MLIRGenImpl
 
             builder.setInsertionPointAfter(ifOp);
             return ifOp.getResult(0);
+        }
+
+        if (mayBeMissingCharacter(value))
+        {
+            return isMissingCharacter(location, value);
         }
 
         if (isNeverNullish(type))
@@ -17702,6 +17724,18 @@ class MLIRGenImpl
 
         if (leftExpressionValue.getType() != rightExpressionValue.getType())
         {
+            // `"x" + s[i]` past the end of s is "xundefined"
+            if (opCode == SyntaxKind::PlusToken)
+            {
+                for (auto *operand : {&leftExpressionValue, &rightExpressionValue})
+                {
+                    if (mayBeMissingCharacter(*operand))
+                    {
+                        CAST(*operand, location, getStringType(), characterOrUndefined(location, *operand), genContext);
+                    }
+                }
+            }
+
             // TODO: temporary hack
             if (isa<mlir_ts::CharType>(leftExpressionValue.getType()))
             {
@@ -18855,9 +18889,8 @@ class MLIRGenImpl
             // `%` of two integers is an integer remainder, and so is its result: through a number
             // (f64) a 64-bit value was wrong once it passed 2^53, and a narrower one, though exact,
             // was an fmod call and two conversions where one instruction does it (a hash modulo the
-            // length of a table, on every lookup of a Map). A zero divisor is then undefined, as
-            // integer division by zero is in C - a fault on x86, not the NaN a number gives - and so is
-            // the least value of a signed type `% -1`.
+            // length of a table, on every lookup of a Map). Of a divisor that may be zero the result is
+            // a number, NaN then (binaryOpLogic).
             // The type: an integer literal that fits takes the other operand's; otherwise the wider
             // one, and of two of a width the left one. A signed and an unsigned one that an s64
             // holds both of are done in s64, where neither changes its value.
@@ -19128,6 +19161,63 @@ class MLIRGenImpl
         return mlir::success();
     }
 
+    // `a % b` of two integers a number holds exactly, where b is not known to be other than zero
+    static bool remainderMayBeNaN(mlir::Value left, mlir::Value right)
+    {
+        // what was widened to be an operand of `%` (an s32 beside a u32: an s64)
+        auto isExactInNumber = [](mlir::Value value) {
+            auto intType = dyn_cast<mlir::IntegerType>(value.getType());
+            if (intType && intType.getWidth() > 32)
+            {
+                if (auto castOp = value.getDefiningOp<mlir_ts::CastOp>())
+                {
+                    intType = dyn_cast<mlir::IntegerType>(MLIRHelper::stripLiteralType(castOp.getIn().getType()));
+                }
+            }
+
+            return intType && intType.getWidth() <= 32;
+        };
+        if (!isa<mlir::IntegerType>(left.getType()) || !isa<mlir::IntegerType>(right.getType()) || !isExactInNumber(left)
+            || !isExactInNumber(right))
+        {
+            return false;
+        }
+
+        while (auto castOp = right.getDefiningOp<mlir_ts::CastOp>())
+        {
+            right = castOp.getIn();
+        }
+
+        auto constantOp = right.getDefiningOp<mlir_ts::ConstantOp>();
+        auto divisor = constantOp ? dyn_cast<mlir::IntegerAttr>(constantOp.getValue()) : mlir::IntegerAttr();
+        return !divisor || divisor.getValue().isZero();
+    }
+
+    // Is a character of a string missing, read past the string's end? It is NUL then (ElementRefOpLowering), which no
+    // text holds
+    mlir::Value isMissingCharacter(mlir::Location location, mlir::Value character, SyntaxKind opCode = SyntaxKind::EqualsEqualsEqualsToken)
+    {
+        auto nul = builder.create<mlir_ts::CastOp>(
+            location, getCharType(), builder.create<mlir_ts::ConstantOp>(location, builder.getI8Type(), builder.getI8IntegerAttr(0)));
+        return builder.create<mlir_ts::LogicalBinaryOp>(location, getBooleanType(), builder.getI32IntegerAttr((int)opCode),
+                                                        character, nul);
+    }
+
+    // a character that may be missing as the `string | undefined` it is
+    mlir::Value characterOrUndefined(mlir::Location location, mlir::Value character)
+    {
+        auto isThere = isMissingCharacter(location, character, SyntaxKind::ExclamationEqualsEqualsToken);
+        auto text = builder.create<mlir_ts::CastOp>(location, getStringType(), character);
+        return builder.create<mlir_ts::OptionalValueOp>(location, mlir_ts::OptionalType::get(getStringType()), text, isThere);
+    }
+
+    // a character read from a string by its index, in this expression or in the `const` it was put in
+    static bool mayBeMissingCharacter(mlir::Value value)
+    {
+        return isa<mlir_ts::CharType>(value.getType()) && !value.getDefiningOp<mlir_ts::CastOp>()
+               && !value.getDefiningOp<mlir_ts::ConstantOp>();
+    }
+
     mlir::Value binaryOpLogic(mlir::Location location, SyntaxKind opCode, mlir::Value leftExpressionValue,
                               mlir::Value rightExpressionValue, const GenContext &genContext)
     {
@@ -19217,9 +19307,15 @@ class MLIRGenImpl
                 }
             }
 
-            result = builder.create<mlir_ts::ArithmeticBinaryOp>(location, leftExpressionValue.getType(),
-                                                                 builder.getI32IntegerAttr((int)opCode),
-                                                                 leftExpressionValue, rightExpressionValue);
+            // the remainder of two integers by one that may be zero is a number: NaN by zero, as in JavaScript, which an
+            // integer can't say (the division was a fault, #2698). An integer where one is wanted (cast). Of 64-bit
+            // integers it stays one, 0 by zero: a number does not hold all of theirs
+            result = builder.create<mlir_ts::ArithmeticBinaryOp>(
+                location,
+                opCode == SyntaxKind::PercentToken && remainderMayBeNaN(leftExpressionValue, rightExpressionValue)
+                    ? mlir::Type(getNumberType())
+                    : leftExpressionValue.getType(),
+                builder.getI32IntegerAttr((int)opCode), leftExpressionValue, rightExpressionValue);
 
             // `>>>` yields an unsigned 32-bit value; left as a signless i32 it widened to a number
             // as signed, and `-1 >>> 0` read -1 instead of 4294967295
@@ -20548,6 +20644,13 @@ class MLIRGenImpl
             value = builder.create<mlir_ts::CastOp>(location, mlir::cast<mlir_ts::OptionalType>(optType).getElementType(), value);
         }
 
+        // `s?.[i]` past the end of the string
+        if (mayBeMissingCharacter(value))
+        {
+            return builder.create<mlir_ts::OptionalValueOp>(
+                location, optType, value, isMissingCharacter(location, value, SyntaxKind::ExclamationEqualsEqualsToken));
+        }
+
         return builder.create<mlir_ts::OptionalValueOp>(location, optType, value);
     }
 
@@ -21573,6 +21676,11 @@ class MLIRGenImpl
         {
             emitError(location) << TSLANG_CODE(20607) << "a function with a rest parameter of type 'never' can't be called";
             return mlir::failure();
+        }
+
+        if (isa_and_nonnull<mlir_ts::NeverType>(mth.getReturnTypeFromFuncRef(calledFuncType)))
+        {
+            calledNever = true;
         }
 
         if (mlir::failed(mlirGenPrepareCallOperands(location, operands, calledFuncType.getInputs(), calledFuncType.isVarArg(),
@@ -23969,6 +24077,13 @@ class MLIRGenImpl
         }
 
         auto otherType = otherValue.getType();
+        // `s[i] === undefined`: past the end of the string (#2699)
+        if (mayBeMissingCharacter(otherValue) && (isLoose || isa<mlir_ts::UndefinedType>(nullishType)))
+        {
+            return V(isMissingCharacter(location, otherValue, isNotEquals ? SyntaxKind::ExclamationEqualsEqualsToken
+                                                                           : SyntaxKind::EqualsEqualsEqualsToken));
+        }
+
         if (isNeverNullish(otherType))
         {
             return mlirGenBooleanValue(location, isNotEquals);

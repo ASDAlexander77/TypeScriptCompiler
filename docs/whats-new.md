@@ -1,5 +1,14 @@
 # What's new
 
+- **A function that can end without a `return` is an error** (20900) when its written type does not include `undefined`, as in
+  `tsc --strict` (TS2366): `function f(a: number): number { if (a > 0) return 1; }` gave `f(-1)` whatever was there (#2700).
+  A `switch` over every member of a union, `while (true)` and a call of a function that returns `never` need no `return`.
+- **`n % 0` of two integers is `NaN`**: it ended the program (#2698), as did `-2147483648 % -1`. The remainder of two integers
+  is a `number` unless the divisor is a constant other than 0; where an integer is wanted (an index, `| 0`, a variable of
+  integers) it is still one, and `0` by zero. So is that of 64-bit integers.
+- **`s[i]` past the end of a string is `undefined`** (#2699): `while (s[i] !== undefined) i++` ran on behind the string, and
+  printing `s[i]` there crashed under `-mm=rc`. A `string` variable, field or element given it holds `""`.
+- `with (o) { ... }` as the only statement of a file that runs crashed (#2701).
 - **`--check-reads`** (off by default) throws a `RangeError` where an array element is read past the array's end or at a
   negative index: `Invalid array index: element 3 read of an array of 3`. Without it such a read is not checked, as before:
   it gives what the memory there holds, or crashes. See [running.md](running.md).

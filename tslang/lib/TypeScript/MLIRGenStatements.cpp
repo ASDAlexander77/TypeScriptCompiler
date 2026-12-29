@@ -1914,6 +1914,7 @@ namespace mlirgen
             }
         }
 
+        MLIRValueGuard<bool> calledNeverGuard(calledNever, false);
         auto result = mlirGen(expressionStatementAST->expression, genContext);
         if (discarded)
         {
@@ -1921,6 +1922,11 @@ namespace mlirgen
         }
 
         EXIT_IF_FAILED(result)
+
+        if (expression == SyntaxKind::CallExpression && calledNever)
+        {
+            neverCalls.insert(static_cast<const void *>(Node(expressionStatementAST).operator->()));
+        }
 
         narrowByAssertionCall(expression, result.value, genContext);
 
@@ -5465,6 +5471,19 @@ namespace mlirgen
                 return hasNullCase;
             }
 
+            // every member of an enum
+            if (auto enumType = dyn_cast_if_present<mlir_ts::EnumType>(type))
+            {
+                auto values = enumValuesInOrder(enumType);
+                return !values.empty() && llvm::all_of(values, [&](mlir::Attribute value) { return llvm::is_contained(caseLiterals, value); });
+            }
+
+            if (isa_and_nonnull<mlir_ts::BooleanType>(type))
+            {
+                return llvm::is_contained(caseLiterals, mlir::Attribute(builder.getBoolAttr(true)))
+                    && llvm::is_contained(caseLiterals, mlir::Attribute(builder.getBoolAttr(false)));
+            }
+
             auto literalType = dyn_cast_if_present<mlir_ts::LiteralType>(type);
             return literalType && llvm::is_contained(caseLiterals, literalType.getValue());
         };
@@ -5691,6 +5710,24 @@ namespace mlirgen
         else
         {
             safeCastLogic = [&](Expression caseExpr, mlir::Value constVal) {};
+        }
+
+        // any other value (`switch (this.kind)`, `switch (next())`), and in an instance of a generic function: by its type
+        if (!coversEveryMember && everyCaseIsLiteral)
+        {
+            auto members = membersOf(switchValue.getType());
+            coversEveryMember = !members.empty() && llvm::all_of(members, isHandledByCase);
+            if (switchExpr == SyntaxKind::TypeOfExpression)
+            {
+                auto operand = stripParentheses(Node(switchExpr).as<TypeOfExpression>()->expression);
+                auto operandMembers = membersOf(evaluate(operand, switchGenContext));
+                coversEveryMember = !operandMembers.empty() && llvm::all_of(operandMembers, [&](mlir::Type member) {
+                    return !isa<mlir_ts::AnyType, mlir_ts::UnknownType>(member) && llvm::any_of(caseLiterals, [&](mlir::Attribute literal) {
+                        auto text = dyn_cast<mlir::StringAttr>(literal);
+                        return text && isTypeOfName(member, text.getValue().str());
+                    });
+                });
+            }
         }
 
         auto *switchNode = static_cast<const void *>(Node(switchStatementAST).operator->());
