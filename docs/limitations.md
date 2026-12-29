@@ -29,13 +29,15 @@ integer (`s32`), not a `number`:
 | `const a = [1, 2]; a.push(2.5);` | `[1, 2, 2.5]` | `[1, 2, 2]`, no warning |
 | `function f(a = 1) { return a; }  f(2.5)` | `2.5` | `2`, no warning |
 | `let a = 100000; a * a` | `10000000000` | `1410065408` |
-| `let a = 1, z = 0; a % z` | `NaN` | the program ends |
+| `let a = 1, z = 0; a %= z; a` | `NaN` | `0`: an integer can't hold `NaN` |
 | `class X { a = 1 }` given to `interface I { a: number }` | works | compile error 20433 |
 
 Write the type and all of them give Node's result: `let s: number = 0`, `{ n: number }`, `a: number = 1`,
 `const a: number[] = [1, 2]`. Division always gives a fraction: `7 / 2` is `3.5`.
 
 - `typeof` of such an integer gives `"s32"`. The comparison `typeof x === "number"` is still true.
+- `a % 0` is `NaN`, but `0` where an integer is stored, and for 64-bit integers (`s64`, `u64`, or a variable that
+  starts above 2147483647).
 - `bigint` is a 64-bit signed integer. A larger literal is a compile error; arithmetic past the end wraps
   around, and `BigInt("...")` of a larger number gives the largest 64-bit one.
 
@@ -111,7 +113,6 @@ These throw something you can catch in Node. In tslang the process ends:
 - using a member of `null` or `undefined` that the types did not show, such as `map.get("x")!.v`
   (use `map.get("x")?.v`)
 - running out of stack in a recursion that is too deep
-- `a % 0` of two integers, see [Numbers](#numbers) ([#2698](https://github.com/ASDAlexander77/TypeScriptCompiler/issues/2698))
 
 ## Type checking
 

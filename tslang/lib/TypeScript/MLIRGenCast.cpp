@@ -3160,6 +3160,18 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
 
         auto valueType = value.getType();
 
+        // `(a % b)` where an integer is wanted (an index, an operand of `|`, a variable of ints): the integer remainder, not
+        // a number made of it and read back (#2698). By zero it is 0, as NaN is there
+        if (auto remainder = value.getDefiningOp<mlir_ts::ArithmeticBinaryOp>();
+            remainder && isa<mlir::IntegerType, mlir::IndexType>(type) && isa<mlir_ts::NumberType>(valueType)
+            && (SyntaxKind)remainder.getOpCode() == SyntaxKind::PercentToken
+            && isa<mlir::IntegerType>(remainder.getOperand1().getType()))
+        {
+            auto whole = builder.create<mlir_ts::ArithmeticBinaryOp>(location, remainder.getOperand1().getType(), remainder.getOpCodeAttr(),
+                                                                     remainder.getOperand1(), remainder.getOperand2());
+            return cast(location, type, V(whole), genContext, disableStrictNullCheck);
+        }
+
         // a tuple's element that is the alias the tuple is in, held in a box (recursiveAliasTupleElement, #2223)
         if (auto body = MLIRTypeHelper::boxedAliasBody(type))
         {

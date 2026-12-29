@@ -18855,9 +18855,8 @@ class MLIRGenImpl
             // `%` of two integers is an integer remainder, and so is its result: through a number
             // (f64) a 64-bit value was wrong once it passed 2^53, and a narrower one, though exact,
             // was an fmod call and two conversions where one instruction does it (a hash modulo the
-            // length of a table, on every lookup of a Map). A zero divisor is then undefined, as
-            // integer division by zero is in C - a fault on x86, not the NaN a number gives - and so is
-            // the least value of a signed type `% -1`.
+            // length of a table, on every lookup of a Map). Of a divisor that may be zero the result is
+            // a number, NaN then (binaryOpLogic).
             // The type: an integer literal that fits takes the other operand's; otherwise the wider
             // one, and of two of a width the left one. A signed and an unsigned one that an s64
             // holds both of are done in s64, where neither changes its value.
@@ -19128,6 +19127,38 @@ class MLIRGenImpl
         return mlir::success();
     }
 
+    // `a % b` of two integers a number holds exactly, where b is not known to be other than zero
+    static bool remainderMayBeNaN(mlir::Value left, mlir::Value right)
+    {
+        // what was widened to be an operand of `%` (an s32 beside a u32: an s64)
+        auto isExactInNumber = [](mlir::Value value) {
+            auto intType = dyn_cast<mlir::IntegerType>(value.getType());
+            if (intType && intType.getWidth() > 32)
+            {
+                if (auto castOp = value.getDefiningOp<mlir_ts::CastOp>())
+                {
+                    intType = dyn_cast<mlir::IntegerType>(MLIRHelper::stripLiteralType(castOp.getIn().getType()));
+                }
+            }
+
+            return intType && intType.getWidth() <= 32;
+        };
+        if (!isa<mlir::IntegerType>(left.getType()) || !isa<mlir::IntegerType>(right.getType()) || !isExactInNumber(left)
+            || !isExactInNumber(right))
+        {
+            return false;
+        }
+
+        while (auto castOp = right.getDefiningOp<mlir_ts::CastOp>())
+        {
+            right = castOp.getIn();
+        }
+
+        auto constantOp = right.getDefiningOp<mlir_ts::ConstantOp>();
+        auto divisor = constantOp ? dyn_cast<mlir::IntegerAttr>(constantOp.getValue()) : mlir::IntegerAttr();
+        return !divisor || divisor.getValue().isZero();
+    }
+
     mlir::Value binaryOpLogic(mlir::Location location, SyntaxKind opCode, mlir::Value leftExpressionValue,
                               mlir::Value rightExpressionValue, const GenContext &genContext)
     {
@@ -19217,9 +19248,15 @@ class MLIRGenImpl
                 }
             }
 
-            result = builder.create<mlir_ts::ArithmeticBinaryOp>(location, leftExpressionValue.getType(),
-                                                                 builder.getI32IntegerAttr((int)opCode),
-                                                                 leftExpressionValue, rightExpressionValue);
+            // the remainder of two integers by one that may be zero is a number: NaN by zero, as in JavaScript, which an
+            // integer can't say (the division was a fault, #2698). An integer where one is wanted (cast). Of 64-bit
+            // integers it stays one, 0 by zero: a number does not hold all of theirs
+            result = builder.create<mlir_ts::ArithmeticBinaryOp>(
+                location,
+                opCode == SyntaxKind::PercentToken && remainderMayBeNaN(leftExpressionValue, rightExpressionValue)
+                    ? mlir::Type(getNumberType())
+                    : leftExpressionValue.getType(),
+                builder.getI32IntegerAttr((int)opCode), leftExpressionValue, rightExpressionValue);
 
             // `>>>` yields an unsigned 32-bit value; left as a signless i32 it widened to a number
             // as signed, and `-1 >>> 0` read -1 instead of 4294967295

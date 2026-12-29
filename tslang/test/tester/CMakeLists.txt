@@ -13910,6 +13910,13 @@ foreach(mm gc rc none)
     tslang_add_test(NAME test-jit-00closure_adapted_held-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00closure_adapted_held.ts")
     tslang_add_test(NAME test-compile-00closure_adapted_held-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00closure_adapted_held.ts")
 endforeach()
+# `n % 0` of integers (#2698)
+foreach(everyday_test 00remainder_by_zero)
+foreach(mm gc rc none own)
+    tslang_add_test(NAME test-jit-${everyday_test}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${everyday_test}.ts")
+    tslang_add_test(NAME test-compile-${everyday_test}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${everyday_test}.ts")
+endforeach()
+endforeach()
 add_test(NAME test-narrowed-no-check-ir
          COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
                  "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00narrowed_no_check_ir.ts"

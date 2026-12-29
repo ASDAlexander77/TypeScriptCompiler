@@ -7131,6 +7131,46 @@ struct ArithmeticBinaryOpLowering : public TsLlvmPattern<mlir_ts::ArithmeticBina
         return result;
     }
 
+    // `a % b` of integers. The division is a fault by zero, and of a type's least value by -1: it is made by 1 there, which
+    // leaves 0. By zero a result that is a number is NaN (#2698).
+    mlir::Value integerRemainder(mlir_ts::ArithmeticBinaryOp op, mlir::Value left, mlir::Value right,
+                                 ConversionPatternRewriter &rewriter) const
+    {
+        auto loc = op->getLoc();
+        auto intType = cast<mlir::IntegerType>(right.getType());
+        auto isUnsigned = op.getOperand1().getType().isUnsignedInteger();
+        auto constantOf = [&](int64_t value) -> mlir::Value {
+            return rewriter.create<arith::ConstantOp>(loc, rewriter.getIntegerAttr(intType, value));
+        };
+
+        mlir::Value divisor = right;
+        APInt known;
+        if (!matchPattern(right, m_ConstantInt(&known)) || known.isZero() || (!isUnsigned && known.isAllOnes()))
+        {
+            // 0, and -1 of a signed one: the two below 2 once 1 is added
+            mlir::Value faults = isUnsigned
+                ? rewriter.create<arith::CmpIOp>(loc, arith::CmpIPredicate::eq, right, constantOf(0)).getResult()
+                : rewriter.create<arith::CmpIOp>(loc, arith::CmpIPredicate::ult,
+                                                 rewriter.create<arith::AddIOp>(loc, right, constantOf(1)), constantOf(2)).getResult();
+            divisor = rewriter.create<arith::SelectOp>(loc, faults, constantOf(1), right);
+        }
+
+        mlir::Value remainder = isUnsigned ? rewriter.create<arith::RemUIOp>(loc, left, divisor).getResult()
+                                           : rewriter.create<arith::RemSIOp>(loc, left, divisor).getResult();
+        if (!isa<mlir_ts::NumberType>(op.getType()))
+        {
+            return remainder;
+        }
+
+        auto numberType = cast<mlir::FloatType>(getTypeConverter()->convertType(op.getType()));
+        mlir::Value number = isUnsigned ? rewriter.create<arith::UIToFPOp>(loc, numberType, remainder).getResult()
+                                        : rewriter.create<arith::SIToFPOp>(loc, numberType, remainder).getResult();
+        auto nan = rewriter.create<arith::ConstantOp>(
+            loc, rewriter.getFloatAttr(numberType, APFloat::getQNaN(numberType.getFloatSemantics())));
+        auto byZero = rewriter.create<arith::CmpIOp>(loc, arith::CmpIPredicate::eq, right, constantOf(0));
+        return rewriter.create<arith::SelectOp>(loc, byZero, nan, number);
+    }
+
     LogicalResult matchAndRewrite(mlir_ts::ArithmeticBinaryOp arithmeticBinaryOp, Adaptor transformed,
                                   ConversionPatternRewriter &rewriter) const final
     {
@@ -7195,6 +7235,13 @@ struct ArithmeticBinaryOpLowering : public TsLlvmPattern<mlir_ts::ArithmeticBina
                                                              transformed.getOperand2(), rewriter);
 
         case SyntaxKind::PercentToken:
+            if (isa<mlir::IntegerType>(transformed.getOperand1().getType()))
+            {
+                rewriter.replaceOp(arithmeticBinaryOp, integerRemainder(arithmeticBinaryOp, transformed.getOperand1(),
+                                                                       transformed.getOperand2(), rewriter));
+                return success();
+            }
+
             // the lowered operand is signless: an unsigned one (`u64 % u64`) takes the unsigned remainder
             if (arithmeticBinaryOp.getOperand1().getType().isUnsignedInteger())
             {
