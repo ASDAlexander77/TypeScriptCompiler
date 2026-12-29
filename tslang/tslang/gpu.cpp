@@ -5120,6 +5120,34 @@ llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &
         }
     }
 
+    // the check of a field that a test narrowed, read after a call (MLIRGen's checkStillNarrowed), throws on the CPU. The
+    // GPU throws nothing: a value of another type is a trap there, as a write past an array's end is
+    if (auto narrowedCheck = device->getFunction(".narrowed_check"); narrowedCheck && !narrowedCheck->isDeclaration())
+    {
+        for (auto *user : llvm::make_early_inc_range(narrowedCheck->users()))
+        {
+            if (auto invoke = llvm::dyn_cast<llvm::InvokeInst>(user); invoke && invoke->getCalledFunction() == narrowedCheck)
+            {
+                llvm::changeToCall(invoke);
+            }
+        }
+
+        narrowedCheck->deleteBody();
+        narrowedCheck->setLinkage(llvm::GlobalValue::InternalLinkage);
+        narrowedCheck->setDoesNotThrow();
+        auto &context = narrowedCheck->getContext();
+        auto *entry = llvm::BasicBlock::Create(context, "", narrowedCheck);
+        auto *isAnother = llvm::BasicBlock::Create(context, "", narrowedCheck);
+        auto *holds = llvm::BasicBlock::Create(context, "", narrowedCheck);
+        llvm::IRBuilder<> builder(entry);
+        builder.CreateCondBr(narrowedCheck->getArg(0), holds, isAnother);
+        builder.SetInsertPoint(isAnother);
+        builder.CreateIntrinsic(llvm::Intrinsic::trap, {});
+        builder.CreateBr(holds);
+        builder.SetInsertPoint(holds);
+        builder.CreateRetVoid();
+    }
+
     // -mm=rc on the GPU (stripCounts): before the calls are devirtualized, after, and before the kernel subset is
     // checked (a release a resolved, inlined or unrolled call reaches)
     auto stripCounts = [&]() {

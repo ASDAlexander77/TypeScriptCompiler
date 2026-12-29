@@ -231,6 +231,11 @@ namespace mlirgen
             (kind == SyntaxKind::MethodDeclaration || kind == SyntaxKind::Constructor ||
              kind == SyntaxKind::GetAccessor || kind == SyntaxKind::SetAccessor))
         {
+            if (kind == SyntaxKind::GetAccessor || kind == SyntaxKind::SetAccessor)
+            {
+                accessorNames.insert(MLIRHelper::getName(parametersContextAST->name));
+            }
+
             params.push_back(
                 std::make_shared<FunctionParamDOM>(THIS_NAME, genContext.thisType, loc(parametersContextAST)));
 
@@ -4450,6 +4455,9 @@ namespace mlirgen
 
         SymbolTableScopeT varScope(symbolTable);
         BoundRefCacheScopeT boundRefCacheScope(boundRefMaterializedCache);
+        // the body runs when it is called: a place narrowed around it may hold another value by then, and what the body
+        // calls is no call of the code around it (codeRunCount)
+        MLIRValueGuard<size_t> codeRunGuard(codeRunCount, codeRunCount + 1);
 
         // the labels around a function are not the body's to jump to
         auto outerLabels = std::move(activeLabels);
@@ -4852,6 +4860,7 @@ namespace mlirgen
 
         SymbolTableScopeT varScope(symbolTable);
         BoundRefCacheScopeT boundRefCacheScope(boundRefMaterializedCache);
+        MLIRValueGuard<size_t> codeRunGuard(codeRunCount, codeRunCount + 1);
 
         SmallVector<mlir::NamedAttribute> attrs;
         processFunctionAttributes(attrs, genContext);

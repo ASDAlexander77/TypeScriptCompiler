@@ -2515,6 +2515,7 @@ namespace mlirgen
         auto hasElse = !!ifStatementAST->elseStatement;
 
         // condition
+        markTestedCondition(ifStatementAST->expression);
         auto result = mlirGen(ifStatementAST->expression, genContext);
         EXIT_IF_FAILED(conditionHasValue(location, result))
         auto condValue = V(result);
@@ -2680,6 +2681,10 @@ namespace mlirgen
         llvm::SmallVector<std::pair<std::string, LoopWrite>> placeWrites;
         // the names `node` declares: a value made of one is not what the same name is outside it
         llvm::StringSet<> declared;
+        // whether it calls, constructs, awaits, yields or iterates, and the fields it reads or writes, any of which may be an
+        // accessor (codeRunCount)
+        bool calls = false;
+        llvm::StringSet<> fields;
     };
 
     // `node`'s children, in order, on a work list taken from its end
@@ -2820,12 +2825,23 @@ namespace mlirgen
             // `for (x of values)`, `for (x in o)`
             case SyntaxKind::ForOfStatement:
                 addTarget(current.as<ForOfStatement>()->initializer, LoopWrite());
+                found.calls = true;
                 break;
             case SyntaxKind::ForInStatement:
                 addTarget(current.as<ForInStatement>()->initializer, LoopWrite());
                 break;
             case SyntaxKind::VariableDeclaration:
                 collectNames(current.as<VariableDeclaration>()->name, [&](StringRef name) { found.declared.insert(name); });
+                break;
+            case SyntaxKind::CallExpression:
+            case SyntaxKind::NewExpression:
+            case SyntaxKind::TaggedTemplateExpression:
+            case SyntaxKind::AwaitExpression:
+            case SyntaxKind::YieldExpression:
+                found.calls = true;
+                break;
+            case SyntaxKind::PropertyAccessExpression:
+                found.fields.insert(MLIRHelper::getName(current.as<PropertyAccessExpression>()->name));
                 break;
             case SyntaxKind::Parameter:
                 collectNames(current.as<ParameterDeclaration>()->name, [&](StringRef name) { found.declared.insert(name); });
@@ -2849,12 +2865,413 @@ namespace mlirgen
     void MLIRGenImpl::unnarrowWrittenInLoop(mlir::Location location, std::initializer_list<Node> loopParts,
                                             const GenContext &genContext)
     {
+        // what a turn calls runs before all of the next one (codeRunCount)
+        if (llvm::any_of(loopParts, [&](Node part) { return part && runsCode(part); }))
+        {
+            codeRunCount++;
+        }
+
         if (genContext.allocateVarsInContextThis)
         {
             return;
         }
 
         widenWrittenNames(location, loopParts, genContext);
+    }
+
+    void MLIRGenImpl::CodeRunListener::notifyOperationInserted(mlir::Operation *op, mlir::OpBuilder::InsertPoint previous)
+    {
+        // (an op moved is not made anew)
+        if (previous.isSet())
+        {
+            return;
+        }
+
+        auto runsCode = isa<mlir::CallOpInterface>(op)
+            || isa<mlir_ts::AccessorOp, mlir_ts::ThisAccessorOp, mlir_ts::ThisIndirectAccessorOp, mlir_ts::ThisIndexAccessorOp,
+                   mlir_ts::ThisIndirectIndexAccessorOp, mlir_ts::BoundIndirectAccessorOp, mlir_ts::BoundIndirectIndexAccessorOp,
+                   mlir_ts::SymbolCallInternalOp, mlir_ts::CallInternalOp, mlir_ts::CallHybridInternalOp, mlir_ts::InvokeOp,
+                   mlir_ts::InvokeHybridOp, mlir_ts::YieldReturnValOp>(op)
+            || isa<mlir::async::AwaitOp, mlir::async::AwaitAllOp>(op);
+        if (runsCode)
+        {
+            count++;
+        }
+    }
+
+    bool MLIRGenImpl::isLiteralOrNullish(Expression expr)
+    {
+        expr = stripParentheses(expr);
+        switch ((SyntaxKind)expr)
+        {
+        case SyntaxKind::NullKeyword:
+        case SyntaxKind::TrueKeyword:
+        case SyntaxKind::FalseKeyword:
+        case SyntaxKind::NumericLiteral:
+        case SyntaxKind::StringLiteral:
+        case SyntaxKind::NoSubstitutionTemplateLiteral:
+            return true;
+        case SyntaxKind::Identifier:
+            return MLIRHelper::getName(expr.as<Identifier>()) == UNDEFINED_NAME;
+        default:
+            return false;
+        }
+    }
+
+    // `expr`, if it names a place, is asked about: compared, or `typeof` it. Nullish: whether it is null or undefined only,
+    // the rest being of the type it is narrowed to (`o.p ?? d`, `o.p?.m()`)
+    void MLIRGenImpl::markTested(Expression expr, TestedAs as)
+    {
+        expr = stripParentheses(expr);
+        if (expr == SyntaxKind::Identifier || expr == SyntaxKind::PropertyAccessExpression || expr == SyntaxKind::ElementAccessExpression)
+        {
+            // (the node is kept: its address is the key)
+            auto node = Node(expr);
+            testedPlaces.try_emplace(static_cast<const void *>(node.operator->()), node, as);
+        }
+    }
+
+    // the condition of an `if`, a loop, `?:` or `!`: the places it asks for their truth
+    void MLIRGenImpl::markTestedCondition(Expression condition)
+    {
+        SmallVector<Expression> work{condition};
+        while (!work.empty())
+        {
+            auto expr = work.pop_back_val();
+            if (!expr)
+            {
+                continue;
+            }
+
+            expr = stripParentheses(expr);
+            if (expr == SyntaxKind::BinaryExpression)
+            {
+                auto binary = expr.as<BinaryExpression>();
+                auto op = (SyntaxKind)binary->operatorToken;
+                if (op == SyntaxKind::AmpersandAmpersandToken || op == SyntaxKind::BarBarToken)
+                {
+                    work.push_back(binary->left);
+                    work.push_back(binary->right);
+                }
+
+                continue;
+            }
+
+            markTested(expr);
+        }
+    }
+
+    // Whether the place is read as it is declared, not as a test narrowed it: other code has run since, and what reads it
+    // asks what it holds now (`if (o.p !== null) { change(o); if (o.p === null) return; }`), or takes any value of the
+    // declared type.
+    bool MLIRGenImpl::readsAsDeclared(Node place, StringRef fieldTested, bool fieldIsAsked, mlir::Type declaredType,
+                                      const NarrowedPlaceType &narrowed, const GenContext &genContext)
+    {
+        if (narrowed.codeRunBefore == codeRunCount || readingToNarrow)
+        {
+            return false;
+        }
+
+        if (genContext.receiverType == declaredType)
+        {
+            return true;
+        }
+
+        // `o.s.kind`: a field every shape of `o.s` has, of one type, or one a test asks for
+        auto unionType = dyn_cast<mlir_ts::UnionType>(declaredType);
+        if (!fieldTested.empty() && unionType)
+        {
+            auto field = MLIRHelper::TupleFieldName(fieldTested, builder.getContext());
+            mlir::Type fieldType;
+            if (llvm::all_of(unionType.getTypes(), [&](mlir::Type member) {
+                    auto tupleType = dyn_cast<mlir_ts::TupleType>(mth.convertConstTupleTypeToTupleType(objectTypesAsTuples(member)));
+                    auto index = tupleType ? tupleType.getIndex(field) : -1;
+                    if (index < 0)
+                    {
+                        return false;
+                    }
+
+                    auto type = mth.stripLiteralType(tupleType.getType(index));
+                    fieldType = fieldType ? fieldType : type;
+                    return fieldIsAsked || fieldType == type;
+                }))
+            {
+                return true;
+            }
+        }
+
+        auto tested = place ? testedPlaces.find(static_cast<const void *>(place.operator->())) : testedPlaces.end();
+        if (tested == testedPlaces.end())
+        {
+            return false;
+        }
+
+        return tested->second.second == TestedAs::Any || getNonNullishType(declaredType) == narrowed.type;
+    }
+
+    // whether the union holds one of `members`; null where its tag does not say
+    mlir::Value MLIRGenImpl::unionHoldsAnyOf(mlir::Location location, mlir::Value value, mlir_ts::UnionType unionType,
+                                             ArrayRef<mlir::Type> members)
+    {
+        auto idOf = [&](mlir::Type member) {
+            return mth.isAnyFunctionType(member) ? 0 : TypeOfOpHelper::layoutIdOf(TypeOfOpHelper::typeOfBaseType(member));
+        };
+        auto countOf = [&](auto isAlike) { return llvm::count_if(unionType.getTypes(), isAlike); };
+        // (a class and a function by the kind of the tag, where the union has one of them)
+        SmallVector<std::pair<mlir::Type, bool>> asked;
+        for (auto member : members)
+        {
+            auto id = idOf(member);
+            if (id && countOf([&](mlir::Type other) { return idOf(other) == id; }) == 1)
+            {
+                asked.push_back({member, false});
+                continue;
+            }
+
+            auto isOnlyClass = isa<mlir_ts::ClassType>(member) && countOf([](mlir::Type other) { return isa<mlir_ts::ClassType>(other); }) == 1;
+            auto isOnlyFunction = mth.isAnyFunctionType(member) && countOf([&](mlir::Type other) { return mth.isAnyFunctionType(other); }) == 1;
+            if (!isOnlyClass && !isOnlyFunction)
+            {
+                return mlir::Value();
+            }
+
+            asked.push_back({member, true});
+        }
+
+        auto tag = builder.create<mlir_ts::GetTypeInfoFromUnionOp>(location, getStringType(), value);
+        mlir::Value holds;
+        for (auto [member, sameKind] : asked)
+        {
+            mlir::Value isMember = builder.create<mlir_ts::IsTypeTagOfOp>(location, getBooleanType(), tag, mlir::TypeAttr::get(member),
+                                                                          sameKind ? builder.getUnitAttr() : mlir::UnitAttr());
+            holds = holds ? builder.create<mlir_ts::LogicalBinaryOp>(
+                                location, getBooleanType(), builder.getI32IntegerAttr((int)SyntaxKind::BarBarToken), holds, isMember)
+                          : isMember;
+        }
+
+        return holds;
+    }
+
+    // Whether `value`, what a place holds now, is of the type a test narrowed the place to. No value where that can't be told
+    // (two members alike, a type that is no member of the declared one)
+    ValueOrLogicalResult MLIRGenImpl::holdsNarrowed(mlir::Location location, mlir::Value value, mlir::Type narrowedType,
+                                                    const GenContext &genContext)
+    {
+        auto unknown = ValueOrLogicalResult(mlir::success());
+        auto type = value.getType();
+        if (type == narrowedType)
+        {
+            return unknown;
+        }
+
+        auto instanceOf = [&](mlir_ts::ClassType classType) -> ValueOrLogicalResult {
+            auto classInfo = getClassInfoByFullName(classType.getName().getValue());
+            if (!classInfo || classInfo->isValue || isCppVTableClass(classType))
+            {
+                return unknown;
+            }
+
+            mlir::Value classRef = builder.create<mlir_ts::ClassRefOp>(
+                location, classType, mlir::FlatSymbolRefAttr::get(builder.getContext(), classType.getName().getValue()));
+            if (mayHoldClass(type))
+            {
+                return mlirGenInstanceOfMaybeClass(location, value, classRef, genContext);
+            }
+
+            if (isa<mlir_ts::AnyType>(type))
+            {
+                return mlirGenInstanceOfAny(location, value, classRef, genContext);
+            }
+
+            if (isa<mlir_ts::ClassType>(type) && !isCppVTableClass(type))
+            {
+                auto thisPtr = cast(location, getOpaqueType(), value, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(thisPtr)
+                return mlirGenInstanceOfOpaque(location, V(thisPtr), classRef, genContext);
+            }
+
+            return unknown;
+        };
+        auto narrowedClass = dyn_cast<mlir_ts::ClassType>(narrowedType);
+
+        if (isa<mlir_ts::AnyType>(type))
+        {
+            if (narrowedClass)
+            {
+                return instanceOf(narrowedClass);
+            }
+
+            if (isa<mlir_ts::NumberType, mlir_ts::StringType, mlir_ts::BooleanType, mlir_ts::BigIntType, mlir_ts::SymbolType>(narrowedType))
+            {
+                auto tag = builder.create<mlir_ts::TypeOfAnyOp>(location, getStringType(), value);
+                if (isa<mlir_ts::NumberType>(narrowedType))
+                {
+                    return isTagOfName(location, tag, "number");
+                }
+
+                return V(builder.create<mlir_ts::IsTypeTagOfOp>(location, getBooleanType(), tag, mlir::TypeAttr::get(narrowedType)));
+            }
+
+            return unknown;
+        }
+
+        if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(type))
+        {
+            auto narrowedOptional = dyn_cast<mlir_ts::OptionalType>(narrowedType);
+            auto innerNarrowed = narrowedOptional ? narrowedOptional.getElementType() : narrowedType;
+            auto hasValue = V(builder.create<mlir_ts::HasValueOp>(location, getBooleanType(), value));
+            if (optionalType.getElementType() == innerNarrowed)
+            {
+                return narrowedOptional ? unknown : ValueOrLogicalResult(hasValue);
+            }
+
+            // (zeros where there is none: no member's tag, a null object)
+            if (auto unionType = dyn_cast<mlir_ts::UnionType>(optionalType.getElementType()))
+            {
+                auto held = builder.create<mlir_ts::ValueOrDefaultOp>(location, unionType, value);
+                MLIRCodeLogicHelper mclh(builder, location, compileOptions);
+                auto canTell = true;
+                auto holds = mclh.conditionalValue(
+                    hasValue,
+                    [&]() -> ValueOrLogicalResult {
+                        auto inner = holdsNarrowed(location, held, innerNarrowed, genContext);
+                        EXIT_IF_FAILED(inner)
+                        canTell = !!inner.value;
+                        return canTell ? inner : ValueOrLogicalResult(V(mlirGenBooleanValue(location, true)));
+                    },
+                    [&](mlir::Type) -> ValueOrLogicalResult { return V(mlirGenBooleanValue(location, !!narrowedOptional)); });
+                EXIT_IF_FAILED(holds)
+                return !canTell && narrowedOptional ? unknown : holds;
+            }
+
+            return narrowedOptional ? unknown : ValueOrLogicalResult(hasValue);
+        }
+
+        if (auto unionType = dyn_cast<mlir_ts::UnionType>(type))
+        {
+            auto narrowedUnion = dyn_cast<mlir_ts::UnionType>(narrowedType);
+            auto isNarrowed = [&](mlir::Type member) {
+                return member == narrowedType || (narrowedUnion && llvm::is_contained(narrowedUnion.getTypes(), member));
+            };
+            SmallVector<mlir::Type> members;
+            SmallVector<mlir::Type> others;
+            for (auto member : unionType.getTypes())
+            {
+                (isNarrowed(member) ? members : others).push_back(member);
+            }
+
+            // (a type that is none of the members: a class derived from one, asked of the object)
+            if (members.size() != (narrowedUnion ? narrowedUnion.getTypes().size() : 1))
+            {
+                return narrowedClass ? instanceOf(narrowedClass) : unknown;
+            }
+
+            mlir::Type baseType;
+            if (!mth.isUnionTypeNeedsTag(location, unionType, baseType))
+            {
+                // `T | null`: the T's pointer
+                if (others.empty() || !llvm::all_of(others, [](mlir::Type other) { return isa<mlir_ts::NullType, mlir_ts::UndefinedType>(other); }))
+                {
+                    return narrowedClass ? instanceOf(narrowedClass) : unknown;
+                }
+
+                auto nullValue = builder.create<mlir_ts::NullOp>(location, getNullType());
+                return V(builder.create<mlir_ts::LogicalBinaryOp>(
+                    location, getBooleanType(), builder.getI32IntegerAttr((int)SyntaxKind::ExclamationEqualsEqualsToken), value, nullValue));
+            }
+
+            if (auto holds = unionHoldsAnyOf(location, value, unionType, members))
+            {
+                return holds;
+            }
+
+            if (auto holdsOther = unionHoldsAnyOf(location, value, unionType, others))
+            {
+                return mlirGenNot(location, holdsOther);
+            }
+
+            return narrowedClass ? instanceOf(narrowedClass) : unknown;
+        }
+
+        return narrowedClass ? instanceOf(narrowedClass) : unknown;
+    }
+
+    // A place a test narrowed, read after other code has run (a call, an accessor, an `await`), may hold a value of another type
+    // now: a TypeError (USER RULING on #2678). Read as the type it was narrowed to, a number was the address of a text. The
+    // check is a function's, which the optimizer inlines to a compare: a call the GPU's copy of the code drops
+    // (mlirGenArrayIndexCheck)
+    mlir::LogicalResult MLIRGenImpl::checkStillNarrowed(mlir::Location location, mlir::Value value, const NarrowedPlaceType &narrowed,
+                                                        const GenContext &genContext)
+    {
+        // (a type is asked for only: evaluate)
+        if (narrowed.codeRunBefore == codeRunCount || readingToNarrow || (tempModule && theModule == tempModule))
+        {
+            return mlir::success();
+        }
+
+        // (nor does the check run code that gives the place another)
+        MLIRValueGuard<size_t> codeRunGuard(codeRunCount);
+        auto holds = holdsNarrowed(location, value, narrowed.type, genContext);
+        EXIT_IF_FAILED(holds)
+        if (!holds.value)
+        {
+            return mlir::success();
+        }
+
+        auto funcName = ".narrowed_check";
+        if (!lookupModuleSymbol(funcName))
+        {
+            MLIRLocationGuard vgLoc(overwriteLoc);
+            overwriteLoc = location;
+            if (mlir::failed(parsePartialStatements(stows(
+                    "function __narrowed_check(holds: boolean) {\nif (!holds) "
+                    + throwTypeErrorSource("a value tested before a call is of another type after it") + "\n}\n"))))
+            {
+                return mlir::failure();
+            }
+
+            if (auto funcOp = lookupModuleSymbol<mlir_ts::FuncOp>(funcName))
+            {
+                funcOp.setPrivate();
+                funcOp->setAttr("internal_linkage", builder.getUnitAttr());
+                if (gpuProgram)
+                {
+                    funcOp->setAttr(GPU_DROPS_CALLS_ATTR_NAME, builder.getUnitAttr());
+                }
+            }
+        }
+
+        auto funcResult = resolveIdentifier(location, funcName, genContext);
+        if (!funcResult)
+        {
+            return mlir::failure();
+        }
+
+        SmallVector<mlir::Value, 4> operands{V(holds)};
+        auto result = mlirGenCallExpression(location, funcResult, {}, operands, genContext);
+        EXIT_IF_FAILED(result)
+        return mlir::success();
+    }
+
+    // whether `node` calls, constructs, awaits, yields, iterates, or reads or writes an accessor
+    bool MLIRGenImpl::runsCode(Node node)
+    {
+        auto found = loopWritesOf(node);
+        return found->calls || llvm::any_of(found->fields, [&](auto &field) { return accessorNames.contains(field.getKey()); });
+    }
+
+    std::shared_ptr<LoopWritesOfNode> MLIRGenImpl::loopWritesOf(Node part)
+    {
+        auto &cached = loopWritesCache[static_cast<const void *>(part.operator->())];
+        if (!cached.second)
+        {
+            stats.loopWriteWalks++;
+            cached.first = part;
+            cached.second = std::make_shared<LoopWritesOfNode>();
+            collectLoopWrites(part, *cached.second, [&](Node target) { return placeOf(target); });
+        }
+
+        return cached.second;
     }
 
     // Where control joins: after an `if`, a `switch`, a `try`, a block, the right side of `&&` and the like, and in a
@@ -2873,17 +3290,8 @@ namespace mlirgen
                 continue;
             }
 
-            auto &cached = loopWritesCache[static_cast<const void *>(part.operator->())];
-            if (!cached.second)
-            {
-                stats.loopWriteWalks++;
-                cached.first = part;
-                cached.second = std::make_shared<LoopWritesOfNode>();
-                collectLoopWrites(part, *cached.second, [&](Node target) { return placeOf(target); });
-            }
-
-            found.push_back(cached.second);
-            for (auto &[name, write] : cached.second->writes)
+            found.push_back(loopWritesOf(part));
+            for (auto &[name, write] : found.back()->writes)
             {
                 writes[name].push_back(write);
             }
@@ -3135,6 +3543,7 @@ namespace mlirgen
         builder.create<mlir_ts::ResultOp>(location);
 
         builder.setInsertionPointToStart(&doWhileOp.getCond().front());
+        markTestedCondition(doStatementAST->expression);
         auto result = mlirGen(doStatementAST->expression, loopGenContext);
         EXIT_IF_FAILED(conditionHasValue(location, result))
         auto conditionValue = V(result);
@@ -3181,6 +3590,7 @@ namespace mlirgen
 
         // condition
         builder.setInsertionPointToStart(&whileOp.getCond().front());
+        markTestedCondition(whileStatementAST->expression);
         auto result = mlirGen(whileStatementAST->expression, loopGenContext);
         EXIT_IF_FAILED(conditionHasValue(location, result))
         auto conditionValue = V(result);
@@ -3492,6 +3902,7 @@ namespace mlirgen
         /*auto *incr =*/builder.createBlock(&forOp.getIncr(), {}, types);
 
         builder.setInsertionPointToStart(&forOp.getCond().front());
+        markTestedCondition(forStatementAST->condition);
         auto result = mlirGen(forStatementAST->condition, loopGenContext);
         EXIT_IF_FAILED(result)
         // no value means no condition (`for (;;)`) only when there is none to generate
@@ -4903,6 +5314,7 @@ namespace mlirgen
             switchExpr = switchExpr.as<ParenthesizedExpression>()->expression;
         }
 
+        markTested(switchExpr);
         auto result = mlirGen(switchExpr, genContext);
         EXIT_IF_FAILED_OR_NO_VALUE(result)
         auto switchValue = V(result);

@@ -50,6 +50,16 @@ using SymbolTableScopeT = llvm::ScopedHashTableScope<StringRef, VariablePairT>;
 using BoundRefCacheScopeT = llvm::ScopedHashTableScope<mlir::Value, mlir::Value>;
 
 typedef std::pair<mlir::Type, StringRef> SafeTypeKeyType;
-using SafeTypesMapScopeT = llvm::ScopedHashTableScope<SafeTypeKeyType, mlir::Type>;
+// the type a test narrowed a place to, and how much of the function that may run other code was made before it
+// (MLIRGenImpl::codeRunCount)
+struct NarrowedPlaceType
+{
+    mlir::Type type;
+    size_t codeRunBefore = 0;
+    // tested for its truth, and read as it is declared (`if (o.p) o.p.v` of a `p: C | null`): the type is what is there, asked
+    // for where a member of it is read
+    bool presentOnly = false;
+};
+using SafeTypesMapScopeT = llvm::ScopedHashTableScope<SafeTypeKeyType, NarrowedPlaceType>;
 
 #endif // MLIR_TYPESCRIPT_MLIRGENLOGIC_MLIRDEFINES_H_

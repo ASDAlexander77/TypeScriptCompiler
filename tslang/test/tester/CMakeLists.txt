@@ -12941,8 +12941,10 @@ if (NOT TSLANG_TEST_DEBUG_CRT_TREE)
 endif()
 # What an array's `length` written through any takes: a number of any kind, and what makes one, an object with a valueOf
 # too. Run against the real default library (whose Date is one), and its output compared.
+# (also a place narrowed and read after a call that changes it, #2678: a TypeError, or a test's answer)
 # (also the ways a text is grown through the library's callbacks, #2665, and a Map of a Map, #2663, under own too)
-foreach(any_length_test any_array_length_kinds any_array_length_objects text_grown_ways text_grown_ways_own map_of_a_map)
+foreach(any_length_test any_array_length_kinds any_array_length_objects text_grown_ways text_grown_ways_own map_of_a_map
+        narrowed_after_call narrowed_after_call_retested narrowed_goes_on_after_call instanceof_narrows_field)
 foreach(any_length_mm gc rc none own)
     if(any_length_mm STREQUAL "own" AND NOT any_length_test MATCHES "_own$|^map_of")
         continue()
@@ -13127,6 +13129,17 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
                          "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
                          -P "${CMAKE_CURRENT_SOURCE_DIR}/sanitize-address.cmake")
         set_tests_properties(test-compile-${sanitize_model}-sanitize-address-unwind-held PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+        # ...and what the check of a narrowed field leaves it holding (#2678)
+        add_test(NAME test-compile-${sanitize_model}-sanitize-address-narrowed-check-throws
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DSOURCE=${PROJECT_SOURCE_DIR}/test/tester/tests/00narrowed_check_throws.ts"
+                         "-DMODEL=${sanitize_model}"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/sanitize-address-narrowed-check-throws-${sanitize_model}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/sanitize-address.cmake")
+        set_tests_properties(test-compile-${sanitize_model}-sanitize-address-narrowed-check-throws PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
         add_test(NAME test-compile-${sanitize_model}-sanitize-address-unwind-held-di
                  COMMAND ${CMAKE_COMMAND}
                          "-DTSLANG=$<TARGET_FILE:tslang>"
@@ -13760,7 +13773,7 @@ endforeach()
 # back (#2664), as is the cell of a captured variable of a try (#2667); a text kept in a try (#2669)
 # Fields and elements narrowed and then written (#2670, #2676), loops that close their iterator (#2671), types of a key (#2672-#2675)
 foreach(grown_test 00top_level_loops 00nested_function_later_const 00text_grown_in_place 00spread_receiver_given_back 00captured_in_try 00text_kept_in_try
-        00narrowed_place_written 00key_and_parameter_types 00for_await_closes)
+        00narrowed_place_written 00narrowed_after_call 00narrowed_check_throws 00key_and_parameter_types 00for_await_closes)
 foreach(mm gc rc none own)
     tslang_add_test(NAME test-jit-${grown_test}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${grown_test}.ts")
     tslang_add_test(NAME test-compile-${grown_test}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${grown_test}.ts")
@@ -13784,6 +13797,11 @@ foreach(mm gc rc none)
     tslang_add_test(NAME test-jit-00closure_adapted_held-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00closure_adapted_held.ts")
     tslang_add_test(NAME test-compile-00closure_adapted_held-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00closure_adapted_held.ts")
 endforeach()
+add_test(NAME test-narrowed-no-check-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00narrowed_no_check_ir.ts"
+                 "-DMODELS=gc,rc,none,own" "-DSHAPES=noCall|not|call ,noCall|not|invoke "
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
 add_test(NAME test-array-spread-sized-once-ir
          COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
                  "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00array_spread_sized_once.ts"
