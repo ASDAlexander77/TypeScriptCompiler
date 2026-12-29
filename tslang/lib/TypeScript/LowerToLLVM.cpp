@@ -12557,7 +12557,7 @@ static void addSameFunction(ModuleOp m, mlir::Type intPtrType)
                                               SmallVector<mlir::Location>(types.size(), loc));
             return block;
         };
-        auto *look = addBlock({intPtrType, intPtrType});
+        auto *look = addBlock({intPtrType, intPtrType, intPtrType});
         auto *direct = addBlock({});
         auto *done = addBlock({});
         auto *boxed = addBlock({});
@@ -12574,11 +12574,18 @@ static void addSameFunction(ModuleOp m, mlir::Type intPtrType)
             callees.push_back(adapter.callee ? addressOf(adapter.callee) : mlir::Value());
         }
 
-        builder.create<LLVM::BrOp>(loc, entry->getArguments(), look);
+        // (as many adapters over one another at most: a linker that folds functions of identical code into one could
+        // make a circle of them)
+        const auto maxAdapters = 32;
+        mlir::Value most = builder.create<LLVM::ConstantOp>(loc, intPtrType, builder.getIntegerAttr(intPtrType, maxAdapters));
+        mlir::Value one = builder.create<LLVM::ConstantOp>(loc, intPtrType, builder.getIntegerAttr(intPtrType, 1));
+        builder.create<LLVM::BrOp>(loc, ValueRange{entry->getArgument(0), entry->getArgument(1), most}, look);
 
         builder.setInsertionPointToStart(look);
         auto code = look->getArgument(0);
         auto thisValue = look->getArgument(1);
+        mlir::Value left = builder.create<LLVM::SubOp>(loc, look->getArgument(2), one);
+        auto isLast = isEqual(left, zero);
         mlir::Value called = code;
         auto holds = no;
         auto holdsPlain = no;
@@ -12598,10 +12605,13 @@ static void addSameFunction(ModuleOp m, mlir::Type intPtrType)
             }
         }
 
-        builder.create<LLVM::CondBrOp>(loc, holds, boxed, direct);
+        mlir::Value yes = builder.create<LLVM::ConstantOp>(loc, i1Type, builder.getBoolAttr(true));
+        mlir::Value notLast = builder.create<LLVM::XOrOp>(loc, isLast, yes);
+        builder.create<LLVM::CondBrOp>(loc, builder.create<LLVM::AndOp>(loc, holds, notLast), boxed, direct);
 
         builder.setInsertionPointToStart(direct);
-        builder.create<LLVM::CondBrOp>(loc, isEqual(called, code), done, ValueRange{}, look, ValueRange{called, thisValue});
+        builder.create<LLVM::CondBrOp>(loc, builder.create<LLVM::OrOp>(loc, isEqual(called, code), isLast), done,
+                                        ValueRange{}, look, ValueRange{called, thisValue, left});
 
         builder.setInsertionPointToStart(done);
         mlir::Value result = builder.create<LLVM::UndefOp>(loc, functionType);
@@ -12613,12 +12623,12 @@ static void addSameFunction(ModuleOp m, mlir::Type intPtrType)
         builder.setInsertionPointToStart(boxed);
         mlir::Value box = builder.create<LLVM::IntToPtrOp>(loc, ptrType, thisValue);
         mlir::Value heldCode = builder.create<LLVM::LoadOp>(loc, intPtrType, box);
-        builder.create<LLVM::CondBrOp>(loc, holdsPlain, look, ValueRange{heldCode, zero}, boxedWithThis, ValueRange{});
+        builder.create<LLVM::CondBrOp>(loc, holdsPlain, look, ValueRange{heldCode, zero, left}, boxedWithThis, ValueRange{});
 
         builder.setInsertionPointToStart(boxedWithThis);
         mlir::Value heldThisRef = builder.create<LLVM::GEPOp>(loc, ptrType, intPtrType, box, ArrayRef<LLVM::GEPArg>{THIS_VALUE_INDEX});
         mlir::Value heldThis = builder.create<LLVM::LoadOp>(loc, intPtrType, heldThisRef);
-        builder.create<LLVM::BrOp>(loc, ValueRange{heldCode, heldThis}, look);
+        builder.create<LLVM::BrOp>(loc, ValueRange{heldCode, heldThis, left}, look);
     }
 
     auto sameOp = builder.create<LLVM::LLVMFuncOp>(
