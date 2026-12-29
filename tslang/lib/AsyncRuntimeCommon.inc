@@ -64,12 +64,16 @@ namespace
     // Linux). It behaves the same way: one worker per hardware thread, started only when a task
     // is queued and no worker is idle, and `wait` returns once the queue is empty and no task is
     // running, including tasks queued by other tasks.
+    //
+    // One difference: a worker that waits in an `await` does not count against the limit. An async
+    // function that awaits before its first suspension blocks its worker, and with as many of those
+    // as there are hardware threads no worker was left to run what they waited for (#2724).
     // -------------------------------------------------------------------------- //
 
     class ThreadPool
     {
     public:
-        ThreadPool() : maxConcurrency((std::max)(1u, std::thread::hardware_concurrency())), activeTasks(0), stopping(false)
+        ThreadPool() : maxConcurrency((std::max)(1u, std::thread::hardware_concurrency())), activeTasks(0), blockedTasks(0), stopping(false)
         {
         }
 
@@ -95,11 +99,7 @@ namespace
             {
                 std::unique_lock<std::mutex> lock(mu);
                 tasks.push_back(std::move(task));
-                // start a worker only if every existing one already has a task to run
-                if (workers.size() < (std::min<size_t>)(activeTasks + tasks.size(), maxConcurrency))
-                {
-                    workers.emplace_back([this] { processTasks(); });
-                }
+                startWorkerIfNeeded();
             }
 
             taskAvailable.notify_one();
@@ -116,9 +116,47 @@ namespace
             return maxConcurrency;
         }
 
+        // Runs `waiting`, which blocks this thread. On a worker, another may take its place meanwhile.
+        template <typename F> void whileBlocked(F waiting)
+        {
+            if (!isWorker())
+            {
+                waiting();
+                return;
+            }
+
+            {
+                std::unique_lock<std::mutex> lock(mu);
+                ++blockedTasks;
+                startWorkerIfNeeded();
+            }
+
+            waiting();
+
+            std::unique_lock<std::mutex> lock(mu);
+            --blockedTasks;
+        }
+
     private:
+        static bool &isWorker()
+        {
+            static thread_local bool worker = false;
+            return worker;
+        }
+
+        // Called with `mu` held. A worker is started only if every existing one already has a task to
+        // run, and no more than maxConcurrency of them are not blocked.
+        void startWorkerIfNeeded()
+        {
+            if (workers.size() < (std::min<size_t>)(activeTasks + tasks.size(), maxConcurrency + blockedTasks))
+            {
+                workers.emplace_back([this] { processTasks(); });
+            }
+        }
+
         void processTasks()
         {
+            isWorker() = true;
             std::unique_lock<std::mutex> lock(mu);
             while (true)
             {
@@ -152,6 +190,8 @@ namespace
         std::deque<std::function<void()>> tasks;
         std::vector<std::thread> workers;
         size_t activeTasks;
+        // of the active ones, those that wait in an `await`
+        size_t blockedTasks;
         bool stopping;
     };
 
@@ -593,24 +633,39 @@ extern "C" void mlirAsyncRuntimeAwaitToken(AsyncToken *token)
 {
     std::unique_lock<std::mutex> lock(token->mu);
     if (!State(token->state).isAvailableOrError())
-        token->cv.wait(lock, [token]
-                        { return State(token->state).isAvailableOrError(); });
+    {
+        lock.unlock();
+        getDefaultAsyncRuntime()->getThreadPool().whileBlocked([token] {
+            std::unique_lock<std::mutex> lock(token->mu);
+            token->cv.wait(lock, [token] { return State(token->state).isAvailableOrError(); });
+        });
+    }
 }
 
 extern "C" void mlirAsyncRuntimeAwaitValue(AsyncValue *value)
 {
     std::unique_lock<std::mutex> lock(value->mu);
     if (!State(value->state).isAvailableOrError())
-        value->cv.wait(lock, [value]
-                        { return State(value->state).isAvailableOrError(); });
+    {
+        lock.unlock();
+        getDefaultAsyncRuntime()->getThreadPool().whileBlocked([value] {
+            std::unique_lock<std::mutex> lock(value->mu);
+            value->cv.wait(lock, [value] { return State(value->state).isAvailableOrError(); });
+        });
+    }
 }
 
 extern "C" void mlirAsyncRuntimeAwaitAllInGroup(AsyncGroup *group)
 {
     std::unique_lock<std::mutex> lock(group->mu);
     if (group->pendingTokens != 0)
-        group->cv.wait(lock, [group]
-                        { return group->pendingTokens == 0; });
+    {
+        lock.unlock();
+        getDefaultAsyncRuntime()->getThreadPool().whileBlocked([group] {
+            std::unique_lock<std::mutex> lock(group->mu);
+            group->cv.wait(lock, [group] { return group->pendingTokens == 0; });
+        });
+    }
 }
 
 // Returns a pointer to the storage owned by the async value.
