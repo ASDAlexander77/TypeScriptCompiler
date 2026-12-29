@@ -1,5 +1,7 @@
 # What's new
 
+- **A generic method can be called again with an arrow function** (#2716). The second `p.fold<string>((s) => s + 1, "a")` was
+  refused, "can't assign '() => void'", as was `reduce<string>(...)` of a typed array.
 - **A `switch` compares as `===` does** (#2704). A number, an `any`, an `unknown` or an optional was made the integer a case is:
   `2.5` went to `case 2`, and `NaN`, `Infinity` and `undefined` to `case 0`. Whole cases of a number are still a jump table.
 - **A function that can end without a `return` is an error** (20900) when its written type does not include `undefined`, as in
