@@ -515,6 +515,11 @@
 // on an ElementRef: the array's header is known not to be null (__loadInside / __storeInside), so its data is read
 // with no empty-array select
 #define ARRAY_HEADER_NONNULL_ATTR_NAME "__header_nonnull"
+
+// --check-reads: on a ts.ElementRef of an array, an element the program reads: ArrayReadCheckPass puts a call of
+// ARRAY_READ_CHECK_FUNC_NAME in front of it, a function MLIRGen makes in each module that reads an element
+#define ARRAY_CHECK_READ_ATTR_NAME "__check_read"
+#define ARRAY_READ_CHECK_FUNC_NAME ".array_read_check"
 #define GENERATOR_SWITCHSTATE ".switchstate"
 #define GENERATOR_STATELABELPREFIX ".state"
 

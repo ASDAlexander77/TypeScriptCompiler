@@ -2768,6 +2768,16 @@ namespace mlirgen
   
         auto elemRef = builder.create<mlir_ts::ElementRefOp>(location, mlir_ts::RefType::get(elementType), expression,
                                                              argumentExpression);
+        if (compileOptions.checkReads && isa<mlir_ts::ArrayType>(expression.getType()))
+        {
+            if (mlir::failed(makeArrayReadCheck(location)))
+            {
+                return mlir::failure();
+            }
+
+            elemRef->setAttr(ARRAY_CHECK_READ_ATTR_NAME, builder.getUnitAttr());
+        }
+
         return V(builder.create<mlir_ts::LoadOp>(location, elementType, elemRef));
     }
 

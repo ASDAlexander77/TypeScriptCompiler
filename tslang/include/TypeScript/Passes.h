@@ -22,6 +22,10 @@ std::unique_ptr<mlir::Pass> createLowerToAffineModulePass(CompileOptions&);
 /// well as `Affine` and `Std`, to the LLVM dialect for codegen.
 std::unique_ptr<mlir::Pass> createLowerToLLVMPass(CompileOptions&);
 
+/// --check-reads: a call of the module's `.array_read_check(index, length)`, which throws a RangeError, in front of each
+/// array element MLIRGen marked as read. Before the affine lowering, which makes a call in a `try` an invoke.
+std::unique_ptr<mlir::Pass> createArrayReadCheckPass();
+
 // to move constant to root of function to avoid "dominating" issue after joining constants in "switch state"
 // TODO: should you process, switch satate in createLowerToAffinePass to resolve issue?
 std::unique_ptr<mlir::Pass> createRelocateConstantPass();

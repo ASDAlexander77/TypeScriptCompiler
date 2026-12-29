@@ -1,5 +1,8 @@
 # What's new
 
+- **`--check-reads`** (off by default) throws a `RangeError` where an array element is read past the array's end or at a
+  negative index: `Invalid array index: element 3 read of an array of 3`. Without it such a read is not checked, as before:
+  it gives what the memory there holds, or crashes. See [running.md](running.md).
 - **A field narrowed by a test and then given another value is read as what it holds**: `if (typeof o.p === "string") {
   o.p = 5; print(o.p); }` crashed, the number taken for the address of a text; the same for a write in a branch or a loop,
   and for one of `o` (#2670). After `if (this.p === null) { this.p = make(); this.p.x }` it is narrowed to what it was given.

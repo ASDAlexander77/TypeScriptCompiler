@@ -153,6 +153,7 @@ public override bool Execute()
       OptimizationSizeLevel="%(TSLANG.OptimizationSizeLevel)"
       FastMath="%(TSLANG.FastMath)"
       FastReductions="%(TSLANG.FastReductions)"
+      CheckReads="%(TSLANG.CheckReads)"
       MemoryModel="%(TSLANG.MemoryModel)"
       OwnFallback="%(TSLANG.OwnFallback)"
       AtomicRc="%(TSLANG.AtomicRc)"
