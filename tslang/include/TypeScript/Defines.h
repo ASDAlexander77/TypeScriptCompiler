@@ -223,6 +223,9 @@
 // the same `this`, or the type of the function value its box holds. Two functions are compared through their adapters
 // (`handlers.indexOf(f)`, #2714)
 #define ADAPTER_OF_ATTR_NAME "__adapter_of"
+// on a module's private string variable: the symbol of its mark, which holds the variable's text while nothing else has
+// seen its buffer, so an append in any function may write its spare room (StringAppendBuilderPass, -mm=gc, #2722)
+#define TEXT_MARK_ATTR_NAME "__text_mark"
 // compares two functions through this module's adapters: `(code, this, code, this) => bool`
 #define SAME_FUNCTION_NAME ".same_function"
 

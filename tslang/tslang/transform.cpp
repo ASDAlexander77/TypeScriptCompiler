@@ -349,6 +349,11 @@ int runMLIRPasses(mlir::MLIRContext &context, llvm::SourceMgr &sourceMgr, mlir::
         // promotion, which could put a concatenation on the stack, where it could not grow. Every model.
         if (!noStringAppendBuilder)
         {
+            if (compileOptions.memoryModel == MemoryModelGC)
+            {
+                pm.addPass(mlir::typescript::createTextMarksPass());
+            }
+
             pm.nest<mlir::typescript::FuncOp>().addPass(mlir::typescript::createStringAppendBuilderPass(compileOptions.tracksOwnership()));
             pm.nest<mlir::func::FuncOp>().addPass(mlir::typescript::createStringAppendBuilderPass(compileOptions.tracksOwnership()));
         }

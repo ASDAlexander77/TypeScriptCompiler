@@ -1940,6 +1940,24 @@ class StringConcatOpLowering : public TsLlvmPattern<mlir_ts::StringConcatOp>
 // are the builder's two hidden variables; the capacity is 0 while the buffer is not the builder's - it is then
 // copied into one that is. The old value goes only after every part is copied: a part may be that very text
 // (`s += s`), read from where the buffer is now.
+// The size of a marked variable's buffer (TEXT_MARK_ATTR_NAME) that needs `needed` bytes: rounded up to a quarter of its
+// highest bit. The size is the same for every length it has room for, so the text's length tells how large its buffer is.
+static mlir::Value markedTextSize(mlir::Location loc, mlir::Value needed, ConversionPatternRewriter &rewriter)
+{
+    auto type = mlir::cast<mlir::IntegerType>(needed.getType());
+    auto constant = [&](int64_t value) -> mlir::Value {
+        return rewriter.create<LLVM::ConstantOp>(loc, type, rewriter.getIntegerAttr(type, value));
+    };
+    mlir::Value leading = rewriter.create<LLVM::CountLeadingZerosOp>(loc, type, needed, false);
+    mlir::Value top = rewriter.create<LLVM::LShrOp>(loc, constant(static_cast<int64_t>(1) << (type.getWidth() - 2)), leading);
+    // a quarter of the highest bit, and 32 bytes at least
+    mlir::Value quarter = rewriter.create<LLVM::LShrOp>(loc, top, constant(1));
+    mlir::Value isMore = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::ugt, quarter, constant(32));
+    mlir::Value step = rewriter.create<LLVM::SelectOp>(loc, isMore, quarter, constant(32));
+    mlir::Value up = rewriter.create<LLVM::AddOp>(loc, needed, rewriter.create<LLVM::SubOp>(loc, step, constant(1)));
+    return rewriter.create<LLVM::AndOp>(loc, up, rewriter.create<LLVM::SubOp>(loc, constant(0), step));
+}
+
 class StringAppendOpLowering : public TsLlvmPattern<mlir_ts::StringAppendOp>
 {
   public:
@@ -2049,6 +2067,39 @@ class StringAppendOpLowering : public TsLlvmPattern<mlir_ts::StringAppendOp>
         auto buffer = clh.conditionalBlocksLowering(
             TypeRange(bufferTypes), fresh,
             [&](OpBuilder &, Location) -> ValueRange {
+                // the module's variable: its buffer when nobody else has seen it, else one with room
+                if (op.getMark())
+                {
+                    mlir::Value mark = rewriter.create<LLVM::AddressOfOp>(loc, i8PtrTy, *op.getMark());
+                    mlir::Value none = rewriter.create<LLVM::ZeroOp>(loc, i8PtrTy);
+                    mlir::Value marked = rewriter.create<LLVM::AtomicRMWOp>(loc, LLVM::AtomicBinOp::xchg, mark, none,
+                                                                            LLVM::AtomicOrdering::acq_rel);
+                    auto oldText = nullStringAsText(loc, text, rewriter, tch);
+                    mlir::Value oldLength = ch.getStringLength(loc, oldText);
+                    mlir::Value used = add(oldLength, constant(1));
+                    mlir::Value needed = add(used, added);
+                    mlir::Value room = markedTextSize(loc, used, rewriter);
+                    auto isMarked = rewriter.create<LLVM::AndOp>(
+                        loc, rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::ne, text, none),
+                        rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, text, marked));
+                    mlir::Value fits = rewriter.create<LLVM::AndOp>(
+                        loc, isMarked, rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::ule, needed, room));
+                    return clh.conditionalBlocksLowering(
+                        TypeRange(bufferTypes), fits,
+                        [&](OpBuilder &, Location) -> ValueRange {
+                            uniqueValues = {text, oldLength, room, flag(false)};
+                            return ValueRange(uniqueValues);
+                        },
+                        [&](OpBuilder &, Location) -> ValueRange {
+                            // (a new block, the old one left to the collector: another thread may read it)
+                            mlir::Value size = markedTextSize(loc, needed, rewriter);
+                            mlir::Value newBuffer = ch.StringAlloc(size);
+                            ch.MemoryCopy(newBuffer, size, oldText, oldLength);
+                            copiedValues = {newBuffer, oldLength, size, flag(true)};
+                            return ValueRange(copiedValues);
+                        });
+                }
+
                 // not the builder's
                 if (!growsUnique)
                 {
@@ -2184,6 +2235,24 @@ class StringAppendResetOpLowering : public TsLlvmPattern<mlir_ts::StringAppendRe
         auto overQuarter = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::sgt, spare, quarter);
         auto overPage = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::sgt, spare, clh.createIndexConstantOf(llvmIndexType, 4096));
         auto shrink = rewriter.create<LLVM::AndOp>(loc, overQuarter, overPage);
+
+        if (op.getMark())
+        {
+            // given back for the next append, when it has the room a marked one's length tells (capacity 0 has not)
+            mlir::Value hasRoom = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::uge, capacity, markedTextSize(loc, used, rewriter));
+            clh.conditionalBlocksLowering(
+                hasRoom,
+                [&](OpBuilder &, Location) -> ValueRange {
+                    mlir::Value text = rewriter.create<LLVM::LoadOp>(loc, th.getPtrType(), slot);
+                    rewriter.create<LLVM::StoreOp>(loc, text, rewriter.create<LLVM::AddressOfOp>(loc, th.getPtrType(), *op.getMark()));
+                    return ValueRange{};
+                },
+                [&](OpBuilder &, Location) -> ValueRange { return ValueRange{}; });
+
+            rewriter.create<LLVM::StoreOp>(loc, clh.createIndexConstantOf(llvmIndexType, 0), capacitySlot);
+            rewriter.eraseOp(op);
+            return success();
+        }
 
         clh.conditionalBlocksLowering(
             shrink,

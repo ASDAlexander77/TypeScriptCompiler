@@ -13964,6 +13964,13 @@ foreach(mm gc rc none own)
     tslang_add_test(NAME test-compile-${joined_test}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${joined_test}.ts")
 endforeach()
 endforeach()
+# (own refuses a value kept in a module's array that is not made there, and a use after the variable is given another)
+foreach(joined_test 00text_marks 00replaced_in_expression)
+foreach(mm gc rc none)
+    tslang_add_test(NAME test-jit-${joined_test}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${joined_test}.ts")
+    tslang_add_test(NAME test-compile-${joined_test}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${joined_test}.ts")
+endforeach()
+endforeach()
 add_test(NAME test-compile-own-closure-given-moved-error
          COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/own_closure_given_moved_error.ts")
 set_tests_properties(test-compile-own-closure-given-moved-error PROPERTIES PASS_REGULAR_EXPRESSION "own_closure_given_moved_error[.]ts:8:38: error: 'cap' is used here after its value was moved"
