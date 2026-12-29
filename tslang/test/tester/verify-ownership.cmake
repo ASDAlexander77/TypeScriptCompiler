@@ -71,6 +71,8 @@ set(not_compilable_alone
     # generic class's object given where its type argument is any (#1917-#1924)
     00for_of_void_iterator_error.ts
     00module_block_let_after_block_error.ts
+    00missing_return_arrow_error.ts
+    00missing_return_error.ts
     00spread_length_only_error.ts
     00generic_class_boxed_arg_error.ts
     # alias-tag guards over Float32Array, Float16Array and DataView: they need the default library

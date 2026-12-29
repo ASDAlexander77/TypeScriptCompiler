@@ -1,7 +1,6 @@
 # Under rc the result of a call through a function value is given back after its last use when every function of the
 # program hands back what it returns (#2402). No run shows the leak, so the IR is read, after OwnedReturnConsumptionPass
-# (--emit=mlir): `use` (and `useVirtual`, where there is one) releases what its call returned once - and not at all in a
-# program with a function that may run off its end (EXPECTED=0).
+# (--emit=mlir): `use` (and `useVirtual`, where there is one) releases what its call returned once.
 cmake_minimum_required(VERSION 3.17.3)
 execute_process(COMMAND "${TSLANG}" --emit=mlir --nowarn --no-default-lib -mm=rc "${FILE}"
                 OUTPUT_VARIABLE out ERROR_VARIABLE err RESULT_VARIABLE result)

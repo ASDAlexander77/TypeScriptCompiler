@@ -9,92 +9,66 @@ namespace typescript
 namespace mlirgen
 {
 
-    // A `break` that leaves `statement` (the body of a loop or the clauses of a switch): an unlabeled one not
-    // inside a nested loop or switch, or any labeled one - it may target this statement or one around it, and
-    // either way control leaves. Nested functions and classes have breaks of their own.
-    class BreakOutVisitor : public ts::FilterVisitorSkipFuncsAST<ts::BreakStatement>
-    {
-      public:
-        bool found = false;
-        bool labeledOnly;
-
-        BreakOutVisitor(bool labeledOnly)
-            : ts::FilterVisitorSkipFuncsAST<ts::BreakStatement>(SyntaxKind::BreakStatement, [&](ts::BreakStatement breakStatement) {
-                  if (!this->labeledOnly || breakStatement->label)
-                  {
-                      found = true;
-                  }
-              }),
-              labeledOnly(labeledOnly)
-        {
-        }
-
-      protected:
-        virtual bool isFiltered(ts::Node node) override
-        {
-            if (ts::FilterVisitorSkipFuncsAST<ts::BreakStatement>::isFiltered(node))
-            {
-                return true;
-            }
-
-            // inside a nested loop or switch only a labeled break can leave this statement
-            if (!labeledOnly)
-            {
-                SyntaxKind kind = node;
-                switch (kind)
-                {
-                case SyntaxKind::WhileStatement:
-                case SyntaxKind::DoStatement:
-                case SyntaxKind::ForStatement:
-                case SyntaxKind::ForInStatement:
-                case SyntaxKind::ForOfStatement:
-                case SyntaxKind::SwitchStatement:
-                    return true;
-                default:
-                    break;
-                }
-            }
-
-            return false;
-        }
-    };
-
-    static bool hasBreakOut(ts::Node statement)
-    {
-        if (statement == SyntaxKind::BreakStatement)
-        {
-            return true;
-        }
-
-        // unlabeled breaks of this statement
-        BreakOutVisitor ownBreaks(false);
-        ownBreaks.visit(statement);
-        if (ownBreaks.found)
-        {
-            return true;
-        }
-
-        // labeled breaks anywhere in it
-        BreakOutVisitor labeledBreaks(true);
-        labeledBreaks.visit(statement);
-        return labeledBreaks.found;
-    }
-
-    static bool isTrueCondition(ts::Expression expression)
-    {
-        return !expression || expression == SyntaxKind::TrueKeyword;
-    }
-
-    // whether the end of a statement can be reached; `coveredSwitches`, the switches whose cases are every member of a union
-    struct NormalCompletion
+    // Whether control can reach the end of a statement: of a function's body, that is falling off its end, which returns
+    // undefined. As TypeScript tells it: by the statements that jump, a condition written `true` or `false`, a switch whose
+    // cases are every member of a union (`coveredSwitches`) and a call of a function that never returns (`neverCalls`).
+    class NormalCompletion
     {
         const llvm::DenseSet<const void *> &coveredSwitches;
+        const llvm::DenseSet<const void *> &neverCalls;
 
-        bool canCompleteNormally(ts::NodeArray<ts::Statement> statements)
+        // a statement a `break` leaves or a `continue` goes on with, and whether one that can be reached does
+        struct Target
+        {
+            SmallVector<std::string> labels;
+            bool isLoop;
+            bool isSwitch;
+            bool left = false;
+            bool continued = false;
+        };
+
+        SmallVector<Target> targets;
+        // the labels written in front of the statement that comes next
+        SmallVector<std::string> labels;
+
+        static bool isKeyword(ts::Expression expression, SyntaxKind kind)
+        {
+            while (expression && expression == SyntaxKind::ParenthesizedExpression)
+            {
+                expression = expression.as<ts::ParenthesizedExpression>()->expression;
+            }
+
+            return expression && expression == kind;
+        }
+
+        void jump(ts::Identifier label, bool isBreak)
+        {
+            auto name = label ? MLIRHelper::getName(label) : std::string();
+            for (auto &target : llvm::reverse(targets))
+            {
+                if (label ? llvm::is_contained(target.labels, name) : target.isLoop || (isBreak && target.isSwitch))
+                {
+                    (isBreak ? target.left : target.continued) = true;
+                    return;
+                }
+            }
+        }
+
+        // `whenDone` is told whether the body's end, or a `continue` of it, is reached
+        bool completesLoop(ts::Statement body, llvm::function_ref<bool(bool)> whenDone)
+        {
+            targets.push_back({std::move(labels), true, false});
+            labels.clear();
+            auto ends = completes(body);
+            auto target = targets.pop_back_val();
+            return target.left || whenDone(ends || target.continued);
+        }
+
+        bool completesAll(ts::NodeArray<ts::Statement> statements)
         {
             for (auto statement : statements)
             {
-                if (!canCompleteNormally(statement))
+                if (!completes(statement))
                 {
                     return false;
                 }
@@ -103,10 +77,13 @@ namespace mlirgen
             return true;
         }
 
-        // Whether control can reach the point after `statement`: after a function's body, that is falling off its end,
-        // which returns undefined. Exact for return, throw, blocks, if/else, try/catch/finally, a switch with a
-        // default, and `while (true)` / `for (;;)` / `do .. while (true)`; any other statement is taken to complete.
-        bool canCompleteNormally(ts::Statement statement)
+      public:
+        NormalCompletion(const llvm::DenseSet<const void *> &coveredSwitches, const llvm::DenseSet<const void *> &neverCalls)
+            : coveredSwitches(coveredSwitches), neverCalls(neverCalls)
+        {
+        }
+
+        bool completes(ts::Statement statement)
         {
             if (!statement)
             {
@@ -114,73 +91,117 @@ namespace mlirgen
             }
 
             SyntaxKind kind = statement;
+            if (kind != SyntaxKind::LabeledStatement && kind != SyntaxKind::WhileStatement && kind != SyntaxKind::DoStatement
+                && kind != SyntaxKind::ForStatement && kind != SyntaxKind::ForInStatement && kind != SyntaxKind::ForOfStatement)
+            {
+                // `a: { ... break a; ... }`
+                if (!labels.empty())
+                {
+                    targets.push_back({std::move(labels), false, false});
+                    labels.clear();
+                    auto ends = completes(statement);
+                    return targets.pop_back_val().left || ends;
+                }
+            }
+
             switch (kind)
             {
             case SyntaxKind::ReturnStatement:
             case SyntaxKind::ThrowStatement:
                 return false;
+            case SyntaxKind::BreakStatement:
+                jump(statement.as<ts::BreakStatement>()->label, true);
+                return false;
+            case SyntaxKind::ContinueStatement:
+                jump(statement.as<ts::ContinueStatement>()->label, false);
+                return false;
+            case SyntaxKind::ExpressionStatement:
+                return !neverCalls.contains(static_cast<const void *>(Node(statement).operator->()));
             case SyntaxKind::Block:
-                return canCompleteNormally(statement.as<ts::Block>()->statements);
+                return completesAll(statement.as<ts::Block>()->statements);
+            case SyntaxKind::WithStatement:
+                return completes(statement.as<ts::WithStatement>()->statement);
+            case SyntaxKind::LabeledStatement:
+            {
+                auto labeled = statement.as<ts::LabeledStatement>();
+                labels.push_back(MLIRHelper::getName(labeled->label));
+                return completes(labeled->statement);
+            }
             case SyntaxKind::IfStatement:
             {
                 auto ifStatement = statement.as<ts::IfStatement>();
-                return !ifStatement->elseStatement || canCompleteNormally(ifStatement->thenStatement)
-                    || canCompleteNormally(ifStatement->elseStatement);
+                auto thenEnds = !isKeyword(ifStatement->expression, SyntaxKind::FalseKeyword) && completes(ifStatement->thenStatement);
+                auto elseEnds = !isKeyword(ifStatement->expression, SyntaxKind::TrueKeyword) && completes(ifStatement->elseStatement);
+                return thenEnds || elseEnds;
             }
             case SyntaxKind::TryStatement:
             {
                 auto tryStatement = statement.as<ts::TryStatement>();
-                if (tryStatement->finallyBlock && !canCompleteNormally(tryStatement->finallyBlock.as<ts::Statement>()))
+                auto before = targets;
+                auto ends = completes(tryStatement->tryBlock.as<ts::Statement>());
+                if (tryStatement->catchClause)
                 {
-                    return false;
+                    ends = completes(tryStatement->catchClause->block.as<ts::Statement>()) || ends;
                 }
 
-                return canCompleteNormally(tryStatement->tryBlock.as<ts::Statement>())
-                    || (tryStatement->catchClause && canCompleteNormally(tryStatement->catchClause->block.as<ts::Statement>()));
+                if (tryStatement->finallyBlock)
+                {
+                    // (a `finally` that does not end takes the place of the jumps through it)
+                    auto after = targets;
+                    targets = before;
+                    if (!completes(tryStatement->finallyBlock.as<ts::Statement>()))
+                    {
+                        return false;
+                    }
+
+                    for (size_t index = 0; index < targets.size(); index++)
+                    {
+                        targets[index].left |= after[index].left;
+                        targets[index].continued |= after[index].continued;
+                    }
+                }
+
+                return ends;
             }
             case SyntaxKind::WhileStatement:
             {
                 auto whileStatement = statement.as<ts::WhileStatement>();
-                return !isTrueCondition(whileStatement->expression) || hasBreakOut(whileStatement->statement);
+                return completesLoop(whileStatement->statement,
+                                     [&](bool) { return !isKeyword(whileStatement->expression, SyntaxKind::TrueKeyword); });
             }
             case SyntaxKind::DoStatement:
             {
                 auto doStatement = statement.as<ts::DoStatement>();
-                return !isTrueCondition(doStatement->expression) || hasBreakOut(doStatement->statement);
+                return completesLoop(doStatement->statement, [&](bool tests) {
+                    return tests && !isKeyword(doStatement->expression, SyntaxKind::TrueKeyword);
+                });
             }
             case SyntaxKind::ForStatement:
             {
                 auto forStatement = statement.as<ts::ForStatement>();
-                return !isTrueCondition(forStatement->condition) || hasBreakOut(forStatement->statement);
+                return completesLoop(forStatement->statement, [&](bool) {
+                    return forStatement->condition && !isKeyword(forStatement->condition, SyntaxKind::TrueKeyword);
+                });
             }
+            case SyntaxKind::ForInStatement:
+                return completesLoop(statement.as<ts::ForInStatement>()->statement, [](bool) { return true; });
+            case SyntaxKind::ForOfStatement:
+                return completesLoop(statement.as<ts::ForOfStatement>()->statement, [](bool) { return true; });
             case SyntaxKind::SwitchStatement:
             {
                 // a clause falls through to the next one, so only the end of the last clause - or a break - leaves it;
                 // without a default no clause may run at all, unless the cases are every value there is (#2310)
                 auto clauses = statement.as<ts::SwitchStatement>()->caseBlock->clauses;
-                auto hasDefault = false;
+                auto ends = clauses.size() == 0 || !coveredSwitches.contains(static_cast<const void *>(Node(statement).operator->()));
+                targets.push_back({{}, false, true});
+                auto lastEnds = true;
                 for (auto clause : clauses)
                 {
-                    hasDefault |= clause == SyntaxKind::DefaultClause;
+                    ends &= clause != SyntaxKind::DefaultClause;
+                    lastEnds = completesAll(clause->statements);
                 }
 
-                if ((!hasDefault && !coveredSwitches.contains(static_cast<const void *>(Node(statement).operator->()))) || clauses.size() == 0)
-                {
-                    return true;
-                }
-
-                for (auto clause : clauses)
-                {
-                    for (auto clauseStatement : clause->statements)
-                    {
-                        if (hasBreakOut(clauseStatement))
-                        {
-                            return true;
-                        }
-                    }
-                }
-
-                return canCompleteNormally(clauses[clauses.size() - 1]->statements);
+                return targets.pop_back_val().left || ends || lastEnds;
             }
             default:
                 return true;
@@ -189,9 +210,10 @@ namespace mlirgen
     };
 
     // a function body whose end is reachable: falling off it returns undefined
-    static bool bodyFallsOffEnd(ts::Node body, const llvm::DenseSet<const void *> &coveredSwitches)
+    static bool bodyFallsOffEnd(ts::Node body, const llvm::DenseSet<const void *> &coveredSwitches,
+                                const llvm::DenseSet<const void *> &neverCalls)
     {
-        return body == SyntaxKind::Block && NormalCompletion{coveredSwitches}.canCompleteNormally(body.as<ts::Statement>());
+        return body == SyntaxKind::Block && NormalCompletion(coveredSwitches, neverCalls).completes(body.as<ts::Statement>());
     }
 
 
@@ -2187,10 +2209,10 @@ namespace mlirgen
                                  << (discoveredType ? to_print(discoveredType) : std::string("nothing"))
                                  << (passResult->hasUnresolvedReturn ? " unresolved" : "")
                                  << (passResult->hasBareReturn ? " bare-return" : "")
-                                 << (bodyFallsOffEnd(functionLikeDeclarationBaseAST->body, coveredSwitches) ? " falls-off" : "") << "\n";                }
+                                 << (bodyFallsOffEnd(functionLikeDeclarationBaseAST->body, coveredSwitches, neverCalls) ? " falls-off" : "") << "\n";                }
 
                 // a bare `return;` beside value returns, or an end of the body that is reachable: T | undefined
-                if ((passResult->hasBareReturn || bodyFallsOffEnd(functionLikeDeclarationBaseAST->body, coveredSwitches))
+                if ((passResult->hasBareReturn || bodyFallsOffEnd(functionLikeDeclarationBaseAST->body, coveredSwitches, neverCalls))
                     && !hasExplicitReturnType && discoveredType && !mth.isNoneType(discoveredType)
                     && !isa<mlir_ts::VoidType>(discoveredType))
                 {
@@ -4472,6 +4494,45 @@ namespace mlirgen
         return mlir::success();
     }
 
+    // `function f(a: number): number { if (a > 0) return 1; }`: falling off the end returns undefined, which the type
+    // written for the function does not hold (TS2366). What the return slot happened to hold was returned (#2700)
+    mlir::LogicalResult MLIRGenImpl::checkReturnsAtEnd(FunctionLikeDeclarationBase functionAST, mlir::Type returnType,
+                                                       const GenContext &genContext)
+    {
+        auto location = loc(functionAST);
+        if (genContext.dummyRun || genContext.allowPartialResolve || !compileOptions.strictNullChecks || !functionAST->type
+            || functionAST->asteriskToken || hasModifier(functionAST, SyntaxKind::AsyncKeyword)
+            || (functionAST->internalFlags & InternalFlags::GeneratorNext) == InternalFlags::GeneratorNext
+            || isInHelperSource(location, genContext) || isGeneratingDefaultLib())
+        {
+            return mlir::success();
+        }
+
+        // `asserts v is T`: it returns nothing
+        if (functionAST->type == SyntaxKind::TypePredicate && functionAST->type.as<TypePredicateNode>()->assertsModifier)
+        {
+            return mlir::success();
+        }
+
+        std::function<bool(mlir::Type)> holdsUndefined = [&](mlir::Type type) {
+            if (auto unionType = dyn_cast<mlir_ts::UnionType>(type))
+            {
+                return llvm::any_of(unionType.getTypes(), holdsUndefined);
+            }
+
+            return isa<mlir_ts::OptionalType, mlir_ts::AnyType, mlir_ts::UnknownType, mlir_ts::UndefinedType, mlir_ts::VoidType,
+                       mlir_ts::NeverType>(type) || mth.isNoneType(type);
+        };
+        if (holdsUndefined(returnType) || !bodyFallsOffEnd(functionAST->body, coveredSwitches, neverCalls))
+        {
+            return mlir::success();
+        }
+
+        emitError(loc(functionAST->type)) << TSLANG_CODE(20900) << "the function can end without a 'return', which gives undefined, and its type '"
+            << to_print(returnType) << "' does not include undefined: add a 'return' or a 'throw' at its end, or '| undefined' to the type";
+        return mlir::failure();
+    }
+
     mlir::LogicalResult MLIRGenImpl::mlirGenFunctionBody(FunctionLikeDeclarationBase functionLikeDeclarationBaseAST,
                                             StringRef name, mlir_ts::FuncOp funcOp, FunctionPrototypeDOM::TypePtr funcProto,
                                             const GenContext &genContext)
@@ -4490,6 +4551,7 @@ namespace mlirgen
         // the body runs when it is called: a place narrowed around it may hold another value by then, and what the body
         // calls is no call of the code around it (codeRunCount)
         MLIRValueGuard<size_t> codeRunGuard(codeRunCount, codeRunCount + 1);
+        MLIRValueGuard<bool> calledNeverGuard(calledNever, false);
 
         // the labels around a function are not the body's to jump to
         auto outerLabels = std::move(activeLabels);
@@ -4823,9 +4885,14 @@ namespace mlirgen
             // the return slot would otherwise be read as it was left
             if (auto returnType = getExplicitReturnTypeOfCurrentFunction(funcGenContext))
             {
+                if (failed(checkReturnsAtEnd(functionLikeDeclarationBaseAST, returnType, funcGenContext)))
+                {
+                    return mlir::failure();
+                }
+
                 if ((isa<mlir_ts::OptionalType>(returnType) || isa<mlir_ts::AnyType>(returnType)
                      || isa<mlir_ts::UnknownType>(returnType))
-                    && bodyFallsOffEnd(functionLikeDeclarationBaseAST->body, coveredSwitches))
+                    && bodyFallsOffEnd(functionLikeDeclarationBaseAST->body, coveredSwitches, neverCalls))
                 {
                     NodeFactory nf(NodeFactoryFlags::None);
                     auto undefinedReturn = nf.createReturnStatement(nf.createIdentifier(S(UNDEFINED_NAME)));

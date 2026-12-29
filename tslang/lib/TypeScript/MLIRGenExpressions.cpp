@@ -11266,6 +11266,12 @@ namespace mlirgen
             return V(builder.create<mlir_ts::UndefOp>(location, getStringType()));
         }
 
+        // `typeof s[i]` past the end of the string (not in a helper of tslang's own, which asks it for the type "char")
+        if (mayBeMissingCharacter(resultValue) && !isInHelperSource(location, genContext))
+        {
+            resultValue = characterOrUndefined(location, resultValue);
+        }
+
         // needed to use optimizers
         TypeOfOpHelper toh(builder);
         auto typeOfValue = toh.typeOfLogic(location, resultValue, resultValue.getType(), compileOptions,
