@@ -1,5 +1,5 @@
-// One that may run off its end hands back what was never set: it is still not one whose result a caller gives back
-function maybe(x: number): string {
+// One that may run off its end hands back undefined: a caller gives back what `f` returned
+function maybe(x: number): string | undefined {
     if (x > 0) {
         throw "up";
     }

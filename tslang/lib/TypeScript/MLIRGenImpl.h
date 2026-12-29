@@ -8506,6 +8506,8 @@ class MLIRGenImpl
 
     mlir::LogicalResult mlirGenFunctionCaptures(mlir::Location location, FunctionPrototypeDOM::TypePtr funcProto, const GenContext &genContext);
 
+    mlir::LogicalResult checkReturnsAtEnd(FunctionLikeDeclarationBase functionAST, mlir::Type returnType, const GenContext &genContext);
+
     mlir::LogicalResult mlirGenFunctionBody(FunctionLikeDeclarationBase functionLikeDeclarationBaseAST,
                                             StringRef name, mlir_ts::FuncOp funcOp, FunctionPrototypeDOM::TypePtr funcProto,
                                             const GenContext &genContext);
@@ -9264,6 +9266,12 @@ class MLIRGenImpl
     // the switches with a case for every member of the union switched on, as found when each is generated: what follows one
     // is not reached when its cases all return (#2310)
     llvm::DenseSet<const void *> coveredSwitches;
+
+    // the statements that call a function returning `never`: what follows one is not reached
+    llvm::DenseSet<const void *> neverCalls;
+
+    // whether the statement being made calls one (not from a function written in it)
+    bool calledNever = false;
 
     // the helper function whose field of a type of the program is being cast (`<TYPE_FIELD_ALIAS0>d["users"]` of
     // `.unbox_interface`): cast as the program's own cast is - an array of objects JSON.parse made was read as one of the
@@ -21668,6 +21676,11 @@ class MLIRGenImpl
         {
             emitError(location) << TSLANG_CODE(20607) << "a function with a rest parameter of type 'never' can't be called";
             return mlir::failure();
+        }
+
+        if (isa_and_nonnull<mlir_ts::NeverType>(mth.getReturnTypeFromFuncRef(calledFuncType)))
+        {
+            calledNever = true;
         }
 
         if (mlir::failed(mlirGenPrepareCallOperands(location, operands, calledFuncType.getInputs(), calledFuncType.isVarArg(),

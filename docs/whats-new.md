@@ -1,5 +1,8 @@
 # What's new
 
+- **A function that can end without a `return` is an error** (20900) when its written type does not include `undefined`, as in
+  `tsc --strict` (TS2366): `function f(a: number): number { if (a > 0) return 1; }` gave `f(-1)` whatever was there (#2700).
+  A `switch` over every member of a union, `while (true)` and a call of a function that returns `never` need no `return`.
 - **`n % 0` of two integers is `NaN`**: it ended the program (#2698), as did `-2147483648 % -1`. The remainder of two integers
   is a `number` unless the divisor is a constant other than 0; where an integer is wanted (an index, `| 0`, a variable of
   integers) it is still one, and `0` by zero. So is that of 64-bit integers.

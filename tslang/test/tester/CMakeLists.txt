@@ -3553,9 +3553,6 @@ add_test(NAME test-compile-time-linear
 # generator's `throw`), an abstract member or a class from another module (#2402)
 foreach(value_call generator throws abstract import_class runs_off)
     set(value_call_expected 1)
-    if(value_call STREQUAL "runs_off")
-        set(value_call_expected 0)
-    endif()
     add_test(NAME test-rc-owned-result-of-value-call-${value_call}
              COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang> -DEXPECTED=${value_call_expected}
                      "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/owned-result-of-value-call/${value_call}.ts"
@@ -13910,12 +13907,17 @@ foreach(mm gc rc none)
     tslang_add_test(NAME test-jit-00closure_adapted_held-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00closure_adapted_held.ts")
     tslang_add_test(NAME test-compile-00closure_adapted_held-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00closure_adapted_held.ts")
 endforeach()
-# `n % 0` of integers (#2698), a character past the end of a string (#2699)
-foreach(everyday_test 00remainder_by_zero 00string_read_past_end)
+# `n % 0` of integers (#2698), a character past the end of a string (#2699), and functions no `return` is missing from (#2700)
+foreach(everyday_test 00remainder_by_zero 00string_read_past_end 00missing_return_none)
 foreach(mm gc rc none own)
     tslang_add_test(NAME test-jit-${everyday_test}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${everyday_test}.ts")
     tslang_add_test(NAME test-compile-${everyday_test}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${everyday_test}.ts")
 endforeach()
+endforeach()
+# ...and those one is missing from: an error for each
+foreach(missing_return 00missing_return_error 00missing_return_arrow_error)
+    add_test(NAME test-compile-${missing_return} COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/${missing_return}.ts")
+    set_tests_properties(test-compile-${missing_return} PROPERTIES PASS_REGULAR_EXPRESSION "can end without a 'return'" FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
 endforeach()
 add_test(NAME test-narrowed-no-check-ir
          COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>

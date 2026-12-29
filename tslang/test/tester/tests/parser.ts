@@ -121,6 +121,7 @@ class Parser {
             return result;
         }
         print("Error: Invalid syntax");
+        return 0;
     }
 
     private term(): number {

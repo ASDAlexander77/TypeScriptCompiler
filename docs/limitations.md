@@ -14,7 +14,7 @@ the [issue tracker](https://github.com/ASDAlexander77/TypeScriptCompiler/issues)
 2. [Reading an array past its end is not checked](#arrays).
 3. [Strings are measured in UTF-8 bytes](#strings), not UTF-16 units.
 4. [An `async` function runs on through an `await` of a value that is ready](#async).
-5. [A missing `return` and some other type errors are not reported](#type-checking): run `tsc --noEmit --strict` too.
+5. [Some type errors are not reported](#type-checking): run `tsc --noEmit --strict` too.
 
 ## Numbers
 
@@ -121,7 +121,7 @@ and run, though `tsc --strict` refuses them:
 
 | Not reported | What happens |
 | --- | --- |
-| A path through a function that ends without `return` | the result is an arbitrary value ([#2700](https://github.com/ASDAlexander77/TypeScriptCompiler/issues/2700)) |
+| A path through an `async` function that ends without `return` (in any other function it is error 20900) | the promise gives an arbitrary value |
 | A `string \| null` result given to a `string` | the variable holds `null` |
 | Writing a `readonly` property | it is written |
 | `new` of an abstract class | the object is made |
