@@ -35,6 +35,7 @@
 - **A method of a union of shapes may be called and read** where its type differs from shape to shape: `{ run: () => string } | { run: () => number }` (#2686, #2707),
   as may one of a class or a shape. An object whose method returns less than the shape says, or nothing beside a number, is taken (#2705, #2713).
 - An object of a class given to a union of interfaces is the interface its class implements, not the first one (#2712).
+- A function given as another function type is still equal to itself: `handlers.indexOf(f)` finds it, `h !== f` removes it (#2714).
 - **A text made longer by a callback is grown in place**: `words.reduce((s, x) => s + x, "")` copied the text at each step where the program had other callbacks of the
   same type; 40,000 words took 2 seconds and take 2 milliseconds (#2689).
 - `-mm=rc` and `-mm=own`: what is made for an array, an object, a rest parameter, a `push` or a constructor is given back where a later part of it

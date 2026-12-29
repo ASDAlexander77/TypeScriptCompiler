@@ -38,3 +38,4 @@ for (const f of fs.slice(0, 8)) join(few, f, start);
 console.log(start, few.join(), kept.length);
 for (let i = 0; i < 3; i++) console.log(few.reduce((s, x) => { const t = s + i; return t + x; }, start));
 console.log(few.reduceRight((s, x) => s + x, start));
+console.log("done.");

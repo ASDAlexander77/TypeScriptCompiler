@@ -216,6 +216,13 @@
 // on a closure a `const` names: it may be read again after it is given as another type
 #define NAMED_CLOSURE_ATTR_NAME "__named_closure"
 
+// on the function an adapter of a function given as another function type is: the name of the function it calls, bound to
+// the same `this`, or the type of the function value its box holds. Two functions are compared through their adapters
+// (`handlers.indexOf(f)`, #2714)
+#define ADAPTER_OF_ATTR_NAME "__adapter_of"
+// compares two functions through this module's adapters: `(code, this, code, this) => bool`
+#define SAME_FUNCTION_NAME ".same_function"
+
 // On such a closure, under -mm=own: a dictionary from each captured variable's name to where the
 // closure's body first uses it, which is where an error about the capture points.
 #define CAPTURE_USES_ATTR_NAME "__capture_uses"

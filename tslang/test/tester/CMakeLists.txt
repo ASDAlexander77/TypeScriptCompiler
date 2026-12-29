@@ -13919,7 +13919,7 @@ endforeach()
 # (closures that keep a turn's own variable: a loop in a switch's case (#2681), and in a generator (#2682); -mm=own refuses them)
 foreach(grown_test 00for_await_own_iterator 00returned_arrow_typed 00switch_case_loops 00generator_closures
         00generator_closure_box 00functions_of_a_union 00class_or_shape_method 00functions_of_a_block
-        00functions_of_a_block_async)
+        00functions_of_a_block_async 00function_identity_adapted)
 foreach(mm gc rc none)
     tslang_add_test(NAME test-jit-${grown_test}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${grown_test}.ts")
     tslang_add_test(NAME test-compile-${grown_test}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${grown_test}.ts")

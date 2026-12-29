@@ -8904,6 +8904,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             auto funcOp = mlir_ts::FuncOp::create(noLocation, thunkName, thunkType);
             funcOp.setPrivate();
             funcOp->setAttr("internal_linkage", builder.getUnitAttr());
+            funcOp->setAttr(ADAPTER_OF_ATTR_NAME, builder.getStringAttr(calleeName));
 
             // ...but with --di a function of its own to the debugger, as the catch copy thunk is
             // (mlirGenCatchCopyThunk): its call into the callee needs a location, or LLVM rejects the
@@ -9151,6 +9152,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             auto funcOp = mlir_ts::FuncOp::create(noLocation, thunkName, thunkType);
             funcOp.setPrivate();
             funcOp->setAttr("internal_linkage", builder.getUnitAttr());
+            funcOp->setAttr(ADAPTER_OF_ATTR_NAME, mlir::TypeAttr::get(valueType));
 
             // with --di a subprogram of its own at the file's place, as virtualSlotAdapterThunk's
             DITableScopeT debugFuncScope(debugScope);
@@ -9313,6 +9315,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             auto funcOp = mlir_ts::FuncOp::create(noLocation, thunkName, thunkType);
             funcOp.setPrivate();
             funcOp->setAttr("internal_linkage", builder.getUnitAttr());
+            funcOp->setAttr(ADAPTER_OF_ATTR_NAME, mlir::TypeAttr::get(boundType));
 
             // with --di a subprogram of its own at the file's place, as virtualSlotAdapterThunk's
             DITableScopeT debugFuncScope(debugScope);
