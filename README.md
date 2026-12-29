@@ -217,6 +217,7 @@ and 32 batched 128³ products in one graph in about 1 ms. See [NPU graphs](docs/
 
 | Topic | Page |
 | --- | --- |
+| **Limits, and differences from Node: read before porting a program** | [docs/limitations.md](docs/limitations.md) |
 | Running with the JIT, compiling executables, debugging JIT code | [docs/running.md](docs/running.md) |
 | Android: cross-compiling and building the runtime libraries | [docs/android.md](docs/android.md) |
 | WebAssembly | [docs/wasm.md](docs/wasm.md) |
