@@ -2683,7 +2683,14 @@ namespace mlirgen
             {
                 // (a `const` of a call that makes an array: its elements are written later, `const g = Array.from(...)`.
                 // Not under -mm=own, which takes the cast array for a second holder of it)
-                if (auto widened = widenLiterals(location, initValue.getType(), wideningLiterals()); widened != initValue.getType())
+                auto widened = widenLiterals(location, initValue.getType(), wideningLiterals());
+                // (`let n = a.length; n *= 1000000`)
+                if (auto wide = widerThanLength(widened); wide && !isConstVariable)
+                {
+                    widened = wide;
+                }
+
+                if (widened != initValue.getType())
                 {
                     auto widenedValue = cast(location, widened, initValue, genContext);
                     if (widenedValue.failed_or_no_value())

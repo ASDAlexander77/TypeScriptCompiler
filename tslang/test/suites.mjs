@@ -15,24 +15,57 @@ import { fileURLToPath } from "node:url";
 
 export const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
-// the single-file tests ctest runs: `tslang_add_test(NAME test-compile-... COMMAND test-runner [options] "<one file>")`.
-// The others in the folder are multi-file tests, tests that expect a compile error, or not run at all.
-export const testerFiles = () =>
+// The single-file tests ctest runs: `tslang_add_test(NAME test-compile-... COMMAND test-runner [options] "<one file>")`.
+// The others in the folder are multi-file tests, tests that expect a compile error, or not run at all. A file named by a
+// `foreach` (`"${name}.ts"`) is each of the list's; where the memory model is a `foreach`'s too, the test is for those only.
+// A map of a file to the models it is for, null: every one.
+const testerTests = () =>
 {
-    const names = new Set();
-    const cmake = fs.readFileSync(path.join(repo, "tslang/test/tester/CMakeLists.txt"), "utf8");
-    const re = /tslang_add_test\(NAME test-compile-\S+ COMMAND test-runner((?: -[\w=-]+)*) ((?:"[^"]+"\s*)+)\)/g;
+    const tests = new Map();
+    const add = (name, models) =>
+    {
+        if (!tests.has(name)) tests.set(name, models);
+        else if (models === null || tests.get(name) === null) tests.set(name, null);
+        else for (const model of models) tests.get(name).add(model);
+    };
+
+    const cmake = fs.readFileSync(path.join(repo, "tslang/test/tester/CMakeLists.txt"), "utf8").replace(/^\s*#.*$/gm, "");
+    const re = /foreach\((\w+)\s+([^)]*)\)|endforeach\(|tslang_add_test\(NAME test-compile-\S+ COMMAND test-runner((?: -[\w=${}-]+)*) ((?:"[^"]+"\s*)+)\)/g;
+    // the lists the test is in: a name and its values, the innermost last
+    const lists = [];
     let m;
     while ((m = re.exec(cmake)) !== null)
     {
-        const testFiles = m[2].match(/"[^"]+"/g);
-        if (testFiles.length !== 1 || / -shared\b/.test(m[1])) continue;
-        names.add(testFiles[0].slice(1, -1).replace(/^.*\//, ""));
+        if (m[1]) { lists.push({ variable: m[1], values: m[2].split(/\s+/).filter(Boolean) }); continue; }
+        if (m[0].startsWith("endforeach")) { lists.pop(); continue; }
+
+        const testFiles = m[4].match(/"[^"]+"/g);
+        if (testFiles.length !== 1 || / -shared\b/.test(m[3])) continue;
+
+        const valuesOf = (text) =>
+        {
+            const variable = /\$\{(\w+)\}/.exec(text)?.[1];
+            if (!variable) return [text];
+            const list = lists.findLast((l) => l.variable === variable);
+            return list ? list.values.map((value) => text.replace("${" + variable + "}", value)) : [];
+        };
+        const model = / -mm=(\S+)/.exec(m[3])?.[1];
+        const models = model?.includes("$") ? new Set(valuesOf(model)) : null;
+        for (const name of valuesOf(testFiles[0].slice(1, -1).replace(/^.*\//, ""))) add(name, models && new Set(models));
     }
 
-    // a name built in CMake (`${arc_test}.ts`) is not a file
-    return [...names].filter((name) => fs.existsSync(path.join(repo, "tslang/test/tester/tests", name)));
+    // a name CMake makes in another way is not a file
+    for (const name of [...tests.keys()])
+    {
+        if (!fs.existsSync(path.join(repo, "tslang/test/tester/tests", name))) tests.delete(name);
+    }
+
+    return tests;
 };
+
+let foundTests;
+const allTesterTests = () => foundTests ??= testerTests();
+export const testerFiles = () => [...allTesterTests().keys()];
 
 // leg: { mm, linux } - linux: the target is Linux (Android is), so "// linux only" tests run
 export const makeSuites = (defaultLibRepo) => ({
@@ -41,8 +74,9 @@ export const makeSuites = (defaultLibRepo) => ({
         files: testerFiles,
         compileArgs: ["--no-default-lib"],
         // a test that ctest does not run under own says so on its first line, as the default library's do
-        marker: (source, leg) =>
-            source.split(/\r?\n/, 1)[0].startsWith("// not own") && leg.mm === "own" ? "marked '// not own'" : null,
+        marker: (source, leg, file) =>
+            source.split(/\r?\n/, 1)[0].startsWith("// not own") && leg.mm === "own" ? "marked '// not own'"
+                : allTesterTests().get(file)?.has(leg.mm) === false ? `ctest does not run it under ${leg.mm}` : null,
         passed: (run) => run.code === 0 && (run.stdout + run.stderr).includes("done.") ? null
             : run.code !== 0 ? `exit code ${run.code}` : "no 'done.' msg.",
     },
@@ -102,7 +136,7 @@ export const skipReason = (skips, suite, file, source, leg) =>
         return skip.reason;
     }
 
-    return suite.marker?.(source, leg) ?? null;
+    return suite.marker?.(source, leg, file) ?? null;
 };
 
 // A program that prints without end must not end the run with it (a string has a largest length): of a

@@ -18875,6 +18875,14 @@ class MLIRGenImpl
         return intType && intType.getWidth() > 1 && intType.getWidth() < 32;
     }
 
+    // On a 32-bit target, the type a length is counted on in: `index` has 32 bits there. None: `type` is no length, or is
+    // as wide already.
+    mlir::Type widerThanLength(mlir::Type type)
+    {
+        return isa<mlir::IndexType>(type) && compileOptions.sizeBits() == 32
+            ? mlir::IntegerType::get(builder.getContext(), 64, mlir::IntegerType::Signed) : mlir::Type();
+    }
+
     mlir::LogicalResult adjustTypesForBinaryOp(mlir::Location location, SyntaxKind opCode, mlir::Value &leftExpressionValue,
                                                mlir::Value &rightExpressionValue, const GenContext &genContext)
     {
@@ -18974,6 +18982,21 @@ class MLIRGenImpl
                 }
 
                 for (auto *operand : {&leftExpressionValue, &rightExpressionValue})
+                {
+                    CAST(*operand, location, wide, *operand, genContext);
+                }
+            }
+        }
+
+        // a length is as wide as a pointer: on a 32-bit target `a.length + i`, or `a.length * 1000000`, wrapped where a
+        // 64-bit one gives the number JavaScript does (#2725)
+        if (opCode == SyntaxKind::PlusToken || opCode == SyntaxKind::MinusToken || opCode == SyntaxKind::AsteriskToken
+            || opCode == SyntaxKind::AsteriskAsteriskToken)
+        {
+            for (auto *operand : {&leftExpressionValue, &rightExpressionValue})
+            {
+                auto other = operand == &leftExpressionValue ? rightExpressionValue : leftExpressionValue;
+                if (auto wide = widerThanLength(operand->getType()); wide && !isa<mlir_ts::StringType>(other.getType()))
                 {
                     CAST(*operand, location, wide, *operand, genContext);
                 }

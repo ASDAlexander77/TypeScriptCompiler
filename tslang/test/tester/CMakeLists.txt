@@ -13940,7 +13940,7 @@ endforeach()
 foreach(grown_test 00top_level_loops 00nested_function_later_const 00text_grown_in_place 00spread_receiver_given_back 00captured_in_try 00text_kept_in_try
         00narrowed_place_written 00narrowed_after_call 00narrowed_check_throws 00key_and_parameter_types 00for_await_closes
         00throw_in_literal 00narrowed_module_variable 00narrowed_closure_variable 00await_argument_given_back
-        00module_block_callbacks 00union_shape_calls 00async_deeper_than_cores)
+        00module_block_callbacks 00union_shape_calls 00async_deeper_than_cores 00length_arithmetic)
 foreach(mm gc rc none own)
     tslang_add_test(NAME test-jit-${grown_test}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${grown_test}.ts")
     tslang_add_test(NAME test-compile-${grown_test}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${grown_test}.ts")

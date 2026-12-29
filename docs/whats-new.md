@@ -42,6 +42,7 @@
 - A function given as another function type is still equal to itself: `handlers.indexOf(f)` finds it, `h !== f` removes it (#2714).
 - **A text made longer by a callback is grown in place**: `words.reduce((s, x) => s + x, "")` copied the text at each step where the program had other callbacks of the
   same type; 40,000 words took 2 seconds and take 2 milliseconds (#2689).
+- **The length of an array or a text is 64 bits wide in arithmetic on wasm32** (#2725): `a.length * 1000000000` and `a.length + i` wrapped at 32 bits there.
 - **A text joined with a condition is grown in place** (#2708): `s += (s ? "," : "") + x`, `s = s ? s + "," + x : x`, `if (s) s += ","`, `g = g + x` of a module's
   variable or a field, and `reduce((s, x) => (s ? s + "," : "") + x, "")` copied the text at each step; 40,000 pieces took 30 to 180 milliseconds and take one.
 - `s + 5` of an `s: string | null` was refused with an internal type, and an undefined one gave `null5`: the text is joined, a null is added as 0,
