@@ -1,5 +1,18 @@
 # What's new
 
+- **`-mm=rc`: a `const` given the value of a captured variable holds it** when the variable is given another value
+  (`x => { const held = c; c = make(); use(held); }`): it read freed memory. A text did under `-mm=own` too (#2666).
+- `const t = h[0]; h[0] = h[1]; t[1]`, where `h` is an array of tuples: `t` keeps the tuple it was given. It read the one
+  written into the element after it, under gc and none; a tuple in a field the same (#2660).
+- **A text added to through a function is grown in place under `-mm=rc` and `-mm=own`**, as under gc, when nothing else
+  holds it: `parts.reduce((s, x) => s + x, "")` and `parts.forEach(x => { s += x; })` copied the whole text for each piece.
+  64,000 pieces: 90 ms -> 0.6 (Node 1.9) (#2665). In a program with more than four functions of the type `reduce` is given,
+  each step still copies.
+- `-mm=own`: `[...map].map(([k, v]) => k + v)` gives the array it made back, with what it holds; `Object.fromEntries(map)`
+  too (#2664).
+- `new Map(otherMap)` and `new Set(otherSet)` compile (#2663).
+- A function declared in another one reads a `const` declared after it (#2662).
+- `anyValue + true` is a text or a number, as in JavaScript: it was NaN, or an error (#2661).
 - A static field with a written type whose initializer calls what is declared after it (`static value: number = C.make();
   static make() { ... }`) is set: it stayed 0, and the call did not run (#2656).
 - `--emit=jit -mm=own`: the warnings of a file that imports a module not in the JIT cache yet are printed (#2657).

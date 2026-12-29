@@ -354,7 +354,8 @@ static bool matchSite(mlir_ts::StoreOp store, mlir::Value slot, AppendSite &site
 // read, and the `+` as written otherwise.
 
 // What an append site's slot is: a field of the object a local variable holds, or of an object that is a value of
-// the function (a parameter, a `const` kept in no variable), or a global.
+// the function (a parameter, a `const` kept in no variable), or a global, or a variable the function captures
+// (`a.forEach(x => { u += x; })`, #2665): its place is read from the closure, which is a value of the function.
 struct SlotKey
 {
     // a field: the variable or the object, the type the object is read as, the field's position
@@ -362,6 +363,8 @@ struct SlotKey
     mlir::Value object;
     mlir::Type objectType;
     int32_t position = -1;
+    // the field holds the place of a captured variable, which is the slot
+    bool captured = false;
     // a global (a static field is one): its name
     mlir::Attribute global;
 
@@ -373,7 +376,7 @@ struct SlotKey
     bool operator==(const SlotKey &other) const
     {
         return variable == other.variable && object == other.object && objectType == other.objectType &&
-               position == other.position && global == other.global;
+               position == other.position && captured == other.captured && global == other.global;
     }
 };
 
@@ -417,6 +420,23 @@ static bool keyOf(mlir::Value slot, SlotKey &key)
 
         key.objectType = propertyRef.getObjectRef().getType();
         key.position = propertyRef.getPosition();
+        return true;
+    }
+
+    // a captured variable's place, read from the closure the function is given
+    if (auto load = slot.getDefiningOp<mlir_ts::LoadOp>())
+    {
+        auto propertyRef = load.getReference().getDefiningOp<mlir_ts::PropertyRefOp>();
+        auto closure = propertyRef ? mlir::dyn_cast<mlir::BlockArgument>(propertyRef.getObjectRef()) : mlir::BlockArgument();
+        if (!closure || !closure.getOwner()->isEntryBlock())
+        {
+            return false;
+        }
+
+        key.object = closure;
+        key.objectType = closure.getType();
+        key.position = propertyRef.getPosition();
+        key.captured = true;
         return true;
     }
 
@@ -467,6 +487,20 @@ static WhichSlot whichSlot(mlir::Value ref, const SlotKey &key)
         return addressOf.getOffset() ? WhichSlot::Maybe : WhichSlot::Same;
     }
 
+    // (a place read from memory: this very capture, or it may be any)
+    if (mlir::isa<mlir_ts::LoadOp>(def))
+    {
+        SlotKey other;
+        if (!key.captured || !keyOf(ref, other) || !other.captured || other.object != key.object)
+        {
+            return WhichSlot::Maybe;
+        }
+
+        // (a closure holds each variable once)
+        return other == key ? WhichSlot::Same : WhichSlot::Other;
+    }
+
+    // a variable a closure holds the place of is in no object's field, but a generator's, whose locals are fields
     if (auto propertyRef = mlir::dyn_cast<mlir_ts::PropertyRefOp>(def))
     {
         // a field that holds no string is not a string's slot; a global is not a field

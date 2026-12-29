@@ -12899,8 +12899,12 @@ if (NOT TSLANG_TEST_DEBUG_CRT_TREE)
 endif()
 # What an array's `length` written through any takes: a number of any kind, and what makes one, an object with a valueOf
 # too. Run against the real default library (whose Date is one), and its output compared.
-foreach(any_length_test any_array_length_kinds any_array_length_objects)
-foreach(any_length_mm gc rc none)
+# (also the ways a text is grown through the library's callbacks, #2665, and a Map of a Map, #2663, under own too)
+foreach(any_length_test any_array_length_kinds any_array_length_objects text_grown_ways text_grown_ways_own map_of_a_map)
+foreach(any_length_mm gc rc none own)
+    if(any_length_mm STREQUAL "own" AND NOT any_length_test MATCHES "_own$|^map_of")
+        continue()
+    endif()
     foreach(any_length_mode jit compile)
         add_test(NAME test-${any_length_mode}-${any_length_mm}-defaultlib-${any_length_test}
                  COMMAND ${CMAKE_COMMAND}
@@ -13106,6 +13110,27 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
                              "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
                              -P "${CMAKE_CURRENT_SOURCE_DIR}/sanitize-address.cmake")
             set_tests_properties(test-compile-${sanitize_model}-sanitize-address-returned-on-some-ways${debug_info} PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+        endforeach()
+        # a text grown in place, a spread's array, what a const of a captured variable or of a tuple holds
+        foreach(grown_source 00text_grown_in_place 00spread_receiver_given_back 00const_of_captured 00const_of_replaced_tuple)
+            if(sanitize_model STREQUAL "own" AND grown_source MATCHES "const_of")
+                continue()
+            endif()
+            string(REPLACE "_" "-" grown_name "${grown_source}")
+            foreach(grown_opt "" "-o3")
+                string(REPLACE "-o3" "--opt;--opt_level=3" grown_flags "${grown_opt}")
+                add_test(NAME test-compile-${sanitize_model}-sanitize-address-${grown_name}${grown_opt}
+                         COMMAND ${CMAKE_COMMAND}
+                                 "-DTSLANG=$<TARGET_FILE:tslang>"
+                                 "-DSOURCE=${PROJECT_SOURCE_DIR}/test/tester/tests/${grown_source}.ts"
+                                 "-DMODEL=${sanitize_model}"
+                                 "-DFLAGS=${grown_flags}"
+                                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/sanitize-address-${grown_name}${grown_opt}-${sanitize_model}"
+                                 "-DGC_LIB=${TEST_GC_LIBDIR}"
+                                 "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                                 -P "${CMAKE_CURRENT_SOURCE_DIR}/sanitize-address.cmake")
+                set_tests_properties(test-compile-${sanitize_model}-sanitize-address-${grown_name}${grown_opt} PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+            endforeach()
         endforeach()
         # what is thrown made a number, a string or an `any` first
         add_test(NAME test-compile-${sanitize_model}-sanitize-address-throw-number-kinds
@@ -13679,6 +13704,22 @@ endforeach()
 foreach(mm gc rc none own)
     tslang_add_test(NAME test-jit-00callback_captures_throws-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00callback_captures_throws.ts")
     tslang_add_test(NAME test-compile-00callback_captures_throws-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00callback_captures_throws.ts")
+endforeach()
+# What a const holds when the place it was read from is given something else: a tuple's (#2660), a captured variable's
+# (#2666); an any and a boolean added (#2661). Own refuses the borrows, and a read of an any's key.
+foreach(held_test 00const_of_replaced_tuple 00const_of_captured 00any_plus_kinds)
+foreach(mm gc rc none)
+    tslang_add_test(NAME test-jit-${held_test}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${held_test}.ts")
+    tslang_add_test(NAME test-compile-${held_test}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${held_test}.ts")
+endforeach()
+endforeach()
+# A nested function reads a const declared after it (#2662), a text is grown in place (#2665), a spread's array is given
+# back (#2664)
+foreach(grown_test 00nested_function_later_const 00text_grown_in_place 00spread_receiver_given_back)
+foreach(mm gc rc none own)
+    tslang_add_test(NAME test-jit-${grown_test}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${grown_test}.ts")
+    tslang_add_test(NAME test-compile-${grown_test}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${grown_test}.ts")
+endforeach()
 endforeach()
 # ...and a local that some of the ways out only return, or yield (#2643)
 foreach(mm gc rc none own)
