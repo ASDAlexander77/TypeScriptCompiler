@@ -667,8 +667,12 @@ namespace mlirgen
 
         if (isExpression(body))
         {
-            // `(s): R => c ? ["ok", s] : ["err", n]`: as the return statement makes it (returnsEitherTuple)
-            if (!genContext.discardReturnValue && returnsEitherTuple(body.as<Expression>(), genContext))
+            // `(s): R => c ? ["ok", s] : ["err", n]`: as the return statement makes it (returnsEitherTuple). And so is an
+            // arrow returned, `(c): P => (s) => ...`, typed by the declared type: its own result was what its body gives, no
+            // P where it captures `c` (#2674)
+            auto returned = stripParentheses(body.as<Expression>());
+            auto returnsFunction = returned == SyntaxKind::ArrowFunction || returned == SyntaxKind::FunctionExpression;
+            if (!genContext.discardReturnValue && (returnsFunction || returnsEitherTuple(body.as<Expression>(), genContext)))
             {
                 NodeFactory nf(NodeFactoryFlags::None);
                 auto returnStatement = nf.createReturnStatement(body.as<Expression>());
@@ -2588,6 +2592,8 @@ namespace mlirgen
     struct LoopWritesOfNode
     {
         llvm::SmallVector<std::pair<std::string, LoopWrite>> writes;
+        // ...and of fields and elements, `o.p = v`, by their text
+        llvm::SmallVector<std::pair<std::string, LoopWrite>> placeWrites;
         // the names `node` declares: a value made of one is not what the same name is outside it
         llvm::StringSet<> declared;
     };
@@ -2647,13 +2653,17 @@ namespace mlirgen
     }
 
     // (a work list, not recursion: a long binary expression is as deep as it is long, #1439)
-    static void collectLoopWrites(Node node, LoopWritesOfNode &found)
+    static void collectLoopWrites(Node node, LoopWritesOfNode &found, llvm::function_ref<std::string(Node)> print)
     {
         auto addTarget = [&](Node target, LoopWrite write) {
             target = withoutParentheses(target);
             if (target == SyntaxKind::Identifier)
             {
                 found.writes.push_back({MLIRHelper::getName(target.as<Identifier>()), write});
+            }
+            else if (target == SyntaxKind::PropertyAccessExpression || target == SyntaxKind::ElementAccessExpression)
+            {
+                found.placeWrites.push_back({print(target), write});
             }
             else if (target == SyntaxKind::ArrayLiteralExpression || target == SyntaxKind::ObjectLiteralExpression)
             {
@@ -2670,6 +2680,11 @@ namespace mlirgen
                     {
                         found.writes.push_back({MLIRHelper::getName(part.as<Identifier>()), LoopWrite()});
                         continue;
+                    }
+
+                    if (part == SyntaxKind::PropertyAccessExpression || part == SyntaxKind::ElementAccessExpression)
+                    {
+                        found.placeWrites.push_back({print(part), LoopWrite()});
                     }
 
                     pushChildren(part, targets);
@@ -2698,8 +2713,9 @@ namespace mlirgen
                     auto givesRight = op == SyntaxKind::EqualsToken || op == SyntaxKind::BarBarEqualsToken
                                       || op == SyntaxKind::AmpersandAmpersandEqualsToken || op == SyntaxKind::QuestionQuestionEqualsToken;
                     auto value = givesRight ? binary->right : Expression(binary);
-                    addTarget(binary->left,
-                              withoutParentheses(binary->left) == SyntaxKind::Identifier ? LoopWrite{value} : LoopWrite());
+                    auto target = withoutParentheses(binary->left);
+                    auto isPattern = target == SyntaxKind::ArrayLiteralExpression || target == SyntaxKind::ObjectLiteralExpression;
+                    addTarget(binary->left, isPattern ? LoopWrite() : LoopWrite{value});
                 }
 
                 break;
@@ -2779,7 +2795,7 @@ namespace mlirgen
                 stats.loopWriteWalks++;
                 cached.first = part;
                 cached.second = std::make_shared<LoopWritesOfNode>();
-                collectLoopWrites(part, *cached.second);
+                collectLoopWrites(part, *cached.second, [&](Node target) { return print(target); });
             }
 
             found.push_back(cached.second);
@@ -2808,6 +2824,44 @@ namespace mlirgen
             });
             return same;
         };
+
+        // the fields and elements written, and what is reached through a name written
+        if (!narrowedPlaces.empty())
+        {
+            for (auto &part : found)
+            {
+                for (auto &[place, write] : part->placeWrites)
+                {
+                    forgetNarrowedPlaces(place, [&, &write = write](mlir::Type narrowedType) {
+                        if (write.keepsType)
+                        {
+                            return true;
+                        }
+
+                        if (!write.value || !hasSameTypeHere("", write.value))
+                        {
+                            return false;
+                        }
+
+                        mlir::ScopedDiagnosticHandler diagHandler(builder.getContext(), [&](mlir::Diagnostic &) {});
+                        auto writtenType = evaluate(write.value, genContext);
+                        if (!writtenType)
+                        {
+                            return false;
+                        }
+
+                        writtenType = mth.wideStorageType(writtenType);
+                        return writtenType == narrowedType
+                               || (mth.isNumericType(writtenType) && isa<mlir_ts::NumberType>(narrowedType));
+                    });
+                }
+            }
+
+            for (auto &entry : writes)
+            {
+                forgetNarrowedPlaces(entry.getKey());
+            }
+        }
 
         for (auto &entry : writes)
         {

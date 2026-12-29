@@ -2656,15 +2656,23 @@ namespace mlirgen
 
         NodeArray<Statement> resume;
         resume.push_back(assign(thisProp(GENERATOR_MODE_NAME), number("3")));
-        resume.push_back(nf.createExpressionStatement(
-            nf.createCallExpression(thisProp(ITERATOR_NEXT), undefined, NodeArray<Expression>())));
+        // (an async generator's next() is awaited, in an async close(), #2671)
+        auto isAsync = hasModifier(functionLikeDeclarationBaseAST, SyntaxKind::AsyncKeyword);
+        auto toTheEnd = nf.createCallExpression(thisProp(ITERATOR_NEXT), undefined, NodeArray<Expression>());
+        resume.push_back(nf.createExpressionStatement(isAsync ? (Expression)nf.createAwaitExpression(toTheEnd) : (Expression)toTheEnd));
 
         NodeArray<Statement> statements;
         statements.push_back(nf.createIfStatement(
             nf.createBinaryExpression(thisProp(GENERATOR_STEP), nf.createToken(SyntaxKind::GreaterThanToken), number("0")),
             nf.createBlock(resume, false), undefined));
         statements.push_back(assign(thisProp(GENERATOR_STEP), nf.createPrefixUnaryExpression(SyntaxKind::MinusToken, number("1"))));
-        auto method = nf.createMethodDeclaration(undefined, undefined, nf.createIdentifier(S(GENERATOR_CLOSE_NAME)), undefined,
+        NodeArray<ModifierLike> modifiers;
+        if (isAsync)
+        {
+            modifiers.push_back(nf.createToken(SyntaxKind::AsyncKeyword));
+        }
+
+        auto method = nf.createMethodDeclaration(modifiers, undefined, nf.createIdentifier(S(GENERATOR_CLOSE_NAME)), undefined,
                                                  undefined, NodeArray<ParameterDeclaration>(),
                                                  nf.createToken(SyntaxKind::VoidKeyword).as<TypeNode>(),
                                                  nf.createBlock(statements, /*multiLine*/ false));
@@ -3315,8 +3323,7 @@ namespace mlirgen
             }
         }
 
-        if (compileOptions.memoryModel == MemoryModelOwn && functionLikeDeclarationBaseAST->body
-            && !hasModifier(functionLikeDeclarationBaseAST, SyntaxKind::AsyncKeyword))
+        if (compileOptions.memoryModel == MemoryModelOwn && functionLikeDeclarationBaseAST->body)
         {
             addGeneratorCloseMethod(nf, functionLikeDeclarationBaseAST, generatorObjectProperties);
         }

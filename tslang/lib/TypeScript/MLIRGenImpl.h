@@ -2213,6 +2213,16 @@ class MLIRGenImpl
         op->setAttr(TRY_MOMENT_ATTR_NAME, builder.getI32IntegerAttr(++tryMoments));
     }
 
+    // the exits after this know the local; those before do not, whatever made its storage (a `switch` makes that of all its
+    // cases' before the first)
+    void stampListed(mlir::Value storage)
+    {
+        if (auto *op = storage.getDefiningOp(); op && op->hasAttr(TRY_MOMENT_ATTR_NAME))
+        {
+            op->setAttr(TRY_MOMENT_ATTR_NAME, builder.getI32IntegerAttr(++tryMoments));
+        }
+    }
+
     void releaseHoistedCellsAtEarlyExits(mlir::Operation *funcOp)
     {
         auto numberOf = [](mlir::Operation *op, llvm::StringRef name) {
@@ -4130,7 +4140,30 @@ class MLIRGenImpl
             }
 
             auto loadOp = value ? value.getDefiningOp<mlir_ts::LoadOp>() : mlir_ts::LoadOp();
-            return loadOp && loadOp.getReference().getDefiningOp<mlir_ts::LoadOp>();
+            auto addressOp = loadOp ? loadOp.getReference().getDefiningOp<mlir_ts::LoadOp>() : mlir_ts::LoadOp();
+            // (the captures are the function's own argument: `Deref(p)` of the program's own address reads no variable of its)
+            auto place = addressOp ? addressOp.getReference() : mlir::Value();
+            while (place && !isa<mlir::BlockArgument>(place))
+            {
+                if (auto propertyRefOp = place.getDefiningOp<mlir_ts::PropertyRefOp>())
+                {
+                    place = propertyRefOp.getObjectRef();
+                }
+                else if (auto placeLoadOp = place.getDefiningOp<mlir_ts::LoadOp>())
+                {
+                    place = placeLoadOp.getReference();
+                }
+                else if (auto castOp = place.getDefiningOp<mlir_ts::CastOp>())
+                {
+                    place = castOp.getIn();
+                }
+                else
+                {
+                    return false;
+                }
+            }
+
+            return !!place;
         }
 
         // A value read out of a field, through any casts: what `h.c` is in `const c = h.c`, seen
@@ -9552,6 +9585,113 @@ class MLIRGenImpl
         return addSafeCastStatement(expr, safeType, inverse, elseSafeCase, genContext);
     }
 
+    static Expression objectOfAccess(Expression access)
+    {
+        return access == SyntaxKind::PropertyAccessExpression ? access.as<PropertyAccessExpression>()->expression
+                                                              : access.as<ElementAccessExpression>()->expression;
+    }
+
+    // `t[1]` of a tuple: a place a test narrows as it does a field (#2676)
+    bool isElementOfTuple(Expression expr, const GenContext &genContext)
+    {
+        if (expr != SyntaxKind::ElementAccessExpression
+            || expr.as<ElementAccessExpression>()->argumentExpression != SyntaxKind::NumericLiteral || !isNarrowableReference(expr))
+        {
+            return false;
+        }
+
+        auto objectType = evaluate(objectOfAccess(expr), genContext);
+        return objectType && isa<mlir_ts::TupleType>(objectType);
+    }
+
+    // where the text of a place, `o.a[0]`, goes on from the name it starts at
+    static bool isPartOfPlace(StringRef place, StringRef whole)
+    {
+        return place.size() > whole.size() && place.starts_with(whole) && StringRef(".[?!").contains(place[whole.size()]);
+    }
+
+    // `o.p` is read as `type` from here to the end of the scope
+    void narrowPlace(StringRef place, mlir::Type objectType, mlir::Type type)
+    {
+        safeTypesMap.insert({objectType, place}, type);
+        auto &places = narrowedPlaces[place.take_until([](char c) { return StringRef(".[?!").contains(c); })];
+        auto entry = std::make_pair(place, objectType);
+        if (!llvm::is_contained(places, entry))
+        {
+            places.push_back(entry);
+        }
+    }
+
+    // `written` holds another value now: what a test before it said of that place - unless `given`, the type of the value, is
+    // the type it is narrowed to - and of what is reached through it is no longer so (#2670). `if (typeof o.p === "string") {
+    // o.p = 5; print(o.p); }` took the number for the address of a text
+    void forgetNarrowedPlaces(StringRef written, llvm::function_ref<bool(mlir::Type)> keeps = nullptr)
+    {
+        auto places = narrowedPlaces.find(written.take_until([](char c) { return StringRef(".[?!").contains(c); }));
+        if (places == narrowedPlaces.end())
+        {
+            return;
+        }
+
+        // (a copy: `keeps` may generate code that narrows another)
+        auto known = places->second;
+        for (auto &[place, objectType] : known)
+        {
+            if (place != written && !isPartOfPlace(place, written))
+            {
+                continue;
+            }
+
+            auto narrowedType = safeTypesMap.lookup({objectType, place});
+            if (narrowedType && !(place == written && keeps && keeps(narrowedType)))
+            {
+                safeTypesMap.insert({objectType, place}, mlir::Type());
+            }
+        }
+    }
+
+    // after `o.p = v`: a place a test narrowed is of the type of `v`, as a variable is (renarrowAfterAssignment)
+    void renarrowPlaceAfterAssignment(Expression target, mlir::Type declaredType, mlir::Type assignedType, const GenContext &genContext)
+    {
+        if (target == SyntaxKind::Identifier)
+        {
+            forgetNarrowedPlaces(MLIRHelper::getName(target.as<Identifier>()));
+            return;
+        }
+
+        if (narrowedPlaces.empty()
+            || (target != SyntaxKind::PropertyAccessExpression && target != SyntaxKind::ElementAccessExpression))
+        {
+            return;
+        }
+
+        auto place = StringRef(print(target)).copy(stringAllocator);
+        auto wasNarrowed = false;
+        forgetNarrowedPlaces(place, [&](mlir::Type) {
+            wasNarrowed = true;
+            return false;
+        });
+        if (!wasNarrowed)
+        {
+            return;
+        }
+
+        auto givenType = mth.wideStorageType(assignedType);
+        auto declaredUnion = dyn_cast<mlir_ts::UnionType>(mth.stripOptionalType(declaredType));
+        if (declaredUnion && mth.isNumericType(givenType) && !llvm::is_contained(declaredUnion.getTypes(), givenType)
+            && llvm::is_contained(declaredUnion.getTypes(), mlir::Type(getNumberType())))
+        {
+            givenType = getNumberType();
+        }
+
+        auto isMember = declaredUnion ? llvm::is_contained(declaredUnion.getTypes(), givenType)
+                                      : isa<mlir_ts::OptionalType>(declaredType) && mth.stripOptionalType(declaredType) == givenType;
+        if (isMember && !isa<mlir_ts::NullType, mlir_ts::UndefinedType>(givenType))
+        {
+            narrowPlace(place, evaluate(objectOfAccess(target), genContext), givenType);
+        }
+    }
+
     // a type every value of which passes a test that names it: a primitive, a literal, an object literal's
     // type (tested by a discriminant field)
     bool narrowsToNothingWhenFalse(mlir::Type type)
@@ -9602,6 +9742,7 @@ class MLIRGenImpl
         }
 
         auto isNotLocalVariable = false;
+        auto isTupleElement = false;
         auto location = loc(expr);
         auto nameStr = MLIRHelper::getName(expr.as<Node>(), stringAllocator);
         auto result = mlirGen(expr, genContext);
@@ -9645,7 +9786,8 @@ class MLIRGenImpl
         {
             isNotLocalVariable = true;
             nameStr = ".safe_cast";
-            if (expr == SyntaxKind::PropertyAccessExpression) 
+            isTupleElement = isElementOfTuple(expr, genContext);
+            if (expr == SyntaxKind::PropertyAccessExpression || isTupleElement)
             {
                 nameStr = mlir::StringRef(print(expr)).copy(stringAllocator);
             }
@@ -9667,12 +9809,11 @@ class MLIRGenImpl
             {
                 if (auto safeValueOp = safeValue.getDefiningOp<mlir_ts::SafeCastOp>())
                 {
-                    if (expr == SyntaxKind::PropertyAccessExpression) 
+                    if (expr == SyntaxKind::PropertyAccessExpression || isTupleElement)
                     {
-                        auto propAccess = expr.as<PropertyAccessExpression>();
-                        auto objType = evaluate(propAccess->expression, genContext);
+                        auto objType = evaluate(objectOfAccess(expr), genContext);
                         LLVM_DEBUG(llvm::dbgs() << "\n!! Safe Type map for: " << nameStr << " of " << objType << " is [" << safeValue.getType() << "]\n");
-                        safeTypesMap.insert({ objType, nameStr }, safeValue.getType());
+                        narrowPlace(nameStr, objType, safeValue.getType());
                     }
                 }
             }
@@ -10150,7 +10291,7 @@ class MLIRGenImpl
             auto expr = stripParentheses(typeOfOp->expression);
             // a field is narrowed as a name is (`typeof this._x === "number" ? this._x : this._x.bar`): its reads
             // in the branch take the narrowed type (safeTypesMap), as `instanceof` narrows one
-            if (expr != SyntaxKind::Identifier && expr != SyntaxKind::PropertyAccessExpression)
+            if (expr != SyntaxKind::Identifier && expr != SyntaxKind::PropertyAccessExpression && !isElementOfTuple(expr, genContext))
             {
                 return mlir::failure();
             }
@@ -10965,7 +11106,18 @@ class MLIRGenImpl
             // A generic function's test is of an array in one instance and of a tuple in another)
             auto testedType = evaluate(tested, genContext);
             testedType = testedType ? mth.stripOptionalType(testedType) : testedType;
+            // (and so is a union's only array, `number | [string, number]`, #2675; not beside a `{ .. }`, whose typeof is the same)
             auto ofTuple = testedType && isTupleOfElements(testedType);
+            if (auto unionType = dyn_cast_if_present<mlir_ts::UnionType>(testedType))
+            {
+                auto isElements = [&](mlir::Type member) { return isTupleOfElements(member); };
+                ofTuple = llvm::any_of(unionType.getTypes(), isElements) && llvm::none_of(unionType.getTypes(), [&](mlir::Type member) {
+                    return !isElements(member)
+                           && isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType, mlir_ts::TupleType, mlir_ts::ConstTupleType,
+                                  mlir_ts::ObjectType, mlir_ts::AnyType, mlir_ts::UnknownType>(member);
+                });
+            }
+
             auto key = std::make_pair(static_cast<const void *>(expr.operator->()), ofTuple ? 1u : 0u);
             if (auto known = arrayIsArrayRewrites.find(key); known != arrayIsArrayRewrites.end())
             {
@@ -11504,7 +11656,7 @@ class MLIRGenImpl
                 return checkSafeCastBoolean(expression, true, elseSafeCase, genContext);
             }
         }        
-        else if (expr == SyntaxKind::Identifier)
+        else if (expr == SyntaxKind::Identifier || isElementOfTuple(expr, genContext))
         {
             // in case of boolean value
             return checkSafeCastBoolean(expr, false, elseSafeCase, genContext);
@@ -11894,10 +12046,10 @@ class MLIRGenImpl
         // A loop left before its iterator is done - by `break` or `return` - closes it: its `return()` is called, and a
         // generator runs its `finally` blocks (#1875). `{ let .b = ..., .c = .b.next(); try { for (; !.c.done; ...) ... }
         // finally { if (!.c.done) .b.return(.c.value); } }`. Only where the body can leave so and the iterator has a
-        // `return`; not in a body that awaits, or yields in a generator with no return() of its own.
+        // `return`; not in a body that yields in a generator with no return() of its own. A `for await` awaits what
+        // `return()` gives.
         auto leavesEarly = false;
         auto suspends = false;
-        if (!forOfStatementAST->awaitModifier)
         {
             // (the body itself, `for (const x of it) return x;`: the visitors below look only inside of it)
             auto bodyKind = (SyntaxKind)forOfStatementAST->statement;
@@ -11927,8 +12079,6 @@ class MLIRGenImpl
                 }
             });
             yields.visit(forOfStatementAST->statement);
-            FilterVisitorSkipFuncsAST<AwaitExpression> awaits(SyntaxKind::AwaitExpression, [&](auto) { suspends = true; });
-            awaits.visit(forOfStatementAST->statement);
         }
 
         // (under -mm=own `.b` may be declared already, a borrow)
@@ -11949,6 +12099,11 @@ class MLIRGenImpl
             outer.push_back(nf.createVariableStatement(undefined, initVars));
 
             auto loop = nf.createForStatement(undefined, cond, incr, block);
+            if (forOfStatementAST->awaitModifier)
+            {
+                loop->internalFlags |= InternalFlags::ForAwait;
+            }
+
             NodeArray<Statement> tryStatements;
             tryStatements.push_back(loop);
 
@@ -11969,10 +12124,11 @@ class MLIRGenImpl
             // (an optional `return?(): ...`, an Iterator's: called where it is there, `_b.return?.()`; a plain call of it calls
             // what is there, #2023)
             auto returnAccess = nf.createPropertyAccessExpression(_b, nf.createIdentifier(stows(std::string(closeName))));
-            auto close = nf.createExpressionStatement(
-                isa<mlir_ts::OptionalType>(returnType)
+            auto closeCall = isa<mlir_ts::OptionalType>(returnType)
                     ? (Expression)nf.createCallChain(returnAccess, nf.createToken(SyntaxKind::QuestionDotToken), undefined, returnArgs)
-                    : (Expression)nf.createCallExpression(returnAccess, undefined, returnArgs));
+                    : (Expression)nf.createCallExpression(returnAccess, undefined, returnArgs);
+            auto close = nf.createExpressionStatement(
+                forOfStatementAST->awaitModifier ? (Expression)nf.createAwaitExpression(closeCall) : closeCall);
             NodeArray<Statement> finallyStatements;
             finallyStatements.push_back(nf.createIfStatement(
                 nf.createPrefixUnaryExpression(nf.createToken(SyntaxKind::ExclamationToken), nf.createPropertyAccessExpression(_c, _done)),
@@ -15682,6 +15838,8 @@ class MLIRGenImpl
 
         auto result = leftExpression == SyntaxKind::PropertyAccessExpression
             ? mlirGenAssignedPropertyAccess(leftExpression.as<PropertyAccessExpression>(), genContext)
+            : leftExpression == SyntaxKind::ElementAccessExpression
+            ? mlirGenUnnarrowedElementAccess(leftExpression.as<ElementAccessExpression>(), genContext)
             : mlirGen(leftExpression, genContext);
         EXIT_IF_FAILED_OR_NO_VALUE(result)
         auto leftExpressionValue = V(result);
@@ -15747,6 +15905,7 @@ class MLIRGenImpl
                                     rightExpressionValue.getType(), genContext);
         }
 
+        renarrowPlaceAfterAssignment(leftExpression, leftExpressionValue.getType(), rightExpressionValue.getType(), genContext);
         return saved;
     }
 
@@ -19242,6 +19401,7 @@ class MLIRGenImpl
     ValueOrLogicalResult mlirGen(PropertyAccessExpression propertyAccessExpression, const GenContext &genContext);
 
     ValueOrLogicalResult mlirGenAssignedPropertyAccess(PropertyAccessExpression propertyAccessExpression, const GenContext &genContext);
+    ValueOrLogicalResult mlirGenUnnarrowedElementAccess(ElementAccessExpression elementAccessExpression, const GenContext &genContext);
 
     ValueOrLogicalResult mlirGenPropertyAccessExpression(mlir::Location location, mlir::Value objectValue,
                                                          mlir::StringRef name, const GenContext &genContext);
@@ -23000,6 +23160,9 @@ class MLIRGenImpl
     mlir::Attribute objectFieldId(mlir::Type objectType, StringRef name);
     mlir::Type objectFieldType(mlir::Value object, StringRef name, const GenContext &genContext);
     SmallVector<mlir::Attribute> enumValuesInOrder(mlir_ts::EnumType enumType);
+    std::optional<ValueOrLogicalResult> mlirGenFieldOfAssertedKey(mlir::Location location, mlir::Value object, mlir::Value key,
+                                                                  const GenContext &genContext);
+
     std::optional<ValueOrLogicalResult> mlirGenObjectKeyRead(mlir::Location location, mlir::Value object, mlir::Value key,
                                                              const GenContext &genContext);
     ValueOrLogicalResult mlirGenClassKeyRead(mlir::Location location, mlir::Value object, mlir::Value key,
@@ -36190,6 +36353,9 @@ class MLIRGenImpl
     llvm::SmallDenseSet<mlir::Type, 8> namedTupleTypes;
 
     llvm::ScopedHashTable<SafeTypeKeyType, mlir::Type> safeTypesMap;
+    // the places ever narrowed (narrowPlace), by the name each starts at: their text and the types of the objects they are
+    // read from
+    llvm::StringMap<llvm::SmallVector<std::pair<StringRef, mlir::Type>>> narrowedPlaces;
 
     // the built-in types by name (getEmbeddedType), made on first use; not static: they belong to
     // this module's MLIRContext, and one run can compile several modules, each in a context of its

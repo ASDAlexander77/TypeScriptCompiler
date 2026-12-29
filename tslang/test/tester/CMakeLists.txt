@@ -7046,6 +7046,27 @@ foreach(json_nested_mm gc rc)
     endforeach()
 endforeach()
 
+# JSON.parse's array read as the tuple of a union with no array (#2677). Not own, which cannot prove the move out of the box.
+foreach(json_tuple_mm gc rc)
+    foreach(json_tuple_mode jit compile)
+        add_test(NAME test-${json_tuple_mode}-${json_tuple_mm}-defaultlib-json-tuple-in-union
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DMODE=${json_tuple_mode}"
+                         "-DMM=${json_tuple_mm}"
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DTSLANG_BIN=${CMAKE_BINARY_DIR}/bin"
+                         "-DTEST=${CMAKE_CURRENT_SOURCE_DIR}/defaultlib/json_tuple_in_union.ts"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/json-tuple-${json_tuple_mm}-${json_tuple_mode}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DLLVM_LIB=${defaultlib_collector_llvm_lib}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         "-DOPT=${defaultlib_collector_opt}"
+                         "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
+        set_tests_properties(test-${json_tuple_mode}-${json_tuple_mm}-defaultlib-json-tuple-in-union PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    endforeach()
+endforeach()
+
 # An untyped callback in a generic function naming its type parameters (#1959).
 foreach(outer_tp_mm gc rc own)
     foreach(outer_tp_mode jit compile)
@@ -13715,8 +13736,16 @@ endforeach()
 endforeach()
 # A nested function reads a const declared after it (#2662), a text is grown in place (#2665), a spread's array is given
 # back (#2664), as is the cell of a captured variable of a try (#2667); a text kept in a try (#2669)
-foreach(grown_test 00nested_function_later_const 00text_grown_in_place 00spread_receiver_given_back 00captured_in_try 00text_kept_in_try)
+# Fields and elements narrowed and then written (#2670, #2676), loops that close their iterator (#2671), types of a key (#2672-#2675)
+foreach(grown_test 00nested_function_later_const 00text_grown_in_place 00spread_receiver_given_back 00captured_in_try 00text_kept_in_try
+        00narrowed_place_written 00key_and_parameter_types 00for_await_closes)
 foreach(mm gc rc none own)
+    tslang_add_test(NAME test-jit-${grown_test}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${grown_test}.ts")
+    tslang_add_test(NAME test-compile-${grown_test}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${grown_test}.ts")
+endforeach()
+endforeach()
+foreach(grown_test 00for_await_own_iterator 00returned_arrow_typed)
+foreach(mm gc rc none)
     tslang_add_test(NAME test-jit-${grown_test}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${grown_test}.ts")
     tslang_add_test(NAME test-compile-${grown_test}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${grown_test}.ts")
 endforeach()

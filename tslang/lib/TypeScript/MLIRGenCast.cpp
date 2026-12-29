@@ -4166,6 +4166,44 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             return *result;
         }
 
+        // ...of values (`e("a", [n, s])` of an `e<K extends keyof M>(name: K, v: M[K])`, #2673): made before K was known, an
+        // array of `number | string`. Nothing has it yet: the tuple is made of what it was made of, and it is not made
+        if (auto tupleType = dyn_cast<mlir_ts::TupleType>(type); tupleType && isa<mlir_ts::ArrayType>(valueType))
+        {
+            auto arrayOp = value.getDefiningOp<mlir_ts::CreateArrayOp>();
+            auto isPosition = [](const mlir_ts::FieldInfo &field) { return !field.id && !field.isRest; };
+            if (arrayOp && value.use_empty() && arrayOp->getNumOperands() == tupleType.size()
+                && llvm::all_of(tupleType.getFields(), isPosition))
+            {
+                SmallVector<mlir::Value> elements(arrayOp->getOperands());
+                while (auto retainOp = dyn_cast_or_null<mlir_ts::RetainOp>(arrayOp->getPrevNode()))
+                {
+                    if (!llvm::is_contained(elements, retainOp->getOperand(0)))
+                    {
+                        break;
+                    }
+
+                    retainOp->erase();
+                }
+
+                arrayOp->erase();
+                SmallVector<mlir::Value> values;
+                for (auto [element, field] : llvm::zip(elements, tupleType.getFields()))
+                {
+                    auto castOp = element.getDefiningOp<mlir_ts::CastOp>();
+                    auto isMember = castOp && isa<mlir_ts::UnionType>(element.getType());
+                    CAST_A(castedElement, location, field.type, isMember ? castOp.getIn() : element, genContext);
+                    values.push_back(castedElement);
+                    if (isMember && castOp->use_empty())
+                    {
+                        castOp->erase();
+                    }
+                }
+
+                return V(builder.create<mlir_ts::CreateTupleOp>(location, tupleType, values));
+            }
+        }
+
         // an array literal given as a tuple of positions (`swap([1, 2])` of a `swap<T>([a, b]: [T, T])`, #1826): the tuple
         // of its elements, each cast to its position's type. The literal's data was read as the tuple's layout
         if (auto tupleType = dyn_cast<mlir_ts::TupleType>(type); tupleType && isa<mlir_ts::ConstArrayType>(valueType))
@@ -11829,7 +11867,10 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             }
             else if (isa<mlir_ts::TupleType>(member))
             {
-                auto result = castAnyToTuple(location, member, value, genContext);
+                // (as a plain cast to it: it takes the array JSON.parse makes of `["x",1]` too, #2677)
+                auto result = llvm::is_contained(members[index].second, "array")
+                    ? cast(location, member, value, genContext)
+                    : castAnyToTuple(location, member, value, genContext);
                 EXIT_IF_FAILED_OR_NO_VALUE(result)
                 memberValue = V(result);
             }
@@ -12125,6 +12166,14 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                     tags.insert("class");
                     memberTags.push_back("class");
                 }
+            }
+
+            // a tuple of elements (`number | [string, number]`), where no member is an array: what JSON.parse makes of it is one
+            if (isa<mlir_ts::TupleType>(member) && isTupleOfElements(member) && compileOptions.memoryModel != MemoryModelOwn
+                && llvm::none_of(unionType.getTypes(), llvm::IsaPred<mlir_ts::ArrayType>))
+            {
+                tags.insert("array");
+                memberTags.push_back("array");
             }
 
             if (isNumeric(member) && numericMembers == 1)

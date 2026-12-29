@@ -411,6 +411,7 @@ namespace mlirgen
         }
 
         genContext.ownedVars->push_back(variableDeclarationInfo.storage);
+        stampListed(variableDeclarationInfo.storage);
     }
 
     // A local that owns nothing still has to be listed, because it may yet become a cell.
@@ -441,6 +442,7 @@ namespace mlirgen
         }
 
         genContext.ownedVars->push_back(variableDeclarationInfo.storage);
+        stampListed(variableDeclarationInfo.storage);
     }
 
     mlir::Type MLIRGenImpl::registerVariable(mlir::Location location, StringRef name, bool isFullName, VariableClass varClass,

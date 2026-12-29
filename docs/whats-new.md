@@ -1,5 +1,18 @@
 # What's new
 
+- **A field narrowed by a test and then given another value is read as what it holds**: `if (typeof o.p === "string") {
+  o.p = 5; print(o.p); }` crashed, the number taken for the address of a text; the same for a write in a branch or a loop,
+  and for one of `o` (#2670). After `if (this.p === null) { this.p = make(); this.p.x }` it is narrowed to what it was given.
+- An element of a tuple is narrowed by a test, as a field is: `if (t[1] !== null) t[1][0]` (#2676).
+- **A `for await` left early closes its iterator**, and so does a `for...of` whose body awaits: the `finally` of a
+  generator did not run (#2671).
+- `Parameters<E[K]>` as the type of a parameter of `f<K extends keyof E>` compiles, and so does any conditional type of
+  `E[K]`; `f("add", [1, text])` takes the literal for a tuple (#2673).
+- `values[c as "M"]` reads the field `c` names, not always `M` (#2672).
+- `(c: string): Parser => (s, i) => cond ? { ok: true, v: c } : { ok: false }` types the arrow by `Parser` when it captures
+  too (#2674).
+- `Array.isArray(x)` of a `number | [string, number]` tells the tuple, and `JSON.parse(text) as number | [string, number]`
+  reads it (#2675, #2677).
 - **`-mm=rc`: a `const` given the value of a captured variable holds it** when the variable is given another value
   (`x => { const held = c; c = make(); use(held); }`): it read freed memory. A text did under `-mm=own` too (#2666).
 - `const t = h[0]; h[0] = h[1]; t[1]`, where `h` is an array of tuples: `t` keeps the tuple it was given. It read the one

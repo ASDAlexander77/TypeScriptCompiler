@@ -2123,6 +2123,13 @@ namespace mlirgen
                                     computedType ? computedType : computed.value.getType(), genContext);
         }
 
+        if (saveResult && computed.value)
+        {
+            auto safeCastOp = leftExpressionValue.getDefiningOp<mlir_ts::SafeCastOp>();
+            renarrowPlaceAfterAssignment(leftExpression, safeCastOp ? safeCastOp.getValue().getType() : leftExpressionValue.getType(),
+                                         computedType ? computedType : computed.value.getType(), genContext);
+        }
+
         return computed;
     }
 
@@ -3082,6 +3089,41 @@ namespace mlirgen
     }
 
     ValueOrLogicalResult MLIRGenImpl::mlirGen(ElementAccessExpression elementAccessExpression, const GenContext &genContext)
+    {
+        auto elementResult = mlirGenUnnarrowedElementAccess(elementAccessExpression, genContext);
+        if (elementResult.failed_or_no_value() || narrowedPlaces.empty()
+            || elementAccessExpression->argumentExpression != SyntaxKind::NumericLiteral
+            || !isNarrowableReference(elementAccessExpression))
+        {
+            return elementResult;
+        }
+
+        // a narrowed element of a tuple: read as it is now, cast to the type the test narrowed it to, as a field is
+        auto place = print(elementAccessExpression);
+        auto places = narrowedPlaces.find(StringRef(place).take_until([](char c) { return StringRef(".[?!").contains(c); }));
+        if (places == narrowedPlaces.end() || llvm::none_of(places->second, [&](auto &known) { return known.first == place; }))
+        {
+            return elementResult;
+        }
+
+        auto elementValue = V(elementResult);
+        auto safeType = safeTypesMap.lookup({evaluate(elementAccessExpression->expression, genContext), StringRef(place)});
+        if (!safeType || safeType == elementValue.getType())
+        {
+            return elementResult;
+        }
+
+        auto location = loc(elementAccessExpression);
+        auto castValue = castToNarrowedType(location, elementValue, safeType, genContext);
+        if (!castValue)
+        {
+            return mlir::failure();
+        }
+
+        return V(builder.create<mlir_ts::SafeCastOp>(location, safeType, castValue, elementValue));
+    }
+
+    ValueOrLogicalResult MLIRGenImpl::mlirGenUnnarrowedElementAccess(ElementAccessExpression elementAccessExpression, const GenContext &genContext)
     {
         auto location = loc(elementAccessExpression);
 
