@@ -8,6 +8,8 @@ add_mlir_library(TypeScriptAsyncRuntime
   StdioDefinitions.cpp
   # print() in a library through the program's stdout (#1997)
   ProgramOutput.cpp
+  # adapters of functions compared across libraries (#2723)
+  FunctionAdapters.cpp
   # f16 conversions, which MSVC's runtime does not have (compiler-rt/README.md)
   HalfTruncSingle.c
   HalfTruncDouble.c

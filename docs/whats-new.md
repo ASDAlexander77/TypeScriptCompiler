@@ -40,6 +40,7 @@
   as may one of a class or a shape. An object whose method returns less than the shape says, or nothing beside a number, is taken (#2705, #2713).
 - An object of a class given to a union of interfaces is the interface its class implements, not the first one (#2712).
 - A function given as another function type is still equal to itself: `handlers.indexOf(f)` finds it, `h !== f` removes it (#2714).
+- That equality holds between the files of a program and across shared libraries too (#2723): a function kept by a library's `on(f)` is found by its `off(f)`.
 - **A text made longer by a callback is grown in place**: `words.reduce((s, x) => s + x, "")` copied the text at each step where the program had other callbacks of the
   same type; 40,000 words took 2 seconds and take 2 milliseconds (#2689).
 - **A text appended to a module's variable by a function called in a loop grows where it is under `-mm=gc`** (#2722): `function add(x) { log += x; }`, 60,000 calls: 767 ms, now 0.8. Each call copied the text. A field, a static field and an exported variable still do (#2732).
