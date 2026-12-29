@@ -3045,7 +3045,7 @@ namespace mlirgen
             return *entry;
         }
 
-        auto propAccessStrRef = mlir::StringRef(print(propertyAccessExpression)).copy(stringAllocator);
+        auto propAccessStrRef = mlir::StringRef(placeOf(propertyAccessExpression)).copy(stringAllocator);
 
         auto isConditional = propertyAccessExpression->questionDotToken && !optionalChainPresent.contains(optionalChainKey(expression));
         auto fieldResult = mlirGenPropertyAccessExpression(location, expressionValue, namePtr, isConditional, genContext);
@@ -3099,7 +3099,7 @@ namespace mlirgen
         }
 
         // a narrowed element of a tuple: read as it is now, cast to the type the test narrowed it to, as a field is
-        auto place = print(elementAccessExpression);
+        auto place = placeOf(elementAccessExpression);
         auto places = narrowedPlaces.find(StringRef(place).take_until([](char c) { return StringRef(".[?!").contains(c); }));
         if (places == narrowedPlaces.end() || llvm::none_of(places->second, [&](auto &known) { return known.first == place; }))
         {

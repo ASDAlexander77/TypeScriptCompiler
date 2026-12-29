@@ -99,6 +99,41 @@ function loopAround(): number {
     }
     return r;
 }
+// ...and of a switch, in no try: the variables of all its cases are made in front of it (#2680)
+function switchReturns(k: number): number {
+    switch (k) {
+        case 1: return 5;
+        case 2: let d = 0; call(x => { d = x; return "b"; }); return d;
+        case 3: { let h = "h" + k; call(x => { h += x; return h; }); return h.length; }
+        case 4: if (k == 4) break; return 9;
+        case 5: throw 5;
+        case 6: bad(1); return 6;
+        case 7: try { return 7; } finally { k++; }
+        default: let g = 1; call(x => { g += x; return "c"; }); if (g > 1) break; return g;
+    }
+    return 0;
+}
+function switchInLoops(k: number): number {
+    let r = 0;
+    outer: for (let j = 0; j < 3; j++) {
+        for (let m = 0; m < 2; m++) {
+            switch (k) {
+                case 1: r++; if (m == 0) continue; continue outer;
+                case 3: break outer;
+                case 2: let d = 0; call(x => { d = x; return "b"; }); r += d;
+            }
+        }
+    }
+    return r;
+}
+function switches(): string {
+    let r = "";
+    for (let k = 1; k < 9; k++) {
+        try { r += switchReturns(k) + ";"; } catch (e) { r += "e;"; }
+    }
+    for (let k = 1; k < 4; k++) r += switchInLoops(k) + ";";
+    return r;
+}
 function twoOfBody(k: number): number {
     let r = 0;
     try { let c = 0, s = "z" + k; call(x => { c = x; s += "y"; return bad(x); }); r = s.length + c; } catch (e) { r = 9; }
@@ -144,5 +179,6 @@ function main() {
         assert(sameNames() == 1, "of one name");
     }
 
+    for (let i = 0; i < 5; i++) assert(switches() == "5;2;5;0;e;e;7;0;6;12;0;", "switches");
     print("done.");
 }

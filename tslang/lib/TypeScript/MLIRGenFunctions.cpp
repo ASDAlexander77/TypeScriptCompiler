@@ -3179,7 +3179,7 @@ namespace mlirgen
                 }
             }
         }
-        // ...and an async one (`async function* g(): AsyncGenerator<number> { yield 1; }`): next() only, its
+        // ...and an async one (`async function* g(): AsyncGenerator<number> { yield 1; }`): next()'s
         // result typed by T, as above (TSLANG 166; it was "can't assign '() => {value:s32, ...}'")
         else if (auto declaredType = functionLikeDeclarationBaseAST->type;
                  declaredType && declaredType == SyntaxKind::TypeReference && hasModifier(functionLikeDeclarationBaseAST, SyntaxKind::AsyncKeyword))
@@ -3191,6 +3191,13 @@ namespace mlirgen
                 if (typeName == "AsyncGenerator" || typeName == "AsyncIterator" || typeName == "AsyncIterable" ||
                     typeName == "AsyncIterableIterator")
                 {
+                    // (a `for await` left early calls its return(), #2671; under -mm=own its close())
+                    if (compileOptions.memoryModel != MemoryModelOwn)
+                    {
+                        resumableYieldType = typeReference->typeArguments.front();
+                        optionalReturnValue = true;
+                    }
+
                     NodeArray<TypeElement> members;
                     members.push_back(nf.createPropertySignature(undefined, nf.createIdentifier(S("value")), undefined,
                                                                  typeReference->typeArguments.front()));

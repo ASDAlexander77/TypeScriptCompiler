@@ -7067,6 +7067,27 @@ foreach(json_tuple_mm gc rc)
     endforeach()
 endforeach()
 
+# A `for await` left early closes a generator typed AsyncGenerator<T>, or given as an AsyncIterable<T> (#2671).
+foreach(await_closes_mm gc rc own)
+    foreach(await_closes_mode jit compile)
+        add_test(NAME test-${await_closes_mode}-${await_closes_mm}-defaultlib-for-await-typed-closes
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DMODE=${await_closes_mode}"
+                         "-DMM=${await_closes_mm}"
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DTSLANG_BIN=${CMAKE_BINARY_DIR}/bin"
+                         "-DTEST=${CMAKE_CURRENT_SOURCE_DIR}/defaultlib/for_await_typed_closes.ts"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/await-closes-${await_closes_mm}-${await_closes_mode}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DLLVM_LIB=${defaultlib_collector_llvm_lib}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         "-DOPT=${defaultlib_collector_opt}"
+                         "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
+        set_tests_properties(test-${await_closes_mode}-${await_closes_mm}-defaultlib-for-await-typed-closes PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    endforeach()
+endforeach()
+
 # An untyped callback in a generic function naming its type parameters (#1959).
 foreach(outer_tp_mm gc rc own)
     foreach(outer_tp_mode jit compile)

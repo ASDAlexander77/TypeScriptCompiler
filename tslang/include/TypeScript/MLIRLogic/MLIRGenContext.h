@@ -143,6 +143,7 @@ struct GenContext
         ownedVars = nullptr;
         isUnwindCleanupScope = false;
         unwindCleanupOp = nullptr;
+        switchScopeOp = nullptr;
 
         currentOperation = nullptr;
         generatorSwitchOperation = nullptr;
@@ -412,6 +413,9 @@ struct GenContext
     // scope keep isUnwindCleanupScope and the list, but get that try as their currentOperation:
     // storage hoisted for the list goes in front of this op, not that one.
     mlir::Operation *unwindCleanupOp = nullptr;
+    // On a switch's scope (isSwitchScope) that has no TryOp: the SwitchOp, in front of which the storage of the variables of
+    // its cases stands
+    mlir::Operation *switchScopeOp = nullptr;
     // Points at itself on the context that stands, in the walk outwards, for the scope around a
     // `try` with a `finally` - the parent of its body's scope, and its catch clause's context. A
     // `return`, `break` or `continue` from inside the body or the catch that gets this far

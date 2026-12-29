@@ -2795,7 +2795,7 @@ namespace mlirgen
                 stats.loopWriteWalks++;
                 cached.first = part;
                 cached.second = std::make_shared<LoopWritesOfNode>();
-                collectLoopWrites(part, *cached.second, [&](Node target) { return print(target); });
+                collectLoopWrites(part, *cached.second, [&](Node target) { return placeOf(target); });
             }
 
             found.push_back(cached.second);
@@ -4790,6 +4790,7 @@ namespace mlirgen
         // had, which crashed the compiler.
         switchGenContext.parentBlockContext = &genContext;
         switchGenContext.isSwitchScope = true;
+        switchGenContext.switchScopeOp = tryOp ? nullptr : switchOp.getOperation();
         switchGenContext.isUnwindCleanupScope = static_cast<bool>(tryOp);
         switchGenContext.isLoopBodyScope = false;
         switchGenContext.labelledScopeLabel.clear();

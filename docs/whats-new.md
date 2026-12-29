@@ -3,7 +3,8 @@
 - **A field narrowed by a test and then given another value is read as what it holds**: `if (typeof o.p === "string") {
   o.p = 5; print(o.p); }` crashed, the number taken for the address of a text; the same for a write in a branch or a loop,
   and for one of `o` (#2670). After `if (this.p === null) { this.p = make(); this.p.x }` it is narrowed to what it was given.
-- An element of a tuple is narrowed by a test, as a field is: `if (t[1] !== null) t[1][0]` (#2676).
+- An element of a tuple or an array is narrowed by a test, as a field is: `if (t[1] !== null) t[1][0]` (#2676). A test of `a.b?.c` or `a.b!.c` narrows
+  `a.b.c` (#2679).
 - **A `for await` left early closes its iterator**, and so does a `for...of` whose body awaits: the `finally` of a
   generator did not run (#2671).
 - `Parameters<E[K]>` as the type of a parameter of `f<K extends keyof E>` compiles, and so does any conditional type of
@@ -24,7 +25,8 @@
 - `-mm=own`: `[...map].map(([k, v]) => k + v)` gives the array it made back, with what it holds; `Object.fromEntries(map)`
   too (#2664), and `f([["a" + i, i], ...pairs])` (#2668).
 - **`-mm=rc`, `-mm=own`: a variable of a `try`, a `catch` or a `finally` that a closure captures** gives its cell back:
-  13 bytes leaked each time the block ran, and on Linux for one declared in front of a typed catch too (#2667).
+  13 bytes leaked each time the block ran, and on Linux for one declared in front of a typed catch too (#2667). The same of a
+  `switch`, left by a case before the one that declares it (#2680).
 - `-mm=own`: `const before = text; for (...) text = text + "z"; print(before)` compiles inside a `try` as it does outside
   one (#2669).
 - `new Map(otherMap)` and `new Set(otherSet)` compile (#2663).

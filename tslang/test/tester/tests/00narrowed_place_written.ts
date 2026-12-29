@@ -1,4 +1,4 @@
-// A field, or an element of a tuple, narrowed by a test and then given another value (#2670, #2676)
+// A field, or an element of a tuple, narrowed by a test and then given another value (#2670, #2676, #2679)
 
 type NumberOrText = { p: number | string };
 
@@ -145,6 +145,35 @@ function elementWritten(): string {
     return r;
 }
 
+function elementOfArray(l: (number | string)[]): number {
+    if (typeof l[1] === "string") {
+        const n = l[1].length;
+        l[1] = 7;
+        return n * 10 + l[1];
+    }
+
+    return typeof l[0] === "number" ? l[0] : 0;
+}
+
+// a test of `a.b?.c` says of `a.b.c`
+type Maybe = { b?: { c: number | null } };
+
+function ofChain(a: Maybe): number {
+    if (a.b?.c) {
+        return a.b.c + 1;
+    }
+
+    return typeof a.b?.c === "number" ? a.b.c - 1 : -5;
+}
+
+function ofNonNull(a: { b: { c: number | string } }): number {
+    if (typeof a.b!.c === "string") {
+        return a.b.c.length;
+    }
+
+    return a.b.c + 1;
+}
+
 function main() {
     assert(straight({ p: "a" }) == "number", "straight");
     assert(inBranch({ p: "a" }, false) == "string", "in a branch not taken");
@@ -159,6 +188,9 @@ function main() {
     assert(elementByTypeof([1, "abc"]) == 3 && elementByTypeof([1, [9]]) == 9, "an element by typeof");
     assert(elementSkipped([[1, [2, "z"]], [2, null], [3, [4, "y"]]]) == "zy", "elements");
     assert(elementWritten() == "1number", "an element written");
+    assert(elementOfArray([1, "abc"]) == 37 && elementOfArray([4, 5]) == 4, "an element of an array");
+    assert(ofChain({}) == -5 && ofChain({ b: { c: 4 } }) == 5 && ofChain({ b: { c: 0 } }) == -1 && ofChain({ b: { c: null } }) == -5, "a chain");
+    assert(ofNonNull({ b: { c: "abc" } }) == 3 && ofNonNull({ b: { c: 7 } }) == 8, "a non-null");
     print("done.");
 }
 
