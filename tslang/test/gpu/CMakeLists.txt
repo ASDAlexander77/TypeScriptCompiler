@@ -43,6 +43,15 @@ if ("NVPTX" IN_LIST LLVM_TARGETS_TO_BUILD)
     set_tests_properties(test-gpu-compile-shared-nvidia PROPERTIES
                          PASS_REGULAR_EXPRESSION "\\.shared \\.align 16 \\.b8 __gpu_shared_[0-9A-F]+\\[2048\\].*barrier\\.sync"
                          FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}" TIMEOUT 120)
+    # a field that a test narrowed, read after a call: the check throws on the CPU and is a trap here (#2678)
+    foreach(gpu_narrowed_mm gc rc own)
+        add_test(NAME test-gpu-compile-narrowed-after-call-${gpu_narrowed_mm}
+                 COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib --gpu-arch=sm_75 -mm=${gpu_narrowed_mm}
+                         "${gpu_compile_dir}/narrowed_after_call.ts" -o -)
+        set_tests_properties(test-gpu-compile-narrowed-after-call-${gpu_narrowed_mm} PROPERTIES
+                             PASS_REGULAR_EXPRESSION "\\.entry __gpu_k.*trap;"
+                             FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}" TIMEOUT 120)
+    endforeach()
     # its read in a loop has the array's data pointer in a register: not read again right before the element (#2539)
     add_test(NAME test-gpu-compile-barrier-reads
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib --gpu-arch=sm_75
