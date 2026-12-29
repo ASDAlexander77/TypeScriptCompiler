@@ -7990,7 +7990,10 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
 
         // an integer (`() => 0` returns an s32) is a number to whoever reads it as one (`(v: any) => number`)
         // (an `index` as well: `() => s.length`)
-        if (isa<mlir::IntegerType, mlir::IndexType>(from) && isa<mlir_ts::NumberType>(to))
+        // (and a number is a float of a typed array's element, or one a number: `new Float32Array(2).map(sq)`, #2717)
+        if ((isa<mlir::IntegerType, mlir::IndexType>(from) && isa<mlir_ts::NumberType, mlir::FloatType>(to))
+            || (isa<mlir_ts::NumberType>(from) && isa<mlir::FloatType>(to))
+            || (isa<mlir::FloatType>(from) && isa<mlir_ts::NumberType>(to)))
         {
             return true;
         }
@@ -8048,7 +8051,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         // caller gives (#1827): converted, as the call `parseInt(s, i)` converts it)
         return optionalType
             && (optionalType.getElementType() == valueType
-                || (isa<mlir_ts::NumberType>(optionalType.getElementType()) && isa<mlir::IntegerType>(valueType))
+                || (isa<mlir_ts::NumberType>(optionalType.getElementType()) && isa<mlir::IntegerType, mlir::FloatType>(valueType))
                 || (isa<mlir::IntegerType>(optionalType.getElementType()) && isa<mlir_ts::NumberType>(valueType)));
     }
 
@@ -8171,7 +8174,8 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         }
 
         // ...each the same, or an integer the caller gives where the function takes a number (`[1, 2].filter(pos)`
-        // of a `pos(v: number)`: the literal's elements are s32), which the adapter converts (TSLANG 167)
+        // of a `pos(v: number)`: the literal's elements are s32), which the adapter converts (TSLANG 167), as it does an
+        // `f64` or `f32`, a Float64Array's element (#2717)
         auto common = std::min(srcInputs.size(), destInputs.size());
         auto convertsInput = false;
         for (auto index = size_t(0); index < common; index++)
@@ -8190,7 +8194,8 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             // (and a value where the function takes one or `undefined` - `(max = 3) => ...` given as `(max: number) =>
             // void`: it is given it, #1506)
             if (srcInput != destInput && !isOptionalTaking(srcInput, destInput) && !MLIRTypeHelper::takesWiderType(srcInput, destInput)
-                && !(isa<mlir_ts::NumberType>(srcInput) && isa<mlir::IntegerType>(destInput))
+                && !(isa<mlir_ts::NumberType>(srcInput) && isa<mlir::IntegerType, mlir::FloatType>(destInput))
+                && !(isa<mlir::FloatType>(srcInput) && isa<mlir_ts::NumberType>(destInput))
                 && !(isa<mlir_ts::AnyType>(destInput) && !isa<mlir_ts::AnyType>(srcInput))
                 && !boxesInput && !objectNumbersWiden(srcInput, destInput) && !enumOfNumbers(srcInput, destInput)
                 && !shapesOfSameFields(srcInput, destInput) && !textOfOptionalText(srcInput, destInput))
