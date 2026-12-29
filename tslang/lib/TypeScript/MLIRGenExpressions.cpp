@@ -14377,6 +14377,8 @@ namespace mlirgen
 
         // info: can't validate it here, in case of "print" etc
         MLIRValueGuard<Node> readingGuard(readingName, identifier);
+        MLIRValueGuard<StringRef> readingFieldGuard(readingNameField, std::exchange(testedField, StringRef()));
+        MLIRValueGuard<bool> readingFieldIsAskedGuard(readingNameFieldIsAsked, std::exchange(testedFieldIsAsked, false));
         return mlirGen(location, name, genContext);
     }
 

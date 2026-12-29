@@ -495,6 +495,12 @@ namespace mlirgen
             auto variable = value.second;
             if (variable->getNarrowedVariable())
             {
+                // (a module's is no local to capture)
+                if (variable->getNarrowedVariable()->getAssignedByCalls())
+                {
+                    return;
+                }
+
                 variable = variable->getNarrowedVariable();
             }
             else if (auto widened = closureWidenedNarrowing(name, value.first))

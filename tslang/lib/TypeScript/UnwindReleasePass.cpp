@@ -5,6 +5,7 @@
 #include "TypeScript/TypeScriptDialect.h"
 #include "TypeScript/TypeScriptOps.h"
 
+#include "mlir/Dialect/Async/IR/Async.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/IR/Dominance.h"
@@ -119,9 +120,10 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
         auto module = getOperation();
         computeMayThrow(module);
 
-        llvm::SmallVector<mlir_ts::FuncOp> funcs;
-        module.walk([&](mlir_ts::FuncOp funcOp) {
-            if (!funcOp.isDeclaration())
+        // (what an `await` runs is a coroutine of its own, not a ts.Func: `await f(new C())` holds the C there, #2694)
+        llvm::SmallVector<mlir::FunctionOpInterface> funcs;
+        module.walk([&](mlir::FunctionOpInterface funcOp) {
+            if (!funcOp.isDeclaration() && (mlir::isa<mlir_ts::FuncOp>(funcOp.getOperation()) || isCoroutine(funcOp)))
             {
                 funcs.push_back(funcOp);
             }
@@ -134,6 +136,19 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
     }
 
   private:
+    static bool isCoroutine(mlir::FunctionOpInterface funcOp)
+    {
+        return !funcOp.getFunctionBody().empty() && !funcOp.getFunctionBody().front().getOps<mlir::async::CoroBeginOp>().empty();
+    }
+
+    // where what the body holds may be put: a coroutine's body begins where it is resumed first
+    static mlir::Block &bodyStartOf(mlir::FunctionOpInterface funcOp)
+    {
+        auto &entryBlock = funcOp.getFunctionBody().front();
+        auto suspendOp = mlir::dyn_cast<mlir::async::CoroSuspendOp>(entryBlock.getTerminator());
+        return suspendOp ? *suspendOp.getResumeDest() : entryBlock;
+    }
+
     // -mm=own, a borrowing object (OWN_BORROWED_OBJECT_FIELDS_ATTR_NAME, TSLANG 228): the fields its constructor
     // stored a value it does not own into are emptied, without a release, right before each end of the object -
     // its release, the release of its stack copy's contents (stack promotion: at each return, and where it is made
@@ -1449,7 +1464,7 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
     // -mm=own: the parameters the function keeps on every path it returns by (OWN_KEPT_PARAM_ATTR_NAME), each with the
     // ops that move it (OWN_KEPT_PARAM_TAKER_ATTR_NAME). Until the move the frame holds what the caller gave up for it.
     // So are the owned locals moved to another owner (OWN_MOVED_LOCAL_ATTR_NAME, #2606).
-    llvm::SmallVector<Kept> keptParamsOf(mlir_ts::FuncOp funcOp)
+    llvm::SmallVector<Kept> keptParamsOf(mlir::FunctionOpInterface funcOp)
     {
         llvm::SmallVector<Kept> keptParams;
         if (compileOptions.memoryModel != MemoryModelOwn)
@@ -1457,7 +1472,7 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
             return keptParams;
         }
 
-        funcOp.walk([&](mlir_ts::VariableOp varOp) {
+        funcOp->walk([&](mlir_ts::VariableOp varOp) {
             if (!varOp->hasAttr(OWN_KEPT_PARAM_ATTR_NAME) && !varOp->hasAttr(OWN_MOVED_LOCAL_ATTR_NAME))
             {
                 return;
@@ -1465,7 +1480,7 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
 
             llvm::SmallVector<mlir::Operation *> takers;
             llvm::SmallVector<mlir::Operation *> counted;
-            funcOp.walk([&](mlir::Operation *op) {
+            funcOp->walk([&](mlir::Operation *op) {
                 if (op->hasAttr(OWN_KEPT_PARAM_TAKER_ATTR_NAME) &&
                     llvm::any_of(op->getOperands(), [&](mlir::Value operand) { return readOfSlot(operand, varOp.getResult()); }))
                 {
@@ -1542,7 +1557,7 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
     // The ops that may take `object`, used under the name `value`: all that are not known to read it or to have a count of
     // their own.
     void takersOf(mlir::Value object, mlir::Value value, mlir::Operation *nameRetain, llvm::SmallVector<mlir::Operation *> &takers,
-                  llvm::SmallVector<mlir::Operation *> &counted)
+                  llvm::SmallVector<mlir::Operation *> &counted, llvm::DenseMap<mlir::Operation *, mlir::Value> *takenAs = nullptr)
     {
         for (auto *user : value.getUsers())
         {
@@ -1564,7 +1579,7 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
                     continue;
                 }
 
-                takersOf(object, user->getResult(0), nameRetain, takers, counted);
+                takersOf(object, user->getResult(0), nameRetain, takers, counted, takenAs);
                 continue;
             }
 
@@ -1586,6 +1601,18 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
                 continue;
             }
 
+            if (takenAs)
+            {
+                // (a union or an optional has what it is made of, and no count of its own)
+                if (mlir::isa<mlir_ts::CreateUnionInstanceOp, mlir_ts::OptionalValueOp>(user) && compileOptions.memoryModel == MemoryModelOwn)
+                {
+                    takersOf(object, user->getResult(0), nameRetain, takers, counted, takenAs);
+                    continue;
+                }
+
+                takenAs->try_emplace(user, value);
+            }
+
             takers.push_back(user);
         }
     }
@@ -1594,11 +1621,11 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
     // value) - an object, a string made, a call's result, a closure - with the ops that may take it: the frame holds the
     // reference it was made with until the first of them, and where that is a `return` or a push no release of it is left on
     // the way to say so (#2606, rc too). Whatever is not known to only read the value may take it.
-    llvm::SmallVector<Kept> namedObjectsOf(mlir_ts::FuncOp funcOp)
+    llvm::SmallVector<Kept> namedObjectsOf(mlir::FunctionOpInterface funcOp)
     {
         auto isOwn = compileOptions.memoryModel == MemoryModelOwn;
         llvm::SmallVector<Kept> objects;
-        funcOp.walk([&](mlir::Operation *op) {
+        funcOp->walk([&](mlir::Operation *op) {
             if (op->getNumResults() != 1 || mlir::isa<mlir_ts::LoadOp>(op))
             {
                 return;
@@ -1667,6 +1694,7 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
             objects.push_back({value, takers, from, counted});
         });
 
+        temporariesOf(funcOp, objects);
         if (isOwn)
         {
             yieldedObjectsOf(funcOp, objects);
@@ -1675,14 +1703,192 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
         return objects;
     }
 
+    // ---- temporaries that wait for what takes them ----
+
+    // Does `op` take `value` over, the count it was made with too: an array's element, a pushed one, what is stored, an
+    // argument the callee keeps (own)? Not where rc's retains in front of it pay for it (but `nameRetain`, the first).
+    bool consumes(mlir::Operation *op, mlir::Value value, mlir::Operation *nameRetain)
+    {
+        if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(op))
+        {
+            return storeOp.getValue() == value && storeOp.getReference() != value &&
+                   (compileOptions.memoryModel == MemoryModelOwn || !paidByRetain(op, value, nameRetain));
+        }
+
+        if (mlir::isa<mlir_ts::ArrayPushOp, mlir_ts::CreateArrayOp>(op))
+        {
+            return compileOptions.memoryModel == MemoryModelOwn || !paidByRetain(op, value, nameRetain);
+        }
+
+        return compileOptions.memoryModel == MemoryModelOwn &&
+               mlir::isa<mlir_ts::SymbolCallInternalOp, mlir_ts::CallInternalOp, mlir_ts::InvokeOp>(op) &&
+               op->hasAttr(OWN_CALL_MOVES_ATTR_NAME) && touches(op, value);
+    }
+
+    // own: is `value`, what a branch gives a merge, made for it, or a constant?
+    static bool isMadeHere(mlir::Value value, int depth = 0)
+    {
+        auto *op = value.getDefiningOp();
+        if (!op)
+        {
+            return false;
+        }
+
+        if (op->hasAttr(OWNED_RESULT_ATTR_NAME))
+        {
+            return !op->hasAttr(OWNED_RESULT_NAMED_ATTR_NAME);
+        }
+
+        if (auto castOp = mlir::dyn_cast<mlir_ts::CastOp>(op))
+        {
+            return depth < 8 && isMadeHere(castOp.getIn(), depth + 1);
+        }
+
+        return op->hasAttr(OWN_FRESH_TEMPORARY_ATTR_NAME) || mlir::isa<mlir_ts::CreateArrayOp>(op) ||
+               op->hasTrait<mlir::OpTrait::ConstantLike>();
+    }
+
+    // What is made for a literal, a push or a call, with no name, waits for the elements after it: `[mk(1), f()]`,
+    // `l.push(mk(1), f())`, own's `new K(mk(1), f())`. Nothing says the frame holds it - it is made, then taken - and where `f`
+    // threw it was lost (#2693). Only what is surely taken over (consumes), by every op that may take it: one with a release
+    // of its own is found by that.
+    void temporariesOf(mlir::FunctionOpInterface funcOp, llvm::SmallVector<Kept> &objects)
+    {
+        // (the code of the pads is what is held at each call: of a longer literal none is given back)
+        constexpr auto maxElements = 64;
+        auto isOwn = compileOptions.memoryModel == MemoryModelOwn;
+        llvm::SmallVector<mlir::Value> made;
+        funcOp->walk([&](mlir::Operation *op) {
+            for (auto &region : op->getRegions())
+            {
+                for (auto &block : region)
+                {
+                    if (!block.isEntryBlock() && !landingPadOf(&block))
+                    {
+                        made.append(block.args_begin(), block.args_end());
+                    }
+                }
+            }
+
+            if (op->getNumResults() != 1 || op->hasAttr(OWNED_RESULT_NAMED_ATTR_NAME) || op->hasAttr(OWNED_RESULT_NAMED_CALL_ATTR_NAME))
+            {
+                return;
+            }
+
+            auto isCall = mlir::isa<mlir_ts::SymbolCallInternalOp, mlir_ts::CallInternalOp, mlir_ts::InvokeOp>(op);
+            auto newOp = mlir::dyn_cast<mlir_ts::NewOp>(op);
+            if (isCall ? !isOwn || op->hasAttr(OWN_FRESH_TEMPORARY_ATTR_NAME)
+                       : mlir::isa<mlir_ts::CreateArrayOp>(op) ||
+                             (op->hasAttr(OWNED_RESULT_ATTR_NAME) && !(newOp && newOp.getStackAlloc().value_or(false))))
+            {
+                made.push_back(op->getResult(0));
+            }
+        });
+
+        MLIRTypeHelper mth(funcOp->getContext(), compileOptions);
+        for (auto value : made)
+        {
+            if (value.use_empty() || !mth.ownsHeapMemory(value.getLoc(), value.getType()))
+            {
+                continue;
+            }
+
+            auto *op = value.getDefiningOp();
+            auto merged = mlir::dyn_cast<mlir::BlockArgument>(value);
+            auto *from = op ? op : &merged.getOwner()->front();
+            if (merged && isOwn &&
+                !llvm::all_of(merged.getOwner()->getPredecessors(), [&](mlir::Block *predecessor) {
+                    auto branch = mlir::dyn_cast<mlir::BranchOpInterface>(predecessor->getTerminator());
+                    if (!branch)
+                    {
+                        return false;
+                    }
+
+                    for (unsigned index = 0; index < predecessor->getNumSuccessors(); ++index)
+                    {
+                        if (predecessor->getSuccessor(index) == merged.getOwner())
+                        {
+                            auto given = branch.getSuccessorOperands(index)[merged.getArgNumber()];
+                            if (!given || !isMadeHere(given))
+                            {
+                                return false;
+                            }
+                        }
+                    }
+
+                    return true;
+                }))
+            {
+                continue;
+            }
+
+            if (auto invokeOp = mlir::dyn_cast_or_null<mlir_ts::InvokeOp>(op))
+            {
+                auto *normalDest = invokeOp.getNormalDest();
+                if (!normalDest->hasOneUse() || normalDest->getNumArguments() > 0)
+                {
+                    continue;
+                }
+
+                from = &normalDest->front();
+            }
+
+            // rc: made with no count, the first retain of it is the one it is taken with
+            mlir::Operation *nameRetain = nullptr;
+            if (!isOwn)
+            {
+                llvm::SmallVector<mlir::Operation *> retains;
+                llvm::copy_if(value.getUsers(), std::back_inserter(retains), [](mlir::Operation *user) { return mlir::isa<mlir_ts::RetainOp>(user); });
+                auto countedWhenMade = !op || mlir::isa<mlir_ts::SymbolCallInternalOp, mlir_ts::CallInternalOp, mlir_ts::InvokeOp>(op);
+                if (retains.size() > (countedWhenMade ? 0 : 1))
+                {
+                    continue;
+                }
+
+                if (retains.size() == 1)
+                {
+                    nameRetain = retains.front();
+                }
+                else if (mlir::isa_and_nonnull<mlir_ts::CreateArrayOp>(op) || (op && !countedWhenMade && !op->hasAttr(OWNED_RESULT_CONSUMED_ATTR_NAME)))
+                {
+                    continue;
+                }
+            }
+
+            llvm::SmallVector<mlir::Operation *> takers;
+            llvm::SmallVector<mlir::Operation *> counted;
+            llvm::DenseMap<mlir::Operation *, mlir::Value> takenAs;
+            takersOf(value, value, nameRetain, takers, counted, &takenAs);
+            if (takers.empty() || !counted.empty() || !llvm::all_of(takers, [&](mlir::Operation *taker) {
+                    return taker->getNumOperands() <= maxElements && consumes(taker, takenAs.lookup(taker), nameRetain);
+                }))
+            {
+                continue;
+            }
+
+            if (nameRetain)
+            {
+                // (an array is retained where it is taken: from the start, it is held all the way)
+                if (nameRetain != op->getNextNode())
+                {
+                    nameRetain->moveAfter(op);
+                }
+
+                from = nameRetain;
+            }
+
+            objects.push_back({value, takers, from, counted});
+        }
+    }
+
     // own: a generator's local that is only yielded (`const r = mk(); f(); yield r;`) is a field its state does not own: the
     // `yield` takes the value out, and the call in between lost it on an exception. The frame holds it from the store on,
     // until a read of the field is taken.
-    void yieldedObjectsOf(mlir_ts::FuncOp funcOp, llvm::SmallVector<Kept> &objects)
+    void yieldedObjectsOf(mlir::FunctionOpInterface funcOp, llvm::SmallVector<Kept> &objects)
     {
         llvm::SmallVector<mlir_ts::StoreOp> stores;
         llvm::SmallVector<mlir_ts::PropertyRefOp> fields;
-        funcOp.walk([&](mlir_ts::PropertyRefOp fieldOp) {
+        funcOp->walk([&](mlir_ts::PropertyRefOp fieldOp) {
             if (own_facts::isYieldedField(fieldOp.getResult()))
             {
                 fields.push_back(fieldOp);
@@ -1926,14 +2132,14 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
 
     llvm::MapVector<mlir::Value, Holder> holders;
 
-    void holdInSlot(mlir_ts::FuncOp funcOp, const Kept &kept)
+    void holdInSlot(mlir::FunctionOpInterface funcOp, const Kept &kept)
     {
         auto &[value, takers, from, counted] = kept;
         auto varOp = value.getDefiningOp<mlir_ts::VariableOp>();
         auto made = varOp ? varOp.getInitializer() : value;
         auto location = value.getLoc();
 
-        auto &entryBlock = funcOp.getBody().front();
+        auto &entryBlock = bodyStartOf(funcOp);
         mlir::OpBuilder builder(&entryBlock, entryBlock.begin());
         if (auto entryOp = mlir::dyn_cast<mlir_ts::EntryOp>(entryBlock.front()))
         {
@@ -1959,16 +2165,16 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
             builder.create<mlir_ts::StoreOp>(location, none, slot);
         }
 
-        mlir::OpBuilder detached(funcOp.getContext());
+        mlir::OpBuilder detached(funcOp->getContext());
         auto *release = detached.create<mlir_ts::ReleaseSlotOp>(location, slot).getOperation();
         auto *empty = detached.create<mlir_ts::StoreOp>(location, none, slot).getOperation();
         holders[value] = {slot, release, empty, kept};
     }
 
-    void releaseAtUnwindExits(mlir_ts::FuncOp funcOp, llvm::SmallVectorImpl<mlir::Value> &resources,
+    void releaseAtUnwindExits(mlir::FunctionOpInterface funcOp, llvm::SmallVectorImpl<mlir::Value> &resources,
                               llvm::SmallVectorImpl<Kept> &kept)
     {
-        auto &region = funcOp.getBody();
+        auto &region = funcOp.getFunctionBody();
         mlir::DominanceInfo dominance(funcOp);
 
         llvm::DenseMap<mlir::Value, const Kept *> keptOf;
@@ -2199,7 +2405,7 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
             }
         }
 
-        mlir::OpBuilder builder(funcOp.getContext());
+        mlir::OpBuilder builder(funcOp->getContext());
         for (auto &[exit, release, value] : exitReleases)
         {
             builder.setInsertionPoint(exit);
@@ -2242,9 +2448,9 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
 
     llvm::DenseMap<mlir::Block *, llvm::DenseSet<mlir::Value>> usedFromDest;
 
-    void processFunction(mlir::ModuleOp module, mlir_ts::FuncOp funcOp)
+    void processFunction(mlir::ModuleOp module, mlir::FunctionOpInterface funcOp)
     {
-        auto &region = funcOp.getBody();
+        auto &region = funcOp.getFunctionBody();
         if (region.empty())
         {
             return;
@@ -2255,7 +2461,7 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
         llvm::DenseSet<mlir::Value> seen;
         llvm::DenseMap<mlir::Value, llvm::SmallVector<mlir::Operation *>> valueReleasesOf;
         llvm::DenseMap<mlir::Value, llvm::SmallVector<mlir::Operation *>> valueRetainsOf;
-        funcOp.walk([&](mlir::Operation *op) {
+        funcOp->walk([&](mlir::Operation *op) {
             if (mlir::isa<mlir_ts::RetainOp>(op))
             {
                 valueRetainsOf[op->getOperand(0)].push_back(op);
@@ -2460,7 +2666,7 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
                 if (!release)
                 {
                     // a release to copy into the pad, in no block: what the pad runs, never this function
-                    mlir::OpBuilder detached(funcOp.getContext());
+                    mlir::OpBuilder detached(funcOp->getContext());
                     release = releaseOfKept(detached, slot);
                 }
 
@@ -2500,7 +2706,7 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
                 auto &release = keptReleases[object];
                 if (!release)
                 {
-                    mlir::OpBuilder detached(funcOp.getContext());
+                    mlir::OpBuilder detached(funcOp->getContext());
                     release = detached.create<mlir_ts::ReleaseOp>(object.getLoc(), object);
                 }
 
@@ -2557,17 +2763,17 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
     // the cleanup marker of a cleanup pad (see TryOpLowering): an array-typed operand, made once
     // in the entry block; and on Linux the try the pads are ItaniumEndCatchPass's for, entered at
     // the function's start
-    void prepareFunction(mlir::ModuleOp module, mlir_ts::FuncOp funcOp, FunctionState &state, mlir::Location location)
+    void prepareFunction(mlir::ModuleOp module, mlir::FunctionOpInterface funcOp, FunctionState &state, mlir::Location location)
     {
         if (state.undefArray)
         {
             return;
         }
 
-        mlir::OpBuilder builder(funcOp.getContext());
-        MLIRTypeHelper mth(funcOp.getContext(), compileOptions);
+        mlir::OpBuilder builder(funcOp->getContext());
+        MLIRTypeHelper mth(funcOp->getContext(), compileOptions);
 
-        auto &entryBlock = funcOp.getBody().front();
+        auto &entryBlock = bodyStartOf(funcOp);
         builder.setInsertionPointToStart(&entryBlock);
         if (auto entryOp = mlir::dyn_cast<mlir_ts::EntryOp>(entryBlock.front()))
         {
@@ -2586,19 +2792,23 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
             builder.create<mlir_ts::TryEntryOp>(location, builder.getI32IntegerAttr(state.tryId));
         }
 
-        funcOp.setPersonalityAttr(builder.getBoolAttr(true));
+        // (a coroutine's is given where it is lowered)
+        if (auto tsFuncOp = mlir::dyn_cast<mlir_ts::FuncOp>(funcOp.getOperation()))
+        {
+            tsFuncOp.setPersonalityAttr(builder.getBoolAttr(true));
+        }
     }
 
     // a cleanup pad: the releases, then the unwind goes on - to `dest` (Windows) or out of the
     // function
-    mlir::Block *cleanupPad(mlir::ModuleOp module, mlir_ts::FuncOp funcOp, FunctionState &state, mlir::Location location,
+    mlir::Block *cleanupPad(mlir::ModuleOp module, mlir::FunctionOpInterface funcOp, FunctionState &state, mlir::Location location,
                             mlir::Block *after, mlir::Block *dest, int parentPadId, llvm::ArrayRef<mlir::Operation *> releases)
     {
-        mlir::OpBuilder builder(funcOp.getContext());
+        mlir::OpBuilder builder(funcOp->getContext());
         MLIRRTTIHelperVC rttih(builder, module, compileOptions);
 
         auto *padBlock = new mlir::Block();
-        funcOp.getBody().getBlocks().insertAfter(after->getIterator(), padBlock);
+        funcOp.getFunctionBody().getBlocks().insertAfter(after->getIterator(), padBlock);
         builder.setInsertionPointToStart(padBlock);
         auto landingPadOp = builder.create<mlir_ts::LandingPadOp>(location, rttih.getLandingPadType(), builder.getBoolAttr(true),
                                                                   mlir::ValueRange{state.undefArray});
@@ -2630,7 +2840,7 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
 
     // a plain call: it becomes an invoke into a cleanup pad that gives the releases back and lets
     // the exception go on out of the function
-    void makePad(mlir::ModuleOp module, mlir_ts::FuncOp funcOp, FunctionState &state, Site &site,
+    void makePad(mlir::ModuleOp module, mlir::FunctionOpInterface funcOp, FunctionState &state, Site &site,
                  llvm::ArrayRef<mlir::Operation *> releases)
     {
         auto *call = site.call;
@@ -2676,7 +2886,7 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
     // clauses, the same try - then the releases, then a branch into the rest of the pad, which
     // takes what the landing pad gave as an argument. Nothing is caught and thrown again, so it
     // does not depend on ItaniumEndCatchPass ending a catch.
-    void chainPad(mlir::ModuleOp module, mlir_ts::FuncOp funcOp, FunctionState &state, Site &site,
+    void chainPad(mlir::ModuleOp module, mlir::FunctionOpInterface funcOp, FunctionState &state, Site &site,
                   llvm::ArrayRef<mlir::Operation *> releases)
     {
         auto invokeOp = mlir::cast<mlir_ts::InvokeOp>(site.call);
@@ -2693,7 +2903,7 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
         }
 
         auto destPadOp = landingPadOf(dest);
-        mlir::OpBuilder builder(funcOp.getContext());
+        mlir::OpBuilder builder(funcOp->getContext());
 
         auto *&rest = state.restOf[dest];
         if (!rest)
@@ -2706,7 +2916,7 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
         }
 
         auto *padBlock = new mlir::Block();
-        funcOp.getBody().getBlocks().insertAfter(invokeOp->getBlock()->getIterator(), padBlock);
+        funcOp.getFunctionBody().getBlocks().insertAfter(invokeOp->getBlock()->getIterator(), padBlock);
         builder.setInsertionPointToStart(padBlock);
         auto *padCopy = builder.clone(*destPadOp);
         for (auto *release : releases)

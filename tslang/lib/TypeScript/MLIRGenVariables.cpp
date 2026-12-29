@@ -260,6 +260,13 @@ namespace mlirgen
         return V(thisVarValueRef);
     }
 
+    // a module's variable that a function may assign: one of this file, or any of another program
+    void MLIRGenImpl::noteAssignedByCalls(VariableDeclarationDOM::TypePtr variable, const VariableDeclarationInfo &info)
+    {
+        variable->setAssignedByCalls(variable->getReadWriteAccess()
+                                     && (info.isExternal || info.isImport || !sourceFile || namesAssignedByFunctions().contains(info.variableName)));
+    }
+
     mlir::LogicalResult MLIRGenImpl::registerVariableDeclaration(mlir::Location location, VariableDeclarationDOM::TypePtr variableDeclaration, struct VariableDeclarationInfo &variableDeclarationInfo, bool showWarnings, const GenContext &genContext)
     {
         if (variableDeclarationInfo.deleted)
@@ -300,7 +307,7 @@ namespace mlirgen
                 builder.create<mlir_ts::DebugVariableOp>(namedLoc, variableDeclarationInfo.initial);
             }
         }
-        else if (variableDeclarationInfo.isFullName)
+        else if (noteAssignedByCalls(variableDeclaration, variableDeclarationInfo); variableDeclarationInfo.isFullName)
         {
             fullNameGlobalsMap.insert(variableDeclarationInfo.fullName, variableDeclaration);
             if (auto *unit = recordingImportUnit())
@@ -5365,6 +5372,12 @@ namespace mlirgen
             {
                 if (value.second->getNarrowedVariable())
                 {
+                    // (a module's variable is no local of the function: read as it is declared)
+                    if (value.second->getNarrowedVariable()->getAssignedByCalls())
+                    {
+                        return mlir::Value();
+                    }
+
                     value.second = value.second->getNarrowedVariable();
                 }
                 else if (auto widened = closureWidenedNarrowing(name, value.first))
@@ -5442,7 +5455,23 @@ namespace mlirgen
             if (auto narrowedType = value.second->getNarrowedType())
             {
                 mlir::Value castValue;
-                if (value.second->getNarrowedVariable() && isa<mlir_ts::UnionType>(loadOp.getType())
+                if (value.second->getNarrowedVariable())
+                {
+                    // (a call may have given it another)
+                    NarrowedPlaceType narrowed{narrowedType, value.second->getNarrowedAt()};
+                    if (readsAsDeclared(readingName, readingNameField, readingNameFieldIsAsked, loadOp.getType(), narrowed, genContext))
+                    {
+                        return loadOp;
+                    }
+
+                    if (mlir::failed(checkStillNarrowed(location, loadOp, narrowed, genContext)))
+                    {
+                        return mlir::Value();
+                    }
+                }
+
+                auto unionType = dyn_cast<mlir_ts::UnionType>(loadOp.getType());
+                if (value.second->getNarrowedVariable() && unionType && !llvm::is_contained(unionType.getTypes(), narrowedType)
                     && (mth.isNumericType(narrowedType) || isa<mlir_ts::StringType, mlir_ts::BooleanType>(narrowedType)))
                 {
                     // (a closure may have given the local a value of another type: that value converted, not its bits)
@@ -5451,21 +5480,6 @@ namespace mlirgen
                 }
                 else
                 {
-                    // (a closure may have given it another)
-                    NarrowedPlaceType narrowed{narrowedType, value.second->getNarrowedAt()};
-                    if (value.second->getNarrowedVariable())
-                    {
-                        if (readsAsDeclared(readingName, StringRef(), false, loadOp.getType(), narrowed, genContext))
-                        {
-                            return loadOp;
-                        }
-
-                        if (mlir::failed(checkStillNarrowed(location, loadOp, narrowed, genContext)))
-                        {
-                            return mlir::Value();
-                        }
-                    }
-
                     castValue = castToNarrowedType(location, loadOp, narrowedType, genContext);
                 }
 
