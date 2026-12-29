@@ -29,6 +29,8 @@
 - **A closure of a generator reads and writes the generator's own variable** (#2688): `let n = 0; const next = () => ++n; yield next(); yield n;` gave `1, 0`.
   The variable is held in a box that both use, and that lives as long as the closure does: under `-mm=rc` one called after the generator was gone read freed
   memory (#2706). The same in an `async` function.
+- **Async functions that wait for each other, more of them than the computer has cores**, finish (#2724): a recursive `async` function 40 deep hung
+  on a computer with 24 cores, each waiting call holding one of the threads that run the others.
 - **Functions of a block may call each other in any order** (#2687): `{ let i = 1; function g() { return h(); } function h() { return i; } g(); }` crashed, and
   `const` arrows that call each other in a block were refused. A function of a block hides a variable or a function of the same name outside it (#2710).
 - **A callback in a block of the module's code captures the block's variables** (#2711): `for (let i = 0; i < 2; i++) few.forEach(x => { console.log(x + i); });` was refused.
