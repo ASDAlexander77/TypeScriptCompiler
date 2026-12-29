@@ -9033,12 +9033,36 @@ namespace mlirgen
         // `f<number>(() => undefined)`: with every type argument given, specialise first, so that an
         // argument meets the parameter types it is passed as (`() => number`), not `() => T` - an
         // arrow takes its return type from the parameter it is given to
-        if (mth.isGenericType(funcType) && callExpression->typeArguments.size() > 0)
+        // (a method too: `p.once<string>({ f: g }, "a")` made the literal with no types and was refused, #2728)
+        // (every type of it is looked at: isGenericType ends at one met before, as a method of `Box<number>` has with a
+        // `number` in front of its V)
+        auto hasTypeParameters = false;
+        if (callExpression->typeArguments.size() > 0)
         {
-            if (auto symbolOp = funcResult.getDefiningOp<mlir_ts::SymbolRefOp>();
-                symbolOp && symbolOp->hasAttrOfType<mlir::BoolAttr>(GENERIC_ATTR_NAME))
+            mth.forEachTypesAll(funcType, [&](mlir::Type type) {
+                hasTypeParameters |= type && isa<mlir_ts::NamedGenericType>(type);
+                return !hasTypeParameters;
+            });
+        }
+
+        if (hasTypeParameters)
+        {
+            StringRef genericName;
+            if (auto genericOp = funcResult.getDefiningOp(); genericOp && genericOp->hasAttrOfType<mlir::BoolAttr>(GENERIC_ATTR_NAME))
             {
-                auto functionGenericTypeInfo = getGenericFunctionInfoByFullName(symbolOp.getIdentifierAttr().getValue());
+                if (auto symbolOp = dyn_cast<mlir_ts::SymbolRefOp>(genericOp))
+                {
+                    genericName = symbolOp.getIdentifier();
+                }
+                else if (auto thisSymbolOp = dyn_cast<mlir_ts::ThisSymbolRefOp>(genericOp))
+                {
+                    genericName = thisSymbolOp.getIdentifier();
+                }
+            }
+
+            if (!genericName.empty())
+            {
+                auto functionGenericTypeInfo = getGenericFunctionInfoByFullName(genericName);
                 // a type argument that is itself not known yet (`__is<V, T>(...)` in a generic body
                 // being discovered) leaves it to the call, as before
                 auto allTypeArgumentsKnown = llvm::all_of(callExpression->typeArguments, [&](TypeNode typeArgument) {
