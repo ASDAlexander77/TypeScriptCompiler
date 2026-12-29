@@ -72,7 +72,8 @@ Write the type and all of them give Node's result: `let s: number = 0`, `{ n: nu
 - A static field written through a subclass changes the base class's field.
 - A class declared inside a function has one set of static fields for the whole program, not one per call.
 - A field that a test narrowed is checked if a function was called since. If the call changed its type, reading it
-  throws a `TypeError`; Node reads the new value.
+  throws a `TypeError`; Node reads the new value. So is a module's variable, or a local that a closure assigns. Where any
+  value is taken (`console.log(q)`, a template, an `any` parameter), the new value is read, as in Node.
 - Decorators written as functions are a compile error, since they would never be called.
 - A program's class cannot have the name of a library class, such as `Map`.
 

@@ -3250,7 +3250,10 @@ namespace mlirgen
             return V(builder.create<mlir_ts::UndefOp>(location, getUndefinedType()));
         }
 
+        // (`x[0]` reads a member of x, as `x.length` does)
+        testedField = elementAccessExpression->expression == SyntaxKind::Identifier ? "[" : StringRef();
         auto result = mlirGen(elementAccessExpression->expression.as<Expression>(), noReceiverGenContext);
+        testedField = StringRef();
         EXIT_IF_FAILED_OR_NO_VALUE(result)
         auto expression = V(result);
 
@@ -7720,6 +7723,21 @@ namespace mlirgen
             return mlirGenInspectString(location, V(result), false, genContext);
         }
 
+        // what is printed, or made a text, may be of any type: a place narrowed before a call that changed it is what it holds
+        // now (readsAsDeclared)
+        if ((callExpr == SyntaxKind::Identifier
+             && (llvm::is_contained({"String", "Boolean"}, MLIRHelper::getName(callExpr.as<Identifier>()))
+                 || (MLIRHelper::getName(callExpr.as<Identifier>()) == "print" && !resolveIdentifier(location, "print", genContext))))
+            || (callExpr == SyntaxKind::PropertyAccessExpression
+                && callExpr.as<PropertyAccessExpression>()->expression == SyntaxKind::Identifier
+                && MLIRHelper::getName(callExpr.as<PropertyAccessExpression>()->expression.as<Identifier>()) == "console"))
+        {
+            for (auto argument : callExpression->arguments)
+            {
+                markTested(argument);
+            }
+        }
+
         // `print(a, ...xs, b)`: what is spread is printed too, each value as an argument of its own (#2030; it added
         // nothing). The text is made, piece by piece, by functions of its own, and printed:
         //   print(.print_piece(.print_spread(.inspect_top(a), true, xs), false, .inspect_top(b)))
@@ -11587,6 +11605,8 @@ namespace mlirgen
         for (auto span : templateExpressionAST->templateSpans)
         {
             auto expression = span->expression;
+            // (any value has a text)
+            markTested(expression);
             auto result = mlirGen(expression, genContext);
             EXIT_IF_FAILED_OR_NO_VALUE(result)
             auto exprValue = V(result);
@@ -14377,6 +14397,8 @@ namespace mlirgen
 
         // info: can't validate it here, in case of "print" etc
         MLIRValueGuard<Node> readingGuard(readingName, identifier);
+        MLIRValueGuard<StringRef> readingFieldGuard(readingNameField, std::exchange(testedField, StringRef()));
+        MLIRValueGuard<bool> readingFieldIsAskedGuard(readingNameFieldIsAsked, std::exchange(testedFieldIsAsked, false));
         return mlirGen(location, name, genContext);
     }
 

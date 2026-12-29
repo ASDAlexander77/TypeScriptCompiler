@@ -4208,6 +4208,14 @@ class OwnedReturnConsumptionPass
                     {
                         value = castOp.getIn();
                     }
+                    // what a narrowed name reads made for this read: the text of a number a closure gave a local tested to be a
+                    // text (`c ? q : 1`), given back in its branch and read after that (#2692)
+                    else if (auto safeCastOp = mlir::dyn_cast<mlir_ts::SafeCastOp>(definingOp);
+                             safeCastOp && safeCastOp.getSafe().getDefiningOp() &&
+                             safeCastOp.getSafe().getDefiningOp()->hasAttr(OWNED_RESULT_ATTR_NAME))
+                    {
+                        value = safeCastOp.getSafe();
+                    }
                     else if (auto optionalValueOp = mlir::dyn_cast<mlir_ts::OptionalValueOp>(definingOp))
                     {
                         value = optionalValueOp.getIn();

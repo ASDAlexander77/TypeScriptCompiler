@@ -2972,7 +2972,8 @@ namespace mlirgen
             return false;
         }
 
-        if (genContext.receiverType == declaredType)
+        if (genContext.receiverType == declaredType
+            || (genContext.receiverType && isa<mlir_ts::AnyType, mlir_ts::UnknownType>(genContext.receiverType)))
         {
             return true;
         }
@@ -2984,14 +2985,23 @@ namespace mlirgen
             auto field = MLIRHelper::TupleFieldName(fieldTested, builder.getContext());
             mlir::Type fieldType;
             if (llvm::all_of(unionType.getTypes(), [&](mlir::Type member) {
+                    mlir::Type type;
                     auto tupleType = dyn_cast<mlir_ts::TupleType>(mth.convertConstTupleTypeToTupleType(objectTypesAsTuples(member)));
-                    auto index = tupleType ? tupleType.getIndex(field) : -1;
-                    if (index < 0)
+                    if (auto index = tupleType ? tupleType.getIndex(field) : -1; index >= 0)
+                    {
+                        type = tupleType.getType(index);
+                    }
+                    else if (isa<mlir_ts::InterfaceType, mlir_ts::ClassType>(member))
+                    {
+                        type = mth.getFieldTypeByFieldName(member, field);
+                    }
+
+                    if (!type)
                     {
                         return false;
                     }
 
-                    auto type = mth.stripLiteralType(tupleType.getType(index));
+                    type = mth.stripLiteralType(type);
                     fieldType = fieldType ? fieldType : type;
                     return fieldIsAsked || fieldType == type;
                 }))
@@ -3137,9 +3147,11 @@ namespace mlirgen
                         auto inner = holdsNarrowed(location, held, innerNarrowed, genContext);
                         EXIT_IF_FAILED(inner)
                         canTell = !!inner.value;
-                        return canTell ? inner : ValueOrLogicalResult(V(mlirGenBooleanValue(location, true)));
+                        return cast(location, getBooleanType(), canTell ? V(inner) : V(mlirGenBooleanValue(location, true)), genContext);
                     },
-                    [&](mlir::Type) -> ValueOrLogicalResult { return V(mlirGenBooleanValue(location, !!narrowedOptional)); });
+                    [&](mlir::Type) -> ValueOrLogicalResult {
+                        return cast(location, getBooleanType(), V(mlirGenBooleanValue(location, !!narrowedOptional)), genContext);
+                    });
                 EXIT_IF_FAILED(holds)
                 return !canTell && narrowedOptional ? unknown : holds;
             }

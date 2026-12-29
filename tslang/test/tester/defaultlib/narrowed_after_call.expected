@@ -23,6 +23,7 @@ destructured true
 closure true
 local true
 local class true
+5 5! 5
 100
 await true
 done.

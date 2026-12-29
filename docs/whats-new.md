@@ -12,6 +12,14 @@
   when `change` made `o.p` a number. It is a `TypeError` now, one that can be caught, as is a read of a field narrowed from `null`. A test after the call
   (`if (o.p === null) return;`, `o.p?.x`, `typeof o.p`) sees what the field holds. The check is a compare (for a class told apart from others, an `instanceof`), made only where a call, an accessor or an
   `await` stands between the test and the read. In a GPU kernel it is a trap.
+- **A module's variable narrowed by a test is checked after a call too** (#2692): `if (c !== null) { change(); c.v }` read the value `c` had at the test. It is
+  read afresh: a second test sees the new value, and where it is no longer of the type tested, a TypeError is thrown. So is a local that a closure
+  assigns, read in the function or in a closure that captured it. What takes any value (`console.log(q)`, a template, an `any` parameter, a variable
+  declared with the union) takes the one held now. Only a variable that a function of its file assigns is checked.
+- A field of a union of interfaces may be tested again after a call, and a `number | string | undefined` field read after one compiles (#2697).
+- `-mm=rc` and `-mm=own`: what is made for an array, an object, a rest parameter, a `push` or a constructor is given back where a later part of it
+  throws: `[make(), fails()]` lost what `make` gave (#2693).
+- `-mm=rc` and `-mm=own`: what an `await` holds is given back where the call it waits for throws: `await f(new C())` lost the `C` (#2694).
 - `instanceof` narrows a field and an element as it does a variable: `if (this.shape instanceof Circle) this.shape.radius` was refused (#2691).
 - An element of a tuple or an array is narrowed by a test, as a field is: `if (t[1] !== null) t[1][0]` (#2676). A test of `a.b?.c` or `a.b!.c` narrows
   `a.b.c` (#2679).

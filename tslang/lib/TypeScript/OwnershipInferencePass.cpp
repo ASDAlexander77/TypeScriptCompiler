@@ -2325,9 +2325,15 @@ namespace own_inference
             // to a call in a `finally` is still the frame's to give back when the exception leaves through it (#1302)
             if (isCall(op))
             {
-                if (op->hasAttr(OWNED_RESULT_NAMED_CALL_ATTR_NAME) && op->getNumResults() == 1 && isFresh(op->getResult(0)))
+                // (a call through a function value says nothing of its result, but an array that takes it gives it back)
+                auto isTakenByArray = [&]() {
+                    return !directCallee(op) && resultBorrows(op) < 0 && !takenOutOfBorrowedRest(op) && op->getResult(0).hasOneUse()
+                           && mlir::isa<mlir_ts::CreateArrayOp, mlir_ts::ArrayPushOp>(*op->getResult(0).user_begin());
+                };
+                if (op->getNumResults() == 1 && (isFresh(op->getResult(0)) || isTakenByArray()))
                 {
-                    op->setAttr(OWN_FRESH_CALL_ATTR_NAME, mlir::UnitAttr::get(op->getContext()));
+                    op->setAttr(op->hasAttr(OWNED_RESULT_NAMED_CALL_ATTR_NAME) ? OWN_FRESH_CALL_ATTR_NAME : OWN_FRESH_TEMPORARY_ATTR_NAME,
+                                mlir::UnitAttr::get(op->getContext()));
                 }
 
                 auto args = callArgs(op);

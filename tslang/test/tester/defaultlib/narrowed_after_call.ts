@@ -54,6 +54,8 @@ test("destructured", o => { if (o.p !== null) { change(o); const { p } = o; cons
 test("closure", o => { if (o.p !== null) { const f = () => o.p.v; change(o); console.log(f()); } });
 test("local", o => { let d: D | null = new D(); const clear = () => { d = null; }; if (d !== null) { clear(); console.log(d.v); } });
 test("local class", o => { let d: D | E = new D(); const swap = () => { d = new E(); }; if (d instanceof D) { swap(); console.log(d.text); } });
+function textOfLocal() { let q: number | string = "text"; const set = () => { q = 5; }; if (typeof q === "string") { set(); console.log(q.toString(), q + "!", String(q)); } }
+textOfLocal();
 let caught = 0;
 for (let i = 0; i < 100; i++) {
     const o = new O();

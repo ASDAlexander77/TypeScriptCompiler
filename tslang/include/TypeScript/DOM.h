@@ -36,6 +36,7 @@ class VariableDeclarationDOM
     // to this type at each read (addSafeCastStatement)
     mlir::Type narrowedType;
     size_t narrowedAt = 0;
+    bool assignedByCalls = false;
     std::shared_ptr<VariableDeclarationDOM> narrowedVariable;
     // a `const` declared before its initializer is given (a function in it reads the const): a variable that
     // is assigned once, by the declaration, and refuses any other assignment
@@ -128,6 +129,16 @@ class VariableDeclarationDOM
         generatorField = value;
     }
 
+    // A module's variable that a function assigns: a call may give it another value (MLIRGenImpl::addSafeCastStatement)
+    bool getAssignedByCalls() const
+    {
+        return assignedByCalls;
+    }
+    void setAssignedByCalls(bool value = true)
+    {
+        assignedByCalls = value;
+    }
+
     bool getModuleBlockLocal() const
     {
         return moduleBlockLocal;
@@ -210,7 +221,7 @@ class VariableDeclarationDOM
         narrowedAt = value;
     }
 
-    // The variable a narrowed name of a function's own local reads afresh, where a closure assigns it
+    // The variable a narrowed name reads afresh: a function's own local a closure assigns, or a module's (getAssignedByCalls)
     const std::shared_ptr<VariableDeclarationDOM> &getNarrowedVariable() const
     {
         return narrowedVariable;

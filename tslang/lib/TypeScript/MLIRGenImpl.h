@@ -5952,6 +5952,7 @@ class MLIRGenImpl
         return mlir::failure();
     }
 
+    void noteAssignedByCalls(VariableDeclarationDOM::TypePtr variable, const VariableDeclarationInfo &info);
     mlir::LogicalResult registerVariableDeclaration(mlir::Location location, VariableDeclarationDOM::TypePtr variableDeclaration, struct VariableDeclarationInfo &variableDeclarationInfo, bool showWarnings, const GenContext &genContext);
 
     void takeOwnershipOfLocal(mlir::Location location, struct VariableDeclarationInfo &variableDeclarationInfo, const GenContext &genContext);
@@ -9959,6 +9960,52 @@ class MLIRGenImpl
     mlir::LogicalResult checkStillNarrowed(mlir::Location location, mlir::Value value, const NarrowedPlaceType &narrowed,
                                            const GenContext &genContext);
 
+    // An optional of a union narrowed: to one of its members, to the optional of one, or of fewer of them. Null for others
+    mlir::Value narrowOptionalOfUnion(mlir::Location location, mlir::Value exprValue, mlir::Type safeType)
+    {
+        auto exprOptType = dyn_cast<mlir_ts::OptionalType>(exprValue.getType());
+        auto safeOptType = dyn_cast<mlir_ts::OptionalType>(safeType);
+        mlir::Value castedValue;
+        // the optional of a union narrowed to the optional of fewer of its members (null taken out, #2053): the same
+        // structure, as a union narrowed to a union is - a cast, not the conversion a generic `.cast` makes (whose
+        // result -mm=own saw as a call's, borrowed)
+        if (exprOptType && safeOptType && isa<mlir_ts::UnionType>(exprOptType.getElementType())
+            && isa<mlir_ts::UnionType>(safeOptType.getElementType())
+            && llvm::all_of(mlir::cast<mlir_ts::UnionType>(safeOptType.getElementType()).getTypes(), [&](mlir::Type member) {
+                   return llvm::is_contained(mlir::cast<mlir_ts::UnionType>(exprOptType.getElementType()).getTypes(), member);
+               }))
+        {
+            mlir::Type safeBaseType;
+            mlir::Type exprBaseType;
+            if (mth.isUnionTypeNeedsTag(location, mlir::cast<mlir_ts::UnionType>(safeOptType.getElementType()), safeBaseType)
+                && mth.isUnionTypeNeedsTag(location, mlir::cast<mlir_ts::UnionType>(exprOptType.getElementType()), exprBaseType))
+            {
+                // its value (a zeroed one when there is none) cast to the narrower union, under the same flag
+                auto hasValue = builder.create<mlir_ts::HasValueOp>(location, getBooleanType(), exprValue);
+                auto value = builder.create<mlir_ts::ValueOrDefaultOp>(location, exprOptType.getElementType(), exprValue);
+                auto narrowed = builder.create<mlir_ts::CastOp>(location, safeOptType.getElementType(), value);
+                castedValue = builder.create<mlir_ts::OptionalValueOp>(location, safeType, narrowed, hasValue);
+            }
+        }
+
+        // ...or to the optional of its one member left
+        if (exprOptType && safeOptType && !castedValue)
+        {
+            auto exprUnionType = dyn_cast<mlir_ts::UnionType>(exprOptType.getElementType());
+            mlir::Type exprBaseType;
+            if (exprUnionType && llvm::is_contained(exprUnionType.getTypes(), safeOptType.getElementType())
+                && mth.isUnionTypeNeedsTag(location, exprUnionType, exprBaseType))
+            {
+                auto hasValue = builder.create<mlir_ts::HasValueOp>(location, getBooleanType(), exprValue);
+                auto value = builder.create<mlir_ts::ValueOrDefaultOp>(location, exprUnionType, exprValue);
+                auto narrowed = builder.create<mlir_ts::GetValueFromUnionOp>(location, safeOptType.getElementType(), value);
+                castedValue = builder.create<mlir_ts::OptionalValueOp>(location, safeType, narrowed, hasValue);
+            }
+        }
+
+        return castedValue;
+    }
+
     // the value a narrowing to `safeType` gives `exprValue`, cast the way addSafeCastStatement casts it
     mlir::Value castToNarrowedType(mlir::Location location, mlir::Value exprValue, mlir::Type safeType, const GenContext &genContext)
     {
@@ -9975,6 +10022,16 @@ class MLIRGenImpl
                 return builder.create<mlir_ts::ValueOp>(location, safeType, exprValue);
             }
 
+            if (auto narrowed = narrowOptionalOfUnion(location, exprValue, safeType))
+            {
+                return narrowed;
+            }
+
+            if (auto unionType = dyn_cast<mlir_ts::UnionType>(optType.getElementType());
+                unionType && llvm::is_contained(unionType.getTypes(), safeType))
+            {
+                return castToNarrowedType(location, builder.create<mlir_ts::ValueOp>(location, unionType, exprValue), safeType, genContext);
+            }
         }
 
         // a class of a union of interfaces it is none of (`v instanceof A` of `IA | IB`): the payload is an
@@ -10246,43 +10303,10 @@ class MLIRGenImpl
                 return mlir::success();
             }
 
-            // the optional of a union narrowed to the optional of fewer of its members (null taken out, #2053): the same
-            // structure, as a union narrowed to a union is - a cast, not the conversion a generic `.cast` makes (whose
-            // result -mm=own saw as a call's, borrowed)
             auto exprOptType = dyn_cast<mlir_ts::OptionalType>(exprValue.getType());
-            auto safeOptType = dyn_cast<mlir_ts::OptionalType>(safeType);
-            if (exprOptType && safeOptType && isa<mlir_ts::UnionType>(exprOptType.getElementType())
-                && isa<mlir_ts::UnionType>(safeOptType.getElementType())
-                && llvm::all_of(mlir::cast<mlir_ts::UnionType>(safeOptType.getElementType()).getTypes(), [&](mlir::Type member) {
-                       return llvm::is_contained(mlir::cast<mlir_ts::UnionType>(exprOptType.getElementType()).getTypes(), member);
-                   }))
+            if (!castedValue)
             {
-                mlir::Type safeBaseType;
-                mlir::Type exprBaseType;
-                if (mth.isUnionTypeNeedsTag(location, mlir::cast<mlir_ts::UnionType>(safeOptType.getElementType()), safeBaseType)
-                    && mth.isUnionTypeNeedsTag(location, mlir::cast<mlir_ts::UnionType>(exprOptType.getElementType()), exprBaseType))
-                {
-                    // its value (a zeroed one when there is none) cast to the narrower union, under the same flag
-                    auto hasValue = builder.create<mlir_ts::HasValueOp>(location, getBooleanType(), exprValue);
-                    auto value = builder.create<mlir_ts::ValueOrDefaultOp>(location, exprOptType.getElementType(), exprValue);
-                    auto narrowed = builder.create<mlir_ts::CastOp>(location, safeOptType.getElementType(), value);
-                    castedValue = builder.create<mlir_ts::OptionalValueOp>(location, safeType, narrowed, hasValue);
-                }
-            }
-
-            // ...or to the optional of its one member left
-            if (exprOptType && safeOptType && !castedValue)
-            {
-                auto exprUnionType = dyn_cast<mlir_ts::UnionType>(exprOptType.getElementType());
-                mlir::Type exprBaseType;
-                if (exprUnionType && llvm::is_contained(exprUnionType.getTypes(), safeOptType.getElementType())
-                    && mth.isUnionTypeNeedsTag(location, exprUnionType, exprBaseType))
-                {
-                    auto hasValue = builder.create<mlir_ts::HasValueOp>(location, getBooleanType(), exprValue);
-                    auto value = builder.create<mlir_ts::ValueOrDefaultOp>(location, exprUnionType, exprValue);
-                    auto narrowed = builder.create<mlir_ts::GetValueFromUnionOp>(location, safeOptType.getElementType(), value);
-                    castedValue = builder.create<mlir_ts::OptionalValueOp>(location, safeType, narrowed, hasValue);
-                }
+                castedValue = narrowOptionalOfUnion(location, exprValue, safeType);
             }
 
             // A type guard narrows an A to an unrelated class B (`isB(a)`) where the value is
@@ -10346,7 +10370,7 @@ class MLIRGenImpl
         // being found, the copy only has to give the name its type.)
         if (genContext.allocateVarsInContextThis)
         {
-            auto loadOp = exprValue.getDefiningOp<mlir_ts::LoadOp>();
+            auto loadOp = loadOfVariable(exprValue);
             if (genContext.passResult || !loadOp)
             {
                 GenContext discoveryContext(narrowingGenContext);
@@ -10363,24 +10387,40 @@ class MLIRGenImpl
             view->setReadWriteAccess();
             view->setNarrowedType(safeType);
             view->setNarrowedAt(narrowedBefore.value_or(codeRunCount));
+            view->setNarrowedVariable(moduleVariableAssignedByCalls(loadOp.getReference()));
             return declare(location, view, loadOp.getReference(), narrowingGenContext);
         }
 
         // A local a closure assigns is a view too, read at each use: a call may have given it another value since the test
-        // (`if (p != null) { make(2); print(p.n) }` printed the first p's, #2093).
+        // (`if (p != null) { make(2); print(p.n) }` printed the first p's, #2093). So is one the closure
+        // captured, its address loaded from what was captured (#2692).
         if (auto current = symbolTable.lookup(parameterName);
             current.first && current.second && current.second->getReadWriteAccess()
             && llvm::any_of(closureAssignedNamesStack, [&](auto &names) { return names && names->contains(parameterName); }))
         {
-            auto loadOp = exprValue.getDefiningOp<mlir_ts::LoadOp>();
+            auto loadOp = loadOfVariable(exprValue);
             if (loadOp && loadOp.getReference() == current.first
-                && isa_and_nonnull<mlir_ts::VariableOp, mlir_ts::ParamOp, mlir_ts::ParamOptionalOp>(current.first.getDefiningOp()))
+                && isa_and_nonnull<mlir_ts::VariableOp, mlir_ts::ParamOp, mlir_ts::ParamOptionalOp, mlir_ts::LoadOp>(current.first.getDefiningOp()))
             {
                 auto view = std::make_shared<VariableDeclarationDOM>(parameterName, safeType, location);
                 view->setReadWriteAccess();
                 view->setNarrowedType(safeType);
                 view->setNarrowedAt(narrowedBefore.value_or(codeRunCount));
                 view->setNarrowedVariable(current.second->getNarrowedVariable() ? current.second->getNarrowedVariable() : current.second);
+                return declare(location, view, loadOp.getReference(), narrowingGenContext);
+            }
+        }
+
+        // ...and so is a module's variable that a function assigns (#2692)
+        if (auto loadOp = loadOfVariable(exprValue))
+        {
+            if (auto variable = moduleVariableAssignedByCalls(loadOp.getReference()))
+            {
+                auto view = std::make_shared<VariableDeclarationDOM>(parameterName, safeType, location);
+                view->setReadWriteAccess();
+                view->setNarrowedType(safeType);
+                view->setNarrowedAt(narrowedBefore.value_or(codeRunCount));
+                view->setNarrowedVariable(variable);
                 return declare(location, view, loadOp.getReference(), narrowingGenContext);
             }
         }
@@ -10412,6 +10452,54 @@ class MLIRGenImpl
                 },
                 narrowingGenContext, false, true) ? mlir::success() : mlir::failure();        
     }    
+
+    // the read of a variable `value` is, narrowed before or taken out of its optional too
+    static mlir_ts::LoadOp loadOfVariable(mlir::Value value)
+    {
+        while (value)
+        {
+            if (auto safeCastOp = value.getDefiningOp<mlir_ts::SafeCastOp>())
+            {
+                value = safeCastOp.getValue();
+            }
+            else if (auto valueOp = value.getDefiningOp<mlir_ts::ValueOp>())
+            {
+                value = valueOp.getIn();
+            }
+            else
+            {
+                return value.getDefiningOp<mlir_ts::LoadOp>();
+            }
+        }
+
+        return mlir_ts::LoadOp();
+    }
+
+    // the module's variable at `address`, if a function assigns it (globalVariableAccess)
+    VariableDeclarationDOM::TypePtr moduleVariableAssignedByCalls(mlir::Value address)
+    {
+        // (an address made since at the place of one gone is no variable's)
+        auto holder = address.getDefiningOp<mlir_ts::LoadOp>();
+        auto addressOp = (holder ? holder.getReference() : address).getDefiningOp<mlir_ts::AddressOfOp>();
+        auto found = addressOp ? moduleVariableAddresses.find(address) : moduleVariableAddresses.end();
+        return found != moduleVariableAddresses.end() && found->second->getName() == addressOp.getGlobalName() ? found->second
+                                                                                                              : VariableDeclarationDOM::TypePtr();
+    }
+    llvm::DenseMap<mlir::Value, VariableDeclarationDOM::TypePtr> moduleVariableAddresses;
+
+    // the names the functions of the file being made assign
+    const llvm::StringSet<> &namesAssignedByFunctions()
+    {
+        auto &names = functionAssignedNames[sourceFile.operator->()];
+        if (!names)
+        {
+            names = std::make_shared<llvm::StringSet<>>();
+            assignedNamesIn(sourceFile, *names);
+        }
+
+        return *names;
+    }
+    llvm::DenseMap<const void *, std::shared_ptr<llvm::StringSet<>>> functionAssignedNames;
 
     mlir::LogicalResult checkSafeCastTypeOf(Expression typeOfVal, Expression constVal, bool inverse, ElseSafeCase *elseSafeCase, const GenContext &genContext)
     {
@@ -28969,6 +29057,11 @@ class MLIRGenImpl
             return address;
         }
 
+        if (value->getAssignedByCalls() && !value->getAtomic() && !value->getVolatile())
+        {
+            moduleVariableAddresses[address] = value;
+        }
+
         auto loadOp = builder.create<mlir_ts::LoadOp>(location, value->getType(), address);
         if (value->getAtomic())
         {
@@ -35862,8 +35955,10 @@ class MLIRGenImpl
     // ...whether a test asks for it, and whether the place is read for a member of it
     bool testedFieldIsAsked = false;
     bool readForMember = false;
-    // the name being read
+    // the name being read, and the field of it a test reads
     Node readingName;
+    StringRef readingNameField;
+    bool readingNameFieldIsAsked = false;
     // a place read by addSafeCastStatement, for its type; one narrowed by what a test's being false leaves
     bool readingToNarrow = false;
     bool narrowingElse = false;
