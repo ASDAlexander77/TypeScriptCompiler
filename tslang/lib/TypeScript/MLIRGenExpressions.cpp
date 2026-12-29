@@ -1587,16 +1587,6 @@ namespace mlirgen
             }, genContext);
         }
 
-        // the text made of a number a closure gave a local tested to be a text (resolveIdentifierAsVariable) is the
-        // branch's to give: seen through its narrowing it was released in the branch, and read after that
-        auto madeByRead = [](mlir::Value value) {
-            auto safeCastOp = value ? value.getDefiningOp<mlir_ts::SafeCastOp>() : mlir_ts::SafeCastOp();
-            auto *made = safeCastOp ? safeCastOp.getValue().getDefiningOp() : nullptr;
-            return made && made->hasAttr(OWNED_RESULT_ATTR_NAME) ? safeCastOp.getValue() : value;
-        };
-        resultTrue = madeByRead(resultTrue);
-        resultFalse = madeByRead(resultFalse);
-
         if (resultTrue && resultFalse)
         {
             // An array literal is an array here, as TypeScript has `i < 3 ? ["a"] : null` a
