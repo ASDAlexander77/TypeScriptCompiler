@@ -877,6 +877,35 @@ class OwnedReturnConsumptionPass
             return itemOp && itemOp->hasAttr(OWNED_RESULT_ATTR_NAME) && itemOp->hasAttr(OWNED_RESULT_CONSUMED_ATTR_NAME);
         };
 
+        // The value a step of an iterator gives (`[...map].map(f)`: a `[key, value]`), read out of the step's result, which
+        // the loop's variable owns, for the push alone: the inference takes it out of there and moves it in, as it does
+        // into a local's array. Not known here, the array was given back by nothing, and what it held with it (#2664)
+        auto takenOut = [](mlir_ts::ArrayPushOp pushOp, mlir::Value item) {
+            auto itemLoad = item.getDefiningOp<mlir_ts::LoadOp>();
+            auto fieldRef = itemLoad ? itemLoad.getReference().getDefiningOp<mlir_ts::PropertyRefOp>() : mlir_ts::PropertyRefOp();
+            auto step = fieldRef ? fieldRef.getObjectRef().getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
+            if (!step || !step->hasAttr(OWNED_LOCAL_ATTR_NAME) || step.getCaptured().value_or(false) ||
+                !mlir::isa<mlir_ts::TupleType>(item.getType()) || itemLoad->getBlock() != pushOp->getBlock())
+            {
+                return false;
+            }
+
+            auto retained = false;
+            for (auto *user : item.getUsers())
+            {
+                if (mlir::isa<mlir_ts::RetainOp>(user) && !retained && user->getBlock() == pushOp->getBlock() && user->isBeforeInBlock(pushOp))
+                {
+                    retained = true;
+                }
+                else if (user != pushOp.getOperation())
+                {
+                    return false;
+                }
+            }
+
+            return retained && llvm::count(pushOp.getItems(), item) == 1;
+        };
+
         for (auto pushOp : pushes)
         {
             for (auto item : pushOp.getItems())
@@ -884,7 +913,7 @@ class OwnedReturnConsumptionPass
                 // (an `any` box is copied as text is - `x.x(...args)` of `args: any[]`: isCopyableValue. Refused, the
                 // spread array leaked each call)
                 if (mth.ownsHeapMemory(pushOp->getLoc(), item.getType()) && !movedIn(item) && !isBorrowedText(item) &&
-                    !own_facts::isCopyableValue(item.getType()))
+                    !own_facts::isCopyableValue(item.getType()) && !takenOut(pushOp, item))
                 {
                     return false;
                 }
@@ -896,7 +925,8 @@ class OwnedReturnConsumptionPass
             for (auto &operand : pushOp->getOpOperands())
             {
                 auto item = operand.get();
-                if (operand.getOperandNumber() == 0 || !mth.ownsHeapMemory(pushOp->getLoc(), item.getType()) || movedIn(item))
+                if (operand.getOperandNumber() == 0 || !mth.ownsHeapMemory(pushOp->getLoc(), item.getType()) || movedIn(item) ||
+                    (!isBorrowedText(item) && takenOut(pushOp, item)))
                 {
                     continue;
                 }
