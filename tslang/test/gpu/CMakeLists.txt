@@ -1516,3 +1516,37 @@ if ("NVPTX" IN_LIST LLVM_TARGETS_TO_BUILD)
         endforeach()
     endforeach()
 endif()
+
+# kernels in two modules, which --emit=exe compiles at the same time: each object is that of --jobs=1 (exe-jobs.cmake)
+get_filename_component(gpu_gc_libdir "${BDWgc_DIR}/../.." ABSOLUTE)
+if ("${CMAKE_BUILD_TYPE}" STREQUAL "Release")
+    set(gpu_exe_opt "--opt;--opt_level=3")
+else()
+    set(gpu_exe_opt "--di;--opt_level=0")
+endif()
+
+function(tslang_add_gpu_exe_jobs_test name arch)
+    add_test(NAME test-gpu-exe-jobs-${name}
+             COMMAND ${CMAKE_COMMAND}
+                     "-DTSLANG=$<TARGET_FILE:tslang>"
+                     "-DARCH=${arch}"
+                     "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/exe-jobs"
+                     "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/exe-jobs-${name}"
+                     "-DGC_LIB=${gpu_gc_libdir}"
+                     "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
+                     "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                     "-DOPT=${gpu_exe_opt}"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/exe-jobs.cmake")
+    set_tests_properties(test-gpu-exe-jobs-${name} PROPERTIES TIMEOUT 300)
+endfunction()
+
+if ("NVPTX" IN_LIST LLVM_TARGETS_TO_BUILD)
+    tslang_add_gpu_exe_jobs_test(nvidia sm_75)
+endif()
+if ("SPIRV" IN_LIST LLVM_TARGETS_TO_BUILD)
+    tslang_add_gpu_exe_jobs_test(intel intel)
+endif()
+if ("AMDGPU" IN_LIST LLVM_TARGETS_TO_BUILD AND TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
+    tslang_add_gpu_exe_jobs_test(amd gfx1100)
+    set_tests_properties(test-gpu-exe-jobs-amd PROPERTIES ENVIRONMENT "TSLANG_LLD=${TSLANG_GPU_LLD}")
+endif()

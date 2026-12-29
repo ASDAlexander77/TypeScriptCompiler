@@ -58,6 +58,7 @@
 
 #include "importscan.h"
 #include "jitcache.h"
+#include "threadcount.h"
 
 #include <algorithm>
 #include <functional>
@@ -495,11 +496,7 @@ class JitUnitBuilder
     int build(llvm::StringRef mainFile)
     {
         mainPath = canonicalPath(mainFile);
-        unsigned jobs = jitJobs ? jitJobs.getValue() : llvm::hardware_concurrency().compute_thread_count();
-        if (jobs < 1)
-        {
-            jobs = 1;
-        }
+        auto jobs = threadCount(jitJobs);
 
         {
             llvm::StdThreadPool pool(llvm::hardware_concurrency(jobs));

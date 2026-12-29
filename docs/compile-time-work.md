@@ -650,3 +650,48 @@ under gc, 4.44 -> 3.82 s under rc.
 to 1.43% on Windows and by 0.03 to 3.33% on Linux (x86-64), over gc, rc and none. The most is every_error.ts under none
 on Windows (610,304 -> 619,008 bytes) and throw.ts under none on Linux (248,880 -> 257,168 bytes). rc_loop.ts and
 elsewhere_main.ts are within the same ranges.
+
+## 15. Modules of an executable compiled at the same time (2026-12-28)
+
+`--emit=exe` compiled a program and the modules it imports one after another. It now compiles them on a pool of
+`--jobs` threads (default: the hardware threads), in two stages (tslang/tslang/programbuild.cpp):
+
+1. **Generate** each module's MLIR, each with its own context, source manager and copy of the options.
+2. **Finish** each module into an object, the biggest source first. MLIR and its context are freed once the object is
+   written. Then the link.
+
+Between the two run the steps that look at the whole program, on one thread as before (a module one of them has to
+generate again is generated on the pool). They need every module's MLIR, so no module can be finished before all are
+generated.
+
+**Why the imports are scanned.** Which files are the program's modules, and their order, is known only once the program
+itself is generated. To not wait for that, the import statements are read from the files' texts at the start
+(tslang/tslang/importscan.cpp) and every file named is generated at once, beside the program. What the scan missed is
+started when the program is done. A file the scan found that is no module of the program is dropped, with its
+messages.
+
+Messages are held for each module and printed in the order of a build on one thread. The objects are the same whatever
+the job count. `--jobs=1` takes the one-thread route, as do `-mm=own`, `--obj`, stdin, an import cycle,
+`--split-dwarf-output` and the LLVM and MLIR options that print or count across modules (`--mlir-timing` among them, so
+it does not time the parallel route).
+
+**Measured** (Windows x64, 24 cores, 24 threads, Release compiler, `-mm=gc --opt --opt_level=3`). "Before" is the
+compiler without this change. Each cell is the best time of the whole build / the best time up to the link (when
+`--verbose` prints the linker's command line), and the peak working set of the compiler's process, without the linker.
+One file: 20 runs or more; the others: 3 or more. `*`: other work loaded the machine by 10% or more during that run.
+
+| | 1 file | 19 modules | 77 modules |
+| --- | --- | --- | --- |
+| before | 0.254 / 0.195 s, 68 MB | 24.4 / 24.3 s, 0.92 GB | 133.9 s, 4.6 GB (1) |
+| `--jobs=1` | 0.253 / 0.195 s, 68 MB | 25.1 / 24.9 s, 0.93 GB | 128.7 s, 4.6 GB (1) |
+| `--jobs=4` | 0.253 / 0.196 s, 64 MB | 9.5 / 9.4 s, 0.82 GB | 25.2 / 24.9 s, 2.2 GB |
+| `--jobs=8` | 0.256 / 0.198 s, 65 MB | 9.0 / 8.8 s *, 1.0 GB | 18.3 / 17.9 s *, 2.8 GB |
+| `--jobs=16` | 0.254 / 0.197 s, 64 MB | 8.5 / 8.3 s, 1.2 GB | 17.4 / 17.0 s, 3.5 GB |
+| default (24) | 0.254 / 0.196 s, 64 MB | 8.4 / 8.2 s *, 1.2 GB | 16.6 / 16.2 s *, 4.0 GB |
+
+(1) Measured the day before on the same machine, whole build only.
+
+**The limit is one module.** In the 19 modules one is far larger than the others. At 16 jobs the other 18 objects are
+written 3.9 s after the start and that one 8.7 s after it. Its finishing alone is about 6 s of the one-job build, on one
+thread, mostly LLVM's optimizer and code emission. More jobs do not change that; only making one module faster, or
+splitting it, would.

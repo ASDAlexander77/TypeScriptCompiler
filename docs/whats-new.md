@@ -1,5 +1,13 @@
 # What's new
 
+- **`--emit=exe` compiles a program's modules at the same time**, on all hardware threads; `--jobs=<n>` limits it. A
+  program of 77 modules: 134 s -> 17; one of 19 modules: 24 s -> 8.4, where one large module sets the limit (`-mm=gc
+  --opt --opt_level=3`, Windows, 24 cores). A program of one file takes the same 0.25 s. `-mm=own`, `--obj`, modules
+  that import each other and `--emit=dll` are compiled one module after another, as before
+  ([compile-time-work.md](compile-time-work.md), section 15).
+- An error of the assembler in `inline_asm` fails the build: `--emit=exe`, `dll`, `obj` and `asm` printed it and ended
+  with exit code 0 (#2633). `--emit=jit` is not changed.
+- `--jobs` and `--jit-jobs` are at most 1024: from 2^31 on the compiler hung (#2654).
 - `--emit=exe` and `--emit=dll` remove the object files they make in the temporary folder, after the link and when the
   build fails: each build left one per module there (#2648). For an Apple target with `--di` those of a finished build
   stay, as the debugger reads the debug information from them.
