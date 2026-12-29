@@ -1614,6 +1614,30 @@ class MLIRTypeHelper
         return hasMember(valueType) || (valueUnion && llvm::all_of(valueUnion.getTypes(), hasMember));
     }
 
+    // whether each value of the result `given` is one of the result `wanted`: the same, a member of its union, an integer
+    // where it has a number
+    bool isOneOfResults(mlir::Type given, mlir::Type wanted)
+    {
+        given = stripLiteralType(given);
+        if (auto givenUnion = dyn_cast<mlir_ts::UnionType>(given))
+        {
+            return llvm::all_of(givenUnion.getTypes(), [&](mlir::Type member) { return isOneOfResults(member, wanted); });
+        }
+
+        if (auto wantedOptional = dyn_cast<mlir_ts::OptionalType>(wanted))
+        {
+            auto givenOptional = dyn_cast<mlir_ts::OptionalType>(given);
+            return isa<mlir_ts::UndefinedType>(given)
+                || isOneOfResults(givenOptional ? givenOptional.getElementType() : given, wantedOptional.getElementType());
+        }
+
+        auto wantedUnion = dyn_cast<mlir_ts::UnionType>(wanted);
+        return llvm::any_of(wantedUnion ? wantedUnion.getTypes() : llvm::ArrayRef<mlir::Type>(wanted), [&](mlir::Type member) {
+            member = stripLiteralType(member);
+            return member == given || (isa<mlir_ts::NumberType>(member) && isa<mlir::IntegerType, mlir::IndexType>(given));
+        });
+    }
+
     // An object-literal method (`this` first) an interface's function member can call through a thunk that gives
     // it as many arguments as it takes: it takes fewer parameters than the member (`next()` for `next(value?)`,
     // the rest ignored, as JavaScript does), or more, each of them optional (`next(value?)` for `next()`). The
@@ -1701,6 +1725,8 @@ class MLIRTypeHelper
                               && (fromField.type == toField.type
                                   || (isa<mlir::IntegerType, mlir::IndexType>(fromField.type) && isa<mlir_ts::NumberType>(toField.type)));
                    });
+            // (and one of the member's results: `run() { return 2; }` for `run: () => number`, `"s"` for `number | string`, #2705)
+            widensResult = widensResult || isOneOfResults(srcType.getResult(0), destType.getResult(0));
         }
 
         if (srcType.getNumInputs() == destType.getNumInputs() && !takesWider && !widensResult)
@@ -2656,6 +2682,105 @@ class MLIRTypeHelper
         return mlir::Type();
     }
 
+    // Function types a value may have, as one type it can be called as (`c ? f : g`, `type H = (() => void) |
+    // (() => number)`). Each one's parameters must be the first of the widest one's. With the same results, the
+    // one taking the most parameters (when the counts differ; with the same counts the types stay as they were);
+    // with different results, the widest parameters returning the union of the results (`(() => string) | (() =>
+    // number)` is `() => string | number`), or `any` when one returns `void`: the value of the one that gives one
+    // (undefined, before #2686), and any function's, as each is a `() => void`. Each one is given as it through an
+    // adapter (adaptableSignature): fewer parameters ignore the rest, a result is widened. Null when they
+    // are not that: a union of them could not be called ("not a function to call"), its tag being "function" for
+    // each.
+    mlir::Type getMergedFunctionType(mlir::ArrayRef<mlir::Type> types)
+    {
+        if (types.size() < 2)
+        {
+            return mlir::Type();
+        }
+
+        auto isVoid = [](mlir::TypeRange results) {
+            return results.empty() || (results.size() == 1 && isa<mlir_ts::VoidType>(results.front()));
+        };
+
+        // the parameters a caller gives: a bound function's own `this` is not one of them
+        auto visibleInputs = [](mlir::Type type, mlir_ts::FunctionType funcType) {
+            mlir::ArrayRef<mlir::Type> inputs = funcType.getInputs();
+            return isa<mlir_ts::BoundFunctionType>(type) && !inputs.empty() ? inputs.drop_front() : inputs;
+        };
+
+        mlir::Type widest;
+        mlir::ArrayRef<mlir::Type> widestInputs;
+        for (auto type : types)
+        {
+            if (!type || !isAnyFunctionType(type) || isGenericType(type))
+            {
+                return mlir::Type();
+            }
+
+            auto funcType = GetFunctionType(type);
+            if (!funcType || funcType.isVarArg() || funcType.isCVarArg() || funcType.getNumResults() > 1)
+            {
+                return mlir::Type();
+            }
+
+            // a type not resolved yet (a declaration file being read): nothing to merge, and `isa` on it crashed
+            auto isNull = [](mlir::Type t) { return !t; };
+            if (llvm::any_of(funcType.getInputs(), isNull) || llvm::any_of(funcType.getResults(), isNull))
+            {
+                return mlir::Type();
+            }
+
+            auto inputs = visibleInputs(type, funcType);
+            if (!widest || inputs.size() > widestInputs.size())
+            {
+                widest = type;
+                widestInputs = inputs;
+            }
+        }
+
+        auto anyVoid = false;
+        auto sameResults = true;
+        auto sameCounts = true;
+        auto widestResults = GetFunctionType(widest).getResults();
+        mlir::Type resultsUnion;
+        for (auto type : types)
+        {
+            auto funcType = GetFunctionType(type);
+            auto inputs = visibleInputs(type, funcType);
+            if (!llvm::equal(inputs, widestInputs.take_front(inputs.size())))
+            {
+                return mlir::Type();
+            }
+
+            sameCounts &= inputs.size() == widestInputs.size();
+            anyVoid |= isVoid(funcType.getResults());
+            sameResults &= funcType.getResults() == widestResults
+                           || (isVoid(funcType.getResults()) && isVoid(widestResults));
+            if (!isVoid(funcType.getResults()))
+            {
+                auto result = funcType.getResult(0);
+                resultsUnion = resultsUnion
+                    ? getUnionType(mlir::UnknownLoc::get(context), resultsUnion, result, false)
+                    : result;
+            }
+        }
+
+        if (sameResults)
+        {
+            return sameCounts ? mlir::Type() : widest;
+        }
+
+        // the widest one's parameters, returning what any of them returns
+        if (!resultsUnion)
+        {
+            return mlir::Type();
+        }
+
+        mlir::SmallVector<mlir::Type, 1> results{anyVoid ? mlir::Type(mlir_ts::AnyType::get(context)) : resultsUnion};
+
+        return mlir_ts::HybridFunctionType::get(
+            context, mlir_ts::FunctionType::get(context, widestInputs, results, false));
+    }
     mlir::Type findBaseType(mlir::Type typeLeft, mlir::Type typeRight, bool& found, mlir::Type defaultType = mlir::Type())
     {
         if (!typeLeft && !typeRight)
@@ -5650,7 +5775,14 @@ class MLIRTypeHelper
         {
             merged = true;
             return resNewFuncType;
-        }        
+        }
+
+        // (with other results or fewer parameters, `[() => "s", () => 1]`: a union of them could not be called, #2686)
+        if (auto mergedFunctionType = getMergedFunctionType({existType, currentType}))
+        {
+            merged = true;
+            return mergedFunctionType;
+        }
         
         // wide type - remove const & literal
         auto resType = wideStorageType(currentType);

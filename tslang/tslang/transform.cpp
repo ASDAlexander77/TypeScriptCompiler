@@ -80,6 +80,7 @@
 #include "TypeScript/Pass/CarriedFieldPass.h"
 #include "TypeScript/Pass/CarriedTextPass.h"
 #include "TypeScript/Pass/GrownTextPass.h"
+#include "TypeScript/Pass/TextCopies.h"
 #include "TypeScript/Pass/IntegerSumPass.h"
 #include "TypeScript/Pass/WholeAddendPass.h"
 #include "TypeScript/Pass/CarriedSelectPass.h"
@@ -1462,6 +1463,79 @@ struct SpeculativeDirectCallPass : llvm::PassInfoMixin<SpeculativeDirectCallPass
 {
     static constexpr unsigned MaxTargets = 4;
 
+    // `r = f(r, x)` that carries a text: how many functions that build one are tried there. The text is made longer in
+    // place only with the function inlined (CarriedTextPass, GrownTextPass); called through the pointer it copies the
+    // text at each step, and `parts.reduce(f, "")` took time that grew with the square of its length (#2689). A test of
+    // a pointer is nothing beside a new text.
+    static constexpr unsigned MaxTextTargets = 16;
+    static constexpr unsigned MaxTextInstructions = 400;
+
+    // an adapter of a function value (`f` given for `(s, x, index, array) => string`, MLIRGenCast.cpp): it calls the
+    // function it holds and gives what that gives
+    static bool isValueAdapter(const llvm::Function &func)
+    {
+        return func.getName().starts_with(".value_adapter.") && func.getReturnType()->isPointerTy();
+    }
+
+    // a function that gives a pointer and copies characters: `(s, x) => s + x`, or the adapter that calls it (given for
+    // `(s, x, index, array) => string`)
+    static bool buildsText(llvm::Function &func, unsigned depth = 0)
+    {
+        return func.getReturnType()->isPointerTy() && func.getInstructionCount() <= MaxTextInstructions
+               && llvm::any_of(llvm::instructions(func), [depth](llvm::Instruction &inst) {
+                      auto *call = llvm::dyn_cast<llvm::CallBase>(&inst);
+                      auto *callee = call ? call->getCalledFunction() : nullptr;
+                      return call && (ts::textCopyOf(call) || (call->isIndirectCall() && isValueAdapter(*call->getFunction())) || (callee && callee->getName() == "__tslang_copy")
+                                      || (callee && depth < 2 && !callee->isDeclaration() && buildsText(*callee, depth + 1)));
+                  });
+    }
+
+    // Is what the call gives stored where one of its arguments was read (the values are in allocas until SROA)?
+    static bool carriesItsResult(llvm::CallInst &call)
+    {
+        if (!call.getType()->isPointerTy())
+        {
+            return false;
+        }
+
+        // (one in an adapter, called where the text is carried)
+        if (isValueAdapter(*call.getFunction()))
+        {
+            return true;
+        }
+
+        llvm::SmallPtrSet<llvm::Value *, 4> slots;
+        for (auto &argument : call.args())
+        {
+            auto *load = llvm::dyn_cast<llvm::LoadInst>(argument);
+            if (load && load->getType()->isPointerTy() && llvm::isa<llvm::AllocaInst>(load->getPointerOperand()))
+            {
+                slots.insert(load->getPointerOperand());
+            }
+        }
+
+        // (through the phi of a closure's call and a plain function's)
+        llvm::SmallVector<llvm::Value *, 4> work{&call};
+        llvm::SmallPtrSet<llvm::Value *, 4> seen{&call};
+        while (!slots.empty() && !work.empty())
+        {
+            for (auto *user : work.pop_back_val()->users())
+            {
+                if (auto *store = llvm::dyn_cast<llvm::StoreInst>(user); store && slots.contains(store->getPointerOperand()))
+                {
+                    return true;
+                }
+
+                if (llvm::isa<llvm::PHINode>(user) && seen.insert(user).second)
+                {
+                    work.push_back(user);
+                }
+            }
+        }
+
+        return false;
+    }
+
     // the vtables of each @final interface, from the globals that name them
     static llvm::StringMap<llvm::SmallVector<llvm::GlobalVariable *, 4>> finalInterfaceVTables(llvm::Module &m)
     {
@@ -1634,6 +1708,7 @@ struct SpeculativeDirectCallPass : llvm::PassInfoMixin<SpeculativeDirectCallPass
         };
 
         auto changed = false;
+        llvm::DenseMap<llvm::Function *, bool> textBuilders;
         for (auto *call : calls)
         {
             llvm::SmallVector<llvm::Function *, 4> finalTargets;
@@ -1657,13 +1732,38 @@ struct SpeculativeDirectCallPass : llvm::PassInfoMixin<SpeculativeDirectCallPass
             }
 
             auto found = targetsOf.find(call->getFunctionType());
-            if (found == targetsOf.end() || found->second.size() > MaxTargets)
+            if (found == targetsOf.end())
             {
                 continue;
             }
 
+            auto targets = found->second;
+            auto carriesText = carriesItsResult(*call);
+            auto isTextBuilder = [&](llvm::Function *target) {
+                auto [known, isNew] = textBuilders.try_emplace(target, false);
+                if (isNew)
+                {
+                    known->second = buildsText(*target);
+                }
+
+                return known->second;
+            };
+            if (targets.size() > MaxTargets)
+            {
+                if (!carriesText)
+                {
+                    continue;
+                }
+
+                llvm::erase_if(targets, [&](llvm::Function *target) { return !isTextBuilder(target); });
+                if (targets.empty() || targets.size() > MaxTextTargets)
+                {
+                    continue;
+                }
+            }
+
             llvm::CallBase *indirect = call;
-            for (auto *target : found->second)
+            for (auto *target : targets)
             {
                 if (target->getCallingConv() != indirect->getCallingConv() || !llvm::isLegalToPromote(*indirect, target))
                 {
@@ -1684,8 +1784,14 @@ struct SpeculativeDirectCallPass : llvm::PassInfoMixin<SpeculativeDirectCallPass
 
                 // the direct call goes into the "then" block; what is returned is it, and the
                 // call through the pointer stays in the "else" block for the next target
-                llvm::promoteCallWithIfThenElse(*indirect, target);
+                auto &direct = llvm::promoteCallWithIfThenElse(*indirect, target);
                 changed = true;
+
+                // (several bodies in one loop are more than the inliner takes by itself)
+                if (carriesText && isTextBuilder(target))
+                {
+                    direct.addFnAttr(llvm::Attribute::AlwaysInline);
+                }
             }
         }
 

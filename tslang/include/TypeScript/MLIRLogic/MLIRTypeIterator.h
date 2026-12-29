@@ -91,7 +91,8 @@ class MLIRTypeIterator
                               return true;
                           })
                           .Case<mlir_ts::ClassType>([&](auto t) {
-                            if (auto srcClassInfo = getClassInfoByFullName(t.getName().getValue())) {
+                            // (a type helper made without the program's classes, `typeof` lowering's: the class itself)
+                            if (auto srcClassInfo = getClassInfoByFullName ? getClassInfoByFullName(t.getName().getValue()) : ClassInfo::TypePtr()) {
                                 for (auto &pair : srcClassInfo->typeParamsWithArgs)
                                 {
                                     if (!iterate(std::get<1>(pair.getValue())))
@@ -125,7 +126,7 @@ class MLIRTypeIterator
                             return true;
                           })
                           .Case<mlir_ts::InterfaceType>([&](auto t) {
-                            if (auto srcInterfaceInfo = getInterfaceInfoByFullName(t.getName().getValue())) {
+                            if (auto srcInterfaceInfo = getInterfaceInfoByFullName ? getInterfaceInfoByFullName(t.getName().getValue()) : InterfaceInfo::TypePtr()) {
                                 for (auto &pair : srcInterfaceInfo->typeParamsWithArgs)
                                 {
                                     if (!iterate(std::get<1>(pair.getValue())))

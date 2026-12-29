@@ -4962,27 +4962,27 @@ namespace mlirgen
         }
 
         // `(() => void) | (() => number)`: functions a value may be, as one type it can be called as (each would be
-        // tagged "function" in a union, which no call can tell apart): see getMergedFunctionType. With `| null` or
-        // `| undefined` the functions are merged, and the union is the merged one or those (`if (f) f()`).
+        // tagged "function" in a union, which no call can tell apart): see getMergedFunctionType. Beside `null`,
+        // `undefined` or any other type the functions are merged, and the union is the merged one or those (`if (f) f()`).
         SmallVector<mlir::Type> functionTypes;
-        SmallVector<mlir::Type> nullishTypes;
+        SmallVector<mlir::Type> otherTypes;
         for (auto itemType : itemTypes)
         {
-            (isa<mlir_ts::NullType, mlir_ts::UndefinedType>(itemType) ? nullishTypes : functionTypes).push_back(itemType);
+            (mth.isAnyFunctionType(itemType) ? functionTypes : otherTypes).push_back(itemType);
         }
 
         if (auto mergedFunctionType = getMergedFunctionType(functionTypes))
         {
-            if (nullishTypes.empty())
+            if (otherTypes.empty())
             {
                 return mergedFunctionType;
             }
 
             MLIRTypeHelper::UnionTypeProcessContext mergedContext = {};
             mth.processUnionTypeItem(mergedFunctionType, mergedContext);
-            for (auto nullishType : nullishTypes)
+            for (auto otherType : otherTypes)
             {
-                mth.processUnionTypeItem(nullishType, mergedContext);
+                mth.processUnionTypeItem(otherType, mergedContext);
             }
 
             return mth.getUnionTypeMergeTypes(loc(unionTypeNode), mergedContext, false, false);

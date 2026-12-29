@@ -8955,6 +8955,25 @@ namespace mlirgen
             }
         }
 
+        // ...of `{ name: () => string } | { name: () => number }`: the function of the shape `o` holds, called as itself
+        // instead of through an adapter made for the call
+        if (auto found = unionFunctionReads.find(funcResult); found != unionFunctionReads.end())
+        {
+            auto [unionValue, name] = found->second;
+            unionFunctionReads.erase(found);
+            auto readOf = unionValue;
+            // (the value recorded, not another one made since where an erased one was)
+            if (auto ifOp = funcResult.getDefiningOp<mlir_ts::IfOp>(); ifOp && ifOp->use_empty()
+                && ifOp->walk([&](mlir_ts::GetValueFromUnionOp member) {
+                       return member.getOperand() == readOf ? mlir::WalkResult::interrupt() : mlir::WalkResult::advance();
+                   }).wasInterrupted()
+                && llvm::none_of(callExpression->arguments, [](auto argument) { return argument == SyntaxKind::SpreadElement; }))
+            {
+                ifOp->erase();
+                return mlirGenUnionFieldRead(location, unionValue, name, genContext, callExpression);
+            }
+        }
+
         // `(() => void) | null` has no tag: it is the function's own value (isUnionTypeNeedsTag), as
         // `C | null` is the class's pointer, and is called as that function - a field `this.f` read
         // again after `if (this.f)` is the union still

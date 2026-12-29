@@ -1053,6 +1053,9 @@ namespace mlirgen
     // a function's own body the declaration is hoisted instead (declareFunctionVars)
     void MLIRGenImpl::moveClosuresAfterWhatTheyRead(NodeArray<Statement> &statements)
     {
+        // (those that name each other are the block's functions: no order of them would do, #2687)
+        forwardArrowsAsFunctions(statements, true);
+
         auto names = [](Node node, const std::string &name) {
             auto found = false;
             ts::visitPreorder(node, [&](Node inner) {
@@ -3405,7 +3408,9 @@ namespace mlirgen
                 continue;
             }
 
-            auto declaredType = mlir::cast<mlir_ts::RefType>(reference.getType()).getElementType();
+            auto boxType = currentVariable && reference == current ? currentVariable->getBoxType() : mlir::Type();
+            auto declaredType = boxType ? currentVariable->getNarrowedVariable()->getType()
+                                        : mlir::cast<mlir_ts::RefType>(reference.getType()).getElementType();
 
             // the members it may have at the loop's head: those it is narrowed to and those the loop writes, each a
             // member of the union it is declared with
@@ -3477,6 +3482,14 @@ namespace mlirgen
             if (loopType != declaredType)
             {
                 view->setNarrowedType(loopType);
+            }
+
+            // (a generator's in a box, #2688)
+            if (boxType)
+            {
+                view->setBoxType(boxType);
+                view->setCaptureByValue();
+                view->setNarrowedVariable(currentVariable->getNarrowedVariable());
             }
 
             symbolTable.insert(ownName, {reference, view});
@@ -4149,6 +4162,7 @@ namespace mlirgen
 
         // increment
         builder.setInsertionPointToStart(&forOp.getIncr().front());
+        renewLoopVariableBoxes(location, forStatementAST);
         if (forStatementAST->incrementor)
         {
             // it runs where the condition held: `for (let p: List = l; p !== null; p = p[1])` reads the
@@ -5999,7 +6013,8 @@ namespace mlirgen
     // that names it stands behind its declaration, in the scope of it: one made before (`const g = () => x; const x = 1;`),
     // a function declaration, which is made where its block begins, and a function that calls itself see it later.
     // The names are compared as text; a "no" leaves the closure with the field.
-    bool MLIRGenImpl::generatorClosuresSeeOneValue(Node functionBody, const std::string &name)
+    // (`ofBox`: whatever assigns it, and a function declaration too, whose closure is made where it is named)
+    bool MLIRGenImpl::generatorClosuresSeeOneValue(Node functionBody, const std::string &name, bool ofBox)
     {
         if (!functionBody || !closureNames(functionBody, name))
         {
@@ -6100,7 +6115,8 @@ namespace mlirgen
                     return;
                 }
 
-                if (!llvm::is_contained(declared, true) && reads(node))
+                // (a class holds what its methods read: the field)
+                if ((!llvm::is_contained(declared, true) || (ofBox && node == SyntaxKind::ClassExpression)) && reads(node))
                 {
                     seesOne = false;
                     return;
@@ -6109,7 +6125,7 @@ namespace mlirgen
                 break;
             case SyntaxKind::FunctionDeclaration:
             case SyntaxKind::ClassDeclaration:
-                if (reads(node))
+                if ((!ofBox || node != SyntaxKind::FunctionDeclaration) && reads(node))
                 {
                     seesOne = false;
                     return;
@@ -6125,28 +6141,48 @@ namespace mlirgen
                 declared.back() = declared.back() || isName(declaration->name) || llvm::is_contained(names, name);
                 return;
             }
+            case SyntaxKind::VariableDeclarationList: {
+                // a `var` of a block or a loop is the function's, one for all turns: declared where the function begins,
+                // and assigned here
+                auto list = node.as<VariableDeclarationList>();
+                if (declared.size() > 2 && (list->flags & (NodeFlags::BlockScoped | NodeFlags::Using)) == NodeFlags::None)
+                {
+                    for (auto declaration : list->declarations)
+                    {
+                        SmallVector<std::string> names;
+                        collectBindingPatternNames(declaration->name, names);
+                        if (isName(declaration->name) || llvm::is_contained(names, name))
+                        {
+                            seesOne = ofBox;
+                            declared.front() = true;
+                        }
+                    }
+                }
+
+                break;
+            }
             case SyntaxKind::BinaryExpression: {
                 auto binary = node.as<BinaryExpression>();
-                seesOne = !ts::isAssignmentOperator(binary->operatorToken) || !targets(binary->left);
+                seesOne = ofBox || !ts::isAssignmentOperator(binary->operatorToken) || !targets(binary->left);
                 break;
             }
             case SyntaxKind::PrefixUnaryExpression: {
                 auto unary = node.as<PrefixUnaryExpression>();
-                seesOne = (unary->_operator != SyntaxKind::PlusPlusToken && unary->_operator != SyntaxKind::MinusMinusToken)
+                seesOne = ofBox || (unary->_operator != SyntaxKind::PlusPlusToken && unary->_operator != SyntaxKind::MinusMinusToken)
                           || !targets(unary->operand);
                 break;
             }
             case SyntaxKind::PostfixUnaryExpression:
-                seesOne = !targets(node.as<PostfixUnaryExpression>()->operand);
+                seesOne = ofBox || !targets(node.as<PostfixUnaryExpression>()->operand);
                 break;
             case SyntaxKind::ForOfStatement: {
                 auto initializer = node.as<ForOfStatement>()->initializer;
-                seesOne = initializer == SyntaxKind::VariableDeclarationList || !targets(initializer);
+                seesOne = ofBox || initializer == SyntaxKind::VariableDeclarationList || !targets(initializer);
                 break;
             }
             case SyntaxKind::ForInStatement: {
                 auto initializer = node.as<ForInStatement>()->initializer;
-                seesOne = initializer == SyntaxKind::VariableDeclarationList || !targets(initializer);
+                seesOne = ofBox || initializer == SyntaxKind::VariableDeclarationList || !targets(initializer);
                 break;
             }
             default:
@@ -6186,6 +6222,108 @@ namespace mlirgen
         };
         visit(functionBody);
         return seesOne;
+    }
+
+    MLIRGenImpl::GeneratorCapture MLIRGenImpl::generatorCaptureOf(mlir::Location location, mlir::Type type, StringRef variableName,
+                                                                  const GenContext &genContext)
+    {
+        auto name = variableName.str();
+        if (!Node(genContext.functionBody) || variableName.starts_with(".") || !type)
+        {
+            return GeneratorCapture::Field;
+        }
+
+        // (not a value a closure could change in place, a tuple or a @value class's; -mm=own copies only what has no owner)
+        auto stripped = mth.stripOptionalType(type);
+        auto unionType = dyn_cast<mlir_ts::UnionType>(stripped);
+        auto types = unionType ? unionType.getTypes() : llvm::ArrayRef<mlir::Type>(stripped);
+        auto changedInPlace = llvm::any_of(types, llvm::IsaPred<mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::ValueType,
+                                                                mlir_ts::ConstArrayType, mlir_ts::ConstArrayValueType>);
+        auto own = compileOptions.memoryModel == MemoryModelOwn;
+        // (one declared where the function begins is given its value later, and a closure made before that has its box too)
+        auto hoisted = !!genContext.declareIntoScope;
+        if (!hoisted && !changedInPlace && (!own || !mth.ownsHeapMemory(location, type)) && generatorClosuresSeeOneValue(genContext.functionBody, name))
+        {
+            return GeneratorCapture::Value;
+        }
+
+        // (under -mm=own a box two closures share would have two owners: they borrow the generator's field)
+        return !own && (hoisted ? closureNames(genContext.functionBody, name) : generatorClosuresSeeOneValue(genContext.functionBody, name, true))
+                   ? GeneratorCapture::Box
+                   : GeneratorCapture::Field;
+    }
+
+    mlir_ts::ObjectType MLIRGenImpl::variableBoxType(mlir::Type type)
+    {
+        mlir_ts::FieldInfo field{MLIRHelper::TupleFieldName("value", builder.getContext()), type, false, mlir_ts::AccessLevel::Public};
+        return mlir_ts::ObjectType::get(mlir_ts::TupleType::get(builder.getContext(), {field}));
+    }
+
+    mlir::Value MLIRGenImpl::makeVariableBox(mlir::Location location, mlir::Type type, mlir::Value value)
+    {
+        auto tupleType = mlir::cast<mlir_ts::TupleType>(variableBoxType(type).getStorageType());
+        return boxTupleAsObject(location, builder.create<mlir_ts::CreateTupleOp>(location, tupleType, mlir::ValueRange{value}));
+    }
+
+    mlir::Value MLIRGenImpl::loadVariableBox(mlir::Location location, const VariablePairT &variable)
+    {
+        if (!isa<mlir_ts::RefType>(variable.first.getType()))
+        {
+            return variable.first;
+        }
+
+        return builder.create<mlir_ts::LoadOp>(location, variable.second->getBoxType(), variable.first);
+    }
+
+    mlir::Value MLIRGenImpl::placeInBox(mlir::Location location, const VariablePairT &variable)
+    {
+        auto boxType = mlir::cast<mlir_ts::ObjectType>(variable.second->getBoxType());
+        auto valueType = mlir::cast<mlir_ts::TupleType>(boxType.getStorageType()).getType(0);
+        return builder.create<mlir_ts::PropertyRefOp>(location, mlir_ts::RefType::get(valueType),
+                                                      loadVariableBox(location, variable), builder.getI32IntegerAttr(0));
+    }
+
+    void MLIRGenImpl::renewLoopVariableBoxes(mlir::Location location, ForStatement forStatementAST)
+    {
+        if (forStatementAST->initializer != SyntaxKind::VariableDeclarationList
+            || (forStatementAST->initializer.as<VariableDeclarationList>()->flags & NodeFlags::Let) != NodeFlags::Let)
+        {
+            return;
+        }
+
+        llvm::StringSet<> done;
+        for (auto declaration : forStatementAST->initializer.as<VariableDeclarationList>()->declarations)
+        {
+            SmallVector<std::string> names;
+            if (declaration->name == SyntaxKind::Identifier)
+            {
+                names.push_back(MLIRHelper::getName(declaration->name));
+            }
+            else
+            {
+                collectBindingPatternNames(declaration->name, names);
+            }
+
+            for (auto &name : names)
+            {
+                auto variable = symbolTable.count(name) ? symbolTable.lookup(name) : VariablePairT();
+                if (!variable.first || !variable.second || !variable.second->getBoxType() || !done.insert(name).second)
+                {
+                    continue;
+                }
+
+                auto place = placeInBox(location, variable);
+                auto type = mlir::cast<mlir_ts::RefType>(place.getType()).getElementType();
+                auto box = makeVariableBox(location, type, builder.create<mlir_ts::LoadOp>(location, type, place));
+                if (compileOptions.tracksOwnership())
+                {
+                    consumeOwnedReference(box);
+                    builder.create<mlir_ts::ReleaseSlotOp>(location, variable.first);
+                }
+
+                builder.create<mlir_ts::StoreOp>(location, box, variable.first);
+            }
+        }
     }
 
     // -mm=own, `throw e` of a generator's variable (mlirGen(ThrowStatement)): may the throw take what `e` holds, leaving

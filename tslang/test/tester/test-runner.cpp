@@ -6,6 +6,8 @@
 #endif
 
 #if WIN32
+// as `tslang --emit=exe` links: functions of identical code are two values, not folded into one
+#define NO_FOLDING "/opt:noicf "
 #define GC_LIB "gc.lib "
 #else
 #define GC_LIB "-lgc "
@@ -278,7 +280,7 @@ void createCompileBatchFile()
     writeLibPathSettings(batFile);
     batFile << "set GC_LIB_PATH=" << TEST_PATH_FOR_ARCH(TEST_GCPATH) << std::endl;
     batFile << "%TSLANGEXEPATH%\\tslang.exe --emit=obj --entry-point " << tslang_opt << " " << tslang_opt_ext << " %FILEPATH% -o=%FILENAME%.obj" << std::endl;
-    batFile << "%LLVMEXEPATH%\\lld.exe -flavor link %FILENAME%.obj %LINKER_OPTS% "
+    batFile << "%LLVMEXEPATH%\\lld.exe -flavor link " NO_FOLDING "%FILENAME%.obj %LINKER_OPTS% "
             << LIBS << mimallocLib() << TYPESCRIPT_LIB << GC_LIB << CMAKE_C_STANDARD_LIBRARIES
             << " /libpath:%GC_LIB_PATH% /libpath:%TSLANG_LIB_PATH%"
             << " /libpath:%LIBPATH% /libpath:%SDKPATH% /libpath:%UCRTPATH%"
@@ -591,7 +593,7 @@ void runCompiledDirectly(const std::string &name, const std::string &file)
     runCommand(compile.str(), std::string(), std::string());
 
     std::stringstream link;
-    link << TEST_LLVM_EXEPATH << "\\lld.exe -flavor link " << name << ".obj " << LIBS << mimallocLib() << TYPESCRIPT_LIB << GC_LIB
+    link << TEST_LLVM_EXEPATH << "\\lld.exe -flavor link " NO_FOLDING "" << name << ".obj " << LIBS << mimallocLib() << TYPESCRIPT_LIB << GC_LIB
          << CMAKE_C_STANDARD_LIBRARIES << " /libpath:" << TEST_PATH_FOR_ARCH(TEST_GCPATH) << " /libpath:" << TEST_PATH_FOR_ARCH(TEST_TSLANG_LIBPATH)
          << " /libpath:\"" << TEST_PATH_FOR_ARCH(TEST_LIBPATH) << "\" /libpath:\"" << TEST_PATH_FOR_ARCH(TEST_SDKPATH) << "\" /libpath:\""
          << TEST_PATH_FOR_ARCH(TEST_UCRTPATH) << "\"" << machineOpt() << exeManifestOpt();
@@ -703,7 +705,7 @@ void createMultiCompileBatchFile(std::string tempOutputFileNameNoExt, std::vecto
         isFirst = false;
     }
 
-    batFile << "%LLVMEXEPATH%\\lld.exe -flavor link /out:%FILENAME%.exe " << objs.str() << " "
+    batFile << "%LLVMEXEPATH%\\lld.exe -flavor link " NO_FOLDING "/out:%FILENAME%.exe " << objs.str() << " "
             << LIBS << mimallocLib() << TYPESCRIPT_LIB << GC_LIB << CMAKE_C_STANDARD_LIBRARIES
             << " /libpath:%GC_LIB_PATH% /libpath:%TSLANG_LIB_PATH%"
             << " /libpath:%LIBPATH% /libpath:%SDKPATH% /libpath:%UCRTPATH%"
@@ -823,7 +825,7 @@ void createSharedMultiBatchFile(std::string tempOutputFileNameNoExt, std::vector
     }
 
     batFile << sharedBat.str();
-    batFile << "%LLVMEXEPATH%\\lld.exe -flavor link /out:" << shared_filenameNoExt << ".dll " << linker_opt << " " << shared_objs.str() << " "
+    batFile << "%LLVMEXEPATH%\\lld.exe -flavor link " NO_FOLDING "/out:" << shared_filenameNoExt << ".dll " << linker_opt << " " << shared_objs.str() << " "
             <<  LIBS << TYPESCRIPT_LIB << GC_LIB << CMAKE_C_STANDARD_LIBRARIES
             << " /libpath:%GC_LIB_PATH% /libpath:%TSLANG_LIB_PATH%"
             << " /libpath:%LIBPATH% /libpath:%SDKPATH% /libpath:%UCRTPATH%"
@@ -851,7 +853,7 @@ void createSharedMultiBatchFile(std::string tempOutputFileNameNoExt, std::vector
     else
     {
         batFile << execBat.str();
-        batFile << "%LLVMEXEPATH%\\lld.exe -flavor link /out:%FILENAME%.exe " << exec_objs.str() << " ";
+        batFile << "%LLVMEXEPATH%\\lld.exe -flavor link " NO_FOLDING "/out:%FILENAME%.exe " << exec_objs.str() << " ";
         if (sharedLibCompileTime)
         {
             batFile << shared_filenameNoExt << ".lib ";

@@ -16,8 +16,11 @@ namespace ts
     // left, the piece is written after it; with none, the block is made twice as large. The room is carried beside the
     // text, 0 for a text the loop did not make, which is copied as before.
     //
-    // A text that goes anywhere else inside the loop - stored, passed, returned from inside - or is read again after
-    // its append, is left as it is.
+    // A text given to a call and not used after it (`r = f(r, x)`, where `f` is tested against the functions known and
+    // called through the pointer otherwise, #2689) is one the call may keep: what the call gives has no room.
+    //
+    // A text that goes anywhere else inside the loop - stored, returned from inside - or is read again after its append,
+    // is left as it is.
     class CarriedTextPass : public llvm::PassInfoMixin<CarriedTextPass>
     {
       public:
