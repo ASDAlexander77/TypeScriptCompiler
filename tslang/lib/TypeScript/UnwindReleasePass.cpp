@@ -108,7 +108,10 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
         auto movesDropped = llvm::make_scope_exit([&]() {
             if (compileOptions.memoryModel == MemoryModelOwn)
             {
-                getOperation().walk([](mlir::Operation *op) { op->removeAttr(OWN_CALL_MOVES_ATTR_NAME); });
+                getOperation().walk([](mlir::Operation *op) { 
+                    op->removeAttr(OWN_CALL_MOVES_ATTR_NAME);
+                    op->removeAttr(OWN_FRESH_TEMPORARY_ATTR_NAME);
+                });
             }
         });
 

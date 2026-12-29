@@ -535,7 +535,23 @@ function fld_bool() {
     const o = new O_bool();
     if (typeof o.x === "boolean") { change_o_bool(o); const z: boolean = o.x; print("not checked: fld_bool", z); }
 }
+let shown: number | string = 5;
+let kept: C | null = new C();
+function change_shown() { shown = "text"; kept = null; }
+function typeName(a: any): string { return typeof a; }
+// what takes a value of any type takes the one the variable holds now
+function anyTaken() {
+    if (typeof shown === "number" && kept !== null) {
+        change_shown();
+        assert(`${shown}` == "text", "a template");
+        assert(typeName(shown) == "string", "an any parameter");
+        const a: any = shown;
+        assert(typeof a == "string", "an any variable");
+        print(shown, kept);
+    }
+}
 function main() {
+    anyTaken();
     assert(threwIn(mod_bool), "mod_bool is checked");
     assert(threwIn(fld_bool), "fld_bool is checked");
     assert(threwIn(mod_null), "mod_null is checked");

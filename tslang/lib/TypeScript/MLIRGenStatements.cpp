@@ -2972,7 +2972,8 @@ namespace mlirgen
             return false;
         }
 
-        if (genContext.receiverType == declaredType)
+        if (genContext.receiverType == declaredType
+            || (genContext.receiverType && isa<mlir_ts::AnyType, mlir_ts::UnknownType>(genContext.receiverType)))
         {
             return true;
         }
