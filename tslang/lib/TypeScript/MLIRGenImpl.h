@@ -3901,6 +3901,9 @@ class MLIRGenImpl
         // MLIRGenImpl::anySharedElementsRefused: no "Can't resolve variable" after a class refused for its type arguments
         const bool *classRefused = nullptr;
 
+        // does the function (or the file) declaring this name write a field or an element of it, or of a part of it
+        std::function<bool(StringRef)> writesThroughName;
+
         void setName(StringRef name_)
         {
             variableName = name_;
@@ -4035,6 +4038,19 @@ class MLIRGenImpl
         static bool viewsLocalSlot(mlir::Value value)
         {
             return readsLocalSlot(viewedValue(value));
+        }
+
+        // A value read out of a variable captured by reference, through any casts: what `m` is in `x => { const held = m;
+        // m = "new"; }` of an outer `let m`, read through the address the capture holds.
+        static bool readsCapturedVariable(mlir::Value value)
+        {
+            while (auto castOp = value ? value.getDefiningOp<mlir_ts::CastOp>() : mlir_ts::CastOp())
+            {
+                value = castOp.getIn();
+            }
+
+            auto loadOp = value ? value.getDefiningOp<mlir_ts::LoadOp>() : mlir_ts::LoadOp();
+            return loadOp && loadOp.getReference().getDefiningOp<mlir_ts::LoadOp>();
         }
 
         // A value read out of a field, through any casts: what `h.c` is in `const c = h.c`, seen
@@ -4248,6 +4264,47 @@ class MLIRGenImpl
             return false;
         }
 
+        static bool isTupleOrOptionalTuple(mlir::Type type)
+        {
+            if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(type))
+            {
+                type = optionalType.getElementType();
+            }
+
+            return isa<mlir_ts::TupleType>(type);
+        }
+
+        // a value loaded from a slot, or a part of one: what GetReferenceFromValue finds the place of again
+        static bool isReadOutOfPlace(mlir::Value value)
+        {
+            while (value)
+            {
+                if (value.getDefiningOp<mlir_ts::LoadOp>())
+                {
+                    return true;
+                }
+
+                if (auto castOp = value.getDefiningOp<mlir_ts::CastOp>())
+                {
+                    value = castOp.getIn();
+                }
+                else if (auto valueOp = value.getDefiningOp<mlir_ts::ValueOp>())
+                {
+                    value = valueOp.getIn();
+                }
+                else if (auto extractOp = value.getDefiningOp<mlir_ts::ExtractPropertyOp>())
+                {
+                    value = extractOp.getObject();
+                }
+                else
+                {
+                    return false;
+                }
+            }
+
+            return false;
+        }
+
         mlir::LogicalResult processConstRef(mlir::Location location, mlir::OpBuilder &builder, const GenContext &genContext)
         {
             if (mlir::failed(getVariableTypeAndInit(location, genContext)))
@@ -4292,7 +4349,8 @@ class MLIRGenImpl
             // that slot, holding no reference of its own, and `a = d` would free what `b` still
             // reads (#454). A const of a const or a call has no slot to lose it from. So does an
             // interface or a bound method made over such a read (`const i: I = a`, `const m = a.get`):
-            // it holds the block as `b` would.
+            // it holds the block as `b` would. And a const of a local of the outer function, read in a closure through its
+            // capture (#2666).
             //
             // Under rc, so does a const read out of a field (`const c = h.c`, also through an interface,
             // `const c = ix.c`, and a handle's value, `const c = s.value`), an element (`const c =
@@ -4342,6 +4400,19 @@ class MLIRGenImpl
             }
 
             MLIRTypeHelper mth(builder.getContext(), compileOptions);
+            // And so is a tuple's (`const t = h[0]`, a field's, a global's): `t[1]` read the slot itself, which held another
+            // tuple once `h[0] = last` ran (#2660). One the function writes through (`for (const t of h) t[1] = 0`) is still
+            // the slot's, as JavaScript's is. Under own a tuple that owns blocks is a borrow, whose use after the overwrite
+            // is an error.
+            auto isOwnModel = compileOptions.tracksOwnership() && !compileOptions.isRefCounted();
+            if (!valueReadFromPlace && isTupleOrOptionalTuple(type) && !(varClass == VariableType::ConstRef)
+                && !(initial && initial.getDefiningOp<mlir_ts::SafeCastOp>()) && isReadOutOfPlace(initial)
+                && !readsLiteralSlot(mth, location, initial)
+                && !(isOwnModel && mth.ownsHeapMemory(location, type)))
+            {
+                valueReadFromPlace = !writesThroughName || !writesThroughName(variableName);
+            }
+
             // a union of tuples given a tuple literal (`const x: [number, string] | [number, string, string] = [i,
             // "a" + i, "b"]`): the union is made of the literal's slot, as a tuple's own `const` is (readsLiteralSlot
             // below), and folded nothing gave back what the literal holds (TSLANG 214)
@@ -4355,7 +4426,9 @@ class MLIRGenImpl
             needsIdentityStorage = mth.hasBoundMethodField(type) || isa<mlir_ts::ConstArrayType>(type) || unionOfLiteralSlot
                 || MLIRTypeHelper::isConstTupleHoldingArray(type) || valueReadFromPlace
                 || ((isa<mlir_ts::ArrayType>(type) || MLIRTypeHelper::isSharedHandleType(type)
-                     || ((readsLocalSlot(initial) || viewsLocalSlot(initial)) && mth.ownsHeapMemory(location, type))
+                     || ((readsLocalSlot(initial) || viewsLocalSlot(initial) || readsCapturedVariable(initial)
+                          || readsCapturedVariable(viewedValue(initial)))
+                         && mth.ownsHeapMemory(location, type))
                      || (compileOptions.isRefCounted()
                          && (readsField(initial) || readsElement(initial) || readsGlobal(initial)
                              || readsField(viewedValue(initial)) || readsElement(viewedValue(initial))
@@ -28226,6 +28299,7 @@ class MLIRGenImpl
                                StringRef typeArguments = StringRef());
 
     bool constLiteralFieldsWritten(Node scope, StringRef name);
+    bool writesThroughConst(Node scope, StringRef name);
     void addNamesWritten(Node node, llvm::StringSet<> &written, llvm::StringSet<> &assigned);
 
     Node withoutAssertions(Node node);
