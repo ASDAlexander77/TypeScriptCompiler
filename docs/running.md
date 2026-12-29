@@ -295,7 +295,14 @@ without - as with `--emit=obj`.
 `--emit=exe` compiles the modules at the same time, `--jobs=<n>` of them at most (default: the number of hardware
 threads; `--jobs=1` compiles them one after another). The program and the messages do not depend on it, with one
 exception: an error that ends the compiler itself (`LLVM ERROR: ...`, or a crash) may come before the error of an
-earlier module, or from a file the program turns out not to have. `--jobs=1` then shows the first error.
+earlier module, or from a file the program turns out not to have. `--jobs=1` then shows the first error. A project sets
+it in its `tsconfig.json` as `"tslang": { "jobs": 8 }`; `--jobs` on the command line wins. More jobs take more memory:
+`--jobs` limits that.
+
+Some builds compile one module after another whatever `--jobs` says: `-mm=own`, `--obj`, a program from stdin, modules
+that import each other, `--split-dwarf-output`, and the options of LLVM and MLIR that print or count across modules
+(`--mlir-print-ir-after-all`, `--print-after-all`, `--mlir-timing`, `--time-passes`, `--stats`, `--debug` and others of
+those names), and any build with `TSLANG_GPU_DUMP` set. So a dump or a timing reads the same as before; `--jobs=1` is not needed for it.
 
 ### Linking it yourself
 

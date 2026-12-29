@@ -2,6 +2,7 @@
 
 #include "heldmessages.h"
 #include "importscan.h"
+#include "threadcount.h"
 
 #include "TypeScript/TypeScriptCompiler/Defines.h"
 
@@ -9,6 +10,7 @@
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/FileSystem.h"
+#include "llvm/Support/Process.h"
 #include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/Signals.h"
 #include "llvm/Support/ThreadPool.h"
@@ -37,13 +39,19 @@ int buildExe(int, char **, std::string, CompileOptions &, const std::vector<std:
 
 static unsigned jobCount()
 {
-    return jobs ? jobs.getValue() : llvm::hardware_concurrency().compute_thread_count();
+    return threadCount(jobs);
 }
 
 // Options of LLVM and MLIR that need one module at a time: they print while a module is compiled, whatever its messages'
-// stream, or count over all of them, or name one file that every module writes
+// stream, or count over all of them, or name one file that every module writes. So does TSLANG_GPU_DUMP (gpu.cpp): its
+// files are named by the GPU only
 static bool needsOneAtATime()
 {
+    if (auto dumpTo = llvm::sys::Process::GetEnv("TSLANG_GPU_DUMP"); dumpTo && !dumpTo->empty())
+    {
+        return true;
+    }
+
     static constexpr llvm::StringLiteral prefixes[] = {
         "debug",         "filter-print", "info-output", "mlir-debug",         "mlir-pass-", "mlir-print-ir",
         "mlir-timing",   "opt-bisect",   "print-",      "split-dwarf-output", "stats",      "time-",

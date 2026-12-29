@@ -5,6 +5,8 @@
 #   CASE=program       exe-jobs/, under MODEL
 #   CASE=repeat        the same again and again, and two builds at once
 #   CASE=errors        builds that fail, and those with a module only the scan of the imports finds, or does not
+#   CASE=limit         a --jobs far over what a pool can count
+#   CASE=jit-limit     ...and a --jit-jobs
 #
 # This drives `tslang --emit=exe` itself; test-runner compiles every file to an object and links them itself.
 
@@ -323,6 +325,16 @@ elseif(CASE STREQUAL "errors")
     endforeach()
     unset(ENV{TSLANG_MLIRGEN_STATS})
 
+    # ...but with TSLANG_GPU_DUMP one after another: its files are named by the GPU only
+    set(ENV{TSLANG_MLIRGEN_STATS} 1)
+    set(ENV{TSLANG_GPU_DUMP} "${WORK_DIR}/dump")
+    build(many route.ts -mm=none ${OPT} --jobs=16)
+    if(NOT many_STATUS EQUAL 0 OR many_TEXT MATCHES "importsScanned")
+        string(APPEND failures "\n  route, TSLANG_GPU_DUMP: exit ${many_STATUS}: ${many_TEXT}")
+    endif()
+    unset(ENV{TSLANG_GPU_DUMP})
+    unset(ENV{TSLANG_MLIRGEN_STATS})
+
     # An error of LLVM that ends the process, in a module after one that has failed: the first one's error. The later one
     # is long, and LLVM stops at its last function, when the first has long failed - but on a busy machine perhaps not: one
     # right answer of several is enough, as LLVM's error was the only answer without the rule (OrderedMessages::endAt).
@@ -360,6 +372,32 @@ elseif(CASE STREQUAL "errors")
     check(single "function main() {\n    print(\"done.\");\n}\n" RUNS "done.|")
     check(single-wrong "function main() {\n    print(missingMain);\n}\n" SAYS "missingMain")
     check(no-such-import "import './no-such-file';\n\nfunction main() {\n}\n" SAYS "no-such-file")
+elseif(CASE STREQUAL "limit" OR CASE STREQUAL "jit-limit")
+    file(WRITE "${WORK_DIR}/one.ts" "export function one(): number {\n    return 1;\n}\n")
+    file(WRITE "${WORK_DIR}/main.ts" "import { one } from './one';\n\nfunction main() {\n    print(\"done.\", one());\n}\n")
+
+    # (a count the pool cannot take hung it: ended by the TIMEOUT)
+    if(CASE STREQUAL "limit")
+        set(command --emit=exe ${pic} --jobs=4294967295 "--llvm-lib-path=${LLVM_LIB}" "--tslang-lib-path=${TSLANG_LIB}"
+            main.ts -o=program${exe_ext})
+    else()
+        set(command --emit=jit "--jit-cache-dir=${WORK_DIR}/cache" --jit-jobs=4294967295 main.ts)
+    endif()
+
+    execute_process(
+        COMMAND "${TSLANG}" --no-default-lib -mm=none ${OPT} ${command}
+        WORKING_DIRECTORY "${WORK_DIR}"
+        OUTPUT_VARIABLE out
+        ERROR_VARIABLE err
+        RESULT_VARIABLE status
+        TIMEOUT 60)
+    if(NOT status EQUAL 0)
+        string(APPEND failures "\n  exit ${status}: ${out}${err}")
+    elseif(CASE STREQUAL "limit")
+        run_program("--jobs=4294967295" "done. 1|")
+    elseif(NOT out MATCHES "done\\. 1")
+        string(APPEND failures "\n  --jit-jobs=4294967295 prints: ${out}${err}")
+    endif()
 else()
     message(FATAL_ERROR "CASE=${CASE}?")
 endif()
