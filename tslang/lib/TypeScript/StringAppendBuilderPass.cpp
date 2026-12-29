@@ -73,6 +73,23 @@ static bool isEmptyLiteral(mlir::Value value)
     return text && text.getValue().empty();
 }
 
+// a string's use that keeps nothing of it: a length, a comparison, a print, or whether it is empty (`if (s)`, #2708)
+static bool keepsNothingOf(mlir::Operation *user)
+{
+    if (auto logical = mlir::dyn_cast<mlir_ts::LogicalBinaryOp>(user))
+    {
+        return mlir::isa<mlir_ts::StringType>(logical.getOperand1().getType()) &&
+               mlir::isa<mlir_ts::StringType>(logical.getOperand2().getType());
+    }
+
+    if (auto cast = mlir::dyn_cast<mlir_ts::CastOp>(user))
+    {
+        return mlir::isa<mlir_ts::BooleanType>(cast.getType()) && mlir::isa<mlir_ts::StringType>(cast.getIn().getType());
+    }
+
+    return mlir::isa<mlir_ts::StringLengthOp, mlir_ts::StringCompareOp, mlir_ts::PrintOp>(user);
+}
+
 // The parts after `s` of an append to `slot`, when `value` is one, the load used only there. The shapes MLIRGen
 // gives:
 //   s += x, s = s + x               ts.ArithmeticBinary `+` (Load(slot), x)
@@ -121,9 +138,19 @@ static bool appendedParts(mlir::Value value, mlir::Value slot, mlir_ts::LoadOp &
     }
 
     load = (*first).getDefiningOp<mlir_ts::LoadOp>();
-    if (!load || load.getReference() != slot || !load->hasOneUse())
+    if (!load || load.getReference() != slot)
     {
         return false;
+    }
+
+    // (looked at too, before the append: `s += (s ? "," : "") + x` reads it once)
+    for (auto *user : load->getUsers())
+    {
+        if (user != op && (!keepsNothingOf(user) || user->getBlock() != load->getBlock() ||
+                           (op->getBlock() == load->getBlock() && !user->isBeforeInBlock(op))))
+        {
+            return false;
+        }
     }
 
     parts.assign(std::next(first), operands.end());
@@ -157,7 +184,7 @@ static bool slotUntouchedBetween(mlir::Operation *from, mlir::Operation *to, mli
     return true;
 }
 
-// A read of the slot that keeps nothing: its value goes only to a length, a comparison or a print, in its block
+// A read of the slot that keeps nothing: its value goes only to a use as above, in its block
 // and before the slot is used again - the buffer it reads is still where it was, and nothing holds it after. It
 // needs no reset.
 static bool isSafeRead(mlir::Operation *use, mlir::Value slot)
@@ -170,22 +197,7 @@ static bool isSafeRead(mlir::Operation *use, mlir::Value slot)
 
     for (auto *user : load.getResult().getUsers())
     {
-        auto keepsNothing = false;
-        if (mlir::isa<mlir_ts::StringLengthOp, mlir_ts::StringCompareOp>(user))
-        {
-            keepsNothing = true;
-        }
-        else if (auto logical = mlir::dyn_cast<mlir_ts::LogicalBinaryOp>(user))
-        {
-            keepsNothing = mlir::isa<mlir_ts::StringType>(logical.getOperand1().getType()) &&
-                           mlir::isa<mlir_ts::StringType>(logical.getOperand2().getType());
-        }
-        else if (mlir::isa<mlir_ts::PrintOp>(user))
-        {
-            keepsNothing = true;
-        }
-
-        if (!keepsNothing || !slotUntouchedBetween(load, user, slot))
+        if (!keepsNothingOf(user) || !slotUntouchedBetween(load, user, slot))
         {
             return false;
         }
@@ -273,7 +285,8 @@ static bool matchSite(mlir_ts::StoreOp store, mlir::Value slot, AppendSite &site
             return true;
         }
 
-        return !usesSlot(op, slot);
+        // (`s += (s ? "," : "") + x`: a look at it before the append)
+        return !usesSlot(op, slot) || isSafeRead(op, slot);
     };
 
     auto *loadBlock = site.load->getBlock();
@@ -451,6 +464,12 @@ static bool isPlain(mlir::Type type)
         type = literal.getElementType();
     }
 
+    // (`c ? "," : ""` is a union of two texts)
+    if (auto unionType = mlir::dyn_cast<mlir_ts::UnionType>(type))
+    {
+        return llvm::all_of(unionType.getTypes(), [](mlir::Type member) { return isPlain(member); });
+    }
+
     return type.isIntOrIndexOrFloat() ||
            mlir::isa<mlir_ts::NumberType, mlir_ts::BooleanType, mlir_ts::CharType, mlir_ts::StringType>(type);
 }
@@ -526,6 +545,49 @@ static WhichSlot whichSlot(mlir::Value ref, const SlotKey &key)
     }
 
     return WhichSlot::Maybe;
+}
+
+// `g = g + x`, `this.log = this.log + x`: the place is worked out twice, for the write and for the read, by two
+// operations that were taken for two places (#2708). The read is made from the write's, which comes first.
+static void readFromPlaceWritten(mlir_ts::StoreOp store, const SlotKey &key)
+{
+    auto slot = store.getReference();
+    auto *concat = store.getValue().getDefiningOp();
+    auto *place = slot.getDefiningOp();
+    if (!place || !mlir::isa_and_nonnull<mlir_ts::ArithmeticBinaryOp, mlir_ts::StringConcatOp>(concat))
+    {
+        return;
+    }
+
+    auto operands = concat->getOperands();
+    auto first = llvm::find_if_not(operands, isEmptyLiteral);
+    auto load = first != operands.end() ? (*first).getDefiningOp<mlir_ts::LoadOp>() : mlir_ts::LoadOp();
+    SlotKey read;
+    if (!load || load.getReference() == slot || !keyOf(load.getReference(), read) || !(read == key) ||
+        load->getBlock() != place->getBlock() || !place->isBeforeInBlock(load))
+    {
+        return;
+    }
+
+    // the object is read from its variable twice: the variable is not given another one between
+    if (key.variable)
+    {
+        auto *objectLoad = slot.getDefiningOp<mlir_ts::PropertyRefOp>().getObjectRef().getDefiningOp();
+        if (objectLoad->getBlock() != load->getBlock())
+        {
+            return;
+        }
+
+        for (auto *between = objectLoad; between != load.getOperation(); between = between->getNextNode())
+        {
+            if (!mlir::isa<mlir_ts::LoadOp>(between) && usesSlot(between, key.variable))
+            {
+                return;
+            }
+        }
+    }
+
+    load.getReferenceMutable().assign(slot);
 }
 
 // A field's or a global's append site, with its key.
@@ -610,14 +672,7 @@ class StringAppendBuilderPass
             // before the next append
             for (auto *user : load.getResult().getUsers())
             {
-                auto keepsNothing = mlir::isa<mlir_ts::StringLengthOp, mlir_ts::StringCompareOp, mlir_ts::PrintOp>(user);
-                if (auto logical = mlir::dyn_cast<mlir_ts::LogicalBinaryOp>(user))
-                {
-                    keepsNothing = mlir::isa<mlir_ts::StringType>(logical.getOperand1().getType()) &&
-                                   mlir::isa<mlir_ts::StringType>(logical.getOperand2().getType());
-                }
-
-                if (!keepsNothing || user->getBlock() != op->getBlock() || !op->isBeforeInBlock(user))
+                if (!keepsNothingOf(user) || user->getBlock() != op->getBlock() || !op->isBeforeInBlock(user))
                 {
                     return true;
                 }
@@ -717,6 +772,7 @@ class StringAppendBuilderPass
                 }
 
                 found.slot = store.getReference();
+                readFromPlaceWritten(store, found.key);
                 if (!matchSite(store, found.slot, found.site) || !found.site.partLoads.empty() ||
                     found.site.load->getBlock() != &block)
                 {
@@ -809,6 +865,7 @@ class StringAppendBuilderPass
 
         // where the capacity goes back to 0, for every slot, found before anything is changed
         llvm::SmallVector<std::pair<size_t, mlir::Operation *>> resets;
+        llvm::SmallVector<SlotKey> unused;
         for (auto [index, key] : llvm::enumerate(keys))
         {
             llvm::SmallPtrSet<mlir::Operation *, 8> appends;
@@ -829,6 +886,8 @@ class StringAppendBuilderPass
                 }
             }
 
+            // whether an append may follow another with the buffer still the builder's
+            auto isReused = false;
             // whether the buffer may be the builder's at the end of `block`, given whether it may be at its start;
             // with `places`, the operations before which it must stop being
             auto scan = [&](mlir::Block &block, bool active, llvm::SmallVectorImpl<mlir::Operation *> *places) {
@@ -836,6 +895,7 @@ class StringAppendBuilderPass
                 {
                     if (appends.contains(&op))
                     {
+                        isReused |= active;
                         active = true;
                     }
                     else if (active && !taken.contains(&op) && observes(&op, key, appends))
@@ -876,10 +936,25 @@ class StringAppendBuilderPass
                 scan(block, activeAtStart(block), &places);
             }
 
+            // An append that no other follows makes a text of the size it needs, as the `+` does: a builder gains nothing,
+            // and what lets go of its spare room hides the text from the pass that sees it round the caller's loop
+            // (CarriedTextPass, #2708). Under rc and own the append itself grows a text with one reference.
+            if (!isReused && !growsUnique)
+            {
+                unused.push_back(key);
+                continue;
+            }
+
             for (auto *place : places)
             {
                 resets.push_back({index, place});
             }
+        }
+
+        llvm::erase_if(all, [&](const SlotSite &found) { return llvm::is_contained(unused, found.key); });
+        if (all.empty())
+        {
+            return;
         }
 
         // the hidden variables, at the function's start. With the place of the first append: its location is in the
@@ -891,6 +966,12 @@ class StringAppendBuilderPass
         for (auto &key : keys)
         {
             Builder made;
+            if (llvm::is_contained(unused, key))
+            {
+                builders.push_back(made);
+                continue;
+            }
+
             auto lengthSlot = builder.create<mlir_ts::VariableOp>(loc, refIndexType, zero, builder.getBoolAttr(false), builder.getIndexAttr(0));
             lengthSlot->setAttr("__string_append_length", builder.getUnitAttr());
             auto capacitySlot = builder.create<mlir_ts::VariableOp>(loc, refIndexType, zero, builder.getBoolAttr(false), builder.getIndexAttr(0));
@@ -1020,7 +1101,10 @@ class StringAppendBuilderPass
             }
 
             site.concat->erase();
-            site.load->erase();
+            if (site.load->use_empty())
+            {
+                site.load->erase();
+            }
         }
     }
 
@@ -1219,7 +1303,10 @@ class StringAppendBuilderPass
             }
 
             site.concat->erase();
-            site.load->erase();
+            if (site.load->use_empty())
+            {
+                site.load->erase();
+            }
         }
     }
 };

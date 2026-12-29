@@ -9010,8 +9010,16 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             auto onlyEvaluated = makingFuncOp && makingFuncOp == tempFuncOp
                 && boundOp->getParentOfType<mlir_ts::FuncOp>() != makingFuncOp;
             // ...and so does one with a name, `const run = () => ...`, which may be called or given as another type after this
-            // (`xs.map(run); g(run)`: g was given the function made for map). Under -mm=own its captures have one owner
-            auto isNamed = boundOp->hasAttr(NAMED_CLOSURE_ATTR_NAME) && compileOptions.memoryModel != MemoryModelOwn;
+            // (`xs.map(run); g(run)`: g was given the function made for map). Under -mm=own its captures have one owner: a cast
+            auto isNamed = boundOp->hasAttr(NAMED_CLOSURE_ATTR_NAME);
+            if (isNamed && !onlyEvaluated && compileOptions.memoryModel == MemoryModelOwn)
+            {
+                auto adapted = builder.create<mlir_ts::CastOp>(
+                    location, mlir_ts::BoundFunctionType::get(builder.getContext(), thunkType), boundOp.getResult());
+                adapted->setAttr(CLOSURE_ADAPTER_ATTR_NAME, mlir::FlatSymbolRefAttr::get(builder.getContext(), thunkName));
+                return adapted.getResult();
+            }
+
             if (onlyEvaluated || isNamed)
             {
                 auto thunkRef = builder.create<mlir_ts::SymbolRefOp>(

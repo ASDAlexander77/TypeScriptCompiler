@@ -213,6 +213,9 @@
 // another function type. Under rc its receivers count the box, as a bound method's count its object: with no tag their
 // retains counted nothing, and the box went with the closure it was made for (#2610).
 #define ADAPTED_CLOSURE_ATTR_NAME "__adapted_closure"
+// ...and under -mm=own a `ts.Cast` of the closure, which says the function (a symbol) its code is there: the same closure, its
+// captures with the one owner, as any cast's value is (#2715)
+#define CLOSURE_ADAPTER_ATTR_NAME "__closure_adapter"
 // on a closure a `const` names: it may be read again after it is given as another type
 #define NAMED_CLOSURE_ATTR_NAME "__named_closure"
 

@@ -2889,7 +2889,11 @@ namespace mlirgen
         // temp hack
         if (functionName == "__array_foreach")
         {
-            mlirGenArrayForEach(location, operands, genContext);
+            if (mlir::failed(mlirGenArrayForEach(location, operands, genContext)))
+            {
+                return mlir::failure();
+            }
+
             releaseReceiver();
             return mlir::success();
         }
