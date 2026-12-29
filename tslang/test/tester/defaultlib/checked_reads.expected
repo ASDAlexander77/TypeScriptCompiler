@@ -1,0 +1,17 @@
+3.5 Invalid array index: element 3 read of an array of 3
+Invalid array index: element -1 read of an array of 3
+Invalid array index: element 0 read of an array of 0
+b!
+Invalid array index: element 2 read of an array of 2
+x!
+Invalid array index: element 5 read of an array of 1
++!
+Invalid array index: element 2 read of an array of 2
+own0q finally
+caught before 1 finally
+7.5 Invalid array index: element 3 read of an array of 3
+Invalid array index: element 5 read of an array of 2 2
+3 3
+true 3,5,7 2 3.5 2
+1000
+done.

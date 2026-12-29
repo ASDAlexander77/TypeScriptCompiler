@@ -138,6 +138,9 @@
     <BoolProperty Name="StrictNullChecks" Category="Language" DisplayName="Strict Null Checks"
       Description="Strict null checks.     (--strict-null-checks)"
       Switch="--strict-null-checks"/>
+    <BoolProperty Name="CheckReads" Category="Language" DisplayName="Check Reads"
+      Description="Throw a RangeError where an array element is read outside the array; by default such a read is not checked.     (--check-reads)"
+      Switch="--check-reads"/>
     <StringProperty Name="Jsx" Category="Language" DisplayName="JSX"
       Description="How JSX is compiled, as tsc's 'jsx' option: react (default), preserve or react-native.     (--jsx)"
       Switch="--jsx=[value]"/>

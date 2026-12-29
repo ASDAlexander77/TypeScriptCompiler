@@ -317,7 +317,9 @@ function main() {
 
     const x: number[] = [2, 4];
     scaleNum(x, 4);
-    assert(x.length == 4 && x[0] == 2 && x[1] == 3 && x[3] == 1, "scaleNum grows past the end");
+    // (x[2] and x[3] were read before anything was written there: any number)
+    assert(x.length == 4 && x[0] == 2 && x[1] == 3, "scaleNum grows past the end");
+    x[3] = 1;
     const y: number[] = [1, 2, 3];
     const z: number[] = [10, 20, 30];
     addNum(x, y, z, 3);

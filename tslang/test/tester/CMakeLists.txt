@@ -4035,6 +4035,43 @@ foreach(array_index_name negative_start_loop negative_start_counted)
                                         FAIL_REGULAR_EXPRESSION "Stack dump|PLEASE submit|not reached")
     endforeach()
 endforeach()
+# --check-reads: an element read outside the array stops the program too (a RangeError with the default library:
+# checked_reads below), at any optimization; what reads inside it, or only stores, goes on
+foreach(checked_read_name checked_read_past_end checked_read_negative checked_read_in_range)
+    # (the line of the read that is outside, not of the first one checked: the JIT names it with --di, and without --opt)
+    set(checked_read_line 2)
+    if (checked_read_name STREQUAL "checked_read_past_end")
+        set(checked_read_line 3)
+    endif()
+    foreach(checked_read_model gc rc none own)
+        foreach(checked_read_opt "" "-opt")
+            set(checked_read_flags --di)
+            set(checked_read_place "${checked_read_name}\\.ts:${checked_read_line}: ")
+            if (checked_read_opt)
+                set(checked_read_flags --opt --opt_level=3)
+                set(checked_read_place "")
+            endif()
+            set(checked_read_test test-jit${checked_read_opt}-${checked_read_model}-array-index-${checked_read_name})
+            add_test(NAME ${checked_read_test}
+                     COMMAND $<TARGET_FILE:tslang> --emit=jit ${checked_read_flags} --no-default-lib -mm=${checked_read_model} --check-reads
+                             --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                             "${PROJECT_SOURCE_DIR}/test/tester/array-index/${checked_read_name}.ts")
+            if (checked_read_name STREQUAL "checked_read_in_range")
+                set_tests_properties(${checked_read_test}
+                                     PROPERTIES PASS_REGULAR_EXPRESSION "done\\."
+                                                FAIL_REGULAR_EXPRESSION "[Aa]ssertion |error:|Stack dump|PLEASE submit")
+            else()
+                set_tests_properties(${checked_read_test}
+                                     PROPERTIES PASS_REGULAR_EXPRESSION "printed before.*${checked_read_place}assertion failed: Invalid array index: an element read"
+                                                FAIL_REGULAR_EXPRESSION "Stack dump|PLEASE submit|not reached")
+            endif()
+        endforeach()
+    endforeach()
+endforeach()
+# off by default: no check is compiled
+add_test(NAME test-check-reads-off-by-default
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib "${PROJECT_SOURCE_DIR}/test/tester/array-index/checked_read_past_end.ts")
+set_tests_properties(test-check-reads-off-by-default PROPERTIES FAIL_REGULAR_EXPRESSION "array_read_check|__check_read|error:|Stack dump")
 # TSLANG_ISSUES 272: --dump-object-file writes the object the JIT makes (it crashed before compiling anything)
 add_test(NAME test-jit-dump-object-file
          COMMAND $<TARGET_FILE:tslang> --emit=jit --no-default-lib --dump-object-file
@@ -12967,6 +13004,37 @@ foreach(any_length_mm gc rc none own)
         set_tests_properties(test-${any_length_mode}-${any_length_mm}-defaultlib-${any_length_test} PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
     endforeach()
 endforeach()
+endforeach()
+# ...inlined: a call for each element read made a loop up to 20 times slower
+add_test(NAME test-check-reads-inlined-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/array-index/checked_read_inlined.ts"
+                 "-DMODELS=gc,rc,none,own" -DFLAGS=--check-reads
+                 "-DSHAPES=sumUpTo|not|array_read_check[(],sumUpTo|must|call [^@]*@.array_read_outside[(],sumAll|not|array_read_check[(],scaleAll|not|array_read_check[(]"
+                 -DREQUIRES_DEFAULT_LIB=ON
+                 "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build,${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
+set_tests_properties(test-check-reads-inlined-ir PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+# --check-reads with the real default library: a RangeError the program catches, naming the index and the length
+foreach(checked_reads_mm gc rc none own)
+    foreach(checked_reads_mode jit compile)
+        add_test(NAME test-${checked_reads_mode}-${checked_reads_mm}-defaultlib-checked_reads
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DMODE=${checked_reads_mode}"
+                         "-DMM=${checked_reads_mm}"
+                         "-DEXTRA=--check-reads"
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DTSLANG_BIN=${CMAKE_BINARY_DIR}/bin"
+                         "-DTEST=${CMAKE_CURRENT_SOURCE_DIR}/defaultlib/checked_reads.ts"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/checked_reads-${checked_reads_mm}-${checked_reads_mode}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DLLVM_LIB=${defaultlib_collector_llvm_lib}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         "-DOPT=${defaultlib_collector_opt}"
+                         "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
+        set_tests_properties(test-${checked_reads_mode}-${checked_reads_mm}-defaultlib-checked_reads PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    endforeach()
 endforeach()
 # The same site is a stack site where nothing counts, and a heap site where a Shared count would see it.
 foreach(stack_case "gc|stack" "none|stack" "rc|heap: shared-handle" "own|heap: shared-handle")

@@ -313,6 +313,32 @@ object that defines `main` asks the linker for that reporter itself. On Linux, p
 `-Wl,-u,__tslang_report_uncaught` to the link, as tslang's own link does; without it such a program
 ends with no message.
 
+### Checking array reads (`--check-reads`)
+
+An array element read past the array's end, or at a negative index, is not checked by default: it gives what the
+memory there holds, or crashes, where JavaScript gives `undefined`. With `--check-reads` it throws a `RangeError`, under
+`--emit=jit` and in an executable, in every memory model:
+
+```typescript
+function main() {
+    const a = [1, 2, 3];
+    try {
+        print(a[3]);
+    } catch (e) {
+        if (e instanceof RangeError) print(e.message); // Invalid array index: element 3 read of an array of 3
+    }
+}
+```
+
+- `a[i] += v`, `a[i]++` and `a[i] ??= v` read the element first and are checked. `a[i] = v` past the end grows the array, as before.
+- Checked is the code compiled with the option, the default library's generic functions compiled into the program
+  among it; the library's already compiled code is not. A typed array's read is not changed: outside it is 0.
+- With `--no-default-lib`, which has no `RangeError`, the check stops the program with a message.
+- A `@kernel` run on the GPU has the GPU's own check ([gpu.md](gpu.md)).
+
+A program that relies on `a[a.length]` being `undefined` throws with it. What it costs is in
+[performance.md](performance.md).
+
 ### AddressSanitizer (Linux)
 
 `--sanitize=address` instruments the program with AddressSanitizer and links its runtime. A use after free, a double

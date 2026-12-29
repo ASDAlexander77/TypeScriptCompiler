@@ -326,6 +326,10 @@ cl::opt<bool> fastReductions("fast-reductions", cl::desc("Let a floating-point s
                                                          "wrote, between CPUs, and between --emit=jit and an executable. Nothing else changes (see --fast-math)"),
                              cl::init(false), cl::cat(TypeScriptCompilerCategory));
 
+cl::opt<bool> checkReads("check-reads", cl::desc("Throw a RangeError where an array element is read past the array's end or at a negative index "
+                                                 "(`a[a.length]`); by default such a read is not checked and gives what the memory there holds"),
+                         cl::init(false), cl::cat(TypeScriptCompilerCategory));
+
 cl::opt<bool> noAliasTags("no-alias-tags", cl::desc("Emit no alias information (TBAA) for array headers, array elements, class fields and "
                                                    "Shared values; by default an optimized build has it, so loops over arrays can be vectorized"),
                           cl::init(false), cl::cat(TypeScriptCompilerCategory));

@@ -15685,6 +15685,8 @@ class MLIRGenImpl
                 }
 
                 auto *storeElementRef = builder.clone(*elementRefOp);
+                // (a store's place: the array was grown for it)
+                storeElementRef->removeAttr(ARRAY_CHECK_READ_ATTR_NAME);
                 if (grownArray)
                 {
                     storeElementRef->setOperand(0, grownArray);
@@ -18066,6 +18068,70 @@ class MLIRGenImpl
         SmallVector<mlir::Value, 4> operands{index32};
         auto result = mlirGenCallExpression(location, funcResult, {}, operands, genContext);
         EXIT_IF_FAILED(result)
+        return mlir::success();
+    }
+
+    bool checkedReadsThrow()
+    {
+        return !compileOptions.noDefaultLib && getClassInfoByFullName("RangeError");
+    }
+
+    // --check-reads: the function ArrayReadCheckPass calls in front of an element read, one in each module that reads an
+    // element (what width its compare is of, ArrayReadCheckPass says).
+    // The error is made in a function of its own: the check stays short enough to be inlined into a loop.
+    // The RangeError is the default library's: a program's own class may not be declared yet where this is made.
+    mlir::LogicalResult makeArrayReadCheck(mlir::Location location)
+    {
+        auto funcName = ARRAY_READ_CHECK_FUNC_NAME;
+        auto hasRangeError = checkedReadsThrow();
+        // (without a RangeError ArrayReadCheckPass asserts in place, which names the line - but in a program with
+        // kernels, whose GPU copy drops the calls of the function)
+        if (lookupModuleSymbol(funcName) || (!hasRangeError && !gpuProgram))
+        {
+            return mlir::success();
+        }
+
+        MLIRLocationGuard vgLoc(overwriteLoc);
+        overwriteLoc = location;
+
+        auto source = hasRangeError
+            ? S("function __array_read_outside(index: s64, length: s64) {\n"
+                "throw new RangeError(\"Invalid array index: element \" + index + \" read of an array of \" + length);\n}\n"
+                "function __array_read_check(index: s64, length: s64) {\n"
+                "if (index < 0 || index >= length) __array_read_outside(index, length);\n}\n")
+            : S("function __array_read_check(index: s64, length: s64) {\n"
+                "assert(index >= 0 && index < length, \"Invalid array index: an element read outside the array\");\n}\n");
+        if (mlir::failed(parsePartialStatements(source)))
+        {
+            return mlir::failure();
+        }
+
+        for (auto name : {funcName, ".array_read_outside"})
+        {
+            if (auto funcOp = lookupModuleSymbol<mlir_ts::FuncOp>(name))
+            {
+                funcOp.setPrivate();
+                funcOp->setAttr("internal_linkage", builder.getUnitAttr());
+                // two compares wherever an element is read, and one call that never comes back: left to LLVM, the
+                // throw was inlined into the check, which was then a call of its own in every loop
+                if (name != funcName)
+                {
+                    for (auto attrName : {"noinline", "cold", "noreturn"})
+                    {
+                        funcOp->setAttr(attrName, builder.getUnitAttr());
+                    }
+                }
+                else if (gpuProgram)
+                {
+                    funcOp->setAttr(GPU_DROPS_CALLS_ATTR_NAME, builder.getUnitAttr());
+                }
+                else
+                {
+                    funcOp->setAttr("alwaysinline", builder.getUnitAttr());
+                }
+            }
+        }
+
         return mlir::success();
     }
 

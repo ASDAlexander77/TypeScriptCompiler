@@ -251,6 +251,12 @@ int runMLIRPasses(mlir::MLIRContext &context, llvm::SourceMgr &sourceMgr, mlir::
 
     if (isLoweringToAffine)
     {
+        // here a store's place is told from a read, and a check in a `try` still becomes an invoke of its handler
+        if (compileOptions.checkReads)
+        {
+            pm.addPass(mlir::typescript::createArrayReadCheckPass());
+        }
+
         pm.addPass(mlir::createCanonicalizerPass());
 
 #ifdef ENABLE_ASYNC

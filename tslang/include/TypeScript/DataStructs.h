@@ -84,6 +84,9 @@ struct CompileOptions
     // --fast-reductions: a floating-point sum or product carried around a loop may be reordered, so the
     // vectorizer takes it (FastReductionsPass); off by default, as JavaScript adds in the program's order
     bool fastReductions = false;
+    // --check-reads: an array element read outside the array is a RangeError (ArrayReadCheckPass); off by default,
+    // when such a read gives whatever the memory there holds (user ruling 2026-12-08)
+    bool checkReads = false;
     // TBAA alias tags on the loads and stores whose memory is known (LowerToLLVM/AliasTags.h): only with --opt,
     // and not with --no-alias-tags
     bool aliasTags = false;
