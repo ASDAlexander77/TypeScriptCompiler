@@ -1604,10 +1604,12 @@ class MLIRGenImpl
         return found->second;
     }
 
-    void forwardArrowsAsFunctions(NodeArray<Statement> &statements)
+    // (`inBlock`: of a block, whose `let` and `const` are not hoisted as a function body's are (declareFunctionVars): every
+    // function a function before it names has to be declared so, with what its declaration's type says of it, #2687)
+    static void forwardArrowsAsFunctions(NodeArray<Statement> &statements, bool inBlock = false)
     {
         // the arrows that could be declared so, by their statement's place; and the names of all `const` arrows
-        std::map<size_t, std::pair<std::string, ArrowFunction>> candidates;
+        std::map<size_t, std::pair<std::string, FunctionLikeDeclarationBase>> candidates;
         llvm::StringSet<> arrowNames;
         for (size_t index = 0; index < statements.size(); index++)
         {
@@ -1624,7 +1626,9 @@ class MLIRGenImpl
             }
 
             auto declaration = declarationList->declarations.front();
-            if (declaration->name != SyntaxKind::Identifier || declaration->type || !declaration->initializer)
+            auto typedAs = inBlock && declaration->type == SyntaxKind::FunctionType ? declaration->type.as<FunctionTypeNode>()
+                                                                                   : FunctionTypeNode();
+            if (declaration->name != SyntaxKind::Identifier || (declaration->type && !typedAs) || !declaration->initializer)
             {
                 continue;
             }
@@ -1635,14 +1639,40 @@ class MLIRGenImpl
                 initializer = initializer.as<ParenthesizedExpression>()->expression;
             }
 
-            if (initializer != SyntaxKind::ArrowFunction)
+            if (initializer != SyntaxKind::ArrowFunction
+                && !(inBlock && initializer == SyntaxKind::FunctionExpression && !initializer.as<FunctionExpression>()->name))
             {
                 continue;
             }
 
-            auto arrow = initializer.as<ArrowFunction>();
+            auto arrow = initializer.as<FunctionLikeDeclarationBase>();
             arrowNames.insert(MLIRHelper::getName(declaration->name.as<Identifier>()));
-            if (!arrow->type || arrow->modifiers.size() > 0 || arrow->asteriskToken
+            // (the types it does not say are those its declaration does: `const f: (x: number) => number = x => ...`)
+            if (typedAs)
+            {
+                if (typedAs->typeParameters.size() > 0 || arrow->typeParameters.size() > 0
+                    || arrow->parameters.size() > typedAs->parameters.size()
+                    || llvm::any_of(typedAs->parameters, [](auto parameter) { return !parameter->type || !!parameter->dotDotDotToken; }))
+                {
+                    continue;
+                }
+
+                for (auto [parameter, typedParameter] : llvm::zip(arrow->parameters, typedAs->parameters))
+                {
+                    if (!parameter->type)
+                    {
+                        parameter->type = typedParameter->type;
+                        parameter->questionToken = typedParameter->questionToken;
+                    }
+                }
+
+                if (!arrow->type)
+                {
+                    arrow->type = typedAs->type;
+                }
+            }
+
+            if (!arrow->type || arrow->asteriskToken
                 || llvm::any_of(arrow->parameters, [](auto parameter) { return !parameter->type || parameter->name != SyntaxKind::Identifier; }))
             {
                 continue;
@@ -1685,6 +1715,22 @@ class MLIRGenImpl
             for (size_t before = 0; before < index; before++)
             {
                 if (reads(statements[before], candidate.first))
+                {
+                    declared.insert(index);
+                    break;
+                }
+            }
+        }
+
+        // (...or an arrow and a function that call each other: `const a = x => b(x); function b(x) { return a(x); }`, `b` made
+        // where `a` is, before what it captures is known)
+        for (auto &[index, candidate] : candidates)
+        {
+            for (auto statement : statements)
+            {
+                if (statement == SyntaxKind::FunctionDeclaration && statement.as<FunctionDeclaration>()->name
+                    && statement.as<FunctionDeclaration>()->body && reads(statement.as<FunctionDeclaration>()->body, candidate.first)
+                    && reads(candidate.second->body, MLIRHelper::getName(statement.as<FunctionDeclaration>()->name)))
                 {
                     declared.insert(index);
                     break;
@@ -1763,7 +1809,7 @@ class MLIRGenImpl
             auto body = nf.createBlock(bodyStatements, true);
             body->pos = arrow->body->pos;
             body->_end = arrow->body->_end;
-            auto function = nf.createFunctionDeclaration(undefined, undefined, declaration->name.as<Identifier>(),
+            auto function = nf.createFunctionDeclaration(arrow->modifiers, undefined, declaration->name.as<Identifier>(),
                                                          arrow->typeParameters, arrow->parameters, arrow->type, body);
             function->pos = statement->pos;
             function->_end = statement->_end;
@@ -1771,6 +1817,18 @@ class MLIRGenImpl
             statements[index] = function;
         }
     }
+
+    // The functions declared in each block being generated, from its first statement on: the variable of the name around
+    // the block, if any, and the block's namespace, where the function is once it is known (functionOfBlock)
+    struct BlockFunctionNames
+    {
+        NamespaceInfo::TypePtr nameSpace;
+        llvm::StringMap<mlir::Value> outer;
+    };
+
+    SmallVector<BlockFunctionNames> blockFunctions;
+
+    std::optional<mlir::Value> functionOfBlock(mlir::Location location, StringRef name, const GenContext &genContext);
 
     // set by an `if` whose test is true in this instance of a generic function, and whose branch leaves
     bool instanceNeverGoesOn = false;
@@ -1860,6 +1918,23 @@ class MLIRGenImpl
         MLIRValueGuard<const NodeArray<Statement> *> blockStatementsGuard(statementsOfBlock);
         statementsOfBlock = &blockAST->statements;
 
+        BlockFunctionNames blockFunctionNames;
+        blockFunctionNames.nameSpace = currentNamespace;
+        for (auto statement : blockAST->statements)
+        {
+            if (statement == SyntaxKind::FunctionDeclaration && statement.as<FunctionDeclaration>()->body)
+            {
+                auto name = MLIRHelper::getName(statement.as<FunctionDeclaration>()->name);
+                if (!name.empty())
+                {
+                    blockFunctionNames.outer[name] = symbolTable.lookup(name).first;
+                }
+            }
+        }
+
+        blockFunctions.push_back(std::move(blockFunctionNames));
+        auto endBlockFunctions = llvm::make_scope_exit([&]() { blockFunctions.pop_back(); });
+
         // NPU calls one after another (npuLaunch, npuRun, npuMatMul whose arguments are names and numbers): a group,
         // which the runtime runs as one graph (NpuRuntime.c's npuGroupRun)
         auto npuGroups = npuGroupsOf(blockAST->statements, skipStatements);
@@ -1918,8 +1993,8 @@ class MLIRGenImpl
                     rollbackPostponedErrorMessages(genContext.postponedMessages, messagesBeforeStatement);
                 }
 
-                // try to process it again
-                if (processedDeclStatements == 0 || failed(mlirGen(statement, genContext)))
+                // try to process it again (a declaration was generated with the others)
+                if (processedDeclStatements == 0 || (!statement->processed && failed(mlirGen(statement, genContext))))
                 {
                     LLVM_DEBUG(llvm::dbgs() << "\n!! failed: " << print(statement) << "\n";);
 
@@ -4676,6 +4751,7 @@ class MLIRGenImpl
         {
             auto varDecl = std::make_shared<VariableDeclarationDOM>(fullName, type, location);
             varDecl->setGeneratorField(allocateInContextThis);
+            varDecl->setBoxType(boxType);
             // readWriteAccess really means "this binding has real RefType storage that
             // must be loaded through / can be captured by reference" -- it is not a
             // const-reassignment check (this codebase doesn't enforce one at this
@@ -4788,6 +4864,14 @@ class MLIRGenImpl
         bool isSpecialization;
         bool allocateOutsideOfOperation;
         bool allocateInContextThis;
+        // a generator's variable in a box: the box's type (GeneratorCapture::Box)
+        mlir::Type boxType;
+
+        // what the variable's storage holds: its value, or the box of it
+        mlir::Type storedType() const
+        {
+            return boxType ? boxType : type;
+        }
         Select comdat;
         bool deleted;
         bool isUsed;
@@ -5323,6 +5407,24 @@ class MLIRGenImpl
             variableDeclarationInfo.allocateOutsideOfOperation = true;
         }
 
+        // a generator's variable its closures share and something assigns: in a box made here, #2688
+        if (variableDeclarationInfo.allocateInContextThis && !variableDeclarationInfo.needsIdentityStorage
+            && !variableDeclarationInfo.varClass.isUsing
+            && generatorCaptureOf(location, variableDeclarationInfo.type, variableDeclarationInfo.variableName, genContext)
+                   == GeneratorCapture::Box)
+        {
+            // (a `var` of a block, or a `let` a function before it reads: declared where the function begins, which is where
+            // every turn of the generator begins. Its box is made by the first, below)
+            variableDeclarationInfo.boxType = variableBoxType(variableDeclarationInfo.type);
+            if (variableDeclarationInfo.initial || !genContext.declareIntoScope)
+            {
+                auto value = variableDeclarationInfo.initial
+                                 ? variableDeclarationInfo.initial
+                                 : builder.create<mlir_ts::DefaultOp>(location, variableDeclarationInfo.type).getResult();
+                variableDeclarationInfo.setInitial(makeVariableBox(location, variableDeclarationInfo.type, value));
+            }
+        }
+
         // scope to restore inserting point
         {
             mlir::OpBuilder::InsertionGuard insertGuard(builder);
@@ -5366,7 +5468,7 @@ class MLIRGenImpl
                                       && enclosingFunction(declared.first) == enclosingFunction(builder.getInsertionBlock());
                     auto fieldId = MLIRHelper::TupleFieldName(fieldName, builder.getContext());
                     auto otherType = llvm::any_of(genContext.passResult->extraFieldsInThisContext, [&](auto &field) {
-                        return field.id == fieldId && field.type != variableDeclarationInfo.type;
+                        return field.id == fieldId && field.type != variableDeclarationInfo.storedType();
                     });
                     if (hidesLocal || otherType)
                     {
@@ -5378,7 +5480,7 @@ class MLIRGenImpl
                     fieldName = ownFieldName;
                 }
 
-                auto varValueInThisContext = registerVariableInThisContext(location, fieldName, variableDeclarationInfo.type, genContext);
+                auto varValueInThisContext = registerVariableInThisContext(location, fieldName, variableDeclarationInfo.storedType(), genContext);
                 variableDeclarationInfo.setStorage(varValueInThisContext);
             }
 
@@ -5386,7 +5488,7 @@ class MLIRGenImpl
             {
                 // default case
                 auto varOpValue = builder.create<mlir_ts::VariableOp>(
-                    location, mlir_ts::RefType::get(variableDeclarationInfo.type),
+                    location, mlir_ts::RefType::get(variableDeclarationInfo.storedType()),
                     variableDeclarationInfo.allocateOutsideOfOperation ? mlir::Value() : variableDeclarationInfo.initial,
                     builder.getBoolAttr(false), builder.getIndexAttr(0));
                 if (variableDeclarationInfo.allocateOutsideOfOperation && compileOptions.tracksOwnership() &&
@@ -5412,6 +5514,25 @@ class MLIRGenImpl
             }
         }
 
+        if (variableDeclarationInfo.boxType && !variableDeclarationInfo.initial && variableDeclarationInfo.storage)
+        {
+            auto box = builder.create<mlir_ts::LoadOp>(location, variableDeclarationInfo.boxType, variableDeclarationInfo.storage);
+            auto isNull = builder.create<mlir_ts::LogicalBinaryOp>(
+                location, getBooleanType(), builder.getI32IntegerAttr((int)SyntaxKind::EqualsEqualsToken), box,
+                builder.create<mlir_ts::NullOp>(location, getNullType()));
+            auto ifOp = builder.create<mlir_ts::IfOp>(location, isNull, false);
+            mlir::OpBuilder::InsertionGuard insertGuard(builder);
+            builder.setInsertionPointToStart(&ifOp.getThenRegion().front());
+            auto value = builder.create<mlir_ts::DefaultOp>(location, variableDeclarationInfo.type);
+            auto newBox = makeVariableBox(location, variableDeclarationInfo.type, value);
+            if (compileOptions.tracksOwnership())
+            {
+                consumeOwnedReference(newBox);
+            }
+
+            builder.create<mlir_ts::StoreOp>(location, newBox, variableDeclarationInfo.storage);
+        }
+
         // init must be in its normal place
         if ((variableDeclarationInfo.allocateInContextThis || variableDeclarationInfo.allocateOutsideOfOperation) 
             && variableDeclarationInfo.initial 
@@ -5425,7 +5546,7 @@ class MLIRGenImpl
             // this is the object's field gaining a value, which is the same debt `obj.f = x`
             // carries. See docs/reference-counting-evaluation.md section 9.50.
             if (variableDeclarationInfo.allocateInContextThis && compileOptions.tracksOwnership() &&
-                mth.ownsHeapMemory(location, variableDeclarationInfo.type))
+                mth.ownsHeapMemory(location, variableDeclarationInfo.storedType()))
             {
                 if (producesOwnedReference(variableDeclarationInfo.initial))
                 {
@@ -5976,8 +6097,33 @@ class MLIRGenImpl
     bool loopVariablesBorrow(ForStatement forStatementAST, const GenContext &genContext);
 
     // Does a closure of the generator with this body see the variable `name` as it is where the closure is made, always?
-    // Then it takes a copy (#2682)
-    bool generatorClosuresSeeOneValue(Node functionBody, const std::string &name);
+    // Then it takes a copy (#2682). With `ofBox`, the question is of a box the variable is kept in from its declaration
+    // on, whatever is assigned to it: then a closure takes the box (#2688)
+    bool generatorClosuresSeeOneValue(Node functionBody, const std::string &name, bool ofBox = false);
+
+    // What a closure made in a generator takes of a variable of the generator
+    enum class GeneratorCapture
+    {
+        // the address of the generator's field: one for all turns of a loop, and gone with the generator
+        Field,
+        // the value, which nothing changes any more (#2682)
+        Value,
+        // the box the variable is in: each turn of a loop makes one, and it lives as long as a closure has it (#2688)
+        Box
+    };
+    GeneratorCapture generatorCaptureOf(mlir::Location location, mlir::Type type, StringRef name, const GenContext &genContext);
+
+    mlir_ts::ObjectType variableBoxType(mlir::Type type);
+
+    // a new box of a variable of `type`, with `value` in it
+    mlir::Value makeVariableBox(mlir::Location location, mlir::Type type, mlir::Value value);
+
+    // where the variable in a box is, `variable` a pair of the symbol table: its field, or the box a closure took
+    mlir::Value placeInBox(mlir::Location location, const VariablePairT &variable);
+    mlir::Value loadVariableBox(mlir::Location location, const VariablePairT &variable);
+
+    // `for (let i ...)` of a generator: the next turn's own boxes, with what this turn's hold, in front of the step
+    void renewLoopVariableBoxes(mlir::Location location, ForStatement forStatementAST);
 
     // Is the code being generated in the body of the TryOp that owned locals are hoisted in front of, not in its
     // catch clause or `finally`? Only the body has a cleanup region, which sees nothing declared in the body.
@@ -10404,6 +10550,15 @@ class MLIRGenImpl
             view->setReadWriteAccess();
             view->setNarrowedType(safeType);
             view->setNarrowedAt(narrowedBefore.value_or(codeRunCount));
+            // (one in a box: the box is read again at each use too, and a closure may assign it, #2688)
+            if (auto current = symbolTable.lookup(parameterName); current.first && current.second && current.second->getBoxType())
+            {
+                view->setNarrowedVariable(current.second->getNarrowedVariable() ? current.second->getNarrowedVariable() : current.second);
+                view->setBoxType(current.second->getBoxType());
+                view->setCaptureByValue();
+                return declare(location, view, current.first, narrowingGenContext);
+            }
+
             view->setNarrowedVariable(moduleVariableAssignedByCalls(loadOp.getReference()));
             return declare(location, view, loadOp.getReference(), narrowingGenContext);
         }
@@ -13281,108 +13436,12 @@ class MLIRGenImpl
         return getMergedFunctionType({type1, type2});
     }
 
-    // Function types a value may have, as one type it can be called as (`c ? f : g`, `type H = (() => void) |
-    // (() => number)`). Each one's parameters must be the first of the widest one's. With the same results, the
-    // one taking the most parameters (when the counts differ; with the same counts the types stay as they were);
-    // with different results, the widest parameters returning nothing when one returns `void`, else the union of
-    // the results (`(() => string) | (() => number)` is `() => string | number`). Each one is given as it through an
-    // adapter (adaptableSignature): fewer parameters ignore the rest, a result is dropped or widened. Null when they
-    // are not that: a union of them could not be called ("not a function to call"), its tag being "function" for
-    // each.
+    // (what a union of functions is, written or inferred: MLIRTypeHelper::getMergedFunctionType)
     mlir::Type getMergedFunctionType(mlir::ArrayRef<mlir::Type> types)
     {
-        if (types.size() < 2)
-        {
-            return mlir::Type();
-        }
-
-        auto isVoid = [](mlir::TypeRange results) {
-            return results.empty() || (results.size() == 1 && isa<mlir_ts::VoidType>(results.front()));
-        };
-
-        // the parameters a caller gives: a bound function's own `this` is not one of them
-        auto visibleInputs = [](mlir::Type type, mlir_ts::FunctionType funcType) {
-            mlir::ArrayRef<mlir::Type> inputs = funcType.getInputs();
-            return isa<mlir_ts::BoundFunctionType>(type) && !inputs.empty() ? inputs.drop_front() : inputs;
-        };
-
-        mlir::Type widest;
-        mlir::ArrayRef<mlir::Type> widestInputs;
-        for (auto type : types)
-        {
-            if (!type || !mth.isAnyFunctionType(type) || mth.isGenericType(type))
-            {
-                return mlir::Type();
-            }
-
-            auto funcType = mth.GetFunctionType(type);
-            if (!funcType || funcType.isVarArg() || funcType.isCVarArg() || funcType.getNumResults() > 1)
-            {
-                return mlir::Type();
-            }
-
-            // a type not resolved yet (a declaration file being read): nothing to merge, and `isa` on it crashed
-            auto isNull = [](mlir::Type t) { return !t; };
-            if (llvm::any_of(funcType.getInputs(), isNull) || llvm::any_of(funcType.getResults(), isNull))
-            {
-                return mlir::Type();
-            }
-
-            auto inputs = visibleInputs(type, funcType);
-            if (!widest || inputs.size() > widestInputs.size())
-            {
-                widest = type;
-                widestInputs = inputs;
-            }
-        }
-
-        auto anyVoid = false;
-        auto sameResults = true;
-        auto sameCounts = true;
-        auto widestResults = mth.GetFunctionType(widest).getResults();
-        mlir::Type resultsUnion;
-        for (auto type : types)
-        {
-            auto funcType = mth.GetFunctionType(type);
-            auto inputs = visibleInputs(type, funcType);
-            if (!llvm::equal(inputs, widestInputs.take_front(inputs.size())))
-            {
-                return mlir::Type();
-            }
-
-            sameCounts &= inputs.size() == widestInputs.size();
-            anyVoid |= isVoid(funcType.getResults());
-            sameResults &= funcType.getResults() == widestResults
-                           || (isVoid(funcType.getResults()) && isVoid(widestResults));
-            if (!isVoid(funcType.getResults()))
-            {
-                auto result = funcType.getResult(0);
-                resultsUnion = resultsUnion
-                    ? mth.getUnionType(mlir::UnknownLoc::get(builder.getContext()), resultsUnion, result, false)
-                    : result;
-            }
-        }
-
-        if (sameResults)
-        {
-            return sameCounts ? mlir::Type() : widest;
-        }
-
-        // the widest one's parameters, returning nothing, or what any of them returns
-        SmallVector<mlir::Type, 1> results;
-        if (!anyVoid)
-        {
-            if (!resultsUnion)
-            {
-                return mlir::Type();
-            }
-
-            results.push_back(resultsUnion);
-        }
-
-        return mlir_ts::HybridFunctionType::get(
-            builder.getContext(), mlir_ts::FunctionType::get(builder.getContext(), widestInputs, results, false));
+        return mth.getMergedFunctionType(types);
     }
+
     // a type whose values are never null or undefined: a value type - a number, a boolean, a tuple - or a union
     // of them only, such as `0 | 1 | 42`
     bool isNeverNullish(mlir::Type type)
@@ -32451,6 +32510,7 @@ class MLIRGenImpl
     mlir::Type interfaceMemberFitting(mlir_ts::UnionType unionType, mlir::Type valueType);
     // the first shape of the union an object literal is, its missing fields optional
     mlir::Type tupleMemberFitting(mlir::Location location, mlir_ts::UnionType unionType, mlir::Type valueType);
+    mlir::Type shapeWithAdaptableFunctions(mlir::Location location, mlir::ArrayRef<mlir::Type> members, mlir::Type valueType);
 
     mlir::LogicalResult expandRestArguments(mlir::Location location, const GenContext &genContext, mlir::ValueRange fixedArgs, mlir::Value rest, mlir::Type restArray, size_t fixedCount,
                                     mlir::ArrayRef<mlir::Type> srcInputs, SmallVectorImpl<mlir::Value> &expandedArgs);
@@ -33067,11 +33127,17 @@ class MLIRGenImpl
                                                 StringRef name, CallExpression callExpression, const GenContext &genContext);
     // the method values read through the union's first member (property access), waiting for their call
     llvm::DenseMap<mlir::Value, std::pair<mlir::Value, std::string>> unionMethodAccesses;
+
+    // ...and the functions read through a union of shapes, or of classes and shapes (mlirGenUnionFieldRead)
+    llvm::DenseMap<mlir::Value, std::pair<mlir::Value, std::string>> unionFunctionReads;
+
     // `o.name` of a tagged union of object shapes, classes or interfaces (`{kind, size} | {r, kind}`): the field of
     // the member the value holds, asked of the tag (a class of instanceof). No value when it doesn't apply: a member
     // of another kind, a method, or the field and the fields before it alike in every member (read as the first)
+    // (`called`: what a call of the function read gives, #2707)
     ValueOrLogicalResult mlirGenUnionFieldRead(mlir::Location location, mlir::Value unionValue, StringRef name,
-                                               const GenContext &genContext);
+                                               const GenContext &genContext, CallExpression called = undefined);
+
     // `new c(args)` for `c: typeof A | typeof B`: the class the union's tag names, made as above
     ValueOrLogicalResult NewClassInstanceFromClassValueUnion(mlir::Location location, mlir::Value classValues,
                                                              NodeArray<Expression> arguments, const GenContext &genContext);

@@ -20,8 +20,8 @@ namespace
 {
 
 // more than these are left as they are
-constexpr unsigned MAX_TEXTS = 32;
-constexpr unsigned MAX_APPENDS = 8;
+constexpr unsigned MAX_TEXTS = 64;
+constexpr unsigned MAX_APPENDS = 16;
 // a text's block: its length, then its characters
 constexpr int64_t HEADER_BYTES = 8;
 constexpr auto TEXT_ALLOC = "GC_malloc_atomic";
@@ -84,6 +84,8 @@ class Web
 
     SmallVector<std::unique_ptr<Text>, 8> texts;
     SmallVector<std::unique_ptr<Append>, 4> appends;
+    // the calls a text is given to: `a.reduce(f, "")` where `f` is none of the functions known (#2689)
+    SmallVector<CallBase *, 2> takers;
     DenseMap<Value *, Text *> textOf;
     DenseMap<CallInst *, Append *> appendOf;
     SmallVector<Text *, 8> work;
@@ -128,13 +130,14 @@ class Web
                 return false;
             }
 
-            if (!nothingStale(*append))
+            if (!nothingStale(append->block, append.get()))
             {
                 return false;
             }
         }
 
-        return true;
+        // (whoever took it may keep it: it is not written, nor carried on, after)
+        return llvm::all_of(takers, [&](CallBase *taker) { return nothingStale(taker, nullptr); });
     }
 
     void change()
@@ -434,6 +437,12 @@ class Web
                         continue;
                     }
                 }
+                else if (!isa<IntrinsicInst>(call) && !call->isInlineAsm() && call->isArgOperand(&use))
+                {
+                    text->points.push_back(call);
+                    takers.push_back(call);
+                    continue;
+                }
             }
 
             whole = false;
@@ -476,10 +485,10 @@ class Web
     }
 
     // the blocks reached from the end of `start`, not entering `barrier`
-    SmallPtrSet<BasicBlock *, 16> reached(BasicBlock *start, BasicBlock *barrier) const
+    SmallPtrSet<const BasicBlock *, 16> reached(const BasicBlock *start, const BasicBlock *barrier) const
     {
-        SmallPtrSet<BasicBlock *, 16> seen;
-        SmallVector<BasicBlock *, 16> todo(successors(start));
+        SmallPtrSet<const BasicBlock *, 16> seen;
+        SmallVector<const BasicBlock *, 16> todo(successors(start));
         while (!todo.empty())
         {
             auto *block = todo.pop_back_val();
@@ -494,11 +503,11 @@ class Web
         return seen;
     }
 
-    // Once `append` has run, the block of its source may be the new text's. Whether no text of before is read or
-    // carried on then: each of them is one made again first, or not used.
-    bool nothingStale(const Append &append) const
+    // Once `append`, whose block `at` is, has run, the block of its source may be the new text's; once the call `at` has,
+    // the text it was given may be held elsewhere. Whether no text of before is read or carried on then: each of them is
+    // one made again first, or not used.
+    bool nothingStale(const Instruction *at, const Append *append) const
     {
-        auto *at = append.block;
         auto *here = at->getParent();
         for (auto &text : texts)
         {
@@ -513,7 +522,7 @@ class Web
             for (auto *point : text->points)
             {
                 // (its own copies of the source's characters: taken out where the block is the source's)
-                if (text.get() == append.source && is_contained(append.copies, point))
+                if (append && text.get() == append->source && is_contained(append->copies, point))
                 {
                     continue;
                 }

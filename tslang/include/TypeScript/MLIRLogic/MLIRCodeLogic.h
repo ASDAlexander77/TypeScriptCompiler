@@ -323,7 +323,8 @@ class MLIRCodeLogic
                         context),
                     value->getCaptureByReference()
                         ? mlir_ts::RefType::get(value->getType())
-                        : value->getType(),
+                        // (a generator's variable in a box: the box, #2688)
+                        : value->getBoxType() ? value->getBoxType() : value->getType(),
                     false,
                     mlir_ts::AccessLevel::Public
                 });

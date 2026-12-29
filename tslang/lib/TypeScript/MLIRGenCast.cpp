@@ -6607,7 +6607,25 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         }
 
         // a field or a method of that name, as `"k" in v` asks of one value (mlirGenInLogic)
-        auto has = [&](mlir::Attribute id) { return !!mth.getFieldTypeByFieldName(valueType, id); };
+        // (and not one that gives a text where the interface's gives a number, #2712)
+        auto kindOf = [&](mlir::Type type) {
+            type = mth.stripLiteralType(mth.stripOptionalType(type));
+            return isa<mlir_ts::StringType, mlir_ts::CharType>(type) ? 1 : mth.isNumericType(type) ? 2 : isa<mlir_ts::BooleanType>(type) ? 3 : 0;
+        };
+        auto has = [&](mlir::Attribute id, mlir::Type memberType) {
+            auto type = mth.getFieldTypeByFieldName(valueType, id);
+            if (type && memberType && mth.isAnyFunctionType(type) && mth.isAnyFunctionType(memberType))
+            {
+                type = mth.getReturnTypeFromFuncRef(type);
+                memberType = mth.getReturnTypeFromFuncRef(memberType);
+                if (!type || !memberType)
+                {
+                    return true;
+                }
+            }
+
+            return type && (!memberType || !kindOf(type) || !kindOf(memberType) || kindOf(type) == kindOf(memberType));
+        };
 
         std::function<bool(InterfaceInfo::TypePtr)> fits = [&](InterfaceInfo::TypePtr interfaceInfo) {
             for (auto &extent : interfaceInfo->extends)
@@ -6620,7 +6638,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
 
             for (auto &method : interfaceInfo->methods)
             {
-                if (!method.isConditional && !has(builder.getStringAttr(method.name)))
+                if (!method.isConditional && !has(builder.getStringAttr(method.name), method.funcType))
                 {
                     return false;
                 }
@@ -6628,7 +6646,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
 
             for (auto &field : interfaceInfo->fields)
             {
-                if (!field.isConditional && !has(field.id))
+                if (!field.isConditional && !has(field.id, field.type))
                 {
                     return false;
                 }
@@ -6857,6 +6875,84 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         return std::nullopt;
     }
 
+    static bool adaptableSignature(mlir::ArrayRef<mlir::Type> srcInputs, mlir::TypeRange srcResults,
+                                   mlir::ArrayRef<mlir::Type> destInputs, mlir::TypeRange destResults, bool &dropResult);
+
+    static bool isVoidResults(mlir::TypeRange results);
+
+    // A member of a union of shapes whose methods the object's functions can be given as, through adapters (`{ run: () => 7 }`
+    // for `{ run: () => string } | { run: () => number }`, a function returning an s32: no member's, "can't be stored", #2686)
+    mlir::Type MLIRGenImpl::shapeWithAdaptableFunctions(mlir::Location location, mlir::ArrayRef<mlir::Type> members, mlir::Type valueType)
+    {
+        auto fieldsOf = [](mlir::Type shape) -> mlir::ArrayRef<mlir_ts::FieldInfo> {
+            if (auto objectType = dyn_cast<mlir_ts::ObjectType>(shape))
+            {
+                shape = objectType.getStorageType();
+            }
+
+            if (auto constTupleType = dyn_cast_or_null<mlir_ts::ConstTupleType>(shape))
+            {
+                return constTupleType.getFields();
+            }
+
+            auto tupleType = dyn_cast_or_null<mlir_ts::TupleType>(shape);
+            return tupleType ? tupleType.getFields() : mlir::ArrayRef<mlir_ts::FieldInfo>();
+        };
+
+        // (the parameters a caller gives)
+        auto inputsOf = [&](mlir::Type type) {
+            mlir::ArrayRef<mlir::Type> inputs = mth.GetFunctionType(type).getInputs();
+            auto objectType = inputs.empty() ? mlir_ts::ObjectType() : dyn_cast<mlir_ts::ObjectType>(inputs.front());
+            auto takesThis = isa<mlir_ts::BoundFunctionType>(type)
+                             || (objectType && isa<mlir_ts::ObjectStorageType>(objectType.getStorageType()));
+            return takesThis && !inputs.empty() ? inputs.drop_front() : inputs;
+        };
+
+        auto valueFields = fieldsOf(valueType);
+        auto isFunction = [&](mlir::Type type) {
+            return !isa<mlir_ts::OptionalType>(type) && mth.isAnyFunctionType(type) && !mth.isGenericType(type) && mth.GetFunctionType(type)
+                   && !mth.GetFunctionType(type).isVarArg();
+        };
+        if (!llvm::any_of(valueFields, [&](auto &field) { return isFunction(field.type); }))
+        {
+            return mlir::Type();
+        }
+
+        for (auto member : members)
+        {
+            auto memberFields = fieldsOf(member);
+            auto fieldFits = [&](const mlir_ts::FieldInfo &field) {
+                auto found = llvm::find_if(memberFields, [&](auto &memberField) { return field.id && memberField.id == field.id; });
+                if (found == memberFields.end())
+                {
+                    return false;
+                }
+
+                if (!isFunction(field.type) || !isFunction(found->type))
+                {
+                    return mth.canCastFromTo(location, field.type, found->type);
+                }
+
+                auto dropResult = false;
+                auto results = mth.GetFunctionType(field.type).getResults();
+                auto memberResults = mth.GetFunctionType(found->type).getResults();
+                return (inputsOf(field.type) == inputsOf(found->type)
+                           && (results == memberResults || (isVoidResults(results) && isVoidResults(memberResults))))
+                       || adaptableSignature(inputsOf(field.type), results, inputsOf(found->type), memberResults, dropResult);
+            };
+            if (!memberFields.empty() && llvm::all_of(valueFields, fieldFits)
+                && llvm::all_of(memberFields, [&](auto &memberField) {
+                       return isa<mlir_ts::OptionalType, mlir_ts::UndefinedType>(memberField.type)
+                              || llvm::any_of(valueFields, [&](auto &field) { return field.id == memberField.id; });
+                   }))
+            {
+                return member;
+            }
+        }
+
+        return mlir::Type();
+    }
+
     std::optional<ValueOrLogicalResult> MLIRGenImpl::castToTaggedUnionType(mlir::Location location, mlir::Type type, mlir::Value value, mlir::Type valueType, const GenContext &genContext)
     {
         if (auto unionType = dyn_cast<mlir_ts::UnionType>(type))
@@ -6901,6 +6997,25 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                                 }
 
                                 level = std::move(next);
+                            }
+
+                            // ...or the interface its class says it implements, or one that one extends (`new Q()` for `A | B`, Q
+                            // implements B: taken for an A, the first, #2712); else one it has every member of
+                            std::function<bool(InterfaceInfo::TypePtr, mlir::Type)> isInterface = [&](InterfaceInfo::TypePtr info, mlir::Type member) {
+                                return info->interfaceType == member
+                                    || llvm::any_of(info->extends, [&](auto &extent) { return isInterface(std::get<1>(extent), member); });
+                            };
+                            std::function<bool(ClassInfo::TypePtr, mlir::Type)> implements = [&](ClassInfo::TypePtr info, mlir::Type member) {
+                                return llvm::any_of(info->implements, [&](auto &implement) { return isInterface(implement.interface, member); })
+                                    || llvm::any_of(info->baseClasses, [&](auto &base) { return implements(base, member); });
+                            };
+                            auto declared = llvm::find_if(types, [&](mlir::Type member) {
+                                return isa<mlir_ts::InterfaceType>(member) && implements(classInfo, member);
+                            });
+                            if (auto memberType = declared != types.end() ? *declared : interfaceMemberFitting(unionType, valueType))
+                            {
+                                CAST(value, location, memberType, value, genContext);
+                                return V(builder.create<mlir_ts::CastOp>(location, type, value));
                             }
                         }
                     }
@@ -7039,6 +7154,34 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                             CAST(value, location, subType, value, genContext);
                             return V(builder.create<mlir_ts::CastOp>(location, type, value));
                         }
+                    }
+
+                    // a function given to a union with one it can be given as, through an adapter (`() => 3` for `string | (() =>
+                    // string) | (() => number)`, whose functions are one, `() => string | number`)
+                    if (isa<mlir_ts::FunctionType, mlir_ts::HybridFunctionType, mlir_ts::BoundFunctionType>(valueType) && !mth.isGenericType(valueType)
+                        && !mth.GetFunctionType(valueType).isVarArg())
+                    {
+                        auto inputsOf = [&](mlir::Type type) {
+                            mlir::ArrayRef<mlir::Type> inputs = mth.GetFunctionType(type).getInputs();
+                            return isa<mlir_ts::BoundFunctionType>(type) && !inputs.empty() ? inputs.drop_front() : inputs;
+                        };
+                        for (auto member : types)
+                        {
+                            auto dropResult = false;
+                            if (isa<mlir_ts::FunctionType, mlir_ts::HybridFunctionType>(member) && !mth.GetFunctionType(member).isVarArg()
+                                && adaptableSignature(inputsOf(valueType), mth.GetFunctionType(valueType).getResults(), inputsOf(member),
+                                                      mth.GetFunctionType(member).getResults(), dropResult))
+                            {
+                                CAST(value, location, member, value, genContext);
+                                return V(builder.create<mlir_ts::CastOp>(location, type, value));
+                            }
+                        }
+                    }
+
+                    if (auto member = shapeWithAdaptableFunctions(location, tried, valueType))
+                    {
+                        CAST(value, location, member, value, genContext);
+                        return V(builder.create<mlir_ts::CastOp>(location, type, value));
                     }
 
                     // an object (a literal with a method, boxed) given to a union of object types: the member it
@@ -8020,11 +8163,26 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
 
         if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(to))
         {
-            return optionalType.getElementType() == from;
+            // (`() => s32 | undefined` for a `() => number | undefined`)
+            auto fromOptional = dyn_cast<mlir_ts::OptionalType>(from);
+            auto fromType = fromOptional ? fromOptional.getElementType() : from;
+            return optionalType.getElementType() == fromType || resultWidensTo(fromType, optionalType.getElementType());
         }
 
         auto unionType = dyn_cast<mlir_ts::UnionType>(to);
-        return unionType && llvm::is_contained(unionType.getTypes(), from);
+        if (!unionType)
+        {
+            return false;
+        }
+
+        // (`c ? () => "s" : () => 3` returns a `string | s32`, given as one that returns a `string | number`, #2686)
+        auto isMember = [&](mlir::Type type) {
+            return llvm::is_contained(unionType.getTypes(), type)
+                   || (isa<mlir::IntegerType, mlir::IndexType>(type)
+                       && llvm::any_of(unionType.getTypes(), llvm::IsaPred<mlir_ts::NumberType>));
+        };
+        auto fromUnion = dyn_cast<mlir_ts::UnionType>(from);
+        return fromUnion ? llvm::all_of(fromUnion.getTypes(), isMember) : isMember(from);
     }
 
     // whether the parameter `srcInput` is an optional that takes a value of `valueType`: the same type, a `number`
@@ -8746,6 +8904,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             auto funcOp = mlir_ts::FuncOp::create(noLocation, thunkName, thunkType);
             funcOp.setPrivate();
             funcOp->setAttr("internal_linkage", builder.getUnitAttr());
+            funcOp->setAttr(ADAPTER_OF_ATTR_NAME, builder.getStringAttr(calleeName));
 
             // ...but with --di a function of its own to the debugger, as the catch copy thunk is
             // (mlirGenCatchCopyThunk): its call into the callee needs a location, or LLVM rejects the
@@ -8993,6 +9152,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             auto funcOp = mlir_ts::FuncOp::create(noLocation, thunkName, thunkType);
             funcOp.setPrivate();
             funcOp->setAttr("internal_linkage", builder.getUnitAttr());
+            funcOp->setAttr(ADAPTER_OF_ATTR_NAME, mlir::TypeAttr::get(valueType));
 
             // with --di a subprogram of its own at the file's place, as virtualSlotAdapterThunk's
             DITableScopeT debugFuncScope(debugScope);
@@ -9155,6 +9315,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             auto funcOp = mlir_ts::FuncOp::create(noLocation, thunkName, thunkType);
             funcOp.setPrivate();
             funcOp->setAttr("internal_linkage", builder.getUnitAttr());
+            funcOp->setAttr(ADAPTER_OF_ATTR_NAME, mlir::TypeAttr::get(boundType));
 
             // with --di a subprogram of its own at the file's place, as virtualSlotAdapterThunk's
             DITableScopeT debugFuncScope(debugScope);

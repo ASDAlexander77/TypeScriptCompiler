@@ -455,6 +455,16 @@ mlir::Value LogicOp(Operation *binOp, SyntaxKind op, mlir::Value left, mlir::Typ
 
         auto [leftCode, leftThis] = partsOf(left, leftType);
         auto [rightCode, rightThis] = partsOf(right, rightType);
+        // one of them may be given as another function type, through an adapter (addSameFunction)
+        if (auto sameFunction = binOp->getParentOfType<ModuleOp>().lookupSymbol<LLVM::LLVMFuncOp>(SAME_FUNCTION_NAME))
+        {
+            mlir::Value same = builder.create<LLVM::CallOp>(
+                loc, sameFunction, ValueRange{leftCode, leftThis, rightCode, rightThis}).getResult();
+            auto isEqual = op == SyntaxKind::EqualsEqualsToken || op == SyntaxKind::EqualsEqualsEqualsToken;
+            auto expected = builder.create<LLVM::ConstantOp>(loc, builder.getI1Type(), builder.getBoolAttr(isEqual));
+            return builder.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, same, expected);
+        }
+
         auto differentCode = builder.create<LLVM::XOrOp>(loc, leftCode, rightCode);
         auto differentThis = builder.create<LLVM::XOrOp>(loc, leftThis, rightThis);
         mlir::Value different = builder.create<LLVM::OrOp>(loc, differentCode, differentThis);

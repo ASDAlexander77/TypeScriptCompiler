@@ -612,21 +612,12 @@ namespace mlirgen
 
         // A generator's variable is one field for all turns of a loop, and the closures made in the loop borrowed that field:
         // each saw the last turn's value (`for (const x of a) fs.push(() => x)`, #2682). One that nothing changes once it is
-        // made is copied into the closure instead. (Not a value a closure could change in place, a tuple or a @value class's;
-        // -mm=own copies only what has no owner)
-        if (varDecl->getGeneratorField() && varDecl->getCaptureByReference() && !variableDeclarationInfo.needsIdentityStorage)
+        // made is copied into the closure instead, and one that is assigned is in a box the closure takes (#2688).
+        if (varDecl->getGeneratorField() && varDecl->getCaptureByReference() && !variableDeclarationInfo.needsIdentityStorage
+            && (varDecl->getBoxType()
+                || generatorCaptureOf(location, varDecl->getType(), variableDeclarationInfo.variableName, genContext) == GeneratorCapture::Value))
         {
-            auto type = mth.stripOptionalType(varDecl->getType());
-            auto unionType = dyn_cast<mlir_ts::UnionType>(type);
-            auto types = unionType ? unionType.getTypes() : llvm::ArrayRef<mlir::Type>(type);
-            auto changedInPlace = llvm::any_of(types, llvm::IsaPred<mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::ValueType,
-                                                                    mlir_ts::ConstArrayType, mlir_ts::ConstArrayValueType>);
-            if (!changedInPlace
-                && (compileOptions.memoryModel != MemoryModelOwn || !mth.ownsHeapMemory(location, varDecl->getType()))
-                && generatorClosuresSeeOneValue(genContext.functionBody, variableDeclarationInfo.variableName.str()))
-            {
-                varDecl->setCaptureByValue();
-            }
+            varDecl->setCaptureByValue();
         }
         varDecl->functionName = declaredConstFunction.name;
         varDecl->functionLength = declaredConstFunction.length;
@@ -3355,8 +3346,9 @@ namespace mlirgen
             return;
         }
 
-        auto referenceType = declared.second->getReadWriteAccess() ? dyn_cast<mlir_ts::RefType>(declared.first.getType()) : mlir_ts::RefType();
-        auto unionType = dyn_cast<mlir_ts::UnionType>(referenceType ? referenceType.getElementType() : declared.first.getType());
+        auto place = declared.second->getBoxType() ? placeInBox(location, declared) : declared.first;
+        auto referenceType = declared.second->getReadWriteAccess() ? dyn_cast<mlir_ts::RefType>(place.getType()) : mlir_ts::RefType();
+        auto unionType = dyn_cast<mlir_ts::UnionType>(referenceType ? referenceType.getElementType() : place.getType());
         if (!unionType)
         {
             return;
@@ -3377,7 +3369,7 @@ namespace mlirgen
 
         if (referenceType)
         {
-            renarrowAfterAssignment(location, name, builder.create<mlir_ts::LoadOp>(location, unionType, declared.first), givenType,
+            renarrowAfterAssignment(location, name, builder.create<mlir_ts::LoadOp>(location, unionType, place), givenType,
                                     genContext);
             return;
         }
@@ -5434,8 +5426,10 @@ namespace mlirgen
             //LLVM_DEBUG(dbgs() << "\n!! variable: " << name << " type: " << value.first.getType() << "\n");
 
             // load value if memref
-            auto valueType = mlir::cast<mlir_ts::RefType>(value.first.getType()).getElementType();
-            auto loadOp = builder.create<mlir_ts::LoadOp>(location, valueType, value.first);
+            // (a generator's variable in a box: out of the box, #2688)
+            auto place = value.second->getBoxType() ? placeInBox(location, value) : value.first;
+            auto valueType = mlir::cast<mlir_ts::RefType>(place.getType()).getElementType();
+            auto loadOp = builder.create<mlir_ts::LoadOp>(location, valueType, place);
             if (value.second->getAtomic())
             {
                 loadOp->setAttr(ATOMIC_ATTR_NAME, builder.getBoolAttr(true));
@@ -6374,11 +6368,61 @@ namespace mlirgen
             mlir::FlatSymbolRefAttr::get(builder.getContext(), classInfo->classType.getName().getValue()));
     }
 
+    // `const n = 5; function f() { m(3); function m(x) { return n(x); } function n(x) { ... } }`: `n` in `f` is its function,
+    // known yet or not, and no variable or function of the name around it (it was "not a function to call: a value of type
+    // '5'", or the call of the outer `n`). No value where it is not known yet; nothing where no other `n` is around.
+    std::optional<mlir::Value> MLIRGenImpl::functionOfBlock(mlir::Location location, StringRef name, const GenContext &genContext)
+    {
+        for (auto &block : llvm::reverse(blockFunctions))
+        {
+            auto found = block.outer.find(name);
+            if (found == block.outer.end())
+            {
+                continue;
+            }
+
+            // (a variable or a parameter in the block, or in a function of it)
+            auto variable = symbolTable.lookup(name).first;
+            if (variable != found->getValue() || block.nameSpace->genericFunctionMap.count(name))
+            {
+                return std::nullopt;
+            }
+
+            auto declares = [&](const NamespaceInfo::TypePtr &outer) {
+                return outer->functionMap.count(name) || outer->genericFunctionMap.count(name) || outer->globalsMap.count(name);
+            };
+            auto around = !!variable || declares(rootNamespace);
+            for (auto outer = block.nameSpace->parentNamespace; outer && !around; outer = outer->parentNamespace)
+            {
+                around = declares(outer);
+            }
+
+            if (around && block.nameSpace->functionMap.count(name))
+            {
+                MLIRNamespaceGuard ng(currentNamespace);
+                currentNamespace = block.nameSpace;
+                return resolveFunctionNameInNamespace(location, name, genContext);
+            }
+
+            return around ? std::optional<mlir::Value>(mlir::Value()) : std::nullopt;
+        }
+
+        return std::nullopt;
+    }
+
     mlir::Value MLIRGenImpl::resolveIdentifier(mlir::Location location, StringRef name, const GenContext &genContext)
     {
         if (auto value = resolveLibraryName(location, name))
         {
             return value;
+        }
+
+        if (!blockFunctions.empty())
+        {
+            if (auto value = functionOfBlock(location, name, genContext))
+            {
+                return *value;
+            }
         }
 
         auto value = resolveIdentifierAsVariable(location, name, genContext);

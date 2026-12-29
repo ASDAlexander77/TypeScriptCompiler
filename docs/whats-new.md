@@ -28,6 +28,20 @@
   assigns, read in the function or in a closure that captured it. What takes any value (`console.log(q)`, a template, an `any` parameter, a variable
   declared with the union) takes the one held now. Only a variable that a function of its file assigns is checked.
 - A field of a union of interfaces may be tested again after a call, and a `number | string | undefined` field read after one compiles (#2697).
+- **A closure of a generator reads and writes the generator's own variable** (#2688): `let n = 0; const next = () => ++n; yield next(); yield n;` gave `1, 0`.
+  The variable is held in a box that both use, and that lives as long as the closure does: under `-mm=rc` one called after the generator was gone read freed
+  memory (#2706). The same in an `async` function.
+- **Async functions that wait for each other, more of them than the computer has cores**, finish (#2724): a recursive `async` function 40 deep hung
+  on a computer with 24 cores, each waiting call holding one of the threads that run the others.
+- **Functions of a block may call each other in any order** (#2687): `{ let i = 1; function g() { return h(); } function h() { return i; } g(); }` crashed, and
+  `const` arrows that call each other in a block were refused. A function of a block hides a variable or a function of the same name outside it (#2710).
+- **A callback in a block of the module's code captures the block's variables** (#2711): `for (let i = 0; i < 2; i++) few.forEach(x => { console.log(x + i); });` was refused.
+- **A method of a union of shapes may be called and read** where its type differs from shape to shape: `{ run: () => string } | { run: () => number }` (#2686, #2707),
+  as may one of a class or a shape. An object whose method returns less than the shape says, or nothing beside a number, is taken (#2705, #2713).
+- An object of a class given to a union of interfaces is the interface its class implements, not the first one (#2712).
+- A function given as another function type is still equal to itself: `handlers.indexOf(f)` finds it, `h !== f` removes it (#2714).
+- **A text made longer by a callback is grown in place**: `words.reduce((s, x) => s + x, "")` copied the text at each step where the program had other callbacks of the
+  same type; 40,000 words took 2 seconds and take 2 milliseconds (#2689).
 - `-mm=rc` and `-mm=own`: what is made for an array, an object, a rest parameter, a `push` or a constructor is given back where a later part of it
   throws: `[make(), fails()]` lost what `make` gave (#2693).
 - `-mm=rc` and `-mm=own`: what an `await` holds is given back where the call it waits for throws: `await f(new C())` lost the `C` (#2694).
