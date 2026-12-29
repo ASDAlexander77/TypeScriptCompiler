@@ -2447,7 +2447,22 @@ namespace mlirgen
         auto numberIsLeft = false;
         if (opCode == SyntaxKind::PlusToken && leftExpressionValue && rightExpressionValue)
         {
-            auto isNumber = [&](mlir::Type type) { return mth.isNumericType(mth.stripLiteralType(type)); };
+            // (a boolean is one in arithmetic: `e.message + true` was NaN, or refused where a string is asked, #2661. A null and
+            // an undefined go the way of two `any`s, below)
+            auto isNumber = [&](mlir::Type type) {
+                type = mth.stripLiteralType(type);
+                return mth.isNumericType(type) || isa<mlir_ts::BooleanType>(type);
+            };
+            for (auto [one, other] : {std::pair(&leftExpressionValue, &rightExpressionValue),
+                                      std::pair(&rightExpressionValue, &leftExpressionValue)})
+            {
+                if (isa<mlir_ts::AnyType>((*one).getType()) && isa<mlir_ts::NullType, mlir_ts::UndefinedType>((*other).getType()))
+                {
+                    CAST_A(otherAny, location, getAnyType(), *other, genContext);
+                    *other = otherAny;
+                }
+            }
+
             if (isa<mlir_ts::AnyType>(leftExpressionValue.getType()) && isNumber(rightExpressionValue.getType()))
             {
                 writtenNumber = rightExpressionValue;
@@ -10253,14 +10268,14 @@ namespace mlirgen
                 return mlirGen(call.as<CallExpression>(), genContext);
             }
 
-            // (and a class of the program that is iterable, #2177; a Set or a Map given has a constructor of its own)
+            // (and a class of the program that is iterable, #2177, and a Set or a Map: the library's constructors take an array,
+            // `new Map(otherMap)` was "cast from class type to array type", #2663)
             auto ofIterableClass = [&]() {
                 auto classType = argumentType ? dyn_cast<mlir_ts::ClassType>(argumentType) : mlir_ts::ClassType();
-                auto name = classType ? classType.getName().getValue() : StringRef();
                 // (and an object literal with a `[Symbol.iterator]`, or an iterator: `new Set(map.keys())`, #2250)
                 // (or a generator, `new Map(pairs())`, #2388)
                 auto isIterableObject = argumentType && isa<mlir_ts::ObjectType, mlir_ts::InterfaceType>(argumentType) && isIterable();
-                return isIterableObject || (classType && !name.starts_with("Set<") && !name.starts_with("Map<") && isIterable());
+                return isIterableObject || (classType && isIterable());
             };
             if (!isTypedArray && argumentType
                 && ((newClassName == "Set" && (isa<mlir_ts::StringType>(mth.stripLiteralType(argumentType))
