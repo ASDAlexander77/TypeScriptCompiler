@@ -32,6 +32,8 @@
 #include "TypeScript/DataStructs.h"
 #include "TypeScript/Defines.h"
 
+#include "llvmdiagnostics.h"
+
 #define DEBUG_TYPE "tslang"
 
 namespace cl = llvm::cl;
@@ -105,30 +107,6 @@ static cl::opt<bool> AsmVerbose("asm-verbose",
                                 cl::desc("Add comments to directives."),
                                 cl::init(true), cl::cat(ObjOrAssemblyCategory));
 
-
-// Records that there was an error: LLVMContext without a handler prints one and goes on, and the compile succeeded
-// (#2633). Prints as it does, to the module's messages. An assembler's message comes here too.
-struct LLCDiagnosticHandler : public llvm::DiagnosticHandler {
-  bool *HasError;
-  llvm::raw_ostream &Messages;
-  LLCDiagnosticHandler(bool *HasErrorPtr, llvm::raw_ostream &MessageStream)
-      : HasError(HasErrorPtr), Messages(MessageStream) {}
-  bool handleDiagnostics(const llvm::DiagnosticInfo &DI) override {
-    if (DI.getSeverity() == llvm::DS_Error)
-      *HasError = true;
-
-    if (auto *Remark = llvm::dyn_cast<llvm::DiagnosticInfoOptimizationBase>(&DI))
-      // (a noisy one only with hotness information to sort them, as LLVMContext has it)
-      if (!Remark->isEnabled() || (Remark->isVerbose() && !Remark->getHotness()))
-        return true;
-
-    llvm::DiagnosticPrinterRawOStream DP(Messages);
-    Messages << llvm::LLVMContext::getDiagnosticMessagePrefix(DI.getSeverity()) << ": ";
-    DI.print(DP);
-    Messages << "\n";
-    return true;
-  }
-};
 
 static char mapToLevel(unsigned optLevel)
 {

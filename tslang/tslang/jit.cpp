@@ -52,6 +52,7 @@
 #include "llvm/Object/SymbolSize.h"
 
 #include "jitcache.h"
+#include "llvmdiagnostics.h"
 
 #ifdef _WIN32
 #include <mimalloc.h>
@@ -1870,6 +1871,10 @@ int runJit(int argc, char **argv, mlir::ModuleOp module, CompileOptions &compile
 
     jitChooseHeap(compileOptions);
 
+    // An error of the backend, an instruction the assembler does not know, say: an object is made all the same (#2633).
+    // Static: the JIT is kept until the process is gone (keepJit), and the module's context with it
+    static bool hasBackendError = false;
+
     if (dumpObjectFile)
     {
         // Compile-and-dump only, no execution: the stock MLIR engine is enough.
@@ -1899,6 +1904,11 @@ int runJit(int argc, char **argv, mlir::ModuleOp module, CompileOptions &compile
         // only this statement (a temporary crashed every --dump-object-file run, TSLANG_ISSUES 272)
         auto dumpTransformer = getTransformer(enableOpt, optLevel, sizeLevel, compileOptions, dumpTargetMachine.get());
         mlir::ExecutionEngineOptions engineOptions;
+        auto dumpModuleBuilder = [](mlir::Operation *op, llvm::LLVMContext &context) {
+            context.setDiagnosticHandler(std::make_unique<LLCDiagnosticHandler>(&hasBackendError, llvm::errs()));
+            return mlir::translateModuleToLLVMIR(op, context);
+        };
+        engineOptions.llvmModuleBuilder = dumpModuleBuilder;
         engineOptions.transformer = dumpTransformer;
         engineOptions.enableObjectDump = true;
         engineOptions.enableGDBNotificationListener = !enableOpt;
@@ -1926,6 +1936,12 @@ int runJit(int argc, char **argv, mlir::ModuleOp module, CompileOptions &compile
             return -1;
         }
 
+        // (the lookup compiled the module)
+        if (hasBackendError)
+        {
+            return -1;
+        }
+
         llvm::Triple TheTriple;
         std::string targetTriple = llvm::sys::getDefaultTargetTriple();
         if (!TargetTriple.empty())
@@ -1950,6 +1966,7 @@ int runJit(int argc, char **argv, mlir::ModuleOp module, CompileOptions &compile
     }
 
     auto llvmContext = std::make_unique<llvm::LLVMContext>();
+    llvmContext->setDiagnosticHandler(std::make_unique<LLCDiagnosticHandler>(&hasBackendError, llvm::errs()));
     auto translationTiming = compileTiming().nest("Translation to LLVM IR");
     auto llvmModule = mlir::translateModuleToLLVMIR(module, *llvmContext);
     translationTiming.stop();
@@ -2016,6 +2033,19 @@ int runJit(int argc, char **argv, mlir::ModuleOp module, CompileOptions &compile
     {
         llvm::WithColor::error(llvm::errs(), "tslang") << "failed to add the module to the JIT engine, error: " << err << "\n";
         llvm::consumeError(std::move(err));
+        return -1;
+    }
+
+    // The module is compiled when a symbol of it is first asked for, whole. Asked for here, before anything of the
+    // program runs: initializing the JIT compiles it and runs its global constructors in one step.
+    if (auto entryThunk = jit->lookup(JIT_ENTRY_THUNK_NAME); !entryThunk)
+    {
+        // (said by runJitProgram, which fails on it as well)
+        llvm::consumeError(entryThunk.takeError());
+    }
+
+    if (hasBackendError)
+    {
         return -1;
     }
 

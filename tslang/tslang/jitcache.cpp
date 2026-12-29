@@ -58,6 +58,7 @@
 
 #include "importscan.h"
 #include "jitcache.h"
+#include "llvmdiagnostics.h"
 #include "threadcount.h"
 
 #include <algorithm>
@@ -1505,7 +1506,9 @@ class JitUnitBuilder
 
         registerMLIRDialects(*module);
 
+        auto hasBackendError = false;
         llvm::LLVMContext llvmContext;
+        llvmContext.setDiagnosticHandler(std::make_unique<LLCDiagnosticHandler>(&hasBackendError, llvm::errs()));
         auto translationTiming = compileTiming().nest("Translation to LLVM IR");
         auto llvmModule = mlir::translateModuleToLLVMIR(*module, llvmContext);
         translationTiming.stop();
@@ -1581,6 +1584,20 @@ class JitUnitBuilder
             auto err = objectOrErr.takeError();
             llvm::WithColor::error(llvm::errs(), "tslang") << "failed to compile '" << path << "', error: " << err << "\n";
             llvm::consumeError(std::move(err));
+            return -1;
+        }
+
+        // an object is made all the same, without the instruction (#2633): neither run nor put in the cache
+        if (hasBackendError)
+        {
+            // what the passes held are warnings: said now, the compile is not tried again for them (schedule), which
+            // would say the error twice
+            if (heldDiagnostics)
+            {
+                llvm::errs() << *heldDiagnostics;
+                heldDiagnostics->clear();
+            }
+
             return -1;
         }
 
