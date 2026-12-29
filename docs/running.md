@@ -330,7 +330,7 @@ function main() {
 }
 ```
 
-- `a[i] += v` and `a[i]++` read the element first and are checked. `a[i] = v` past the end grows the array, as before.
+- `a[i] += v`, `a[i]++` and `a[i] ??= v` read the element first and are checked. `a[i] = v` past the end grows the array, as before.
 - Checked is the code compiled with the option, the default library's generic functions compiled into the program
   among it; the library's already compiled code is not. A typed array's read is not changed: outside it is 0.
 - With `--no-default-lib`, which has no `RangeError`, the check stops the program with a message.

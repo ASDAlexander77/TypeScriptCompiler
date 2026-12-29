@@ -4068,21 +4068,6 @@ foreach(checked_read_name checked_read_past_end checked_read_negative checked_re
         endforeach()
     endforeach()
 endforeach()
-# the RangeError, and its check inlined: a call for each element read made a loop up to 20 times slower
-foreach(checked_read_model gc rc none own)
-    add_test(NAME test-jit-opt-${checked_read_model}-array-index-checked_read_inlined
-             COMMAND $<TARGET_FILE:tslang> --emit=jit --opt --opt_level=3 --no-default-lib -mm=${checked_read_model} --check-reads
-                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
-                     "${PROJECT_SOURCE_DIR}/test/tester/array-index/checked_read_inlined.ts")
-    set_tests_properties(test-jit-opt-${checked_read_model}-array-index-checked_read_inlined
-                         PROPERTIES PASS_REGULAR_EXPRESSION "Invalid array index: element 2 read of an array of 2.*done\\."
-                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|PLEASE submit")
-endforeach()
-add_test(NAME test-check-reads-inlined-ir
-         COMMAND $<TARGET_FILE:tslang> --emit=llvm --opt --opt_level=3 --no-default-lib --check-reads
-                 "${PROJECT_SOURCE_DIR}/test/tester/array-index/checked_read_inlined.ts" -o -)
-set_tests_properties(test-check-reads-inlined-ir PROPERTIES PASS_REGULAR_EXPRESSION "call [^\n]*array_read_outside"
-                                                            FAIL_REGULAR_EXPRESSION "call [^\n]*array_read_check|error:|Stack dump")
 # off by default: no check is compiled
 add_test(NAME test-check-reads-off-by-default
          COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib "${PROJECT_SOURCE_DIR}/test/tester/array-index/checked_read_past_end.ts")
@@ -13018,6 +13003,16 @@ foreach(any_length_mm gc rc none own)
     endforeach()
 endforeach()
 endforeach()
+# ...inlined: a call for each element read made a loop up to 20 times slower
+add_test(NAME test-check-reads-inlined-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/array-index/checked_read_inlined.ts"
+                 "-DMODELS=gc,rc,none,own" -DFLAGS=--check-reads
+                 "-DSHAPES=sumUpTo|not|array_read_check[(],sumUpTo|must|call [^@]*@.array_read_outside[(],sumAll|not|array_read_check[(],scaleAll|not|array_read_check[(]"
+                 -DREQUIRES_DEFAULT_LIB=ON
+                 "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build,${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
+set_tests_properties(test-check-reads-inlined-ir PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
 # --check-reads with the real default library: a RangeError the program catches, naming the index and the length
 foreach(checked_reads_mm gc rc none own)
     foreach(checked_reads_mode jit compile)

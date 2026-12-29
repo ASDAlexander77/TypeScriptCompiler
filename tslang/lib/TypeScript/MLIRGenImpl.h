@@ -17850,13 +17850,19 @@ class MLIRGenImpl
         return mlir::success();
     }
 
+    bool checkedReadsThrow()
+    {
+        return !compileOptions.noDefaultLib && getClassInfoByFullName("RangeError");
+    }
+
     // --check-reads: the function ArrayReadCheckPass calls in front of an element read, one in each module that reads an
-    // element. It compares 64 bits, a length's own size, as a loop's `i < a.length` does, which then proves the check.
+    // element (what width its compare is of, ArrayReadCheckPass says).
     // The error is made in a function of its own: the check stays short enough to be inlined into a loop.
+    // The RangeError is the default library's: a program's own class may not be declared yet where this is made.
     mlir::LogicalResult makeArrayReadCheck(mlir::Location location)
     {
         auto funcName = ARRAY_READ_CHECK_FUNC_NAME;
-        auto hasRangeError = !!getClassInfoByFullName("RangeError");
+        auto hasRangeError = checkedReadsThrow();
         // (without a RangeError ArrayReadCheckPass asserts in place, which names the line - but in a program with
         // kernels, whose GPU copy drops the calls of the function)
         if (lookupModuleSymbol(funcName) || (!hasRangeError && !gpuProgram))

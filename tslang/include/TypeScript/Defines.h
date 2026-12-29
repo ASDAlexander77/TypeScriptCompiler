@@ -517,7 +517,8 @@
 #define ARRAY_HEADER_NONNULL_ATTR_NAME "__header_nonnull"
 
 // --check-reads: on a ts.ElementRef of an array, an element the program reads: ArrayReadCheckPass puts a call of
-// ARRAY_READ_CHECK_FUNC_NAME in front of it, a function MLIRGen makes in each module that reads an element
+// ARRAY_READ_CHECK_FUNC_NAME in front of it, a function MLIRGen makes in each module that reads an element (true), or
+// an assert where there is no RangeError to throw (false)
 #define ARRAY_CHECK_READ_ATTR_NAME "__check_read"
 #define ARRAY_READ_CHECK_FUNC_NAME ".array_read_check"
 #define GENERATOR_SWITCHSTATE ".switchstate"

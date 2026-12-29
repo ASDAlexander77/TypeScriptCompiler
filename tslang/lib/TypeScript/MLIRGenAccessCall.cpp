@@ -2775,7 +2775,8 @@ namespace mlirgen
                 return mlir::failure();
             }
 
-            elemRef->setAttr(ARRAY_CHECK_READ_ATTR_NAME, builder.getUnitAttr());
+            // (whether there is a check to call, for ArrayReadCheckPass to say when it is missing)
+            elemRef->setAttr(ARRAY_CHECK_READ_ATTR_NAME, builder.getBoolAttr(checkedReadsThrow()));
         }
 
         return V(builder.create<mlir_ts::LoadOp>(location, elementType, elemRef));

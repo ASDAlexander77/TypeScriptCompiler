@@ -4,10 +4,12 @@
 #include "TypeScript/TypeScriptDialect.h"
 #include "TypeScript/TypeScriptOps.h"
 
+#include "mlir/Interfaces/FunctionInterfaces.h"
 #include "mlir/Pass/Pass.h"
 
 #include "scanner_enums.h"
 
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 
@@ -43,6 +45,7 @@ class ArrayReadCheckPass : public mlir::PassWrapper<ArrayReadCheckPass, mlir::Op
     {
         auto module = getOperation();
 
+        functionsStoring.clear();
         llvm::SmallVector<mlir_ts::ElementRefOp> reads;
         module.walk([&](mlir_ts::ElementRefOp elementRefOp) {
             if (elementRefOp->hasAttr(ARRAY_CHECK_READ_ATTR_NAME) && isRead(elementRefOp))
@@ -65,12 +68,24 @@ class ArrayReadCheckPass : public mlir::PassWrapper<ArrayReadCheckPass, mlir::Op
             // no default library, no RangeError: a failing assert, each at its own line
             if (!check)
             {
+                if (elementRefOp->getAttrOfType<mlir::BoolAttr>(ARRAY_CHECK_READ_ATTR_NAME).getValue())
+                {
+                    elementRefOp.emitError("--check-reads: the module has no ") << ARRAY_READ_CHECK_FUNC_NAME;
+                    signalPassFailure();
+                    return;
+                }
+
                 assertInside(builder, location, elementRefOp.getIndex(), length);
                 continue;
             }
 
             // (the index signed, for a negative one to stay negative)
             llvm::SmallVector<mlir::Value, 2> operands{asInteger(builder, location, elementRefOp.getIndex(), 32), length};
+            if (storesElements(elementRefOp->getParentOfType<mlir::FunctionOpInterface>()))
+            {
+                operands[1] = asInteger(builder, location, length, 32);
+            }
+
             for (auto [operand, type] : llvm::zip_equal(operands, check.getFunctionType().getInputs()))
             {
                 if (operand.getType() != type)
@@ -84,6 +99,28 @@ class ArrayReadCheckPass : public mlir::PassWrapper<ArrayReadCheckPass, mlir::Op
     }
 
   private:
+    // Whether the function stores an array's element. LLVM drops a check that another test in the loop proves, one of
+    // the same width: a loop's `i < a.length` is of 64 bits, a length's own size, and a store's test of whether it grows
+    // the array of 32, an index's. Measured over loops of both kinds, some are up to 6 times slower with
+    // the other width; both compares together are slower than either.
+    bool storesElements(mlir::Operation *function)
+    {
+        auto [it, inserted] = functionsStoring.try_emplace(function, false);
+        if (inserted && function)
+        {
+            it->second = function->walk([](mlir_ts::StoreOp storeOp) {
+                                     auto place = storeOp.getReference().getDefiningOp<mlir_ts::ElementRefOp>();
+                                     return place && mlir::isa<mlir_ts::ArrayType>(place.getArray().getType())
+                                         ? mlir::WalkResult::interrupt()
+                                         : mlir::WalkResult::advance();
+                                 }).wasInterrupted();
+        }
+
+        return it->second;
+    }
+
+    llvm::DenseMap<mlir::Operation *, bool> functionsStoring;
+
     static mlir::Value asInteger(mlir::OpBuilder &builder, mlir::Location location, mlir::Value value, unsigned width)
     {
         auto type = builder.getIntegerType(width, /*isSigned=*/true);
