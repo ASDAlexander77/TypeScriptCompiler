@@ -53,4 +53,22 @@ for (let c = new Item(), i = 0; i < 3; i++) {
 
 assert(total == 113, "an object");
 
+// (a variable given what another place holds borrows it: -mm=own took such loops, and does still)
+class Node1 {
+    next: Node1 | null = null;
+    constructor(public v: number) {}
+}
+
+function nextOf(p: Node1): Node1 | null {
+    return p.next;
+}
+
+const head = new Node1(1);
+head.next = new Node1(2);
+let walked = 0;
+for (let p: Node1 | null = head; p; p = p.next) walked += p.v;
+for (let p: Node1 | null = new Node1(4); p; p = nextOf(p)) walked += p.v;
+for (let p: Node1 | null = new Node1(8); p; p = walked > 0 ? p.next : null) walked += p.v;
+assert(walked == 15, "walks");
+
 print("done.");

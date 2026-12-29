@@ -5959,7 +5959,7 @@ class MLIRGenImpl
 
     static void moveClosuresAfterWhatTheyRead(NodeArray<Statement> &statements);
 
-    bool loopVariablesBorrow(ForStatement forStatementAST);
+    bool loopVariablesBorrow(ForStatement forStatementAST, const GenContext &genContext);
 
     // Does a closure of the generator with this body see the variable `name` as it is where the closure is made, always?
     // Then it takes a copy (#2682)

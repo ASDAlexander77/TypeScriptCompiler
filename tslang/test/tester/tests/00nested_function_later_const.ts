@@ -36,6 +36,26 @@ function inBlocks(k: number): number {
     return r;
 }
 
+function inCase(k: number): number {
+    switch (k) {
+        case 1: const f = () => n; const n = k + 1; return f();
+        default: function g(): number { return z; } const z = 5; return g();
+    }
+}
+
+function inTry(k: number): number {
+    let r = 0;
+    try { const f = () => n; const n = k + 1; r += f(); throw 1; }
+    catch (e) { const f = () => n; const n = k + 2; r += f() * 10; }
+    finally { const f = () => n; const n = k + 3; r += f() * 100; }
+    return r;
+}
+
+let atTopLevel = 0;
+{ const f = () => n; const n = 7; atTopLevel += f(); }
+if (atTopLevel == 7) { function h(): number { return m; } const m = 80; atTopLevel += h(); }
+for (let i = 1; i < 3; i++) { const f = () => n; const n = i * 100; atTopLevel += f(); }
+
 function shadowed(): number {
     function f(value: number): number { return value + 1; }
     const value = 40;
@@ -57,5 +77,8 @@ function main() {
     }
 
     assert(inBlocks(2) == 1430, "in blocks");
+    assert(inCase(1) == 2 && inCase(2) == 5, "in a case");
+    assert(inTry(1) == 432, "in a try");
+    assert(atTopLevel == 387, "at the top level");
     print("done.");
 }

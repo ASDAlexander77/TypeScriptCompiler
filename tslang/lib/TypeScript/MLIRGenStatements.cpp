@@ -1127,7 +1127,7 @@ namespace mlirgen
 
     mlir::LogicalResult MLIRGenImpl::mlirGen(ts::Block blockAST, const GenContext &genContext, int skipStatements)
     {
-        if (skipStatements == 0 && genContext.parentBlockContext != nullptr)
+        if (skipStatements == 0 && Node(genContext.functionBody) != Node(blockAST))
         {
             moveClosuresAfterWhatTheyRead(blockAST->statements);
         }
@@ -3339,23 +3339,62 @@ namespace mlirgen
         return hasClosure;
     }
 
-    // `for (let p = list; p !== null; p = p[1])`: is a variable of the loop given what another place holds? Under -mm=own it
-    // borrows that, and there is nothing of its own to give back
-    bool MLIRGenImpl::loopVariablesBorrow(ForStatement forStatementAST)
+    // `for (let p = list; p !== null; p = p[1])`: may a variable of the loop be given what another place holds? Under -mm=own
+    // it borrows that, and there is nothing of its own to give back. Only a value that is surely made anew is none: a
+    // variable taken for an owner by mistake refuses a program that is right
+    bool MLIRGenImpl::loopVariablesBorrow(ForStatement forStatementAST, const GenContext &genContext)
     {
-        auto isPlace = [&](Expression value) {
+        std::function<bool(Expression)> isFresh = [&](Expression value) {
             value = stripParentheses(value);
-            return value == SyntaxKind::PropertyAccessExpression || value == SyntaxKind::ElementAccessExpression
-                || (value == SyntaxKind::Identifier && value.as<Identifier>()->escapedText != S(EXPR_TEMPVAR_NAME)
-                    && value.as<Identifier>()->escapedText != S(UNDEFINED_NAME));
+            switch ((SyntaxKind)value)
+            {
+            case SyntaxKind::NewExpression:
+            case SyntaxKind::ArrayLiteralExpression:
+            case SyntaxKind::ObjectLiteralExpression:
+            case SyntaxKind::StringLiteral:
+            case SyntaxKind::NoSubstitutionTemplateLiteral:
+            case SyntaxKind::TemplateExpression:
+            case SyntaxKind::NumericLiteral:
+            case SyntaxKind::TrueKeyword:
+            case SyntaxKind::FalseKeyword:
+            case SyntaxKind::NullKeyword:
+            case SyntaxKind::PrefixUnaryExpression:
+            case SyntaxKind::PostfixUnaryExpression:
+                return true;
+            case SyntaxKind::Identifier:
+                return value.as<Identifier>()->escapedText == S(UNDEFINED_NAME);
+            case SyntaxKind::BinaryExpression:
+                return value.as<BinaryExpression>()->operatorToken == SyntaxKind::PlusToken
+                    || value.as<BinaryExpression>()->operatorToken == SyntaxKind::MinusToken;
+            case SyntaxKind::ConditionalExpression:
+                return isFresh(value.as<ConditionalExpression>()->whenTrue) && isFresh(value.as<ConditionalExpression>()->whenFalse);
+            case SyntaxKind::CallExpression:
+                // (`make(1)`; what `next(p)` or `o.first()` gives may be a part of what it was given)
+                return value.as<CallExpression>()->expression == SyntaxKind::Identifier
+                    && llvm::all_of(value.as<CallExpression>()->arguments, [&](Expression argument) { return isFresh(argument); });
+            default:
+                return false;
+            }
         };
 
         llvm::StringSet<> names;
         for (auto declaration : forStatementAST->initializer.as<VariableDeclarationList>()->declarations)
         {
-            if (declaration->initializer && isPlace(declaration->initializer))
+            // (the steps of a `for...of`'s iterator are the loop's)
+            if (declaration->name == SyntaxKind::Identifier && MLIRHelper::getName(declaration->name).front() == '.')
             {
-                return true;
+                continue;
+            }
+
+            if (declaration->initializer && !isFresh(declaration->initializer))
+            {
+                auto type = evaluate(declaration->initializer, genContext);
+                if (!type || mth.ownsHeapMemory(loc(declaration), type))
+                {
+                    return true;
+                }
+
+                continue;
             }
 
             if (declaration->name == SyntaxKind::Identifier)
@@ -3370,7 +3409,7 @@ namespace mlirgen
             {
                 auto assignment = node.as<BinaryExpression>();
                 borrows |= assignment->operatorToken == SyntaxKind::EqualsToken && assignment->left == SyntaxKind::Identifier
-                    && names.contains(MLIRHelper::getName(assignment->left.as<Identifier>())) && isPlace(assignment->right);
+                    && names.contains(MLIRHelper::getName(assignment->left.as<Identifier>())) && !isFresh(assignment->right);
             }
 
             return !borrows;
@@ -3385,7 +3424,7 @@ namespace mlirgen
         if (!genContext.ownedVars && (compileOptions.memoryModel == MemoryModelRC || compileOptions.memoryModel == MemoryModelOwn)
             && forStatementAST->initializer == SyntaxKind::VariableDeclarationList
             && (forStatementAST->initializer.as<VariableDeclarationList>()->flags & NodeFlags::BlockScoped) != NodeFlags::None
-            && !(compileOptions.memoryModel == MemoryModelOwn && loopVariablesBorrow(forStatementAST)))
+            && !(compileOptions.memoryModel == MemoryModelOwn && loopVariablesBorrow(forStatementAST, genContext)))
         {
             NodeFactory nf(NodeFactoryFlags::None);
             NodeArray<Statement> statements;
@@ -4895,6 +4934,7 @@ namespace mlirgen
         auto hasTypedCatch = false;
         for (auto &clause : clauses)
         {
+            moveClosuresAfterWhatTheyRead(clause->statements);
             declaresUsing |= blockDeclaresUsing(clause->statements);
             usingIsDisposable &= blockUsingInitializersAreAllNewExpr(clause->statements);
             hasTypedCatch |= !compileOptions.isWindows && blockHasTypedCatch(clause->statements);
@@ -6504,6 +6544,7 @@ namespace mlirgen
             }
             else
             {
+                moveClosuresAfterWhatTheyRead(tryStatementAST->tryBlock.as<ts::Block>()->statements);
                 auto result = mlirGenNoScopeVarsAndDisposable(tryStatementAST->tryBlock, tryBodyGenContext);
                 EXIT_IF_FAILED(result)
             }
@@ -6531,6 +6572,7 @@ namespace mlirgen
         // way out of it - an exception too (bound in the clause, -mm=rc kept them on the unwind leg of a `finally`)
         auto catchBlockOf = [&](StringRef holder) -> ts::Block {
             auto block = catchClause->block;
+            moveClosuresAfterWhatTheyRead(block->statements);
             if (!catchPattern)
             {
                 return block;
