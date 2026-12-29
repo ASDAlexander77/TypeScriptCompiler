@@ -1,5 +1,7 @@
 # What's new
 
+- **A `switch` compares as `===` does** (#2704). A number, an `any`, an `unknown` or an optional was made the integer a case is:
+  `2.5` went to `case 2`, and `NaN`, `Infinity` and `undefined` to `case 0`. Whole cases of a number are still a jump table.
 - **A function that can end without a `return` is an error** (20900) when its written type does not include `undefined`, as in
   `tsc --strict` (TS2366): `function f(a: number): number { if (a > 0) return 1; }` gave `f(-1)` whatever was there (#2700).
   A `switch` over every member of a union, `while (true)` and a call of a function that returns `never` need no `return`.
