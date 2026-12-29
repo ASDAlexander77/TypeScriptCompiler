@@ -7046,6 +7046,48 @@ foreach(json_nested_mm gc rc)
     endforeach()
 endforeach()
 
+# JSON.parse's array read as the tuple of a union with no array (#2677). Not own, which cannot prove the move out of the box.
+foreach(json_tuple_mm gc rc)
+    foreach(json_tuple_mode jit compile)
+        add_test(NAME test-${json_tuple_mode}-${json_tuple_mm}-defaultlib-json-tuple-in-union
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DMODE=${json_tuple_mode}"
+                         "-DMM=${json_tuple_mm}"
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DTSLANG_BIN=${CMAKE_BINARY_DIR}/bin"
+                         "-DTEST=${CMAKE_CURRENT_SOURCE_DIR}/defaultlib/json_tuple_in_union.ts"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/json-tuple-${json_tuple_mm}-${json_tuple_mode}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DLLVM_LIB=${defaultlib_collector_llvm_lib}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         "-DOPT=${defaultlib_collector_opt}"
+                         "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
+        set_tests_properties(test-${json_tuple_mode}-${json_tuple_mm}-defaultlib-json-tuple-in-union PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    endforeach()
+endforeach()
+
+# A `for await` left early closes a generator typed AsyncGenerator<T>, or given as an AsyncIterable<T> (#2671).
+foreach(await_closes_mm gc rc own)
+    foreach(await_closes_mode jit compile)
+        add_test(NAME test-${await_closes_mode}-${await_closes_mm}-defaultlib-for-await-typed-closes
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DMODE=${await_closes_mode}"
+                         "-DMM=${await_closes_mm}"
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DTSLANG_BIN=${CMAKE_BINARY_DIR}/bin"
+                         "-DTEST=${CMAKE_CURRENT_SOURCE_DIR}/defaultlib/for_await_typed_closes.ts"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/await-closes-${await_closes_mm}-${await_closes_mode}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DLLVM_LIB=${defaultlib_collector_llvm_lib}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         "-DOPT=${defaultlib_collector_opt}"
+                         "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
+        set_tests_properties(test-${await_closes_mode}-${await_closes_mm}-defaultlib-for-await-typed-closes PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    endforeach()
+endforeach()
+
 # An untyped callback in a generic function naming its type parameters (#1959).
 foreach(outer_tp_mm gc rc own)
     foreach(outer_tp_mode jit compile)
@@ -10947,7 +10989,7 @@ set(own_error_cases
     "own_err_borrow_bound_method|:25:11: error: '[^']*' borrows '[^']*' and cannot be stored, returned or captured"
     "own_err_borrow_catch_local|:28:13: error: '[^']*' borrows '[^']*' and cannot be stored, returned or captured"
     "own_err_borrow_finally_local|:27:13: error: '[^']*' borrows '[^']*' and cannot be stored, returned or captured"
-    "own_err_generator_closure_location|:9:26: error: closures that capture a variable are not supported by -mm=own here yet"
+    "own_err_generator_closure_location|:9:32: error: a closure that escapes owns what it captures, but -mm=own cannot move this variable into it"
     "own_err_borrow_derived_ref|:28:21: error: '[^']*' borrows '[^']*' but is used here after '[^']*' is released or overwritten"
     "own_err_const_alias_move|:12:5: error: '[^']*' borrows '[^']*' and cannot be assigned"
     "own_err_const_alias_field|:15:5: error: '[^']*' is moved here while '[^']*' borrows it"
@@ -12899,8 +12941,12 @@ if (NOT TSLANG_TEST_DEBUG_CRT_TREE)
 endif()
 # What an array's `length` written through any takes: a number of any kind, and what makes one, an object with a valueOf
 # too. Run against the real default library (whose Date is one), and its output compared.
-foreach(any_length_test any_array_length_kinds any_array_length_objects)
-foreach(any_length_mm gc rc none)
+# (also the ways a text is grown through the library's callbacks, #2665, and a Map of a Map, #2663, under own too)
+foreach(any_length_test any_array_length_kinds any_array_length_objects text_grown_ways text_grown_ways_own map_of_a_map)
+foreach(any_length_mm gc rc none own)
+    if(any_length_mm STREQUAL "own" AND NOT any_length_test MATCHES "_own$|^map_of")
+        continue()
+    endif()
     foreach(any_length_mode jit compile)
         add_test(NAME test-${any_length_mode}-${any_length_mm}-defaultlib-${any_length_test}
                  COMMAND ${CMAKE_COMMAND}
@@ -13106,6 +13152,28 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
                              "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
                              -P "${CMAKE_CURRENT_SOURCE_DIR}/sanitize-address.cmake")
             set_tests_properties(test-compile-${sanitize_model}-sanitize-address-returned-on-some-ways${debug_info} PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+        endforeach()
+        # a text grown in place, a spread's array, a captured variable of a try, what a const of a captured variable or of a tuple holds
+        foreach(grown_source 00text_grown_in_place 00spread_receiver_given_back 00captured_in_try 00text_kept_in_try 00const_of_captured 00const_of_replaced_tuple
+                00switch_case_loops 00generator_closures 00top_level_loops)
+            if(sanitize_model STREQUAL "own" AND grown_source MATCHES "const_of|switch_case|generator_closures")
+                continue()
+            endif()
+            string(REPLACE "_" "-" grown_name "${grown_source}")
+            foreach(grown_opt "" "-o3")
+                string(REPLACE "-o3" "--opt;--opt_level=3" grown_flags "${grown_opt}")
+                add_test(NAME test-compile-${sanitize_model}-sanitize-address-${grown_name}${grown_opt}
+                         COMMAND ${CMAKE_COMMAND}
+                                 "-DTSLANG=$<TARGET_FILE:tslang>"
+                                 "-DSOURCE=${PROJECT_SOURCE_DIR}/test/tester/tests/${grown_source}.ts"
+                                 "-DMODEL=${sanitize_model}"
+                                 "-DFLAGS=${grown_flags}"
+                                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/sanitize-address-${grown_name}${grown_opt}-${sanitize_model}"
+                                 "-DGC_LIB=${TEST_GC_LIBDIR}"
+                                 "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                                 -P "${CMAKE_CURRENT_SOURCE_DIR}/sanitize-address.cmake")
+                set_tests_properties(test-compile-${sanitize_model}-sanitize-address-${grown_name}${grown_opt} PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+            endforeach()
         endforeach()
         # what is thrown made a number, a string or an `any` first
         add_test(NAME test-compile-${sanitize_model}-sanitize-address-throw-number-kinds
@@ -13679,6 +13747,31 @@ endforeach()
 foreach(mm gc rc none own)
     tslang_add_test(NAME test-jit-00callback_captures_throws-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00callback_captures_throws.ts")
     tslang_add_test(NAME test-compile-00callback_captures_throws-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00callback_captures_throws.ts")
+endforeach()
+# What a const holds when the place it was read from is given something else: a tuple's (#2660), a captured variable's
+# (#2666); an any and a boolean added (#2661). Own refuses the borrows, and a read of an any's key.
+foreach(held_test 00const_of_replaced_tuple 00const_of_captured 00any_plus_kinds)
+foreach(mm gc rc none)
+    tslang_add_test(NAME test-jit-${held_test}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${held_test}.ts")
+    tslang_add_test(NAME test-compile-${held_test}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${held_test}.ts")
+endforeach()
+endforeach()
+# A nested function reads a const declared after it (#2662), a text is grown in place (#2665), a spread's array is given
+# back (#2664), as is the cell of a captured variable of a try (#2667); a text kept in a try (#2669)
+# Fields and elements narrowed and then written (#2670, #2676), loops that close their iterator (#2671), types of a key (#2672-#2675)
+foreach(grown_test 00top_level_loops 00nested_function_later_const 00text_grown_in_place 00spread_receiver_given_back 00captured_in_try 00text_kept_in_try
+        00narrowed_place_written 00key_and_parameter_types 00for_await_closes)
+foreach(mm gc rc none own)
+    tslang_add_test(NAME test-jit-${grown_test}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${grown_test}.ts")
+    tslang_add_test(NAME test-compile-${grown_test}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${grown_test}.ts")
+endforeach()
+endforeach()
+# (closures that keep a turn's own variable: a loop in a switch's case (#2681), and in a generator (#2682); -mm=own refuses them)
+foreach(grown_test 00for_await_own_iterator 00returned_arrow_typed 00switch_case_loops 00generator_closures)
+foreach(mm gc rc none)
+    tslang_add_test(NAME test-jit-${grown_test}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${grown_test}.ts")
+    tslang_add_test(NAME test-compile-${grown_test}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${grown_test}.ts")
+endforeach()
 endforeach()
 # ...and a local that some of the ways out only return, or yield (#2643)
 foreach(mm gc rc none own)

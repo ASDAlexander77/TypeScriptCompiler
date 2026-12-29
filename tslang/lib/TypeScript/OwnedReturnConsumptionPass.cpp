@@ -516,9 +516,10 @@ class OwnedReturnConsumptionPass
     // ...or a tuple literal built in place (`[["a" + i, 1]]`, `new Map([["a" + i, 1]])`): a local nothing releases,
     // filled field by field, read whole once into this literal (and the retain the literal took of it). Each field
     // that owns memory is given a new value no one else keeps (`"a" + i`) or a string constant, so the tuple is a
-    // new value moved in as `[mk(i)]` is, and goes with the literal. Before, the literal looked as if it borrowed the
+    // new value moved in as `[mk(i)]` is, and goes with the literal. (`taker`: the literal, or the push of a spread
+    // literal's item, `[["a" + i, 1], ...x]`.) Before, the literal looked as if it borrowed the
     // tuple, was given back by nothing, and each call leaked it and what its fields held.
-    static bool isInPlaceTupleLiteral(MLIRTypeHelper &mth, mlir_ts::CreateArrayOp arrayOp, mlir::Value element,
+    static bool isInPlaceTupleLiteral(MLIRTypeHelper &mth, mlir::Operation *taker, mlir::Value element,
                                       bool givenToCall = false)
     {
         // (a tuple's fields have no names; an object literal's do, and is a record of its own: classifyRecords. In a
@@ -531,14 +532,14 @@ class OwnedReturnConsumptionPass
                 return field.id && (!givenToCall || mth.isAnyFunctionType(field.type) ||
                                     mlir::isa<mlir_ts::ClassType>(field.type));
             }) ||
-            llvm::count(arrayOp->getOperands(), element) != 1)
+            llvm::count(taker->getOperands(), element) != 1)
         {
             return false;
         }
 
         auto onlyThisLiteral = llvm::all_of(element.getUsers(), [&](mlir::Operation *user) {
-            return user == arrayOp.getOperation() ||
-                   (mlir::isa<mlir_ts::RetainOp>(user) && user->getBlock() == arrayOp->getBlock() && user->isBeforeInBlock(arrayOp));
+            return user == taker ||
+                   (mlir::isa<mlir_ts::RetainOp>(user) && user->getBlock() == taker->getBlock() && user->isBeforeInBlock(taker));
         });
         if (!onlyThisLiteral)
         {
@@ -547,7 +548,7 @@ class OwnedReturnConsumptionPass
 
         // a new value, or a string constant: nothing else owns either
         auto isNewField = [&](mlir::Value stored) {
-            if (!mth.ownsHeapMemory(arrayOp->getLoc(), stored.getType()))
+            if (!mth.ownsHeapMemory(taker->getLoc(), stored.getType()))
             {
                 return true;
             }
@@ -579,7 +580,7 @@ class OwnedReturnConsumptionPass
         // `["a", 1]` of values only: one `ts.CreateTuple`
         if (auto createTupleOp = element.getDefiningOp<mlir_ts::CreateTupleOp>())
         {
-            return createTupleOp->getBlock() == arrayOp->getBlock() && llvm::all_of(createTupleOp->getOperands(), isNewField);
+            return createTupleOp->getBlock() == taker->getBlock() && llvm::all_of(createTupleOp->getOperands(), isNewField);
         }
 
         auto loadOp = element.getDefiningOp<mlir_ts::LoadOp>();
@@ -598,7 +599,7 @@ class OwnedReturnConsumptionPass
                    }
 
                    auto fieldOp = mlir::dyn_cast<mlir_ts::PropertyRefOp>(varUser);
-                   return fieldOp && fieldOp->getBlock() == arrayOp->getBlock() && fieldOp->isBeforeInBlock(loadOp) &&
+                   return fieldOp && fieldOp->getBlock() == taker->getBlock() && fieldOp->isBeforeInBlock(loadOp) &&
                           llvm::all_of(fieldOp->getUsers(), [&](mlir::Operation *fieldUser) {
                               if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(fieldUser))
                               {
@@ -877,6 +878,37 @@ class OwnedReturnConsumptionPass
             return itemOp && itemOp->hasAttr(OWNED_RESULT_ATTR_NAME) && itemOp->hasAttr(OWNED_RESULT_CONSUMED_ATTR_NAME);
         };
 
+        // The value a step of an iterator gives (`[...map].map(f)`: a `[key, value]`), read out of the step's result, which
+        // the loop's variable owns, for the push alone: the inference takes it out of there and moves it in, as it does
+        // into a local's array. Not known here, the array was given back by nothing, and what it held with it (#2664)
+        auto takenOut = [](mlir_ts::ArrayPushOp pushOp, mlir::Value item) {
+            auto itemLoad = item.getDefiningOp<mlir_ts::LoadOp>();
+            auto fieldRef = itemLoad ? itemLoad.getReference().getDefiningOp<mlir_ts::PropertyRefOp>() : mlir_ts::PropertyRefOp();
+            auto step = fieldRef ? fieldRef.getObjectRef().getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
+            if (!step || !step->hasAttr(OWNED_LOCAL_ATTR_NAME) || step.getCaptured().value_or(false) ||
+                !mlir::isa<mlir_ts::TupleType>(item.getType()) || itemLoad->getBlock() != pushOp->getBlock())
+            {
+                return false;
+            }
+
+            auto retained = false;
+            for (auto *user : item.getUsers())
+            {
+                if (mlir::isa<mlir_ts::RetainOp>(user) && !retained && user->getBlock() == pushOp->getBlock() && user->isBeforeInBlock(pushOp))
+                {
+                    retained = true;
+                }
+                else if (user != pushOp.getOperation())
+                {
+                    return false;
+                }
+            }
+
+            return retained && llvm::count(pushOp.getItems(), item) == 1;
+        };
+
+        // (a tuple literal among the items, `[["a" + i, 1], ...x]`, moves in whole as it does into a literal with no
+        // spread in it: before, one kept the whole array from being given back)
         for (auto pushOp : pushes)
         {
             for (auto item : pushOp.getItems())
@@ -884,7 +916,8 @@ class OwnedReturnConsumptionPass
                 // (an `any` box is copied as text is - `x.x(...args)` of `args: any[]`: isCopyableValue. Refused, the
                 // spread array leaked each call)
                 if (mth.ownsHeapMemory(pushOp->getLoc(), item.getType()) && !movedIn(item) && !isBorrowedText(item) &&
-                    !own_facts::isCopyableValue(item.getType()))
+                    !own_facts::isCopyableValue(item.getType()) && !takenOut(pushOp, item) &&
+                    !isInPlaceTupleLiteral(mth, pushOp, item))
                 {
                     return false;
                 }
@@ -896,8 +929,22 @@ class OwnedReturnConsumptionPass
             for (auto &operand : pushOp->getOpOperands())
             {
                 auto item = operand.get();
-                if (operand.getOperandNumber() == 0 || !mth.ownsHeapMemory(pushOp->getLoc(), item.getType()) || movedIn(item))
+                if (operand.getOperandNumber() == 0 || !mth.ownsHeapMemory(pushOp->getLoc(), item.getType()) || movedIn(item) ||
+                    (!isBorrowedText(item) && takenOut(pushOp, item)))
                 {
+                    continue;
+                }
+
+                if (isInPlaceTupleLiteral(mth, pushOp, item))
+                {
+                    for (auto *user : llvm::make_early_inc_range(item.getUsers()))
+                    {
+                        if (mlir::isa<mlir_ts::RetainOp>(user))
+                        {
+                            user->erase();
+                        }
+                    }
+
                     continue;
                 }
 

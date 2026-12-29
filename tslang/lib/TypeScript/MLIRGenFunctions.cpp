@@ -2656,15 +2656,23 @@ namespace mlirgen
 
         NodeArray<Statement> resume;
         resume.push_back(assign(thisProp(GENERATOR_MODE_NAME), number("3")));
-        resume.push_back(nf.createExpressionStatement(
-            nf.createCallExpression(thisProp(ITERATOR_NEXT), undefined, NodeArray<Expression>())));
+        // (an async generator's next() is awaited, in an async close(), #2671)
+        auto isAsync = hasModifier(functionLikeDeclarationBaseAST, SyntaxKind::AsyncKeyword);
+        auto toTheEnd = nf.createCallExpression(thisProp(ITERATOR_NEXT), undefined, NodeArray<Expression>());
+        resume.push_back(nf.createExpressionStatement(isAsync ? (Expression)nf.createAwaitExpression(toTheEnd) : (Expression)toTheEnd));
 
         NodeArray<Statement> statements;
         statements.push_back(nf.createIfStatement(
             nf.createBinaryExpression(thisProp(GENERATOR_STEP), nf.createToken(SyntaxKind::GreaterThanToken), number("0")),
             nf.createBlock(resume, false), undefined));
         statements.push_back(assign(thisProp(GENERATOR_STEP), nf.createPrefixUnaryExpression(SyntaxKind::MinusToken, number("1"))));
-        auto method = nf.createMethodDeclaration(undefined, undefined, nf.createIdentifier(S(GENERATOR_CLOSE_NAME)), undefined,
+        NodeArray<ModifierLike> modifiers;
+        if (isAsync)
+        {
+            modifiers.push_back(nf.createToken(SyntaxKind::AsyncKeyword));
+        }
+
+        auto method = nf.createMethodDeclaration(modifiers, undefined, nf.createIdentifier(S(GENERATOR_CLOSE_NAME)), undefined,
                                                  undefined, NodeArray<ParameterDeclaration>(),
                                                  nf.createToken(SyntaxKind::VoidKeyword).as<TypeNode>(),
                                                  nf.createBlock(statements, /*multiLine*/ false));
@@ -3171,7 +3179,7 @@ namespace mlirgen
                 }
             }
         }
-        // ...and an async one (`async function* g(): AsyncGenerator<number> { yield 1; }`): next() only, its
+        // ...and an async one (`async function* g(): AsyncGenerator<number> { yield 1; }`): next()'s
         // result typed by T, as above (TSLANG 166; it was "can't assign '() => {value:s32, ...}'")
         else if (auto declaredType = functionLikeDeclarationBaseAST->type;
                  declaredType && declaredType == SyntaxKind::TypeReference && hasModifier(functionLikeDeclarationBaseAST, SyntaxKind::AsyncKeyword))
@@ -3183,6 +3191,13 @@ namespace mlirgen
                 if (typeName == "AsyncGenerator" || typeName == "AsyncIterator" || typeName == "AsyncIterable" ||
                     typeName == "AsyncIterableIterator")
                 {
+                    // (a `for await` left early calls its return(), #2671; under -mm=own its close())
+                    if (compileOptions.memoryModel != MemoryModelOwn)
+                    {
+                        resumableYieldType = typeReference->typeArguments.front();
+                        optionalReturnValue = true;
+                    }
+
                     NodeArray<TypeElement> members;
                     members.push_back(nf.createPropertySignature(undefined, nf.createIdentifier(S("value")), undefined,
                                                                  typeReference->typeArguments.front()));
@@ -3315,8 +3330,7 @@ namespace mlirgen
             }
         }
 
-        if (compileOptions.memoryModel == MemoryModelOwn && functionLikeDeclarationBaseAST->body
-            && !hasModifier(functionLikeDeclarationBaseAST, SyntaxKind::AsyncKeyword))
+        if (compileOptions.memoryModel == MemoryModelOwn && functionLikeDeclarationBaseAST->body)
         {
             addGeneratorCloseMethod(nf, functionLikeDeclarationBaseAST, generatorObjectProperties);
         }

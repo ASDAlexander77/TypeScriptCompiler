@@ -1,5 +1,43 @@
 # What's new
 
+- **A field narrowed by a test and then given another value is read as what it holds**: `if (typeof o.p === "string") {
+  o.p = 5; print(o.p); }` crashed, the number taken for the address of a text; the same for a write in a branch or a loop,
+  and for one of `o` (#2670). After `if (this.p === null) { this.p = make(); this.p.x }` it is narrowed to what it was given.
+- **A closure made in a loop inside a `switch`'s case has the variables of its own turn**: `case 1: for (const x of [4, 5, 6])
+  fs.push(() => x);` gave `6,6,6` (#2681). The same in a generator, for a variable that is not assigned again (#2682).
+- An element of a tuple or an array is narrowed by a test, as a field is: `if (t[1] !== null) t[1][0]` (#2676). A test of `a.b?.c` or `a.b!.c` narrows
+  `a.b.c` (#2679).
+- **A `for await` left early closes its iterator**, and so does a `for...of` whose body awaits: the `finally` of a
+  generator did not run (#2671).
+- `Parameters<E[K]>` as the type of a parameter of `f<K extends keyof E>` compiles, and so does any conditional type of
+  `E[K]`; `f("add", [1, text])` takes the literal for a tuple (#2673).
+- `values[c as "M"]` reads the field `c` names, not always `M` (#2672).
+- `(c: string): Parser => (s, i) => cond ? { ok: true, v: c } : { ok: false }` types the arrow by `Parser` when it captures
+  too (#2674).
+- `Array.isArray(x)` of a `number | [string, number]` tells the tuple, and `JSON.parse(text) as number | [string, number]`
+  reads it (#2675, #2677).
+- **`-mm=rc`: a `const` given the value of a captured variable holds it** when the variable is given another value
+  (`x => { const held = c; c = make(); use(held); }`): it read freed memory. A text did under `-mm=own` too (#2666).
+- `const t = h[0]; h[0] = h[1]; t[1]`, where `h` is an array of tuples: `t` keeps the tuple it was given. It read the one
+  written into the element after it, under gc and none; a tuple in a field the same (#2660).
+- **A text added to through a function is grown in place under `-mm=rc` and `-mm=own`**, as under gc, when nothing else
+  holds it: `parts.reduce((s, x) => s + x, "")` and `parts.forEach(x => { s += x; })` copied the whole text for each piece.
+  64,000 pieces: 90 ms -> 0.6 (Node 1.9) (#2665). In a program with more than four functions of the type `reduce` is given,
+  each step still copies.
+- `-mm=own`: `[...map].map(([k, v]) => k + v)` gives the array it made back, with what it holds; `Object.fromEntries(map)`
+  too (#2664), and `f([["a" + i, i], ...pairs])` (#2668).
+- **`-mm=rc`, `-mm=own`: a variable of a `try`, a `catch` or a `finally` that a closure captures** gives its cell back:
+  13 bytes leaked each time the block ran, and on Linux for one declared in front of a typed catch too (#2667). The same of a
+  `switch`, left by a case before the one that declares it (#2680).
+- `-mm=own`: `const before = text; for (...) text = text + "z"; print(before)` compiles inside a `try` as it does outside
+  one (#2669).
+- `new Map(otherMap)` and `new Set(otherSet)` compile (#2663).
+- `-mm=rc`, `-mm=own`: a `for` at the top level of a program gives back what its variables held; it leaked a value each turn
+  (#2685). `-mm=rc`: a generator can yield closures that keep different things, `yield () => a; yield () => b[0];`: releasing
+  them crashed or leaked (#2684).
+- A function declared in another one reads a `const` declared after it (#2662); in a nested block one, an arrow function too,
+  does as well (#2683).
+- `anyValue + true` is a text or a number, as in JavaScript: it was NaN, or an error (#2661).
 - A static field with a written type whose initializer calls what is declared after it (`static value: number = C.make();
   static make() { ... }`) is set: it stayed 0, and the call did not run (#2656).
 - `--emit=jit -mm=own`: the warnings of a file that imports a module not in the JIT cache yet are printed (#2657).

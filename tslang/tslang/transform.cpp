@@ -79,6 +79,7 @@
 #include "TypeScript/Pass/CarriedBoxPass.h"
 #include "TypeScript/Pass/CarriedFieldPass.h"
 #include "TypeScript/Pass/CarriedTextPass.h"
+#include "TypeScript/Pass/GrownTextPass.h"
 #include "TypeScript/Pass/IntegerSumPass.h"
 #include "TypeScript/Pass/WholeAddendPass.h"
 #include "TypeScript/Pass/CarriedSelectPass.h"
@@ -1908,6 +1909,10 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
             if (collected)
             {
                 fpm.addPass(ts::CarriedTextPass());
+            }
+            else if (counted || owned)
+            {
+                fpm.addPass(ts::GrownTextPass(counted ? 1 : 0));
             }
 
             fpm.addPass(UnfoldSelectOverPhiPass());

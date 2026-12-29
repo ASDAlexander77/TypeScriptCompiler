@@ -1,4 +1,5 @@
 #include "TypeScript/Pass/CarriedTextPass.h"
+#include "TypeScript/Pass/TextCopies.h"
 
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
@@ -55,40 +56,11 @@ struct Append
     bool changed = false;
 };
 
-// the operands of a copy: to, from, how many bytes (an operand's index)
-struct Copy
-{
-    unsigned to;
-    unsigned from;
-    unsigned count;
-};
+using Copy = ts::TextCopy;
 
 std::optional<Copy> copyOf(const CallBase *call)
 {
-    if (isa<MemCpyInst>(call) || isa<MemMoveInst>(call))
-    {
-        return Copy{0, 1, 2};
-    }
-
-    auto *callee = call->getCalledFunction();
-    if (!callee)
-    {
-        return std::nullopt;
-    }
-
-    // errno_t memcpy_s(void *dest, size_t destSize, const void *src, size_t count)
-    if (callee->getName() == "memcpy_s" && call->arg_size() == 4)
-    {
-        return Copy{0, 2, 3};
-    }
-
-    // void *__memcpy_chk(void *dest, const void *src, size_t count, size_t destSize)
-    if (callee->getName() == "__memcpy_chk" && call->arg_size() == 4)
-    {
-        return Copy{0, 1, 2};
-    }
-
-    return std::nullopt;
+    return ts::textCopyOf(call);
 }
 
 std::optional<int64_t> constantOffset(const DataLayout &layout, GetElementPtrInst *address)

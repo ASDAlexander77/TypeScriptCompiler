@@ -411,6 +411,7 @@ namespace mlirgen
         }
 
         genContext.ownedVars->push_back(variableDeclarationInfo.storage);
+        stampListed(variableDeclarationInfo.storage);
     }
 
     // A local that owns nothing still has to be listed, because it may yet become a cell.
@@ -420,19 +421,17 @@ namespace mlirgen
     // after both, so that is where the question can be answered - all this does is make sure the
     // slot is there to be asked about. Nothing is emitted for one that never becomes a cell.
     //
-    // Two exclusions, and both are about where the release would land rather than about the
-    // variable. A declaration directly inside a try body has its release repeated in the
-    // cleanup region, which cannot see storage declared in the body - localTakesOwnership pairs
-    // its own answer with hoisting for exactly that reason, and hoisting every local of every
-    // try body is not a trade this makes. A catch or finally clause is excluded on the same
-    // terms takeOwnershipOfLocal excludes it. A captured variable declared in either keeps
-    // leaking its cell.
+    // One exclusion, about where the release would land rather than about the variable: a
+    // declaration directly inside a try body has its release repeated in the cleanup region,
+    // which cannot see storage declared in the body. One a closure names was hoisted in front of
+    // the TryOp (isHoistedInFrontOfTry); one that was not never becomes a cell.
     void MLIRGenImpl::trackPossibleCell(struct VariableDeclarationInfo &variableDeclarationInfo,
                                         const GenContext &genContext)
     {
-        if (genContext.ownedVars == nullptr || genContext.allocateScopeOwnedVarsOutsideOfOperation ||
+        if (genContext.ownedVars == nullptr ||
+            (!variableDeclarationInfo.allocateOutsideOfOperation && isInHoistingTryBody(genContext)) ||
             variableDeclarationInfo.isGlobal || variableDeclarationInfo.deleted ||
-            variableDeclarationInfo.allocateInContextThis || blockIsInsideCatchOrFinally())
+            variableDeclarationInfo.allocateInContextThis)
         {
             return;
         }
@@ -443,6 +442,7 @@ namespace mlirgen
         }
 
         genContext.ownedVars->push_back(variableDeclarationInfo.storage);
+        stampListed(variableDeclarationInfo.storage);
     }
 
     mlir::Type MLIRGenImpl::registerVariable(mlir::Location location, StringRef name, bool isFullName, VariableClass varClass,
@@ -451,6 +451,9 @@ namespace mlirgen
         struct VariableDeclarationInfo variableDeclarationInfo(
             compileOptions, func, [this](StringRef name) { return getGlobalsFullNamespaceName(name); });
         variableDeclarationInfo.classRefused = &anySharedElementsRefused;
+        variableDeclarationInfo.writesThroughName = [&](StringRef constName) {
+            return writesThroughConst(genContext.funcOp ? Node(genContext.functionBody) : Node(), constName);
+        };
 
         variableDeclarationInfo.detectFlags(isFullName, varClass, forceLocalVar, genContext);
         variableDeclarationInfo.setName(name);
@@ -599,6 +602,25 @@ namespace mlirgen
         takeOwnershipOfLocal(location, variableDeclarationInfo, genContext);
 
         auto varDecl = variableDeclarationInfo.createVariableDeclaration(location, genContext);
+
+        // A generator's variable is one field for all turns of a loop, and the closures made in the loop borrowed that field:
+        // each saw the last turn's value (`for (const x of a) fs.push(() => x)`, #2682). One that nothing changes once it is
+        // made is copied into the closure instead. (Not a value a closure could change in place, a tuple or a @value class's;
+        // -mm=own copies only what has no owner)
+        if (varDecl->getGeneratorField() && varDecl->getCaptureByReference() && !variableDeclarationInfo.needsIdentityStorage)
+        {
+            auto type = mth.stripOptionalType(varDecl->getType());
+            auto unionType = dyn_cast<mlir_ts::UnionType>(type);
+            auto types = unionType ? unionType.getTypes() : llvm::ArrayRef<mlir::Type>(type);
+            auto changedInPlace = llvm::any_of(types, llvm::IsaPred<mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::ValueType,
+                                                                    mlir_ts::ConstArrayType, mlir_ts::ConstArrayValueType>);
+            if (!changedInPlace
+                && (compileOptions.memoryModel != MemoryModelOwn || !mth.ownsHeapMemory(location, varDecl->getType()))
+                && generatorClosuresSeeOneValue(genContext.functionBody, variableDeclarationInfo.variableName.str()))
+            {
+                varDecl->setCaptureByValue();
+            }
+        }
         varDecl->functionName = declaredConstFunction.name;
         varDecl->functionLength = declaredConstFunction.length;
         varDecl->rejectedPromise = !declaredRejectedPromise.empty() && declaredRejectedPromise == variableDeclarationInfo.variableName;
@@ -3741,6 +3763,114 @@ namespace mlirgen
         }
     }
 
+    // `name[0] = v`, `name.p.x++`, `[name[0], other] = ...`: does `scope`, a function or with none the file, write a part
+    // of what `name` holds, at any depth. By name: another variable of that name counts
+    bool MLIRGenImpl::writesThroughConst(Node scope, StringRef name)
+    {
+        auto written = false;
+        // `const t = h[0]; h[0][1] = v;`: written through the place `t` was read from, which `t` is another name of
+        SmallVector<Expression, 2> readFrom;
+        auto isPartOfName = [&](Node place) {
+            auto inside = false;
+            while (place)
+            {
+                if (inside && llvm::any_of(readFrom, [&](Expression from) { return isSamePlaceExpression(from, place.as<Expression>()); }))
+                {
+                    return true;
+                }
+
+                if (place == SyntaxKind::ParenthesizedExpression)
+                {
+                    place = place.as<ParenthesizedExpression>()->expression;
+                }
+                else if (place == SyntaxKind::NonNullExpression)
+                {
+                    place = place.as<NonNullExpression>()->expression;
+                }
+                else if (place == SyntaxKind::PropertyAccessExpression)
+                {
+                    place = place.as<PropertyAccessExpression>()->expression;
+                    inside = true;
+                }
+                else if (place == SyntaxKind::ElementAccessExpression)
+                {
+                    place = place.as<ElementAccessExpression>()->expression;
+                    inside = true;
+                }
+                else
+                {
+                    break;
+                }
+            }
+
+            return inside && place == SyntaxKind::Identifier && MLIRHelper::getName(place.as<Identifier>()) == name;
+        };
+
+        auto check = [&](Node node) {
+            if (written)
+            {
+                return false;
+            }
+
+            if (node == SyntaxKind::BinaryExpression)
+            {
+                auto binary = node.as<BinaryExpression>();
+                SyntaxKind op = binary->operatorToken;
+                if (op >= SyntaxKind::FirstAssignment && op <= SyntaxKind::LastAssignment)
+                {
+                    // (a destructuring's targets are inside its pattern)
+                    ts::visitPreorder(binary->left, [&](Node target) {
+                        written = written || isPartOfName(target);
+                        return !written;
+                    });
+                }
+            }
+            else if (node == SyntaxKind::PrefixUnaryExpression)
+            {
+                auto unary = node.as<PrefixUnaryExpression>();
+                written = (unary->_operator == SyntaxKind::PlusPlusToken || unary->_operator == SyntaxKind::MinusMinusToken)
+                          && isPartOfName(unary->operand);
+            }
+            else if (node == SyntaxKind::PostfixUnaryExpression)
+            {
+                written = isPartOfName(node.as<PostfixUnaryExpression>()->operand);
+            }
+
+            return !written;
+        };
+
+        auto visitAll = [&](llvm::function_ref<bool(Node)> visitNode) {
+            if (scope)
+            {
+                ts::visitPreorder(scope, visitNode);
+            }
+            else if (sourceFile)
+            {
+                for (auto statement : sourceFile->statements)
+                {
+                    ts::visitPreorder(statement, visitNode);
+                }
+            }
+        };
+
+        visitAll([&](Node node) {
+            if (node == SyntaxKind::VariableDeclaration)
+            {
+                auto declaration = node.as<VariableDeclaration>();
+                if (declaration->name == SyntaxKind::Identifier && MLIRHelper::getName(declaration->name.as<Identifier>()) == name
+                    && (declaration->initializer == SyntaxKind::ElementAccessExpression
+                        || declaration->initializer == SyntaxKind::PropertyAccessExpression))
+                {
+                    readFrom.push_back(declaration->initializer);
+                }
+            }
+
+            return true;
+        });
+        visitAll(check);
+        return written;
+    }
+
     // Whether `scope`, the function (or the file) declaring `name`, writes a field or an element of it
     // (addNamesWritten) and never assigns `name` itself
     bool MLIRGenImpl::constLiteralFieldsWritten(Node scope, StringRef name)
@@ -4547,6 +4677,61 @@ namespace mlirgen
                         }
                     });
                     names.visit(statements[namesGathered]);
+
+                    // (a visitor walks what is inside the node it is given: a function declared by the statement itself
+                    // was not seen, `function f() { return n; } const n = 1;` was "can't resolve name: n", #2662. Only
+                    // what it reads of the outside: a name it declares, or a property's, is none of this body's)
+                    if (statements[namesGathered] == SyntaxKind::FunctionDeclaration)
+                    {
+                        std::unordered_set<std::wstring> read;
+                        std::unordered_set<std::wstring> declared;
+                        std::unordered_set<int> propertyNames;
+                        auto addDeclared = [&](Node name) {
+                            ts::visitPreorder(name, [&](Node inner) {
+                                if (inner == SyntaxKind::Identifier)
+                                {
+                                    declared.insert(inner.as<Identifier>()->escapedText);
+                                }
+
+                                return true;
+                            });
+                        };
+                        ts::visitPreorder(Node(statements[namesGathered]), [&](Node node) {
+                            if (node == SyntaxKind::Identifier)
+                            {
+                                if (!propertyNames.count(node->pos.pos))
+                                {
+                                    read.insert(node.as<Identifier>()->escapedText);
+                                }
+                            }
+                            else if (node == SyntaxKind::PropertyAccessExpression)
+                            {
+                                propertyNames.insert(node.as<PropertyAccessExpression>()->name->pos.pos);
+                            }
+                            else if (node == SyntaxKind::PropertyAssignment)
+                            {
+                                propertyNames.insert(node.as<PropertyAssignment>()->name->pos.pos);
+                            }
+                            else if (node == SyntaxKind::Parameter && node.as<ParameterDeclaration>()->name == SyntaxKind::Identifier)
+                            {
+                                addDeclared(node.as<ParameterDeclaration>()->name);
+                            }
+                            else if (node == SyntaxKind::VariableDeclaration
+                                     && node.as<VariableDeclaration>()->name == SyntaxKind::Identifier)
+                            {
+                                addDeclared(node.as<VariableDeclaration>()->name);
+                            }
+
+                            return true;
+                        });
+                        for (auto &name : read)
+                        {
+                            if (!declared.count(name))
+                            {
+                                namesInFunctionsBefore.insert(name);
+                            }
+                        }
+                    }
                 }
             };
 

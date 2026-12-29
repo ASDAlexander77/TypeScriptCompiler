@@ -35,6 +35,10 @@
 // ...and on one made for a local that owns nothing, listed only because a closure written later may capture
 // it (trackPossibleCell): it is the cell's release if one does, and is dropped if none does.
 #define POSSIBLE_CELL_RELEASE_ATTR_NAME "__possible_cell_release"
+// while a function is generated: a TryOp's number; the number of the TryOp a local was hoisted in front of, or that an exit
+// leaves, and when (MLIRGenImpl::markEarlyExit)
+#define TRY_NUMBER_ATTR_NAME "__try_number"
+#define TRY_MOMENT_ATTR_NAME "__try_moment"
 
 // Marks a variable's storage (its ts.Variable, or its ts.Global) whose type was inferred from an
 // integer literal - `let s = 0` is an s32 - so that storing a fraction into it can be warned about.

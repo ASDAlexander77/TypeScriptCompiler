@@ -929,6 +929,7 @@ namespace mlirgen
         carryGenContext.isLoopBodyScope = false;
         carryGenContext.labelledScopeLabel.clear();
         carryGenContext.isSwitchScope = false;
+        endSwitchHoisting(carryGenContext);
         carryGenContext.isUnwindCleanupScope = false;
         carryGenContext.isLoop = false;
         auto carryUsingVars = std::make_unique<SmallVector<ts::VariableDeclarationDOM::TypePtr>>();
@@ -2123,6 +2124,13 @@ namespace mlirgen
                                     computedType ? computedType : computed.value.getType(), genContext);
         }
 
+        if (saveResult && computed.value)
+        {
+            auto safeCastOp = leftExpressionValue.getDefiningOp<mlir_ts::SafeCastOp>();
+            renarrowPlaceAfterAssignment(leftExpression, safeCastOp ? safeCastOp.getValue().getType() : leftExpressionValue.getType(),
+                                         computedType ? computedType : computed.value.getType(), genContext);
+        }
+
         return computed;
     }
 
@@ -2447,7 +2455,22 @@ namespace mlirgen
         auto numberIsLeft = false;
         if (opCode == SyntaxKind::PlusToken && leftExpressionValue && rightExpressionValue)
         {
-            auto isNumber = [&](mlir::Type type) { return mth.isNumericType(mth.stripLiteralType(type)); };
+            // (a boolean is one in arithmetic: `e.message + true` was NaN, or refused where a string is asked, #2661. A null and
+            // an undefined go the way of two `any`s, below)
+            auto isNumber = [&](mlir::Type type) {
+                type = mth.stripLiteralType(type);
+                return mth.isNumericType(type) || isa<mlir_ts::BooleanType>(type);
+            };
+            for (auto [one, other] : {std::pair(&leftExpressionValue, &rightExpressionValue),
+                                      std::pair(&rightExpressionValue, &leftExpressionValue)})
+            {
+                if (isa<mlir_ts::AnyType>((*one).getType()) && isa<mlir_ts::NullType, mlir_ts::UndefinedType>((*other).getType()))
+                {
+                    CAST_A(otherAny, location, getAnyType(), *other, genContext);
+                    *other = otherAny;
+                }
+            }
+
             if (isa<mlir_ts::AnyType>(leftExpressionValue.getType()) && isNumber(rightExpressionValue.getType()))
             {
                 writtenNumber = rightExpressionValue;
@@ -3023,7 +3046,7 @@ namespace mlirgen
             return *entry;
         }
 
-        auto propAccessStrRef = mlir::StringRef(print(propertyAccessExpression)).copy(stringAllocator);
+        auto propAccessStrRef = mlir::StringRef(placeOf(propertyAccessExpression)).copy(stringAllocator);
 
         auto isConditional = propertyAccessExpression->questionDotToken && !optionalChainPresent.contains(optionalChainKey(expression));
         auto fieldResult = mlirGenPropertyAccessExpression(location, expressionValue, namePtr, isConditional, genContext);
@@ -3067,6 +3090,41 @@ namespace mlirgen
     }
 
     ValueOrLogicalResult MLIRGenImpl::mlirGen(ElementAccessExpression elementAccessExpression, const GenContext &genContext)
+    {
+        auto elementResult = mlirGenUnnarrowedElementAccess(elementAccessExpression, genContext);
+        if (elementResult.failed_or_no_value() || narrowedPlaces.empty()
+            || elementAccessExpression->argumentExpression != SyntaxKind::NumericLiteral
+            || !isNarrowableReference(elementAccessExpression))
+        {
+            return elementResult;
+        }
+
+        // a narrowed element of a tuple: read as it is now, cast to the type the test narrowed it to, as a field is
+        auto place = placeOf(elementAccessExpression);
+        auto places = narrowedPlaces.find(StringRef(place).take_until([](char c) { return StringRef(".[?!").contains(c); }));
+        if (places == narrowedPlaces.end() || llvm::none_of(places->second, [&](auto &known) { return known.first == place; }))
+        {
+            return elementResult;
+        }
+
+        auto elementValue = V(elementResult);
+        auto safeType = safeTypesMap.lookup({evaluate(elementAccessExpression->expression, genContext), StringRef(place)});
+        if (!safeType || safeType == elementValue.getType())
+        {
+            return elementResult;
+        }
+
+        auto location = loc(elementAccessExpression);
+        auto castValue = castToNarrowedType(location, elementValue, safeType, genContext);
+        if (!castValue)
+        {
+            return mlir::failure();
+        }
+
+        return V(builder.create<mlir_ts::SafeCastOp>(location, safeType, castValue, elementValue));
+    }
+
+    ValueOrLogicalResult MLIRGenImpl::mlirGenUnnarrowedElementAccess(ElementAccessExpression elementAccessExpression, const GenContext &genContext)
     {
         auto location = loc(elementAccessExpression);
 
@@ -10253,14 +10311,14 @@ namespace mlirgen
                 return mlirGen(call.as<CallExpression>(), genContext);
             }
 
-            // (and a class of the program that is iterable, #2177; a Set or a Map given has a constructor of its own)
+            // (and a class of the program that is iterable, #2177, and a Set or a Map: the library's constructors take an array,
+            // `new Map(otherMap)` was "cast from class type to array type", #2663)
             auto ofIterableClass = [&]() {
                 auto classType = argumentType ? dyn_cast<mlir_ts::ClassType>(argumentType) : mlir_ts::ClassType();
-                auto name = classType ? classType.getName().getValue() : StringRef();
                 // (and an object literal with a `[Symbol.iterator]`, or an iterator: `new Set(map.keys())`, #2250)
                 // (or a generator, `new Map(pairs())`, #2388)
                 auto isIterableObject = argumentType && isa<mlir_ts::ObjectType, mlir_ts::InterfaceType>(argumentType) && isIterable();
-                return isIterableObject || (classType && !name.starts_with("Set<") && !name.starts_with("Map<") && isIterable());
+                return isIterableObject || (classType && isIterable());
             };
             if (!isTypedArray && argumentType
                 && ((newClassName == "Set" && (isa<mlir_ts::StringType>(mth.stripLiteralType(argumentType))

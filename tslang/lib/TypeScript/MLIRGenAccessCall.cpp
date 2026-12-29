@@ -2301,6 +2301,46 @@ namespace mlirgen
         return unionType.getTypes().front();
     }
 
+    // `values[c as "M"]` of a `c` known at run time: the assertion is for the type checker, and the field read is the one
+    // `c` names, as in JavaScript (it was always `values.M`, #2672). It is one of the fields of the type of the one asserted
+    std::optional<ValueOrLogicalResult> MLIRGenImpl::mlirGenFieldOfAssertedKey(mlir::Location location, mlir::Value object,
+                                                                               mlir::Value key, const GenContext &genContext)
+    {
+        auto castOp = key.getDefiningOp<mlir_ts::CastOp>();
+        auto literal = dyn_cast<mlir::StringAttr>(mlir::cast<mlir_ts::LiteralType>(key.getType()).getValue());
+        if (!castOp || !literal || !isa<mlir_ts::StringType, mlir_ts::CharType>(castOp.getIn().getType()) ||
+            !isa<mlir_ts::ObjectType, mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::ClassType, mlir_ts::InterfaceType>(
+                object.getType()))
+        {
+            return std::nullopt;
+        }
+
+        SmallVector<std::string> fields, methods, names;
+        anyKeysOfType(object.getType(), fields, methods);
+        if (!llvm::is_contained(fields, literal.getValue()))
+        {
+            return std::nullopt;
+        }
+
+        auto fieldType = objectFieldType(object, literal.getValue().str(), genContext);
+        for (auto &name : fields)
+        {
+            if (name != literal.getValue() && fieldType && objectFieldType(object, name, genContext) == fieldType)
+            {
+                names.push_back(name);
+            }
+        }
+
+        if (names.empty())
+        {
+            return std::nullopt;
+        }
+
+        // (last: what a key that names none of them reads)
+        names.push_back(literal.getValue().str());
+        return mlirGenClassKeyRead(location, object, castOp.getIn(), names, genContext);
+    }
+
     ValueOrLogicalResult MLIRGenImpl::mlirGenElementAccess(mlir::Location location, mlir::Value expression, mlir::Value argumentExpression, bool isConditionalAccess, const GenContext &genContext)
     {
         auto arrayType = expression.getType();
@@ -2312,6 +2352,11 @@ namespace mlirgen
             literalType && isa<mlir_ts::SymbolType, mlir_ts::StringType>(literalType.getElementType())
             && !argumentExpression.getDefiningOp<mlir_ts::ConstantOp>())
         {
+            if (auto field = mlirGenFieldOfAssertedKey(location, expression, argumentExpression, genContext))
+            {
+                return *field;
+            }
+
             argumentExpression = builder.create<mlir_ts::ConstantOp>(location, literalType, literalType.getValue());
         }
 

@@ -1880,6 +1880,12 @@ namespace mlirgen
             case EmbeddedType::Parameters:
             {
                 LLVM_DEBUG(llvm::dbgs() << "\n!! ElementType Of: " << type;);
+                // `Parameters<E[K]>` where K is not known yet: neither are they (#2673). Taken for `never`
+                if (isa<mlir_ts::IndexAccessType>(type) && mth.isGenericType(type))
+                {
+                    return type;
+                }
+
                 auto retType = mth.getParamsTupleTypeFromFuncRef(type);
                 LLVM_DEBUG(llvm::dbgs() << " is " << retType << "\n";);
                 return retType;
@@ -2731,7 +2737,9 @@ namespace mlirgen
 
         LLVM_DEBUG(llvm::dbgs() << "\n!! condition type check: " << checkType << ", extends: " << extendsType << "\n";);
 
-        if (isa<mlir_ts::NamedGenericType>(checkType) || isa<mlir_ts::NamedGenericType>(extendsType))
+        // (`E[K]` of a K not known yet is generic too: it matched no pattern and was the false type, #2673)
+        if (isa<mlir_ts::NamedGenericType>(checkType) || isa<mlir_ts::NamedGenericType>(extendsType)
+            || (isa<mlir_ts::IndexAccessType>(checkType) && mth.isGenericType(checkType)))
         {
             // we do not need to resolve it, it is generic
             auto trueType = getType(conditionalTypeNode->trueType, condTypeGenContext);

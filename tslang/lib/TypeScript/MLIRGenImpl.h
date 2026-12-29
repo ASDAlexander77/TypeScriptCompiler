@@ -1074,8 +1074,7 @@ class MLIRGenImpl
     // A block there used to synthesize no TryOp of its own (mlirGen(Block)): `try { throw 1; }
     // catch (e: int) { using r = new Res(); }` once crashed the compiler with one. It no longer
     // does, and without one a `using` in a clause that threw was never disposed and the clause's
-    // heap locals leaked - so blocks there are wrapped like any other. What is left here is
-    // trackPossibleCell (a captured variable's cell).
+    // heap locals leaked - so blocks there are wrapped like any other.
     bool blockIsInsideCatchOrFinally()
     {
         auto *block = builder.getInsertionBlock();
@@ -2154,6 +2153,11 @@ class MLIRGenImpl
             return mlir::success();
         }
 
+        if (disposeDepth != DisposeDepth::CurrentScope && disposeDepth != DisposeDepth::CurrentScopeKeepAfterUse)
+        {
+            markEarlyExit(location, *genContext);
+        }
+
         if (genContext->ownedVars != nullptr)
         {
             releaseScopeOwnedVars(location, *genContext->ownedVars);
@@ -2185,6 +2189,95 @@ class MLIRGenImpl
         return mlir::success();
     }
 
+    // The cell of a captured local of a TryOp's body stands in front of the TryOp (isHoistedInFrontOfTry), so it is there
+    // on a way out written before the local is declared: `try { for (..) { if (i == 1) continue; let c = i; f(() => c++); } }`.
+    // That exit was generated before the local was known. It is marked, by a constant nothing reads, and once the
+    // function is generated releaseHoistedCellsAtEarlyExits gives the cells of the locals declared later back there.
+    void markEarlyExit(mlir::Location location, const GenContext &genContext)
+    {
+        // (the same of a switch, whose cases' variables all stand in front of it: `case 1: return 5; case 2: let d = 0;
+        // call(() => d++);`, #2680)
+        auto *scopeOp = genContext.isUnwindCleanupScope ? genContext.unwindCleanupOp
+                        : genContext.isSwitchScope      ? genContext.switchScopeOp
+                                                        : nullptr;
+        if (compileOptions.tracksOwnership() && scopeOp)
+        {
+            stampTryMoment(builder.create<mlir_ts::ConstantOp>(location, builder.getI32Type(), builder.getI32IntegerAttr(0)),
+                           scopeOp);
+        }
+    }
+
+    void stampTryMoment(mlir::Operation *op, mlir::Operation *tryOp)
+    {
+        if (!tryOp->hasAttr(TRY_NUMBER_ATTR_NAME))
+        {
+            tryOp->setAttr(TRY_NUMBER_ATTR_NAME, builder.getI32IntegerAttr(++tryMoments));
+        }
+
+        op->setAttr(TRY_NUMBER_ATTR_NAME, tryOp->getAttr(TRY_NUMBER_ATTR_NAME));
+        op->setAttr(TRY_MOMENT_ATTR_NAME, builder.getI32IntegerAttr(++tryMoments));
+    }
+
+    // the exits after this know the local; those before do not, whatever made its storage (a `switch` makes that of all its
+    // cases' before the first)
+    void stampListed(mlir::Value storage)
+    {
+        if (auto *op = storage.getDefiningOp(); op && op->hasAttr(TRY_MOMENT_ATTR_NAME))
+        {
+            op->setAttr(TRY_MOMENT_ATTR_NAME, builder.getI32IntegerAttr(++tryMoments));
+        }
+    }
+
+    void releaseHoistedCellsAtEarlyExits(mlir::Operation *funcOp)
+    {
+        auto numberOf = [](mlir::Operation *op, llvm::StringRef name) {
+            return op->getAttrOfType<mlir::IntegerAttr>(name).getInt();
+        };
+
+        llvm::SmallVector<mlir_ts::VariableOp> cells;
+        llvm::SmallVector<mlir::Operation *> exits;
+        funcOp->walk([&](mlir::Operation *op) {
+            if (op->hasAttr(TRY_MOMENT_ATTR_NAME))
+            {
+                if (auto varOp = mlir::dyn_cast<mlir_ts::VariableOp>(op))
+                {
+                    cells.push_back(varOp);
+                }
+                else
+                {
+                    exits.push_back(op);
+                }
+            }
+            else
+            {
+                op->removeAttr(TRY_NUMBER_ATTR_NAME);
+            }
+        });
+
+        for (auto *exit : exits)
+        {
+            for (auto varOp : cells)
+            {
+                // (a copy of the code has its own of both)
+                auto *around = varOp->getBlock()->findAncestorOpInBlock(*exit);
+                if (isCapturedVariableCell(varOp) && around && varOp->isBeforeInBlock(around) &&
+                    numberOf(varOp, TRY_NUMBER_ATTR_NAME) == numberOf(exit, TRY_NUMBER_ATTR_NAME) &&
+                    numberOf(varOp, TRY_MOMENT_ATTR_NAME) > numberOf(exit, TRY_MOMENT_ATTR_NAME))
+                {
+                    mlir::OpBuilder(exit).create<mlir_ts::ReleaseCellOp>(exit->getLoc(), varOp);
+                }
+            }
+
+            exit->erase();
+        }
+
+        for (auto varOp : cells)
+        {
+            varOp->removeAttr(TRY_NUMBER_ATTR_NAME);
+            varOp->removeAttr(TRY_MOMENT_ATTR_NAME);
+        }
+    }
+
     // A scope exit generated before a closure that captures the variable - a `return` ahead of the
     // closure (`p = mk(8); if (c) return mk(5); const f = () => { p = ...; };`) - released the slot's value
     // (ReleaseSlot) where the variable's storage turned out to be a cell, which takes ReleaseCell: the cell
@@ -2192,6 +2285,8 @@ class MLIRGenImpl
     // releases (SCOPE_EXIT_RELEASE_ATTR_NAME) are given the cell's.
     void releaseCapturedSlotsAsCells(mlir::Operation *funcOp)
     {
+        releaseHoistedCellsAtEarlyExits(funcOp);
+
         llvm::SmallVector<mlir_ts::ReleaseSlotOp> releases;
         funcOp->walk([&](mlir_ts::ReleaseSlotOp releaseOp) {
             if (releaseOp->hasAttr(SCOPE_EXIT_RELEASE_ATTR_NAME))
@@ -2364,6 +2459,11 @@ class MLIRGenImpl
     {
         for (; genContext != nullptr && !genContext->isUnwindCleanupScope; genContext = genContext->parentBlockContext)
         {
+            if (genContext->isSwitchScope && !unwindOnly)
+            {
+                markEarlyExit(location, *genContext);
+            }
+
             if (genContext->ownedVars != nullptr)
             {
                 releaseScopeOwnedVars(location, *genContext->ownedVars, unwindOnly ? UNWIND_ONLY_ATTR_NAME : "");
@@ -2407,6 +2507,23 @@ class MLIRGenImpl
         }
 
         return mlir::success();
+    }
+
+    // A scope in a switch's case (a block, a loop's body, a `try`, a labelled statement): its variables are its own and
+    // stand where it does. Only the variables the cases share stand in front of the switch: there, one of a block was
+    // one variable for all turns of a loop in the case (`case 1: for (...) { let d = i; fs.push(() => d); }`, #2681),
+    // and its cell was given back by no other case (#2680).
+    static void endSwitchHoisting(GenContext &body)
+    {
+        // (a generator's locals are fields of its object, and what the frame holds has to dominate its resume points)
+        if (!body.allocateVarsOutsideOfOperation || body.generatorSwitchOperation)
+        {
+            return;
+        }
+
+        body.allocateVarsOutsideOfOperation = false;
+        body.allocateScopeOwnedVarsOutsideOfOperation = false;
+        body.currentOperation = nullptr;
     }
 
     // Whether an exception out of a scope opened in this context lands on a TryOp's landing pad
@@ -3901,6 +4018,9 @@ class MLIRGenImpl
         // MLIRGenImpl::anySharedElementsRefused: no "Can't resolve variable" after a class refused for its type arguments
         const bool *classRefused = nullptr;
 
+        // does the function (or the file) declaring this name write a field or an element of it, or of a part of it
+        std::function<bool(StringRef)> writesThroughName;
+
         void setName(StringRef name_)
         {
             variableName = name_;
@@ -4035,6 +4155,42 @@ class MLIRGenImpl
         static bool viewsLocalSlot(mlir::Value value)
         {
             return readsLocalSlot(viewedValue(value));
+        }
+
+        // A value read out of a variable captured by reference, through any casts: what `m` is in `x => { const held = m;
+        // m = "new"; }` of an outer `let m`, read through the address the capture holds.
+        static bool readsCapturedVariable(mlir::Value value)
+        {
+            while (auto castOp = value ? value.getDefiningOp<mlir_ts::CastOp>() : mlir_ts::CastOp())
+            {
+                value = castOp.getIn();
+            }
+
+            auto loadOp = value ? value.getDefiningOp<mlir_ts::LoadOp>() : mlir_ts::LoadOp();
+            auto addressOp = loadOp ? loadOp.getReference().getDefiningOp<mlir_ts::LoadOp>() : mlir_ts::LoadOp();
+            // (the captures are the function's own argument: `Deref(p)` of the program's own address reads no variable of its)
+            auto place = addressOp ? addressOp.getReference() : mlir::Value();
+            while (place && !isa<mlir::BlockArgument>(place))
+            {
+                if (auto propertyRefOp = place.getDefiningOp<mlir_ts::PropertyRefOp>())
+                {
+                    place = propertyRefOp.getObjectRef();
+                }
+                else if (auto placeLoadOp = place.getDefiningOp<mlir_ts::LoadOp>())
+                {
+                    place = placeLoadOp.getReference();
+                }
+                else if (auto castOp = place.getDefiningOp<mlir_ts::CastOp>())
+                {
+                    place = castOp.getIn();
+                }
+                else
+                {
+                    return false;
+                }
+            }
+
+            return !!place;
         }
 
         // A value read out of a field, through any casts: what `h.c` is in `const c = h.c`, seen
@@ -4248,6 +4404,47 @@ class MLIRGenImpl
             return false;
         }
 
+        static bool isTupleOrOptionalTuple(mlir::Type type)
+        {
+            if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(type))
+            {
+                type = optionalType.getElementType();
+            }
+
+            return isa<mlir_ts::TupleType>(type);
+        }
+
+        // a value loaded from a slot, or a part of one: what GetReferenceFromValue finds the place of again
+        static bool isReadOutOfPlace(mlir::Value value)
+        {
+            while (value)
+            {
+                if (value.getDefiningOp<mlir_ts::LoadOp>())
+                {
+                    return true;
+                }
+
+                if (auto castOp = value.getDefiningOp<mlir_ts::CastOp>())
+                {
+                    value = castOp.getIn();
+                }
+                else if (auto valueOp = value.getDefiningOp<mlir_ts::ValueOp>())
+                {
+                    value = valueOp.getIn();
+                }
+                else if (auto extractOp = value.getDefiningOp<mlir_ts::ExtractPropertyOp>())
+                {
+                    value = extractOp.getObject();
+                }
+                else
+                {
+                    return false;
+                }
+            }
+
+            return false;
+        }
+
         mlir::LogicalResult processConstRef(mlir::Location location, mlir::OpBuilder &builder, const GenContext &genContext)
         {
             if (mlir::failed(getVariableTypeAndInit(location, genContext)))
@@ -4292,7 +4489,8 @@ class MLIRGenImpl
             // that slot, holding no reference of its own, and `a = d` would free what `b` still
             // reads (#454). A const of a const or a call has no slot to lose it from. So does an
             // interface or a bound method made over such a read (`const i: I = a`, `const m = a.get`):
-            // it holds the block as `b` would.
+            // it holds the block as `b` would. And a const of a local of the outer function, read in a closure through its
+            // capture (#2666).
             //
             // Under rc, so does a const read out of a field (`const c = h.c`, also through an interface,
             // `const c = ix.c`, and a handle's value, `const c = s.value`), an element (`const c =
@@ -4342,6 +4540,19 @@ class MLIRGenImpl
             }
 
             MLIRTypeHelper mth(builder.getContext(), compileOptions);
+            // And so is a tuple's (`const t = h[0]`, a field's, a global's): `t[1]` read the slot itself, which held another
+            // tuple once `h[0] = last` ran (#2660). One the function writes through (`for (const t of h) t[1] = 0`) is still
+            // the slot's, as JavaScript's is. Under own a tuple that owns blocks is a borrow, whose use after the overwrite
+            // is an error.
+            auto isOwnModel = compileOptions.tracksOwnership() && !compileOptions.isRefCounted();
+            if (!valueReadFromPlace && isTupleOrOptionalTuple(type) && !(varClass == VariableType::ConstRef)
+                && !(initial && initial.getDefiningOp<mlir_ts::SafeCastOp>()) && isReadOutOfPlace(initial)
+                && !readsLiteralSlot(mth, location, initial)
+                && !(isOwnModel && mth.ownsHeapMemory(location, type)))
+            {
+                valueReadFromPlace = !writesThroughName || !writesThroughName(variableName);
+            }
+
             // a union of tuples given a tuple literal (`const x: [number, string] | [number, string, string] = [i,
             // "a" + i, "b"]`): the union is made of the literal's slot, as a tuple's own `const` is (readsLiteralSlot
             // below), and folded nothing gave back what the literal holds (TSLANG 214)
@@ -4355,7 +4566,9 @@ class MLIRGenImpl
             needsIdentityStorage = mth.hasBoundMethodField(type) || isa<mlir_ts::ConstArrayType>(type) || unionOfLiteralSlot
                 || MLIRTypeHelper::isConstTupleHoldingArray(type) || valueReadFromPlace
                 || ((isa<mlir_ts::ArrayType>(type) || MLIRTypeHelper::isSharedHandleType(type)
-                     || ((readsLocalSlot(initial) || viewsLocalSlot(initial)) && mth.ownsHeapMemory(location, type))
+                     || ((readsLocalSlot(initial) || viewsLocalSlot(initial) || readsCapturedVariable(initial)
+                          || readsCapturedVariable(viewedValue(initial)))
+                         && mth.ownsHeapMemory(location, type))
                      || (compileOptions.isRefCounted()
                          && (readsField(initial) || readsElement(initial) || readsGlobal(initial)
                              || readsField(viewedValue(initial)) || readsElement(viewedValue(initial))
@@ -5092,7 +5305,7 @@ class MLIRGenImpl
         // The decision cannot be made in detectFlags with the rest - it needs the type, and the
         // type is only known here.
         if (genContext.allocateScopeOwnedVarsOutsideOfOperation && !variableDeclarationInfo.allocateOutsideOfOperation
-            && localTakesOwnership(location, variableDeclarationInfo, genContext))
+            && isHoistedInFrontOfTry(location, variableDeclarationInfo, genContext))
         {
             variableDeclarationInfo.allocateOutsideOfOperation = true;
         }
@@ -5163,6 +5376,11 @@ class MLIRGenImpl
                     location, mlir_ts::RefType::get(variableDeclarationInfo.type),
                     variableDeclarationInfo.allocateOutsideOfOperation ? mlir::Value() : variableDeclarationInfo.initial,
                     builder.getBoolAttr(false), builder.getIndexAttr(0));
+                if (variableDeclarationInfo.allocateOutsideOfOperation && compileOptions.tracksOwnership() &&
+                    mlir::isa_and_nonnull<mlir_ts::TryOp, mlir_ts::SwitchOp>(genContext.currentOperation))
+                {
+                    stampTryMoment(varOpValue, genContext.currentOperation);
+                }
 
                 variableDeclarationInfo.setStorage(varOpValue);
             }
@@ -5735,6 +5953,57 @@ class MLIRGenImpl
     void takeOwnershipOfLocal(mlir::Location location, struct VariableDeclarationInfo &variableDeclarationInfo, const GenContext &genContext);
 
     void trackPossibleCell(struct VariableDeclarationInfo &variableDeclarationInfo, const GenContext &genContext);
+
+    // Does a function inside `node` name `name`? Compared as text: a "yes" too many costs a local.
+    static bool closureNames(Node node, const std::string &name);
+
+    static void moveClosuresAfterWhatTheyRead(NodeArray<Statement> &statements);
+
+    bool loopVariablesBorrow(ForStatement forStatementAST, const GenContext &genContext);
+
+    // Does a closure of the generator with this body see the variable `name` as it is where the closure is made, always?
+    // Then it takes a copy (#2682)
+    bool generatorClosuresSeeOneValue(Node functionBody, const std::string &name);
+
+    // Is the code being generated in the body of the TryOp that owned locals are hoisted in front of, not in its
+    // catch clause or `finally`? Only the body has a cleanup region, which sees nothing declared in the body.
+    bool isInHoistingTryBody(const GenContext &genContext)
+    {
+        auto tryOp = genContext.allocateScopeOwnedVarsOutsideOfOperation
+                         ? mlir::dyn_cast_or_null<mlir_ts::TryOp>(genContext.currentOperation)
+                         : mlir_ts::TryOp();
+        return tryOp && tryOp.getBody().isAncestor(builder.getInsertionBlock()->getParent());
+    }
+
+    // Is a local declared under a TryOp to be given its storage in front of it? The storage of one that a closure
+    // captures is a cell, allocated where it stands (#2667):
+    // - in the body the cleanup region has to give the cell back whatever the variable's type is, so it stands in
+    //   front of the TryOp, where that region sees it;
+    // - in a catch clause or a `finally` it stands in the clause: in front of the TryOp it was allocated for a
+    //   clause that never ran, and only the clause gives it back.
+    bool isHoistedInFrontOfTry(mlir::Location location, struct VariableDeclarationInfo &variableDeclarationInfo,
+                               const GenContext &genContext)
+    {
+        auto takesOwnership = localTakesOwnership(location, variableDeclarationInfo, genContext);
+        if (!compileOptions.tracksOwnership() || !mlir::isa_and_nonnull<mlir_ts::TryOp>(genContext.currentOperation) ||
+            genContext.generatorSwitchOperation || genContext.ownedVars == nullptr ||
+            genContext.declaringCatchVariable || variableDeclarationInfo.isGlobal ||
+            variableDeclarationInfo.deleted || variableDeclarationInfo.allocateInContextThis)
+        {
+            return takesOwnership;
+        }
+
+        auto inBody = isInHoistingTryBody(genContext);
+        if (takesOwnership == inBody)
+        {
+            return inBody;
+        }
+
+        // (code of the module has no function's body to look in)
+        Node body = genContext.functionBody;
+        auto captured = !genContext.funcOp || !body || closureNames(body, variableDeclarationInfo.variableName.str());
+        return inBody ? captured : !captured;
+    }
 
     mlir::Type registerVariable(mlir::Location location, StringRef name, bool isFullName, VariableClass varClass,
                                 TypeValueInitFuncType func, const GenContext &genContext, bool showWarnings = false, bool forceLocalVar = false);
@@ -8273,6 +8542,16 @@ class MLIRGenImpl
             expr->internalFlags |= InternalFlags::GeneratorDoneValue;
         }
 
+        // (a closure is the value, not a method of the result: as one, its captures were a field of the result, and the
+        // results of two yields were of two types, released by the layout of one, #2684)
+        if (expr == SyntaxKind::ArrowFunction || expr == SyntaxKind::FunctionExpression)
+        {
+            auto closure = nf.createParenthesizedExpression(expr);
+            closure->pos = expr->pos;
+            closure->_end = expr->_end;
+            expr = closure;
+        }
+
         auto valueProp = nf.createPropertyAssignment(valueIdent, expr);
         retObjectProperties.push_back(valueProp);
 
@@ -9351,6 +9630,146 @@ class MLIRGenImpl
         return addSafeCastStatement(expr, safeType, inverse, elseSafeCase, genContext);
     }
 
+    static Expression objectOfAccess(Expression access)
+    {
+        return access == SyntaxKind::PropertyAccessExpression ? access.as<PropertyAccessExpression>()->expression
+                                                              : access.as<ElementAccessExpression>()->expression;
+    }
+
+    // `t[1]` of a tuple or an array: a place a test narrows as it does a field (#2676)
+    bool isElementAtNumber(Expression expr, const GenContext &genContext)
+    {
+        if (expr != SyntaxKind::ElementAccessExpression
+            || expr.as<ElementAccessExpression>()->argumentExpression != SyntaxKind::NumericLiteral || !isNarrowableReference(expr))
+        {
+            return false;
+        }
+
+        auto objectType = evaluate(objectOfAccess(expr), genContext);
+        return objectType && isa<mlir_ts::TupleType, mlir_ts::ArrayType>(objectType);
+    }
+
+    // the text of a place: `o.a?.b` and `o.a!.b` are `o.a.b` (#2679)
+    std::string placeOf(Node access)
+    {
+        auto text = print(access);
+        std::string place;
+        auto inText = false;
+        for (size_t index = 0; index < text.size(); index++)
+        {
+            // (a key's text, `m["a?.b"].c`, is not a chain)
+            if (text[index] == '"')
+            {
+                inText = !inText;
+            }
+
+            auto next = index + 1 < text.size() && !inText ? text[index + 1] : '\0';
+            if (text[index] == '?' && next == '.')
+            {
+                // (`a?.[0]` is `a[0]`)
+                index += index + 2 < text.size() && text[index + 2] == '[' ? 1 : 0;
+                continue;
+            }
+
+            if (text[index] == '!' && (next == '.' || next == '[' || next == '?'))
+            {
+                continue;
+            }
+
+            place.push_back(text[index]);
+        }
+
+        return place;
+    }
+
+    // where the text of a place, `o.a[0]`, goes on from the name it starts at
+    static bool isPartOfPlace(StringRef place, StringRef whole)
+    {
+        return place.size() > whole.size() && place.starts_with(whole) && StringRef(".[?!").contains(place[whole.size()]);
+    }
+
+    // `o.p` is read as `type` from here to the end of the scope
+    void narrowPlace(StringRef place, mlir::Type objectType, mlir::Type type)
+    {
+        safeTypesMap.insert({objectType, place}, type);
+        auto &places = narrowedPlaces[place.take_until([](char c) { return StringRef(".[?!").contains(c); })];
+        auto entry = std::make_pair(place, objectType);
+        if (!llvm::is_contained(places, entry))
+        {
+            places.push_back(entry);
+        }
+    }
+
+    // `written` holds another value now: what a test before it said of that place - unless `given`, the type of the value, is
+    // the type it is narrowed to - and of what is reached through it is no longer so (#2670). `if (typeof o.p === "string") {
+    // o.p = 5; print(o.p); }` took the number for the address of a text
+    void forgetNarrowedPlaces(StringRef written, llvm::function_ref<bool(mlir::Type)> keeps = nullptr)
+    {
+        auto places = narrowedPlaces.find(written.take_until([](char c) { return StringRef(".[?!").contains(c); }));
+        if (places == narrowedPlaces.end())
+        {
+            return;
+        }
+
+        // (a copy: `keeps` may generate code that narrows another)
+        auto known = places->second;
+        for (auto &[place, objectType] : known)
+        {
+            if (place != written && !isPartOfPlace(place, written))
+            {
+                continue;
+            }
+
+            auto narrowedType = safeTypesMap.lookup({objectType, place});
+            if (narrowedType && !(place == written && keeps && keeps(narrowedType)))
+            {
+                safeTypesMap.insert({objectType, place}, mlir::Type());
+            }
+        }
+    }
+
+    // after `o.p = v`: a place a test narrowed is of the type of `v`, as a variable is (renarrowAfterAssignment)
+    void renarrowPlaceAfterAssignment(Expression target, mlir::Type declaredType, mlir::Type assignedType, const GenContext &genContext)
+    {
+        if (target == SyntaxKind::Identifier)
+        {
+            forgetNarrowedPlaces(MLIRHelper::getName(target.as<Identifier>()));
+            return;
+        }
+
+        if (narrowedPlaces.empty()
+            || (target != SyntaxKind::PropertyAccessExpression && target != SyntaxKind::ElementAccessExpression))
+        {
+            return;
+        }
+
+        auto place = StringRef(placeOf(target)).copy(stringAllocator);
+        auto wasNarrowed = false;
+        forgetNarrowedPlaces(place, [&](mlir::Type) {
+            wasNarrowed = true;
+            return false;
+        });
+        if (!wasNarrowed)
+        {
+            return;
+        }
+
+        auto givenType = mth.wideStorageType(assignedType);
+        auto declaredUnion = dyn_cast<mlir_ts::UnionType>(mth.stripOptionalType(declaredType));
+        if (declaredUnion && mth.isNumericType(givenType) && !llvm::is_contained(declaredUnion.getTypes(), givenType)
+            && llvm::is_contained(declaredUnion.getTypes(), mlir::Type(getNumberType())))
+        {
+            givenType = getNumberType();
+        }
+
+        auto isMember = declaredUnion ? llvm::is_contained(declaredUnion.getTypes(), givenType)
+                                      : isa<mlir_ts::OptionalType>(declaredType) && mth.stripOptionalType(declaredType) == givenType;
+        if (isMember && !isa<mlir_ts::NullType, mlir_ts::UndefinedType>(givenType))
+        {
+            narrowPlace(place, evaluate(objectOfAccess(target), genContext), givenType);
+        }
+    }
+
     // a type every value of which passes a test that names it: a primitive, a literal, an object literal's
     // type (tested by a discriminant field)
     bool narrowsToNothingWhenFalse(mlir::Type type)
@@ -9401,6 +9820,7 @@ class MLIRGenImpl
         }
 
         auto isNotLocalVariable = false;
+        auto isElement = false;
         auto location = loc(expr);
         auto nameStr = MLIRHelper::getName(expr.as<Node>(), stringAllocator);
         auto result = mlirGen(expr, genContext);
@@ -9444,9 +9864,10 @@ class MLIRGenImpl
         {
             isNotLocalVariable = true;
             nameStr = ".safe_cast";
-            if (expr == SyntaxKind::PropertyAccessExpression) 
+            isElement = isElementAtNumber(expr, genContext);
+            if (expr == SyntaxKind::PropertyAccessExpression || isElement)
             {
-                nameStr = mlir::StringRef(print(expr)).copy(stringAllocator);
+                nameStr = mlir::StringRef(placeOf(expr)).copy(stringAllocator);
             }
         }
 
@@ -9466,12 +9887,11 @@ class MLIRGenImpl
             {
                 if (auto safeValueOp = safeValue.getDefiningOp<mlir_ts::SafeCastOp>())
                 {
-                    if (expr == SyntaxKind::PropertyAccessExpression) 
+                    if (expr == SyntaxKind::PropertyAccessExpression || isElement)
                     {
-                        auto propAccess = expr.as<PropertyAccessExpression>();
-                        auto objType = evaluate(propAccess->expression, genContext);
+                        auto objType = evaluate(objectOfAccess(expr), genContext);
                         LLVM_DEBUG(llvm::dbgs() << "\n!! Safe Type map for: " << nameStr << " of " << objType << " is [" << safeValue.getType() << "]\n");
-                        safeTypesMap.insert({ objType, nameStr }, safeValue.getType());
+                        narrowPlace(nameStr, objType, safeValue.getType());
                     }
                 }
             }
@@ -9949,7 +10369,7 @@ class MLIRGenImpl
             auto expr = stripParentheses(typeOfOp->expression);
             // a field is narrowed as a name is (`typeof this._x === "number" ? this._x : this._x.bar`): its reads
             // in the branch take the narrowed type (safeTypesMap), as `instanceof` narrows one
-            if (expr != SyntaxKind::Identifier && expr != SyntaxKind::PropertyAccessExpression)
+            if (expr != SyntaxKind::Identifier && expr != SyntaxKind::PropertyAccessExpression && !isElementAtNumber(expr, genContext))
             {
                 return mlir::failure();
             }
@@ -10432,6 +10852,14 @@ class MLIRGenImpl
         return mlir::failure();
     }     
 
+    // `number | null | undefined`, held as an optional of the union with null
+    static bool isOptionalOfNullable(mlir::Type type)
+    {
+        auto optionalType = dyn_cast_or_null<mlir_ts::OptionalType>(type);
+        auto unionType = optionalType ? dyn_cast<mlir_ts::UnionType>(optionalType.getElementType()) : mlir_ts::UnionType();
+        return unionType && llvm::any_of(unionType.getTypes(), llvm::IsaPred<mlir_ts::NullType>);
+    }
+
     mlir::LogicalResult checkSafeCastBoolean(Expression exprVal, bool inverse, ElseSafeCase *elseSafeCase, const GenContext &genContext)
     {
         auto exprEval = evaluate(exprVal, genContext);
@@ -10450,7 +10878,8 @@ class MLIRGenImpl
             llvm::copy_if(unionType.getTypes(), std::back_inserter(members), [&](mlir::Type member) {
                 return !isFalse(member) && !isa<mlir_ts::NullType, mlir_ts::UndefinedType>(member);
             });
-            if (!members.empty() && llvm::any_of(unionType.getTypes(), isFalse))
+            if (!members.empty() && (llvm::any_of(unionType.getTypes(), isFalse)
+                                     || (exprVal == SyntaxKind::PropertyAccessExpression && isOptionalOfNullable(exprEval))))
             {
                 auto truthyType = members.size() == 1 ? members.front() : getUnionType(members);
                 if (!inverse)
@@ -10745,6 +11174,14 @@ class MLIRGenImpl
             return mlir::success();
         }
 
+        // nor is one to a union with `any` in it, which every value is of (the default library's reduce asks whether an
+        // element is of the accumulator's type: `(acc: any, k) => acc?.[k]` from an `{ a: 1 }`)
+        if (auto unionType = dyn_cast<mlir_ts::UnionType>(mth.stripOptionalType(typePredicateType.getElementType()));
+            unionType && llvm::any_of(unionType.getTypes(), llvm::IsaPred<mlir_ts::AnyType>))
+        {
+            return mlir::success();
+        }
+
         return addSafeCastStatement(expr, typePredicateType.getElementType(), inverse, elseSafeCase, genContext);
     }
 
@@ -10764,7 +11201,18 @@ class MLIRGenImpl
             // A generic function's test is of an array in one instance and of a tuple in another)
             auto testedType = evaluate(tested, genContext);
             testedType = testedType ? mth.stripOptionalType(testedType) : testedType;
+            // (and so is a union's only array, `number | [string, number]`, #2675; not beside a `{ .. }`, whose typeof is the same)
             auto ofTuple = testedType && isTupleOfElements(testedType);
+            if (auto unionType = dyn_cast_if_present<mlir_ts::UnionType>(testedType))
+            {
+                auto isElements = [&](mlir::Type member) { return isTupleOfElements(member); };
+                ofTuple = llvm::any_of(unionType.getTypes(), isElements) && llvm::none_of(unionType.getTypes(), [&](mlir::Type member) {
+                    return !isElements(member)
+                           && isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType, mlir_ts::TupleType, mlir_ts::ConstTupleType,
+                                  mlir_ts::ObjectType, mlir_ts::AnyType, mlir_ts::UnknownType>(member);
+                });
+            }
+
             auto key = std::make_pair(static_cast<const void *>(expr.operator->()), ofTuple ? 1u : 0u);
             if (auto known = arrayIsArrayRewrites.find(key); known != arrayIsArrayRewrites.end())
             {
@@ -11181,7 +11629,9 @@ class MLIRGenImpl
             // a field tested for truth (`if (o.bar)` of a `bar: number | null`): a number there, as after
             // `o.bar !== null`. (Not an optional field: `if (d.throw)` of a `throw?: ...` is read through the field,
             // the code the compiler writes for `yield*` among it - narrowed, -mm=own lost track of whose it is.)
-            if (isa_and_nonnull<mlir_ts::UnionType>(evaluate(expr, genContext)))
+            // (...but `a.b?.c` of a `c: number | null`, #2679)
+            auto testedType = evaluate(expr, genContext);
+            if (isa_and_nonnull<mlir_ts::UnionType>(testedType) || isOptionalOfNullable(testedType))
             {
                 return checkSafeCastBoolean(expr, false, elseSafeCase, genContext);
             }
@@ -11303,7 +11753,7 @@ class MLIRGenImpl
                 return checkSafeCastBoolean(expression, true, elseSafeCase, genContext);
             }
         }        
-        else if (expr == SyntaxKind::Identifier)
+        else if (expr == SyntaxKind::Identifier || isElementAtNumber(expr, genContext))
         {
             // in case of boolean value
             return checkSafeCastBoolean(expr, false, elseSafeCase, genContext);
@@ -11693,10 +12143,10 @@ class MLIRGenImpl
         // A loop left before its iterator is done - by `break` or `return` - closes it: its `return()` is called, and a
         // generator runs its `finally` blocks (#1875). `{ let .b = ..., .c = .b.next(); try { for (; !.c.done; ...) ... }
         // finally { if (!.c.done) .b.return(.c.value); } }`. Only where the body can leave so and the iterator has a
-        // `return`; not in a body that awaits, or yields in a generator with no return() of its own.
+        // `return`; not in a body that yields in a generator with no return() of its own. A `for await` awaits what
+        // `return()` gives.
         auto leavesEarly = false;
         auto suspends = false;
-        if (!forOfStatementAST->awaitModifier)
         {
             // (the body itself, `for (const x of it) return x;`: the visitors below look only inside of it)
             auto bodyKind = (SyntaxKind)forOfStatementAST->statement;
@@ -11726,8 +12176,6 @@ class MLIRGenImpl
                 }
             });
             yields.visit(forOfStatementAST->statement);
-            FilterVisitorSkipFuncsAST<AwaitExpression> awaits(SyntaxKind::AwaitExpression, [&](auto) { suspends = true; });
-            awaits.visit(forOfStatementAST->statement);
         }
 
         // (under -mm=own `.b` may be declared already, a borrow)
@@ -11748,6 +12196,11 @@ class MLIRGenImpl
             outer.push_back(nf.createVariableStatement(undefined, initVars));
 
             auto loop = nf.createForStatement(undefined, cond, incr, block);
+            if (forOfStatementAST->awaitModifier)
+            {
+                loop->internalFlags |= InternalFlags::ForAwait;
+            }
+
             NodeArray<Statement> tryStatements;
             tryStatements.push_back(loop);
 
@@ -11768,10 +12221,11 @@ class MLIRGenImpl
             // (an optional `return?(): ...`, an Iterator's: called where it is there, `_b.return?.()`; a plain call of it calls
             // what is there, #2023)
             auto returnAccess = nf.createPropertyAccessExpression(_b, nf.createIdentifier(stows(std::string(closeName))));
-            auto close = nf.createExpressionStatement(
-                isa<mlir_ts::OptionalType>(returnType)
+            auto closeCall = isa<mlir_ts::OptionalType>(returnType)
                     ? (Expression)nf.createCallChain(returnAccess, nf.createToken(SyntaxKind::QuestionDotToken), undefined, returnArgs)
-                    : (Expression)nf.createCallExpression(returnAccess, undefined, returnArgs));
+                    : (Expression)nf.createCallExpression(returnAccess, undefined, returnArgs);
+            auto close = nf.createExpressionStatement(
+                forOfStatementAST->awaitModifier ? (Expression)nf.createAwaitExpression(closeCall) : closeCall);
             NodeArray<Statement> finallyStatements;
             finallyStatements.push_back(nf.createIfStatement(
                 nf.createPrefixUnaryExpression(nf.createToken(SyntaxKind::ExclamationToken), nf.createPropertyAccessExpression(_c, _done)),
@@ -15481,6 +15935,8 @@ class MLIRGenImpl
 
         auto result = leftExpression == SyntaxKind::PropertyAccessExpression
             ? mlirGenAssignedPropertyAccess(leftExpression.as<PropertyAccessExpression>(), genContext)
+            : leftExpression == SyntaxKind::ElementAccessExpression
+            ? mlirGenUnnarrowedElementAccess(leftExpression.as<ElementAccessExpression>(), genContext)
             : mlirGen(leftExpression, genContext);
         EXIT_IF_FAILED_OR_NO_VALUE(result)
         auto leftExpressionValue = V(result);
@@ -15546,6 +16002,7 @@ class MLIRGenImpl
                                     rightExpressionValue.getType(), genContext);
         }
 
+        renarrowPlaceAfterAssignment(leftExpression, leftExpressionValue.getType(), rightExpressionValue.getType(), genContext);
         return saved;
     }
 
@@ -19041,6 +19498,7 @@ class MLIRGenImpl
     ValueOrLogicalResult mlirGen(PropertyAccessExpression propertyAccessExpression, const GenContext &genContext);
 
     ValueOrLogicalResult mlirGenAssignedPropertyAccess(PropertyAccessExpression propertyAccessExpression, const GenContext &genContext);
+    ValueOrLogicalResult mlirGenUnnarrowedElementAccess(ElementAccessExpression elementAccessExpression, const GenContext &genContext);
 
     ValueOrLogicalResult mlirGenPropertyAccessExpression(mlir::Location location, mlir::Value objectValue,
                                                          mlir::StringRef name, const GenContext &genContext);
@@ -22799,6 +23257,9 @@ class MLIRGenImpl
     mlir::Attribute objectFieldId(mlir::Type objectType, StringRef name);
     mlir::Type objectFieldType(mlir::Value object, StringRef name, const GenContext &genContext);
     SmallVector<mlir::Attribute> enumValuesInOrder(mlir_ts::EnumType enumType);
+    std::optional<ValueOrLogicalResult> mlirGenFieldOfAssertedKey(mlir::Location location, mlir::Value object, mlir::Value key,
+                                                                  const GenContext &genContext);
+
     std::optional<ValueOrLogicalResult> mlirGenObjectKeyRead(mlir::Location location, mlir::Value object, mlir::Value key,
                                                              const GenContext &genContext);
     ValueOrLogicalResult mlirGenClassKeyRead(mlir::Location location, mlir::Value object, mlir::Value key,
@@ -28226,6 +28687,7 @@ class MLIRGenImpl
                                StringRef typeArguments = StringRef());
 
     bool constLiteralFieldsWritten(Node scope, StringRef name);
+    bool writesThroughConst(Node scope, StringRef name);
     void addNamesWritten(Node node, llvm::StringSet<> &written, llvm::StringSet<> &assigned);
 
     Node withoutAssertions(Node node);
@@ -35188,6 +35650,9 @@ class MLIRGenImpl
 
     CompileOptions &compileOptions;
 
+    // numbers for stampTryMoment
+    int tryMoments = 0;
+
     /// A "module" matches a TypeScript source file: containing a list of functions.
     mlir::ModuleOp theModule;
 
@@ -35985,6 +36450,9 @@ class MLIRGenImpl
     llvm::SmallDenseSet<mlir::Type, 8> namedTupleTypes;
 
     llvm::ScopedHashTable<SafeTypeKeyType, mlir::Type> safeTypesMap;
+    // the places ever narrowed (narrowPlace), by the name each starts at: their text and the types of the objects they are
+    // read from
+    llvm::StringMap<llvm::SmallVector<std::pair<StringRef, mlir::Type>>> narrowedPlaces;
 
     // the built-in types by name (getEmbeddedType), made on first use; not static: they belong to
     // this module's MLIRContext, and one run can compile several modules, each in a context of its
