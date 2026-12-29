@@ -524,7 +524,20 @@ function fld_opt3() {
     o.x = "text";
     if (typeof o.x === "string") { change_o_opt3(o); const z = o.x.length; print("not checked: fld_opt3", z); }
 }
+let m_bool: boolean | string = true;
+function change_bool() { m_bool = "s"; }
+function mod_bool() {
+    if (typeof m_bool === "boolean") { change_bool(); const z: boolean = m_bool; print("not checked: mod_bool", z); }
+}
+class O_bool { x: boolean | string = true; }
+function change_o_bool(o: O_bool) { o.x = "s"; }
+function fld_bool() {
+    const o = new O_bool();
+    if (typeof o.x === "boolean") { change_o_bool(o); const z: boolean = o.x; print("not checked: fld_bool", z); }
+}
 function main() {
+    assert(threwIn(mod_bool), "mod_bool is checked");
+    assert(threwIn(fld_bool), "fld_bool is checked");
     assert(threwIn(mod_null), "mod_null is checked");
     assert(threwIn(loc_null), "loc_null is checked");
     assert(threwIn(fld_null), "fld_null is checked");
