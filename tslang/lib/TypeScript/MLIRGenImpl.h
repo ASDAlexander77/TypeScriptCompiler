@@ -5959,6 +5959,8 @@ class MLIRGenImpl
 
     static void moveClosuresAfterWhatTheyRead(NodeArray<Statement> &statements);
 
+    bool loopVariablesBorrow(ForStatement forStatementAST);
+
     // Does a closure of the generator with this body see the variable `name` as it is where the closure is made, always?
     // Then it takes a copy (#2682)
     bool generatorClosuresSeeOneValue(Node functionBody, const std::string &name);

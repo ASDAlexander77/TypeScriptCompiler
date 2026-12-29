@@ -3339,13 +3339,53 @@ namespace mlirgen
         return hasClosure;
     }
 
+    // `for (let p = list; p !== null; p = p[1])`: is a variable of the loop given what another place holds? Under -mm=own it
+    // borrows that, and there is nothing of its own to give back
+    bool MLIRGenImpl::loopVariablesBorrow(ForStatement forStatementAST)
+    {
+        auto isPlace = [&](Expression value) {
+            value = stripParentheses(value);
+            return value == SyntaxKind::PropertyAccessExpression || value == SyntaxKind::ElementAccessExpression
+                || (value == SyntaxKind::Identifier && value.as<Identifier>()->escapedText != S(EXPR_TEMPVAR_NAME)
+                    && value.as<Identifier>()->escapedText != S(UNDEFINED_NAME));
+        };
+
+        llvm::StringSet<> names;
+        for (auto declaration : forStatementAST->initializer.as<VariableDeclarationList>()->declarations)
+        {
+            if (declaration->initializer && isPlace(declaration->initializer))
+            {
+                return true;
+            }
+
+            if (declaration->name == SyntaxKind::Identifier)
+            {
+                names.insert(MLIRHelper::getName(declaration->name));
+            }
+        }
+
+        auto borrows = false;
+        ts::visitPreorder(Node(forStatementAST), [&](Node node) {
+            if (node == SyntaxKind::BinaryExpression)
+            {
+                auto assignment = node.as<BinaryExpression>();
+                borrows |= assignment->operatorToken == SyntaxKind::EqualsToken && assignment->left == SyntaxKind::Identifier
+                    && names.contains(MLIRHelper::getName(assignment->left.as<Identifier>())) && isPlace(assignment->right);
+            }
+
+            return !borrows;
+        });
+        return borrows;
+    }
+
     mlir::LogicalResult MLIRGenImpl::mlirGen(ForStatement forStatementAST, const GenContext &genContext)
     {
         // the loop's variables are given back by the block it is in; at the top level of a program there is none, and each
         // turn leaked what they held (#2685): as `{ for (...) ... }`
         if (!genContext.ownedVars && (compileOptions.memoryModel == MemoryModelRC || compileOptions.memoryModel == MemoryModelOwn)
             && forStatementAST->initializer == SyntaxKind::VariableDeclarationList
-            && (forStatementAST->initializer.as<VariableDeclarationList>()->flags & NodeFlags::BlockScoped) != NodeFlags::None)
+            && (forStatementAST->initializer.as<VariableDeclarationList>()->flags & NodeFlags::BlockScoped) != NodeFlags::None
+            && !(compileOptions.memoryModel == MemoryModelOwn && loopVariablesBorrow(forStatementAST)))
         {
             NodeFactory nf(NodeFactoryFlags::None);
             NodeArray<Statement> statements;
