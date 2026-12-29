@@ -9,7 +9,9 @@
   that import each other and `--emit=dll` are compiled one module after another, as before
   ([compile-time-work.md](compile-time-work.md), section 15).
 - An error of the assembler in `inline_asm` fails the build: `--emit=exe`, `dll`, `obj` and `asm` printed it and ended
-  with exit code 0 (#2633). `--emit=jit` is not changed.
+  with exit code 0 (#2633). `--emit=jit` does not start such a program, and its cache does not keep the module: the next
+  run says it again. The same for other errors of LLVM's code generator, such as a constraint that cannot be met. The
+  same error text is said once for a module.
 - `--jobs` and `--jit-jobs` are at most 1024: from 2^31 on the compiler hung (#2654).
 - `--emit=exe` and `--emit=dll` remove the object files they make in the temporary folder, after the link and when the
   build fails: each build left one per module there (#2648). For an Apple target with `--di` those of a finished build

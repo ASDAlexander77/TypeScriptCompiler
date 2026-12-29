@@ -1,6 +1,7 @@
 #ifndef TSLANG_HELDMESSAGES_H_
 #define TSLANG_HELDMESSAGES_H_
 
+#include "llvm/ADT/StringRef.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <cstddef>
@@ -21,6 +22,9 @@ public:
     llvm::raw_ostream &changeColor(enum Colors color, bool bold = false, bool background = false) override;
     llvm::raw_ostream &resetColor() override;
     llvm::raw_ostream &reverseColor() override;
+
+    // the text held, without its colours
+    llvm::StringRef held() const { return text; }
 
     // the text held, its colours as ANSI codes; nothing is held afterwards
     std::string take();

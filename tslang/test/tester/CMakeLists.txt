@@ -6333,6 +6333,13 @@ add_test(NAME test-asm-error
                  "-DOPT=${async_without_collector_opt}"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/asm-error.cmake")
 
+# ...and starts no program from the JIT, whose cache does not keep it either - see jit-asm-error.cmake
+add_test(NAME test-jit-asm-error
+         COMMAND ${CMAKE_COMMAND}
+                 "-DTSLANG=$<TARGET_FILE:tslang>"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/jit-asm-error"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/jit-asm-error.cmake")
+
 # --emit=exe and dll leave no temporary object, whether they succeed or fail (#2648) - see temp-objects.cmake
 add_test(NAME test-temp-objects
          COMMAND ${CMAKE_COMMAND}
