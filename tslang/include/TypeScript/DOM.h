@@ -45,6 +45,8 @@ class VariableDeclarationDOM
     // which a `let` given the const widens (#1763)
     unsigned wideningLiterals = 0;
     bool generatorField = false;
+    // a generator's variable kept in a box (MLIRGenImpl::GeneratorCapture::Box): the box's type, an object of one field
+    mlir::Type boxType;
     // a `let`/`const` of a block of the module's code as the module's discovery saw it: a name of that block only
     bool moduleBlockLocal = false;
 
@@ -124,6 +126,17 @@ class VariableDeclarationDOM
     {
         return generatorField;
     }
+    // A generator's variable its closures share and something assigns: the generator's field holds a box of it, made anew
+    // each time the variable is declared, and a closure takes the box (#2688). `getType` is the variable's own type.
+    mlir::Type getBoxType() const
+    {
+        return boxType;
+    }
+    void setBoxType(mlir::Type value)
+    {
+        boxType = value;
+    }
+
     void setGeneratorField(bool value = true)
     {
         generatorField = value;

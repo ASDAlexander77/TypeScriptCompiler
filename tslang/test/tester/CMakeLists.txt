@@ -12981,7 +12981,8 @@ endif()
 # (also a place narrowed and read after a call that changes it, #2678: a TypeError, or a test's answer)
 # (also the ways a text is grown through the library's callbacks, #2665, and a Map of a Map, #2663, under own too)
 foreach(any_length_test any_array_length_kinds any_array_length_objects text_grown_ways text_grown_ways_own map_of_a_map
-        narrowed_after_call narrowed_after_call_retested narrowed_goes_on_after_call instanceof_narrows_field)
+        narrowed_after_call narrowed_after_call_retested narrowed_goes_on_after_call instanceof_narrows_field
+        reduce_text_callbacks)
 foreach(any_length_mm gc rc none own)
     if(any_length_mm STREQUAL "own" AND NOT any_length_test MATCHES "_own$|^map_of")
         continue()
@@ -13252,6 +13253,30 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
                          "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
                          -P "${CMAKE_CURRENT_SOURCE_DIR}/sanitize-address.cmake")
         set_tests_properties(test-compile-${sanitize_model}-sanitize-address-await-argument-given-back PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+        if (NOT sanitize_model STREQUAL "own")
+        # ...a generator's variable in a box, which closures outlive the generator with (#2688, #2706)
+        add_test(NAME test-compile-${sanitize_model}-sanitize-address-generator-closure-box
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DSOURCE=${PROJECT_SOURCE_DIR}/test/tester/tests/00generator_closure_box.ts"
+                         "-DMODEL=${sanitize_model}"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/sanitize-address-generator-closure-box-${sanitize_model}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/sanitize-address.cmake")
+        set_tests_properties(test-compile-${sanitize_model}-sanitize-address-generator-closure-box PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+        # ...functions given and called through adapters (#2686, #2707)
+        add_test(NAME test-compile-${sanitize_model}-sanitize-address-functions-of-a-union
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DSOURCE=${PROJECT_SOURCE_DIR}/test/tester/tests/00functions_of_a_union.ts"
+                         "-DMODEL=${sanitize_model}"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/sanitize-address-functions-of-a-union-${sanitize_model}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/sanitize-address.cmake")
+        set_tests_properties(test-compile-${sanitize_model}-sanitize-address-functions-of-a-union PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+        endif()
         add_test(NAME test-compile-${sanitize_model}-sanitize-address-unwind-held-di
                  COMMAND ${CMAKE_COMMAND}
                          "-DTSLANG=$<TARGET_FILE:tslang>"
@@ -13886,14 +13911,18 @@ endforeach()
 # Fields and elements narrowed and then written (#2670, #2676), loops that close their iterator (#2671), types of a key (#2672-#2675)
 foreach(grown_test 00top_level_loops 00nested_function_later_const 00text_grown_in_place 00spread_receiver_given_back 00captured_in_try 00text_kept_in_try
         00narrowed_place_written 00narrowed_after_call 00narrowed_check_throws 00key_and_parameter_types 00for_await_closes
-        00throw_in_literal 00narrowed_module_variable 00narrowed_closure_variable 00await_argument_given_back)
+        00throw_in_literal 00narrowed_module_variable 00narrowed_closure_variable 00await_argument_given_back
+        00module_block_callbacks 00union_shape_calls)
 foreach(mm gc rc none own)
     tslang_add_test(NAME test-jit-${grown_test}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${grown_test}.ts")
     tslang_add_test(NAME test-compile-${grown_test}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${grown_test}.ts")
 endforeach()
 endforeach()
+# ...and functions of a block that name each other (#2687, #2710)
 # (closures that keep a turn's own variable: a loop in a switch's case (#2681), and in a generator (#2682); -mm=own refuses them)
-foreach(grown_test 00for_await_own_iterator 00returned_arrow_typed 00switch_case_loops 00generator_closures)
+foreach(grown_test 00for_await_own_iterator 00returned_arrow_typed 00switch_case_loops 00generator_closures
+        00generator_closure_box 00functions_of_a_union 00class_or_shape_method 00functions_of_a_block
+        00functions_of_a_block_async)
 foreach(mm gc rc none)
     tslang_add_test(NAME test-jit-${grown_test}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${grown_test}.ts")
     tslang_add_test(NAME test-compile-${grown_test}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${grown_test}.ts")

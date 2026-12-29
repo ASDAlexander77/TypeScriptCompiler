@@ -6725,6 +6725,28 @@ genContext);
                 {
                     auto fieldName = dyn_cast<mlir::StringAttr>(id);
                     auto match = mth.TestFunctionTypesMatchWithObjectMethods(location, foundField.type, fieldType);
+                    // (one whose results are among the interface's, or that takes fewer parameters: the thunk's call converts,
+                    // `run = () => 2` for `run: () => number`, #2705)
+                    auto argumentCount = ~0u;
+                    if (match.result != MatchResultType::Match)
+                    {
+                        auto withThis = [&](mlir::Type type) {
+                            auto funcType = mth.GetFunctionType(type);
+                            auto inputs = funcType.getInputs();
+                            auto hasThis = !inputs.empty()
+                                           && (isa<mlir_ts::BoundFunctionType>(type) || MLIRTypeHelper::isThisParamType(inputs.front()));
+                            SmallVector<mlir::Type> withOpaque{getOpaqueType()};
+                            withOpaque.append(inputs.begin() + (hasThis ? 1 : 0), inputs.end());
+                            return getFunctionType(withOpaque, funcType.getResults(), funcType.isVarArg());
+                        };
+                        auto heldType = withThis(foundField.type);
+                        if (!heldType.isVarArg() && mth.isArityAdaptableObjectMethod(location, heldType, withThis(fieldType)))
+                        {
+                            argumentCount = heldType.getNumInputs() - 1;
+                            match.result = MatchResultType::Match;
+                        }
+                    }
+
                     if (!fieldName || match.result != MatchResultType::Match)
                     {
                         emitError(location) << TSLANG_CODE(20432) << "field type not matching for " << id << ":" << to_print(fieldType)
@@ -6741,7 +6763,7 @@ genContext);
                         auto thunkName = concat(interfaceVTableNameForClass(newClassPtr, newInterfacePtr),
                                                 fieldName.getValue(), "thunk");
                         if (mlir::failed(generateSynthMethodToCallField(location, newClassPtr->classType, fieldName.getValue(),
-                                                                         thunkName, funcType, genContext)))
+                                                                         thunkName, funcType, genContext, argumentCount)))
                         {
                             return {emptyFieldInfo, mlir::failure()};
                         }
@@ -6928,7 +6950,9 @@ genContext);
                     // `setup() { }` or `setup() { return () => ...; }` for `setup(): void | (() => void)`: undefined, or the
                     // function as one of the two, and `get() { return "x"; }` for `get(): string | undefined` (#2346)
                     || (mth.takesUndefined(interfaceResult)
-                        && (!methodResult || isa<mlir_ts::VoidType>(methodResult) || isOneOfResults(methodResult, interfaceResult)));
+                        && (!methodResult || isa<mlir_ts::VoidType>(methodResult) || isOneOfResults(methodResult, interfaceResult)))
+                    // (`run() { return "s"; }` for `run(): number | string`, #2705)
+                    || (methodResult && mth.isOneOfResults(methodResult, interfaceResult));
                 // two rest parameters that begin at different places (`on(a: any, ...r: any[])` for `on(...r: any[])`): an array
                 // of other elements, which the adapter makes (restArrayOnto, #1536) - of arrays, not of tuples
                 auto restsDiffer = foundMethodFunctionType.isVarArg() && funcType.isVarArg()
@@ -9204,7 +9228,7 @@ genContext);
     }
 
     ValueOrLogicalResult MLIRGenImpl::mlirGenUnionFieldRead(mlir::Location location, mlir::Value unionValue,
-                                                            StringRef name, const GenContext &genContext)
+                                                            StringRef name, const GenContext &genContext, CallExpression called)
     {
         auto unionType = dyn_cast<mlir_ts::UnionType>(unionValue.getType());
         if (!unionType)
@@ -9333,8 +9357,7 @@ genContext);
             auto fieldType = evaluateProperty(location, memberValue, name.str(), genContext);
             // (nor an array method of a tuple, `x.slice(1)` of `[number, string] | [number, string, string]`: an
             // extension function, called on the object, not a value to merge, TSLANG 191)
-            if (!fieldType || isa<mlir_ts::FunctionType, mlir_ts::BoundFunctionType, mlir_ts::HybridFunctionType,
-                                  mlir_ts::ExtensionFunctionType>(fieldType))
+            if (!fieldType || isa<mlir_ts::ExtensionFunctionType>(fieldType))
             {
                 return mlir::Value();
             }
@@ -9342,10 +9365,82 @@ genContext);
             fieldTypes.push_back(fieldType);
         }
 
-        auto resultType = mth.getUnionTypeWithMerge(location, fieldTypes);
+        // a function of each (`o.run()` of `{ run: () => string } | { run: () => number }`): one that can be called as any of
+        // them, given by the member the value holds. Read as the first member's, a text was a number (#2686). A method of
+        // classes only is dispatched where it is called (mlirGenUnionMethodCall)
+        auto isFunction = [](mlir::Type type) {
+            return isa<mlir_ts::FunctionType, mlir_ts::BoundFunctionType, mlir_ts::HybridFunctionType>(type);
+        };
+        mlir::Type functionType;
+        if (llvm::any_of(fieldTypes, isFunction))
+        {
+            if (!llvm::all_of(fieldTypes, isFunction) || llvm::all_of(members, llvm::IsaPred<mlir_ts::ClassType>))
+            {
+                return mlir::Value();
+            }
 
+            functionType = mth.getMergedFunctionType(fieldTypes);
+            if (!functionType)
+            {
+                // the same parameters and results, of another kind (a class's method and a literal's function)
+                functionType = fieldTypes.front();
+                for (auto fieldType : llvm::drop_begin(fieldTypes))
+                {
+                    auto merged = fieldType == functionType;
+                    functionType = merged ? functionType : mth.mergeFuncTypes(functionType, fieldType, merged);
+                    if (!merged)
+                    {
+                        return mlir::Value();
+                    }
+                }
+            }
+
+            if (!isa<mlir_ts::HybridFunctionType>(functionType))
+            {
+                return mlir::Value();
+            }
+        }
+
+        auto resultType = functionType ? functionType : mth.getUnionTypeWithMerge(location, fieldTypes);
+
+        // called: the arguments once, for the parameters of the one that takes the most
+        SmallVector<mlir::Value, 4> operands;
+        if (called)
+        {
+            auto calledType = functionType ? mth.GetFunctionType(functionType) : mlir_ts::FunctionType();
+            if (!calledType)
+            {
+                return mlir::failure();
+            }
+
+            EXIT_IF_FAILED(mlirGenOperands(called->arguments, operands, calledType, genContext))
+            resultType = calledType.getNumResults() > 0 && !isa<mlir_ts::VoidType>(calledType.getResult(0)) ? calledType.getResult(0)
+                                                                                                           : mlir::Type();
+        }
+
+        // (a call that gives nothing, from the last thing in a branch that has its terminator)
+        auto callOfMember = [&](mlir::Type member) -> ValueOrLogicalResult {
+            auto memberValue = builder.create<mlir_ts::GetValueFromUnionOp>(location, member, unionValue);
+            auto function = mlirGenPropertyAccessExpression(location, memberValue, name, false, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(function)
+            auto parameters = mth.GetFunctionType(V(function).getType()).getInputs().size()
+                - (isa<mlir_ts::BoundFunctionType>(V(function).getType()) ? 1 : 0);
+            SmallVector<mlir::Value, 4> callOperands(ArrayRef<mlir::Value>(operands).take_front(parameters));
+            auto result = mlirGenCallExpression(location, V(function), called->typeArguments, callOperands, genContext);
+            EXIT_IF_FAILED(result)
+            if (!resultType)
+            {
+                return mlir::success();
+            }
+
+            mlir::Value value = result.value ? V(result) : getUndefined(location);
+            return value.getType() == resultType ? ValueOrLogicalResult(value) : cast(location, resultType, value, genContext);
+        };
+
+        // (a class beside a shape is told by the tag: what the union holds may be no object of a class to ask, #2707)
+        auto onlyObjects = llvm::none_of(members, [&](mlir::Type member) { return isa<mlir_ts::TupleType>(objectTypesAsTuples(member)); });
         auto holdsMember = [&](mlir::Type member) -> ValueOrLogicalResult {
-            if (auto classType = dyn_cast<mlir_ts::ClassType>(member))
+            if (auto classType = onlyObjects ? dyn_cast<mlir_ts::ClassType>(member) : mlir_ts::ClassType())
             {
                 auto object = builder.create<mlir_ts::GetValueFromUnionOp>(location, classType, unionValue);
                 auto thisPtr = builder.create<mlir_ts::CastOp>(location, getOpaqueType(), object);
@@ -9361,7 +9456,13 @@ genContext);
         auto readOfMember = [&](mlir::Type member) -> ValueOrLogicalResult {
             if (someLack && !hasField(member))
             {
-                return V(builder.create<mlir_ts::DefaultOp>(location, resultType));
+                return resultType ? ValueOrLogicalResult(V(builder.create<mlir_ts::DefaultOp>(location, resultType)))
+                                  : ValueOrLogicalResult(mlir::success());
+            }
+
+            if (called)
+            {
+                return callOfMember(member);
             }
 
             auto memberValue = builder.create<mlir_ts::GetValueFromUnionOp>(location, member, unionValue);
@@ -9410,23 +9511,36 @@ genContext);
             auto holds = holdsMember(members[index]);
             EXIT_IF_FAILED_OR_NO_VALUE(holds)
 
-            auto ifOp = builder.create<mlir_ts::IfOp>(location, mlir::TypeRange{resultType}, V(holds), true);
+            auto ifOp = resultType ? builder.create<mlir_ts::IfOp>(location, mlir::TypeRange{resultType}, V(holds), true)
+                                   : builder.create<mlir_ts::IfOp>(location, mlir::TypeRange{}, V(holds), true);
 
             builder.setInsertionPointToStart(&ifOp.getThenRegion().front());
             auto thenValue = readOfMember(members[index]);
-            EXIT_IF_FAILED_OR_NO_VALUE(thenValue)
-            builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{V(thenValue)});
+            EXIT_IF_FAILED(thenValue)
+            if (resultType)
+            {
+                builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{V(thenValue)});
+            }
 
             builder.setInsertionPointToStart(&ifOp.getElseRegion().front());
             auto elseValue = readOf(index + 1);
-            EXIT_IF_FAILED_OR_NO_VALUE(elseValue)
-            builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{V(elseValue)});
+            EXIT_IF_FAILED(elseValue)
+            if (resultType)
+            {
+                builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{V(elseValue)});
+            }
 
             builder.setInsertionPointAfter(ifOp);
-            return V(ifOp.getResults().front());
+            return resultType ? ValueOrLogicalResult(V(ifOp.getResults().front())) : ValueOrLogicalResult(mlir::success());
         };
 
-        return readOf(0);
+        auto read = readOf(0);
+        if (functionType && !called && !read.failed() && read.value)
+        {
+            unionFunctionReads[V(read)] = {unionValue, name.str()};
+        }
+
+        return read;
     }
 
     mlir::LogicalResult MLIRGenImpl::checkOverrideResultFacts(mlir::Location location, ClassInfo::TypePtr classInfo,

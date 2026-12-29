@@ -2060,6 +2060,9 @@ namespace mlirgen
 
             GenContext genContextWithPassResult{};
             genContextWithPassResult.funcOp = dummyFuncOp;
+            // (a local of the module's code is one a callback given to a generic captures, as it is where the callback is
+            // generated: `{ let s = 5; each(few, x => { print(s + x); }); }`, #2711)
+            genContextWithPassResult.rootStatementsFuncOp = genContext.rootStatementsFuncOp;
             if (functionLikeDeclarationBaseAST->type && !functionLikeDeclarationBaseAST->asteriskToken)
             {
                 genContextWithPassResult.dryRunReturnType = functionLikeDeclarationBaseAST->type;
@@ -2384,9 +2387,21 @@ namespace mlirgen
     // first of them is generated they are all discovered again, until none captures more than it did (#2104).
     void MLIRGenImpl::settleCapturesOfBlockFunctions(FunctionDeclaration functionDeclarationAST, const GenContext &genContext)
     {
-        if (settlingCaptures || !statementsOfBlock || !genContext.funcOp || genContext.funcOp == genContext.rootStatementsFuncOp
-            || genContext.dummyRun || !functionDeclarationAST->body
-            || !functionsWithUnresolvedReturn.contains(std::get<0>(getNameOfFunction(functionDeclarationAST, genContext))))
+        if (settlingCaptures || !statementsOfBlock || genContext.dummyRun || !functionDeclarationAST->body)
+        {
+            return;
+        }
+
+        // (in a block of the module's code none is known before it is generated, InModuleBlock: `{ let i = 1; function g() {
+        // return h(); } function h() { return i; } g(); }` called an `h` that captures nothing, #2687)
+        auto inModuleBlock = (functionDeclarationAST->internalFlags & InternalFlags::InModuleBlock) == InternalFlags::InModuleBlock;
+        if (inModuleBlock ? llvm::none_of(*statementsOfBlock, [&](Statement statement) {
+                return statement == SyntaxKind::FunctionDeclaration && !statement->processed
+                       && Node(statement) != Node(functionDeclarationAST) && statement.as<FunctionDeclaration>()->name
+                       && closureNames(functionDeclarationAST, MLIRHelper::getName(statement.as<FunctionDeclaration>()->name));
+            })
+                          : !genContext.funcOp || genContext.funcOp == genContext.rootStatementsFuncOp
+                                || !functionsWithUnresolvedReturn.contains(std::get<0>(getNameOfFunction(functionDeclarationAST, genContext))))
         {
             return;
         }
@@ -2401,8 +2416,9 @@ namespace mlirgen
 
             auto function = statement.as<FunctionDeclaration>();
             auto fullName = std::get<0>(getNameOfFunction(function, genContext));
-            if (function->body && !function->asteriskToken && !hasModifier(function, SyntaxKind::AsyncKeyword)
-                && functionsWithUnresolvedReturn.contains(fullName))
+            if (function->body && !function->asteriskToken
+                && (inModuleBlock ? !function->processed
+                                  : !hasModifier(function, SyntaxKind::AsyncKeyword) && functionsWithUnresolvedReturn.contains(fullName)))
             {
                 functions.push_back({function, fullName});
             }
@@ -2415,6 +2431,9 @@ namespace mlirgen
 
         MLIRValueGuard<bool> settlingGuard(settlingCaptures);
         settlingCaptures = true;
+        // (one of the module's code is found by its type once it is discovered, and was not again)
+        GenContext settlingContext(genContext);
+        settlingContext.forceDiscover = genContext.forceDiscover || inModuleBlock;
         auto captured = [&]() {
             size_t count = 0;
             for (auto &[function, fullName] : functions)
@@ -2434,9 +2453,15 @@ namespace mlirgen
             auto before = captured();
             for (auto &[function, fullName] : functions)
             {
-                auto [funcOp, funcProto, result, isGeneric] = mlirGenFunctionPrototype(function, genContext);
+                auto [funcOp, funcProto, result, isGeneric] = mlirGenFunctionPrototype(function, settlingContext);
                 if (mlir::succeeded(result) && funcOp && !isGeneric)
                 {
+                    // (entered without its captures by the pass over the module's declarations, which an entry does not replace)
+                    if (inModuleBlock)
+                    {
+                        getFunctionMap().erase(funcProto->getNameWithoutNamespace());
+                    }
+
                     registerFunctionOp(funcProto, funcOp);
                 }
             }
@@ -4424,7 +4449,14 @@ namespace mlirgen
             auto capturedParam =
                 std::make_shared<VariableDeclarationDOM>(name, variableInfo->getType(), variableInfo->getLoc());
             capturedParam->rejectedPromise = variableInfo->rejectedPromise;
-            if (isa<mlir_ts::RefType>(capturedVarValue.getType()))
+            // a generator's variable in a box: what was captured is the box, and a closure in this one takes it too
+            if (variableInfo->getBoxType())
+            {
+                capturedParam->setBoxType(variableInfo->getBoxType());
+                capturedParam->setReadWriteAccess();
+                capturedParam->setCaptureByValue();
+            }
+            else if (isa<mlir_ts::RefType>(capturedVarValue.getType()))
             {
                 capturedParam->setReadWriteAccess();
                 // a closure made in this one borrows the generator's field too
@@ -4970,6 +5002,15 @@ namespace mlirgen
             if (!varValue)
             {
                 return mlir::failure();
+            }
+
+            // a generator's variable in a box: a further owner of the box (#2688)
+            if (item.second && item.second->getBoxType())
+            {
+                auto box = loadVariableBox(location, symbolTable.lookup(item.first()));
+                capturedValues.push_back(box);
+                mlirGenRetainCaptured(location, mlir::ValueRange{box});
+                continue;
             }
 
             // the variable a narrowed name views, where the closure took the variable itself (closureWidenedNarrowing)
