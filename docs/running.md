@@ -302,7 +302,7 @@ it in its `tsconfig.json` as `"tslang": { "jobs": 8 }`; `--jobs` on the command 
 Some builds compile one module after another whatever `--jobs` says: `-mm=own`, `--obj`, a program from stdin, modules
 that import each other, `--split-dwarf-output`, and the options of LLVM and MLIR that print or count across modules
 (`--mlir-print-ir-after-all`, `--print-after-all`, `--mlir-timing`, `--time-passes`, `--stats`, `--debug` and others of
-those names). So a dump or a timing reads the same as before; `--jobs=1` is not needed for it.
+those names), and any build with `TSLANG_GPU_DUMP` set. So a dump or a timing reads the same as before; `--jobs=1` is not needed for it.
 
 ### Linking it yourself
 

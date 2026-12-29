@@ -672,13 +672,13 @@ messages.
 
 Messages are held for each module and printed in the order of a build on one thread. The objects are the same whatever
 the job count. `--jobs=1` takes the one-thread route, as do `-mm=own`, `--obj`, stdin, an import cycle,
-`--split-dwarf-output` and the LLVM and MLIR options that print or count across modules (`--mlir-timing` among them, so
+`--split-dwarf-output`, `TSLANG_GPU_DUMP` and the LLVM and MLIR options that print or count across modules (`--mlir-timing` among them, so
 it does not time the parallel route).
 
 **Measured** (Windows x64, 24 cores, 24 threads, Release compiler, `-mm=gc --opt --opt_level=3`). "Before" is the
 compiler without this change. Each cell is the best time of the whole build / the best time up to the link (when
 `--verbose` prints the linker's command line), and the peak working set of the compiler's process, without the linker.
-One file: 20 runs or more; the others: 3 or more. `*`: other work loaded the machine by 10% or more during that run.
+One file: 20 runs or more; the others: 3 or more, those marked (1) fewer. `*`: other work loaded the machine by 10% or more during that run.
 
 | | 1 file | 19 modules | 77 modules |
 | --- | --- | --- | --- |
