@@ -8540,6 +8540,16 @@ class MLIRGenImpl
             expr->internalFlags |= InternalFlags::GeneratorDoneValue;
         }
 
+        // (a closure is the value, not a method of the result: as one, its captures were a field of the result, and the
+        // results of two yields were of two types, released by the layout of one, #2684)
+        if (expr == SyntaxKind::ArrowFunction || expr == SyntaxKind::FunctionExpression)
+        {
+            auto closure = nf.createParenthesizedExpression(expr);
+            closure->pos = expr->pos;
+            closure->_end = expr->_end;
+            expr = closure;
+        }
+
         auto valueProp = nf.createPropertyAssignment(valueIdent, expr);
         retObjectProperties.push_back(valueProp);
 

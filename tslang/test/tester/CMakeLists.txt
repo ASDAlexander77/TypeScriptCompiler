@@ -13155,7 +13155,7 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
         endforeach()
         # a text grown in place, a spread's array, a captured variable of a try, what a const of a captured variable or of a tuple holds
         foreach(grown_source 00text_grown_in_place 00spread_receiver_given_back 00captured_in_try 00text_kept_in_try 00const_of_captured 00const_of_replaced_tuple
-                00switch_case_loops 00generator_closures)
+                00switch_case_loops 00generator_closures 00top_level_loops)
             if(sanitize_model STREQUAL "own" AND grown_source MATCHES "const_of|switch_case|generator_closures")
                 continue()
             endif()
@@ -13759,7 +13759,7 @@ endforeach()
 # A nested function reads a const declared after it (#2662), a text is grown in place (#2665), a spread's array is given
 # back (#2664), as is the cell of a captured variable of a try (#2667); a text kept in a try (#2669)
 # Fields and elements narrowed and then written (#2670, #2676), loops that close their iterator (#2671), types of a key (#2672-#2675)
-foreach(grown_test 00nested_function_later_const 00text_grown_in_place 00spread_receiver_given_back 00captured_in_try 00text_kept_in_try
+foreach(grown_test 00top_level_loops 00nested_function_later_const 00text_grown_in_place 00spread_receiver_given_back 00captured_in_try 00text_kept_in_try
         00narrowed_place_written 00key_and_parameter_types 00for_await_closes)
 foreach(mm gc rc none own)
     tslang_add_test(NAME test-jit-${grown_test}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${grown_test}.ts")

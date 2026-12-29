@@ -30,6 +30,23 @@ function* texts(n: number) {
     yield () => items[0] + "," + items[1];
 }
 
+// (each yield's closure keeps something else, #2684)
+function* mixed(n: number) {
+    yield () => "x";
+    const t = "t" + n;
+    yield () => t;
+    const items = ["i" + n, "w"];
+    yield () => items[0] + items.length;
+}
+
+function keptMixed(): string {
+    const fs: (() => string)[] = [];
+    for (const f of mixed(5)) fs.push(f);
+    let r = "";
+    for (const f of fs) r += f() + ";";
+    return r;
+}
+
 function kept(): string {
     const fs: (() => string)[] = [];
     for (const f of texts(3)) fs.push(f);
@@ -48,6 +65,7 @@ function main() {
 
     for (let i = 0; i < 3; i++) assert(kept() == "text 0!;text 1!;text 2!;q3,w;", "kept");
 
+    assert(keptMixed() == "x;t5;i52;", "mixed");
     print("done.");
 }
 

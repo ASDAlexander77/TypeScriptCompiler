@@ -3341,6 +3341,18 @@ namespace mlirgen
 
     mlir::LogicalResult MLIRGenImpl::mlirGen(ForStatement forStatementAST, const GenContext &genContext)
     {
+        // the loop's variables are given back by the block it is in; at the top level of a program there is none, and each
+        // turn leaked what they held (#2685): as `{ for (...) ... }`
+        if (!genContext.ownedVars && (compileOptions.memoryModel == MemoryModelRC || compileOptions.memoryModel == MemoryModelOwn)
+            && forStatementAST->initializer == SyntaxKind::VariableDeclarationList
+            && (forStatementAST->initializer.as<VariableDeclarationList>()->flags & NodeFlags::BlockScoped) != NodeFlags::None)
+        {
+            NodeFactory nf(NodeFactoryFlags::None);
+            NodeArray<Statement> statements;
+            statements.push_back(forStatementAST);
+            return mlirGen(nf.createBlock(statements), genContext);
+        }
+
         // (before the loop's scope: the name is the variable after the loop too; again after the initializer below,
         // which may narrow it again - `for (p = head; ...)`)
         unnarrowWrittenInLoop(loc(forStatementAST),
@@ -5393,33 +5405,14 @@ namespace mlirgen
     }
 
     // Does a function inside `node` name `name`? Compared as text: a "yes" too many costs a local.
+    // (by a work list: an operator chain in it may be thousands of levels deep, #1439)
     bool MLIRGenImpl::closureNames(Node node, const std::string &name)
     {
         auto found = false;
-        auto depth = 0;
-        std::function<void(Node)> visit;
-        ts::FuncT<> visitNode = [&](Node child) -> Node {
-            visit(child);
-            return undefined;
-        };
-        ts::ArrayFuncT<> visitArray = [&](NodeArray<Node> array) -> Node {
-            for (auto child : array)
+        ts::visitPreorder(node, [&](Node child) {
+            if (found)
             {
-                visit(child);
-            }
-
-            return undefined;
-        };
-        visit = [&](Node child) {
-            if (!child || found)
-            {
-                return;
-            }
-
-            if (depth > 0 && child == SyntaxKind::Identifier && MLIRHelper::getName(child.as<Identifier>()) == name)
-            {
-                found = true;
-                return;
+                return false;
             }
 
             auto function = child == SyntaxKind::ArrowFunction || child == SyntaxKind::FunctionExpression ||
@@ -5427,11 +5420,16 @@ namespace mlirgen
                             child == SyntaxKind::GetAccessor || child == SyntaxKind::SetAccessor ||
                             child == SyntaxKind::Constructor || child == SyntaxKind::ClassExpression ||
                             child == SyntaxKind::ClassDeclaration;
-            depth += function ? 1 : 0;
-            ts::forEachChild(child, visitNode, visitArray);
-            depth -= function ? 1 : 0;
-        };
-        visit(node);
+            if (function)
+            {
+                ts::visitPreorder(child, [&](Node inner) {
+                    found |= inner == SyntaxKind::Identifier && MLIRHelper::getName(inner.as<Identifier>()) == name;
+                    return !found;
+                });
+            }
+
+            return !function;
+        });
         return found;
     }
 

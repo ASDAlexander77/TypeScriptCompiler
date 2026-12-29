@@ -32,6 +32,9 @@
 - `-mm=own`: `const before = text; for (...) text = text + "z"; print(before)` compiles inside a `try` as it does outside
   one (#2669).
 - `new Map(otherMap)` and `new Set(otherSet)` compile (#2663).
+- `-mm=rc`, `-mm=own`: a `for` at the top level of a program gives back what its variables held; it leaked a value each turn
+  (#2685). `-mm=rc`: a generator can yield closures that keep different things, `yield () => a; yield () => b[0];`: releasing
+  them crashed or leaked (#2684).
 - A function declared in another one reads a `const` declared after it (#2662); in a nested block one, an arrow function too,
   does as well (#2683).
 - `anyValue + true` is a text or a number, as in JavaScript: it was NaN, or an error (#2661).
