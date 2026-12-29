@@ -42,6 +42,7 @@
 #include "parser.h"
 #include "utilities.h"
 
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/IR/Attributes.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
@@ -12510,7 +12511,55 @@ class MLIRGenImpl
             && lastKind != SyntaxKind::ThrowStatement && lastKind != SyntaxKind::ContinueStatement;
     }
 
+    // the whole number of 32 bits a constant is
+    static std::optional<int64_t> wholeNumberOf(mlir::Attribute value)
+    {
+        auto integer = dyn_cast<mlir::IntegerAttr>(value);
+        auto type = integer ? dyn_cast<mlir::IntegerType>(integer.getType()) : mlir::IntegerType();
+        if (!type || type.getWidth() == 1 || type.getWidth() > 64)
+        {
+            return std::nullopt;
+        }
+
+        if (type.isUnsigned() && integer.getValue().getActiveBits() > 31)
+        {
+            return std::nullopt;
+        }
+
+        auto whole = type.isUnsigned() ? (int64_t)integer.getValue().getZExtValue() : integer.getValue().getSExtValue();
+        return llvm::isInt<32>(whole) ? std::optional<int64_t>(whole) : std::nullopt;
+    }
+
+    // `switch (x) { case 1: ... case 2: ... }` of a number: x as an integer, for the cases to be a jump table, or, for an x that
+    // is not a whole number, an integer no case has. `values` are the cases'
+    mlir::Value mlirGenSwitchSelector(mlir::Location location, mlir::Value switchValue, const llvm::SmallDenseSet<int64_t> &values)
+    {
+        auto i32Type = builder.getI32Type();
+        int64_t other = 0;
+        while (values.contains(other))
+        {
+            other++;
+        }
+
+        // (frozen: NaN or a number too great for an integer is converted to any one, which is not equal to it)
+        mlir::Value number = switchValue;
+        if (!isa<mlir::Float64Type>(number.getType()))
+        {
+            number = builder.create<mlir_ts::CastOp>(location, builder.getF64Type(), number);
+        }
+
+        mlir::Value converted = builder.create<mlir::arith::FPToSIOp>(location, i32Type, number);
+        mlir::Value whole = builder.create<mlir::LLVM::FreezeOp>(location, converted);
+        auto isWhole = builder.create<mlir_ts::LogicalBinaryOp>(
+            location, getBooleanType(), builder.getI32IntegerAttr((int)SyntaxKind::EqualsEqualsToken),
+            builder.create<mlir_ts::CastOp>(location, switchValue.getType(), whole), switchValue);
+        return builder.create<mlir::arith::SelectOp>(
+            location, builder.create<mlir_ts::CastOp>(location, builder.getI1Type(), isWhole), whole,
+            builder.create<mlir_ts::ConstantOp>(location, i32Type, builder.getI32IntegerAttr((int32_t)other)));
+    }
+
     mlir::LogicalResult mlirGenSwitchCase(mlir::Location location, Expression switchExpr, mlir::Value switchValue,
+                                          mlir::Value switchSelector, const llvm::SmallDenseSet<int64_t> &selectorValues,
                                           NodeArray<ts::CaseOrDefaultClause> &clauses, int index,
                                           mlir::Block *mergeBlock, mlir::Block *&defaultBlock,
                                           SmallVector<mlir::cf::CondBranchOp> &pendingConditions,
@@ -12638,6 +12687,31 @@ class MLIRGenImpl
             // `case null:` asks whether a `T | null` holds a value. A union too: cast to the case's type,
             // `"1.50"` of a `number | string` matched `case 1.5` (TSLANG 161)
             mlir::Value condition;
+
+            // a number, an `any` or an optional isn't made of the case's type, an integer: 2.5 was equal to `case 2`, and NaN and
+            // undefined to `case 0` (#2704). Two integers of one width are compared as they are
+            auto isIntegerCompare = [&]() {
+                auto widthOf = [&](mlir::Type type) {
+                    auto baseType = mth.getBaseType(type);
+                    if (auto enumType = dyn_cast<mlir_ts::EnumType>(baseType))
+                    {
+                        baseType = enumType.getElementType();
+                    }
+
+                    auto intType = dyn_cast<mlir::IntegerType>(baseType);
+                    return intType ? intType.getWidth() : 0;
+                };
+                auto width = widthOf(switchValue.getType());
+                return width && width == widthOf(caseValue.getType());
+            };
+            auto isNumberOrBoxed = [&](mlir::Type type) {
+                return mth.isNumericType(mth.getBaseType(type)) || isa<mlir_ts::AnyType, mlir_ts::UnknownType, mlir_ts::OptionalType>(type);
+            };
+            auto needsStrictCompare = isNumberOrBoxed(switchValue.getType())
+                && mth.stripLiteralType(switchValue.getType()) != mth.stripLiteralType(caseValue.getType()) && !isIntegerCompare();
+            auto caseConstant = caseValue.getDefiningOp<mlir_ts::ConstantOp>();
+            auto wholeCase = switchSelector && caseConstant ? wholeNumberOf(caseConstant.getValue()) : std::nullopt;
+
             // `switch (typeof x) { case "number": }`: as `typeof x === "number"` compares
             if (auto compared = typeOfCompareByKind(location, SyntaxKind::EqualsEqualsEqualsToken, switchExpr, switchValue,
                                                     caseExpr, caseValue, genContext))
@@ -12645,9 +12719,16 @@ class MLIRGenImpl
                 EXIT_IF_FAILED_OR_NO_VALUE((*compared))
                 condition = V((*compared));
             }
+            else if (wholeCase && selectorValues.contains(*wholeCase))
+            {
+                condition = builder.create<mlir_ts::LogicalBinaryOp>(
+                    location, getBooleanType(), builder.getI32IntegerAttr((int)SyntaxKind::EqualsEqualsToken), switchSelector,
+                    builder.create<mlir_ts::ConstantOp>(location, builder.getI32Type(), builder.getI32IntegerAttr((int32_t)*wholeCase)));
+            }
             else if (MLIRTypeHelper::holdsValueType(switchValue.getType()) || MLIRTypeHelper::holdsValueType(caseValue.getType()) ||
                 isa<mlir_ts::UnionType>(switchValue.getType()) ||
-                (mayBeMissingCharacter(switchValue) && isa<mlir_ts::UndefinedType>(caseValue.getType())))
+                (mayBeMissingCharacter(switchValue) && isa<mlir_ts::UndefinedType>(caseValue.getType())) ||
+                needsStrictCompare)
             {
                 auto compared = mlirGenBinaryValues(location, SyntaxKind::EqualsEqualsEqualsToken, switchValue, caseValue, genContext);
                 EXIT_IF_FAILED_OR_NO_VALUE(compared)
