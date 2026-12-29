@@ -37,6 +37,7 @@
 // kernel that waits at gpuBarrier it does nothing, guardBarrierKernels).
 // A kernel that calls anything not in the program (the GC, the C library) is refused here, by name.
 
+#include "TypeScript/Defines.h"
 #include "TypeScript/Pass/NumberToIntPass.h"
 
 #include "llvm/ADT/PostOrderIterator.h"
@@ -5094,8 +5095,15 @@ llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &
 
     // the CPU's check of an element stored at a negative index (MLIRGen's mlirGenArrayIndexCheck), which throws or
     // asserts: neither runs on the GPU, and a kernel's own writes are checked (unsigned) where it stores
-    if (auto indexCheck = device->getFunction(".array_index_check"))
+    // (and --check-reads' check of an element read)
+    for (auto *checkName : {".array_index_check", ARRAY_READ_CHECK_FUNC_NAME})
     {
+        auto *indexCheck = device->getFunction(checkName);
+        if (!indexCheck)
+        {
+            continue;
+        }
+
         for (auto *user : llvm::make_early_inc_range(indexCheck->users()))
         {
             auto call = llvm::dyn_cast<llvm::CallBase>(user);

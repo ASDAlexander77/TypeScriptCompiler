@@ -68,7 +68,7 @@ debug default library; the other one with `--opt --opt_level=3` and the release 
 | Code Generation | Debug Information (`--di`, `--lldb`), Export Symbols (`--export`), Write Declarations (`--embed-declarations`), Target Triple (`--mtriple`), GPU Architectures (`--gpu-arch`) |
 | Optimization | `--opt`, `--opt_level`, `--size_level`, `--fast-math`, `--fast-reductions` |
 | Memory | Memory Model (`--mm`), `-mm=own` Fallback (`--own-fallback`), Atomic Reference Counts (`--atomic-rc`), No Stack Promotion |
-| Language | Strict Null Checks, JSX (`--jsx`, `--jsx-factory`) |
+| Language | Strict Null Checks, Check Reads (`--check-reads`), JSX (`--jsx`, `--jsx-factory`) |
 | Advanced | Whole Program, No Alias Tags, No Loop Splitting, No String Append Builder, Static Initializers As A Method |
 | Command Line | Additional Options: any other option of `tslang --help` |
 

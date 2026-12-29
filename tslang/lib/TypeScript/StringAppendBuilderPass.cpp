@@ -679,7 +679,8 @@ class StringAppendBuilderPass
         if (auto call = mlir::dyn_cast<mlir_ts::SymbolCallInternalOp>(op))
         {
             auto callee = call.getCallee();
-            return !(callee == ".array_index_check" || callee == ".narrowed_check" || callee.starts_with(".array_grow"));
+            return !(callee == ".array_index_check" || callee == ARRAY_READ_CHECK_FUNC_NAME || callee == ".narrowed_check" ||
+                     callee.starts_with(".array_grow"));
         }
 
         // a branch; a return is where the buffer is left to others

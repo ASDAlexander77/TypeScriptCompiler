@@ -113,6 +113,13 @@ its last bits from the program's order, from one CPU to another, and between `--
 executable. Only those sums change: a product summed keeps its order, and nothing else gets
 `--fast-math`'s freedoms (contraction into FMA, reciprocals, approximate math functions).
 
+## Checked array reads (`--check-reads`)
+
+An array element is read without a check by default. `--check-reads` ([running.md](running.md)) throws a `RangeError` for one
+outside the array. Measured on Windows with `-mm=gc --opt --opt_level=3`: half of 39 small everyday programs (sorting,
+grouping, parsing, maps) took under 1% longer; all of them together 4%, the slowest, a grouping, 1.6x. A loop that only does
+arithmetic over a `number[]` may no longer be vectorized, and took up to 6 times as long. Typed arrays do not change.
+
 ## The CPU a program is compiled for
 
 A compiled program (`--emit=exe`, `obj`, `dll`) runs on any 64-bit x86 CPU: it uses SSE2 and nothing later.

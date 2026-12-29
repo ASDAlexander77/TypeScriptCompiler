@@ -4,6 +4,7 @@
 # the program is compiled for the other platform too (Linux on Windows, Windows elsewhere): the heap functions and the
 # handlers of exceptions differ between them, and a pass that knows one platform's does nothing on the other, with no
 # error (#2505). HOST_ONLY=ON leaves that out, for a shape that is one platform's.
+# FLAGS: one more option for tslang.
 cmake_minimum_required(VERSION 3.17.3)
 
 foreach(var TSLANG FILE MODELS SHAPES)
@@ -64,14 +65,14 @@ foreach(mm ${MODELS})
     if(REQUIRES_DEFAULT_LIB)
         set(ENV{DEFAULT_LIB_PATH} "${default_lib_${mm}}")
     endif()
-    execute_process(COMMAND "${TSLANG}" --emit=llvm --opt --opt_level=3 --entry-point ${library_flag} ${target_flag} -mm=${mm} "${FILE}" -o -
+    execute_process(COMMAND "${TSLANG}" --emit=llvm --opt --opt_level=3 --entry-point ${library_flag} ${target_flag} ${FLAGS} -mm=${mm} "${FILE}" -o -
                     OUTPUT_VARIABLE ir ERROR_VARIABLE errors RESULT_VARIABLE status TIMEOUT 120)
     if(NOT status EQUAL 0)
         message(FATAL_ERROR "-mm=${mm}${where}: exit ${status}\n${errors}")
     endif()
 
     if(REQUIRES_DEFAULT_LIB)
-        execute_process(COMMAND "${TSLANG}" --emit=jit --opt --opt_level=3 -mm=${mm} "${FILE}"
+        execute_process(COMMAND "${TSLANG}" --emit=jit --opt --opt_level=3 ${FLAGS} -mm=${mm} "${FILE}"
                         OUTPUT_VARIABLE output ERROR_VARIABLE errors RESULT_VARIABLE status TIMEOUT 120)
         if(NOT status EQUAL 0 OR NOT output MATCHES "done\\.")
             message(FATAL_ERROR "-mm=${mm}: the program: exit ${status}\n${output}\n${errors}")
