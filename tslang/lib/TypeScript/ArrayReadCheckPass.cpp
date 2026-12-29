@@ -99,10 +99,11 @@ class ArrayReadCheckPass : public mlir::PassWrapper<ArrayReadCheckPass, mlir::Op
     }
 
   private:
-    // Whether the function stores an array's element. LLVM drops a check that another test in the loop proves, one of
-    // the same width: a loop's `i < a.length` is of 64 bits, a length's own size, and a store's test of whether it grows
-    // the array of 32, an index's. Measured over loops of both kinds, some are up to 6 times slower with
-    // the other width; both compares together are slower than either.
+    // Whether the function stores an array's element. The check is the cheaper with the width of the loop's other
+    // tests: `i < a.length` is of 64 bits, a length's own size, and LLVM drops a check of 64 behind it (but for the copy
+    // of the loop where a 32-bit index wraps); a store's test of whether it grows the array is of 32, an index's. The
+    // check stays in a loop that stores. Measured over loops of both kinds, some are up to 6 times slower with the other
+    // width; both compares together are slower than either.
     bool storesElements(mlir::Operation *function)
     {
         auto [it, inserted] = functionsStoring.try_emplace(function, false);
