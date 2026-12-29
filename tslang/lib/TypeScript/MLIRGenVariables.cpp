@@ -420,19 +420,17 @@ namespace mlirgen
     // after both, so that is where the question can be answered - all this does is make sure the
     // slot is there to be asked about. Nothing is emitted for one that never becomes a cell.
     //
-    // Two exclusions, and both are about where the release would land rather than about the
-    // variable. A declaration directly inside a try body has its release repeated in the
-    // cleanup region, which cannot see storage declared in the body - localTakesOwnership pairs
-    // its own answer with hoisting for exactly that reason, and hoisting every local of every
-    // try body is not a trade this makes. A catch or finally clause is excluded on the same
-    // terms takeOwnershipOfLocal excludes it. A captured variable declared in either keeps
-    // leaking its cell.
+    // One exclusion, about where the release would land rather than about the variable: a
+    // declaration directly inside a try body has its release repeated in the cleanup region,
+    // which cannot see storage declared in the body. One a closure names was hoisted in front of
+    // the TryOp (isHoistedInFrontOfTry); one that was not never becomes a cell.
     void MLIRGenImpl::trackPossibleCell(struct VariableDeclarationInfo &variableDeclarationInfo,
                                         const GenContext &genContext)
     {
-        if (genContext.ownedVars == nullptr || genContext.allocateScopeOwnedVarsOutsideOfOperation ||
+        if (genContext.ownedVars == nullptr ||
+            (!variableDeclarationInfo.allocateOutsideOfOperation && isInHoistingTryBody(genContext)) ||
             variableDeclarationInfo.isGlobal || variableDeclarationInfo.deleted ||
-            variableDeclarationInfo.allocateInContextThis || blockIsInsideCatchOrFinally())
+            variableDeclarationInfo.allocateInContextThis)
         {
             return;
         }

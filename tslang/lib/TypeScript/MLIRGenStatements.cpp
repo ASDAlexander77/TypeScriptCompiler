@@ -5246,7 +5246,7 @@ namespace mlirgen
     }
 
     // Does a function inside `node` name `name`? Compared as text: a "yes" too many costs a local.
-    static bool closureNames(Node node, const std::string &name)
+    bool MLIRGenImpl::closureNames(Node node, const std::string &name)
     {
         auto found = false;
         auto depth = 0;

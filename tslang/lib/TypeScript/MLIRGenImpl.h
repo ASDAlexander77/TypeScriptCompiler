@@ -1074,8 +1074,7 @@ class MLIRGenImpl
     // A block there used to synthesize no TryOp of its own (mlirGen(Block)): `try { throw 1; }
     // catch (e: int) { using r = new Res(); }` once crashed the compiler with one. It no longer
     // does, and without one a `using` in a clause that threw was never disposed and the clause's
-    // heap locals leaked - so blocks there are wrapped like any other. What is left here is
-    // trackPossibleCell (a captured variable's cell).
+    // heap locals leaked - so blocks there are wrapped like any other.
     bool blockIsInsideCatchOrFinally()
     {
         auto *block = builder.getInsertionBlock();
@@ -5165,7 +5164,7 @@ class MLIRGenImpl
         // The decision cannot be made in detectFlags with the rest - it needs the type, and the
         // type is only known here.
         if (genContext.allocateScopeOwnedVarsOutsideOfOperation && !variableDeclarationInfo.allocateOutsideOfOperation
-            && localTakesOwnership(location, variableDeclarationInfo, genContext))
+            && isHoistedInFrontOfTry(location, variableDeclarationInfo, genContext))
         {
             variableDeclarationInfo.allocateOutsideOfOperation = true;
         }
@@ -5808,6 +5807,48 @@ class MLIRGenImpl
     void takeOwnershipOfLocal(mlir::Location location, struct VariableDeclarationInfo &variableDeclarationInfo, const GenContext &genContext);
 
     void trackPossibleCell(struct VariableDeclarationInfo &variableDeclarationInfo, const GenContext &genContext);
+
+    // Does a function inside `node` name `name`? Compared as text: a "yes" too many costs a local.
+    static bool closureNames(Node node, const std::string &name);
+
+    // Is the code being generated in the body of the TryOp that owned locals are hoisted in front of, not in its
+    // catch clause or `finally`? Only the body has a cleanup region, which sees nothing declared in the body.
+    bool isInHoistingTryBody(const GenContext &genContext)
+    {
+        auto tryOp = genContext.allocateScopeOwnedVarsOutsideOfOperation
+                         ? mlir::dyn_cast_or_null<mlir_ts::TryOp>(genContext.currentOperation)
+                         : mlir_ts::TryOp();
+        return tryOp && tryOp.getBody().isAncestor(builder.getInsertionBlock()->getParent());
+    }
+
+    // Is a local declared under a TryOp to be given its storage in front of it? The storage of one that a closure
+    // captures is a cell, allocated where it stands (#2667):
+    // - in the body the cleanup region has to give the cell back whatever the variable's type is, so it stands in
+    //   front of the TryOp, where that region sees it;
+    // - in a catch clause or a `finally` it stands in the clause: in front of the TryOp it was allocated for a
+    //   clause that never ran, and only the clause gives it back.
+    bool isHoistedInFrontOfTry(mlir::Location location, struct VariableDeclarationInfo &variableDeclarationInfo,
+                               const GenContext &genContext)
+    {
+        auto takesOwnership = localTakesOwnership(location, variableDeclarationInfo, genContext);
+        if (!compileOptions.tracksOwnership() || !mlir::isa_and_nonnull<mlir_ts::TryOp>(genContext.currentOperation) ||
+            genContext.ownedVars == nullptr || genContext.declaringCatchVariable || variableDeclarationInfo.isGlobal ||
+            variableDeclarationInfo.deleted || variableDeclarationInfo.allocateInContextThis)
+        {
+            return takesOwnership;
+        }
+
+        auto inBody = isInHoistingTryBody(genContext);
+        if (takesOwnership == inBody)
+        {
+            return inBody;
+        }
+
+        // (code of the module has no function's body to look in)
+        Node body = genContext.functionBody;
+        auto captured = !genContext.funcOp || !body || closureNames(body, variableDeclarationInfo.variableName.str());
+        return inBody ? captured : !captured;
+    }
 
     mlir::Type registerVariable(mlir::Location location, StringRef name, bool isFullName, VariableClass varClass,
                                 TypeValueInitFuncType func, const GenContext &genContext, bool showWarnings = false, bool forceLocalVar = false);
