@@ -6386,6 +6386,22 @@ add_test(NAME test-exe-jobs-errors
                  "-DOPT=${async_without_collector_opt}"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/exe-jobs.cmake")
 
+# a job count of 2^31 or more hung the pool: --jobs of a build, and --jit-jobs of a run (exe-jobs.cmake)
+foreach(test IN ITEMS "test-exe-jobs-limit;limit" "test-jit-cache-jobs-limit;jit-limit")
+    list(GET test 0 name)
+    list(GET test 1 case)
+    add_test(NAME ${name}
+             COMMAND ${CMAKE_COMMAND}
+                     "-DCASE=${case}"
+                     "-DTSLANG=$<TARGET_FILE:tslang>"
+                     "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/${name}"
+                     "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
+                     "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                     "-DOPT=${async_without_collector_opt}"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/exe-jobs.cmake")
+    set_tests_properties(${name} PROPERTIES TIMEOUT 120)
+endforeach()
+
 # GitHub #1144 item 7c: --emit=exe compiles the .ts modules a program imports and links them - see
 # exe-imports.cmake. The options are async-without-collector's: a release or a debug build alike.
 add_test(NAME test-compile-exe-imports
