@@ -1,0 +1,28 @@
+null true
+truth true
+undefined true
+union true
+optional true
+string true
+shape true
+any true
+any class true
+classes true
+derived true
+array true
+function true
+else true
+getter true
+setter true
+loop true
+getter in a loop true
+while true
+operand true
+write true
+destructured true
+closure true
+local true
+local class true
+100
+await true
+done.

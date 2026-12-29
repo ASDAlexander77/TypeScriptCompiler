@@ -159,6 +159,9 @@ typedef std::function<TypeValueInitType(mlir::Location, const GenContext &)> Typ
 // the names a loop part writes (MLIRGenStatements.cpp, unnarrowWrittenInLoop)
 struct LoopWritesOfNode;
 
+// what a test asks a place about (MLIRGenImpl::testedPlaces): anything, or whether it is null or undefined
+enum class TestedAs { Any, Nullish };
+
 /// Implementation of a simple MLIR emission from the TypeScript AST.
 ///
 /// This will emit operations that are specific to the TypeScript language, preserving
@@ -188,6 +191,7 @@ class MLIRGenImpl
           generatedNodesAnchor(mlir::UnknownLoc::get(builder.getContext()))
     {
         sourceMgrHandler.said = compileOptions.saidDiagnostics;
+        builder.setListener(&codeRunListener);
         setCompileOptions(builder.getContext(), compileOptions);
 
         rootNamespace = currentNamespace = std::make_shared<NamespaceInfo>();
@@ -6102,7 +6106,7 @@ class MLIRGenImpl
         return fieldName;
     }
 
-    mlir::Type narrowedFieldOfBindingSource(BindingElement objectBindingElement, mlir::Value init,
+    NarrowedPlaceType narrowedFieldOfBindingSource(BindingElement objectBindingElement, mlir::Value init,
                                             mlir::Attribute fieldName);
 
     ValueOrLogicalResult processDeclarationObjectBindingPatternSubPath(
@@ -9422,6 +9426,8 @@ class MLIRGenImpl
         bool checkedByInstanceOf = false;
         // `!Array.isArray(x)` of an `any`: x holds an array where the test is false (anyKnownToBeArray)
         bool anyIsArray = false;
+        // `!o.p`: o.p is there where it is false (NarrowedPlaceType::presentOnly)
+        bool presentOnly = false;
     };
 
     // `a.map(f)`, `a.slice(1)` of an `any`, by what it holds: an array, a string or a number has the default library's
@@ -9543,6 +9549,13 @@ class MLIRGenImpl
             auto insertionPointBefore = builder.saveInsertionPoint();
             MLIRValueGuard<bool> checkedGuard(castCheckedByInstanceOf);
             castCheckedByInstanceOf = elseSafeCase.checkedByInstanceOf;
+            MLIRValueGuard<bool> elseGuard(narrowingElse, !elseSafeCase.checkedByInstanceOf);
+            if (elseSafeCase.presentOnly)
+            {
+                notePresent(elseSafeCase.expr, genContext);
+                continue;
+            }
+
             if (mlir::failed(addSafeCastStatement(elseSafeCase.expr, elseSafeCase.safeType, false, nullptr, genContext)))
             {
                 builder.restoreInsertionPoint(insertionPointBefore);
@@ -9689,9 +9702,9 @@ class MLIRGenImpl
     }
 
     // `o.p` is read as `type` from here to the end of the scope
-    void narrowPlace(StringRef place, mlir::Type objectType, mlir::Type type)
+    void narrowPlace(StringRef place, mlir::Type objectType, mlir::Type type, bool presentOnly = false)
     {
-        safeTypesMap.insert({objectType, place}, type);
+        safeTypesMap.insert({objectType, place}, {type, narrowedBefore.value_or(codeRunCount), presentOnly});
         auto &places = narrowedPlaces[place.take_until([](char c) { return StringRef(".[?!").contains(c); })];
         auto entry = std::make_pair(place, objectType);
         if (!llvm::is_contained(places, entry))
@@ -9720,10 +9733,11 @@ class MLIRGenImpl
                 continue;
             }
 
-            auto narrowedType = safeTypesMap.lookup({objectType, place});
-            if (narrowedType && !(place == written && keeps && keeps(narrowedType)))
+            auto narrowed = safeTypesMap.lookup({objectType, place});
+            auto narrowedType = narrowed.type;
+            if (narrowedType && !(!narrowed.presentOnly && place == written && keeps && keeps(narrowedType)))
             {
-                safeTypesMap.insert({objectType, place}, mlir::Type());
+                safeTypesMap.insert({objectType, place}, NarrowedPlaceType());
             }
         }
     }
@@ -9823,9 +9837,35 @@ class MLIRGenImpl
         auto isElement = false;
         auto location = loc(expr);
         auto nameStr = MLIRHelper::getName(expr.as<Node>(), stringAllocator);
-        auto result = mlirGen(expr, genContext);
+
+        // What an earlier test said of the place goes on: read as it was narrowed, with no check (only its type is asked for).
+        // Where code has run since, only the test's being true of the value says what it is now; what is left when it is
+        // false is less than what the place was, if it still is that: checked where it is read.
+        auto readAsNarrowed = [&](bool asNarrowed) {
+            MLIRValueGuard<bool> narrowingGuard(readingToNarrow, asNarrowed);
+            return mlirGen(expr, genContext);
+        };
+        auto result = readAsNarrowed(true);
         EXIT_IF_FAILED_OR_NO_VALUE(result);
         auto exprValue = V(result);
+        MLIRValueGuard<std::optional<size_t>> narrowedBeforeGuard(narrowedBefore, std::nullopt);
+        if (auto before = narrowedSince(expr, genContext); before && *before != codeRunCount)
+        {
+            auto narrowedUnion = dyn_cast<mlir_ts::UnionType>(mth.stripOptionalType(exprValue.getType()));
+            auto isTestedForMember = safeType == exprValue.getType()
+                || (narrowedUnion && llvm::is_contained(narrowedUnion.getTypes(), safeType));
+            if (inverse || narrowingElse)
+            {
+                narrowedBefore = before;
+            }
+            else if (!isTestedForMember)
+            {
+                // (`if (typeof o.p === "string") { change(o); if (typeof o.p === "number") ... }`)
+                result = readAsNarrowed(false);
+                EXIT_IF_FAILED_OR_NO_VALUE(result);
+                exprValue = V(result);
+            }
+        }
 
         // `v instanceof G` of a generic class: true of every G<T>, and the generic itself is no type a value has - narrowed
         // to it, an interface `v` crashed the compiler, a union "Can't resolve property". It is narrowed to the members
@@ -9907,6 +9947,17 @@ class MLIRGenImpl
         auto anyNumber = isa<mlir_ts::NumberType>(safeType) && !isInHelperSource(location, genContext);
         return builder.create<mlir_ts::UnboxOp>(location, safeType, anyValue, anyNumber ? builder.getUnitAttr() : mlir::UnitAttr());
     }
+
+    void markTested(Expression expr, TestedAs as = TestedAs::Any);
+    bool runsCode(Node node);
+    void markTestedCondition(Expression condition);
+    bool isLiteralOrNullish(Expression expr);
+    bool readsAsDeclared(Node place, StringRef fieldTested, bool fieldIsAsked, mlir::Type declaredType, const NarrowedPlaceType &narrowed,
+                         const GenContext &genContext);
+    mlir::Value unionHoldsAnyOf(mlir::Location location, mlir::Value value, mlir_ts::UnionType unionType, ArrayRef<mlir::Type> members);
+    ValueOrLogicalResult holdsNarrowed(mlir::Location location, mlir::Value value, mlir::Type narrowedType, const GenContext &genContext);
+    mlir::LogicalResult checkStillNarrowed(mlir::Location location, mlir::Value value, const NarrowedPlaceType &narrowed,
+                                           const GenContext &genContext);
 
     // the value a narrowing to `safeType` gives `exprValue`, cast the way addSafeCastStatement casts it
     mlir::Value castToNarrowedType(mlir::Location location, mlir::Value exprValue, mlir::Type safeType, const GenContext &genContext)
@@ -10311,6 +10362,7 @@ class MLIRGenImpl
             auto view = std::make_shared<VariableDeclarationDOM>(parameterName, safeType, location);
             view->setReadWriteAccess();
             view->setNarrowedType(safeType);
+            view->setNarrowedAt(narrowedBefore.value_or(codeRunCount));
             return declare(location, view, loadOp.getReference(), narrowingGenContext);
         }
 
@@ -10327,6 +10379,7 @@ class MLIRGenImpl
                 auto view = std::make_shared<VariableDeclarationDOM>(parameterName, safeType, location);
                 view->setReadWriteAccess();
                 view->setNarrowedType(safeType);
+                view->setNarrowedAt(narrowedBefore.value_or(codeRunCount));
                 view->setNarrowedVariable(current.second->getNarrowedVariable() ? current.second->getNarrowedVariable() : current.second);
                 return declare(location, view, loadOp.getReference(), narrowingGenContext);
             }
@@ -11353,6 +11406,13 @@ class MLIRGenImpl
                 operand = asTypeOf;
             }
 
+            if (auto nonNullType = elseSafeCases ? presentTypeOf(operand, genContext) : mlir::Type())
+            {
+                ElseSafeCase presentCase{operand, nonNullType};
+                presentCase.presentOnly = true;
+                elseSafeCases->push_back(presentCase);
+            }
+
             if (auto comparison = booleanTagAsComparison(operand, true, genContext))
             {
                 return checkSafeCast(comparison, conditionValue, elseSafeCases, genContext);
@@ -11488,7 +11548,65 @@ class MLIRGenImpl
             elseSafeCases->push_back(elseSafeCase);
         }
 
+        notePresent(expr, genContext);
         return result;
+    }
+
+    // what a field that may be null or undefined is where it is there; null for any other expression
+    mlir::Type presentTypeOf(Expression expr, const GenContext &genContext)
+    {
+        if ((expr != SyntaxKind::PropertyAccessExpression && !isElementAtNumber(expr, genContext)) || !isNarrowableReference(expr))
+        {
+            return mlir::Type();
+        }
+
+        auto type = evaluate(expr, genContext);
+        auto nonNullType = type ? getNonNullishType(type) : mlir::Type();
+        return !nonNullType || nonNullType == type || isa<mlir_ts::NullType, mlir_ts::UndefinedType>(nonNullType) ? mlir::Type() : nonNullType;
+    }
+
+    // `if (o.p)`: o.p is there from here to the end of the scope (NarrowedPlaceType::presentOnly)
+    void notePresent(Expression expr, const GenContext &genContext)
+    {
+        auto nonNullType = presentTypeOf(expr, genContext);
+        if (!nonNullType)
+        {
+            return;
+        }
+
+        auto place = StringRef(placeOf(expr)).copy(stringAllocator);
+        auto objectType = evaluate(objectOfAccess(expr), genContext);
+        auto known = safeTypesMap.lookup({objectType, place});
+        if (!known.type || known.type == nonNullType)
+        {
+            MLIRValueGuard<std::optional<size_t>> narrowedBeforeGuard(narrowedBefore, std::nullopt);
+            narrowPlace(place, objectType, nonNullType, !known.type || known.presentOnly);
+        }
+    }
+
+    // codeRunCount where the place `expr` names was narrowed
+    std::optional<size_t> narrowedSince(Expression expr, const GenContext &genContext)
+    {
+        if (expr == SyntaxKind::Identifier)
+        {
+            auto variable = symbolTable.lookup(MLIRHelper::getName(expr.as<Identifier>())).second;
+            return variable && variable->getNarrowedType() ? std::optional<size_t>(variable->getNarrowedAt()) : std::nullopt;
+        }
+
+        if (narrowedPlaces.empty() || (expr != SyntaxKind::PropertyAccessExpression && expr != SyntaxKind::ElementAccessExpression))
+        {
+            return std::nullopt;
+        }
+
+        auto place = placeOf(expr);
+        auto places = narrowedPlaces.find(StringRef(place).take_until([](char c) { return StringRef(".[?!").contains(c); }));
+        if (places == narrowedPlaces.end() || llvm::none_of(places->second, [&](auto &known) { return known.first == place; }))
+        {
+            return std::nullopt;
+        }
+
+        auto narrowed = safeTypesMap.lookup({evaluate(objectOfAccess(expr), genContext), StringRef(place)});
+        return narrowed.type ? std::optional<size_t>(narrowed.codeRunBefore) : std::nullopt;
     }
 
     // What a condition's being false narrows, without narrowing anything where it is true: the casts
@@ -11728,7 +11846,9 @@ class MLIRGenImpl
             if (op == SyntaxKind::InstanceOfKeyword)
             {
                 auto instanceOf = binExpr;
-                if (instanceOf->left == SyntaxKind::Identifier)
+                // (a field, as `typeof` narrows one: `if (this.shape instanceof Circle) this.shape.radius`)
+                auto tested = stripParentheses(instanceOf->left);
+                if (tested == SyntaxKind::Identifier || tested == SyntaxKind::PropertyAccessExpression || isElementAtNumber(tested, genContext))
                 {
                     NodeFactory nf(NodeFactoryFlags::None);
                     // a type reference names its type with an entity name: `N.C` has to become a
@@ -11737,7 +11857,7 @@ class MLIRGenImpl
                     {
                         MLIRValueGuard<bool> checkedGuard(castCheckedByInstanceOf);
                         castCheckedByInstanceOf = true;
-                        return addSafeCastStatement(instanceOf->left, nf.createTypeReferenceNode(typeName),
+                        return addSafeCastStatement(tested, nf.createTypeReferenceNode(typeName),
                                                     false, elseSafeCase, genContext);
                     }
                 }
@@ -11790,6 +11910,7 @@ class MLIRGenImpl
     llvm::SmallVector<std::pair<std::string, Expression>> assignedOnceInBranch(Statement branch);
     void mergedAfterIf(mlir::Location location, StringRef name, mlir::Type thenType, const ElseSafeCases &elseSafeCases,
                        const GenContext &genContext);
+    std::shared_ptr<LoopWritesOfNode> loopWritesOf(Node part);
     void unnarrowWrittenInLoop(mlir::Location location, std::initializer_list<Node> loopParts, const GenContext &genContext);
     void widenWrittenNames(mlir::Location location, llvm::ArrayRef<Node> parts, const GenContext &genContext);
     mlir::LogicalResult mlirGenBranchStatement(Statement statement, const GenContext &genContext);
@@ -13336,6 +13457,10 @@ class MLIRGenImpl
 
         auto leftExpression = binaryExpressionAST->left;
         auto rightExpression = binaryExpressionAST->right;
+        if (!saveResult)
+        {
+            markTested(leftExpression, TestedAs::Nullish);
+        }
 
         // condition (the left side evaluated already, by mlirGenLogicalAssignment)
         auto result = leftValue ? ValueOrLogicalResult(leftValue) : mlirGen(leftExpression, genContext);
@@ -14157,6 +14282,33 @@ class MLIRGenImpl
         return false;
     }
 
+    // `a instanceof C` of an `any`
+    ValueOrLogicalResult mlirGenInstanceOfAny(mlir::Location location, mlir::Value anyValue, mlir::Value classRefVal, const GenContext &genContext)
+    {
+        auto typeOfAnyValue = builder.create<mlir_ts::TypeOfAnyOp>(location, getStringType(), anyValue);
+        auto classStrConst =
+            builder.create<mlir_ts::ConstantOp>(location, getStringType(), builder.getStringAttr("class"));
+        auto cmpResult = builder.create<mlir_ts::StringCompareOp>(
+            location, getBooleanType(), typeOfAnyValue, classStrConst,
+            builder.getI32IntegerAttr((int)SyntaxKind::EqualsEqualsToken));
+
+        MLIRCodeLogicHelper mclh(builder, location, compileOptions);
+        auto returnValue = mclh.conditionalValue(
+            cmpResult,
+            [&]() {
+                // TODO: test cast value
+                auto thisPtrValue = cast(location, getOpaqueType(), anyValue, genContext);
+                return mlirGenInstanceOfOpaque(location, thisPtrValue, classRefVal, genContext);
+            },
+            [&](mlir::Type trueType) { // default false value
+                                                                     // compare typeOfValue
+                return ValueOrLogicalResult(builder.create<mlir_ts::ConstantOp>(location, getBooleanType(),
+                                                           builder.getBoolAttr(false)));
+            });
+
+        return returnValue;
+    }
+
     // `u instanceof C` for a union or an optional that may hold a class. Whether it holds one is
     // known only at run time, and which class only to the instance's vtable: every class member of
     // a tagged union has the tag "class". Anything else it may hold - null, undefined, a number - is
@@ -14568,6 +14720,7 @@ class MLIRGenImpl
     ValueOrLogicalResult mlirGenInstanceOfLogic(BinaryExpression binaryExpressionAST, const GenContext &genContext)
     {
         auto location = loc(binaryExpressionAST);
+        markTested(binaryExpressionAST->left);
 
         // a dictionary (`Record<string, number>`) is an object of no class a program names, and known from the type: asked at
         // run time, `.instanceOf` was an entry of it. The default library asks for its own, `x instanceof ObjectDictionary`
@@ -14669,6 +14822,7 @@ class MLIRGenImpl
         // check if we need to call hasInstance
         if (auto hasInstanceType = evaluateProperty(binaryExpressionAST->right, SYMBOL_HAS_INSTANCE, genContext))
         {
+            accessorNames.insert(".hasInstance");
             auto resultRight = mlirGen(binaryExpressionAST->right, genContext);
             EXIT_IF_FAILED_OR_NO_VALUE(resultRight)
             auto resultRightValue = V(resultRight);
@@ -14779,28 +14933,7 @@ class MLIRGenImpl
 
             if (isa<mlir_ts::AnyType>(resultLeftfType))
             {
-                auto typeOfAnyValue = builder.create<mlir_ts::TypeOfAnyOp>(location, getStringType(), resultLeftValue);
-                auto classStrConst =
-                    builder.create<mlir_ts::ConstantOp>(location, getStringType(), builder.getStringAttr("class"));
-                auto cmpResult = builder.create<mlir_ts::StringCompareOp>(
-                    location, getBooleanType(), typeOfAnyValue, classStrConst,
-                    builder.getI32IntegerAttr((int)SyntaxKind::EqualsEqualsToken));
-
-                MLIRCodeLogicHelper mclh(builder, location, compileOptions);
-                auto returnValue = mclh.conditionalValue(
-                    cmpResult,
-                    [&]() {
-                        // TODO: test cast value
-                        auto thisPtrValue = cast(location, getOpaqueType(), resultLeftValue, genContext);
-                        return mlirGenInstanceOfOpaque(location, thisPtrValue, resultRightValue, genContext);
-                    },
-                    [&](mlir::Type trueType) { // default false value
-                                                                             // compare typeOfValue
-                        return ValueOrLogicalResult(builder.create<mlir_ts::ConstantOp>(location, getBooleanType(),
-                                                                   builder.getBoolAttr(false)));
-                    });
-
-                return returnValue;
+                return mlirGenInstanceOfAny(location, resultLeftValue, resultRightValue, genContext);
             }
 
             if (isa<mlir_ts::OpaqueType>(resultLeftfType))
@@ -31550,7 +31683,7 @@ class MLIRGenImpl
     {
       public:
         TempModuleScope(MLIRGenImpl &mlirGenImpl)
-            : moduleGuard(mlirGenImpl.theModule), insertGuard(mlirGenImpl.builder)
+            : moduleGuard(mlirGenImpl.theModule), insertGuard(mlirGenImpl.builder), codeRunGuard(mlirGenImpl.codeRunCount)
         {
             mlirGenImpl.builder.setInsertionPointToStart(mlirGenImpl.prepareTempModule());
         }
@@ -31558,6 +31691,8 @@ class MLIRGenImpl
       private:
         MLIRValueGuard<mlir::ModuleOp> moduleGuard;
         mlir::OpBuilder::InsertionGuard insertGuard;
+        // (what is made there does not run)
+        MLIRValueGuard<size_t> codeRunGuard;
     };
 
     mlir::Block* prepareTempModule()
@@ -35706,6 +35841,35 @@ class MLIRGenImpl
     /// The builder is a helper class to create IR inside a function. The builder
     /// is stateful, in particular it keeps an "insertion point": this is where
     /// the next operations will be introduced.
+    // How much was made that may run code of the program's own - a call, an accessor, an `await` or a `yield` (what comes
+    // after it runs later) - and so may give a place a test narrowed a value of another type (#2678). Counted as the ops are
+    // made; a loop that has any counts for one more at its start: its next turn comes after them.
+    size_t codeRunCount = 0;
+    struct CodeRunListener : public mlir::OpBuilder::Listener
+    {
+        size_t &count;
+        CodeRunListener(size_t &count) : count(count) {}
+        void notifyOperationInserted(mlir::Operation *op, mlir::OpBuilder::InsertPoint previous) override;
+    };
+    CodeRunListener codeRunListener{codeRunCount};
+    // the names of the accessors declared: a loop that reads or writes one runs code
+    llvm::StringSet<> accessorNames;
+    // The places a test asks about (`o.p === null`, `if (o.p)`, `typeof o.p`): read as declared once other code has run
+    // since they were narrowed, as the test may find the value they were given (markTested)
+    llvm::DenseMap<const void *, std::pair<Node, TestedAs>> testedPlaces;
+    // the field a test reads of the place read now (`o.s.kind === "a"`)
+    StringRef testedField;
+    // ...whether a test asks for it, and whether the place is read for a member of it
+    bool testedFieldIsAsked = false;
+    bool readForMember = false;
+    // the name being read
+    Node readingName;
+    // a place read by addSafeCastStatement, for its type; one narrowed by what a test's being false leaves
+    bool readingToNarrow = false;
+    bool narrowingElse = false;
+    // where what is narrowed now was narrowed first, if code has run since
+    std::optional<size_t> narrowedBefore;
+
     mlir::OpBuilder builder;
 
     llvm::SourceMgr &sourceMgr;
@@ -36515,7 +36679,7 @@ class MLIRGenImpl
     // the tuple types written with names (`[x: number, y: string]`): isTupleOfElements
     llvm::SmallDenseSet<mlir::Type, 8> namedTupleTypes;
 
-    llvm::ScopedHashTable<SafeTypeKeyType, mlir::Type> safeTypesMap;
+    llvm::ScopedHashTable<SafeTypeKeyType, NarrowedPlaceType> safeTypesMap;
     // the places ever narrowed (narrowPlace), by the name each starts at: their text and the types of the objects they are
     // read from
     llvm::StringMap<llvm::SmallVector<std::pair<StringRef, mlir::Type>>> narrowedPlaces;

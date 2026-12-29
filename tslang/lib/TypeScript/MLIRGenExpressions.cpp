@@ -1245,6 +1245,11 @@ namespace mlirgen
         }
 
         auto expression = prefixUnaryExpressionAST->operand;
+        if (opCode == SyntaxKind::ExclamationToken)
+        {
+            markTestedCondition(expression);
+        }
+
         auto result = mlirGen(expression, genContext);
         EXIT_IF_FAILED_OR_NO_VALUE(result)
         auto expressionValue = V(result);
@@ -1481,6 +1486,7 @@ namespace mlirgen
 
         // condition
         auto condExpression = conditionalExpressionAST->condition;
+        markTestedCondition(condExpression);
         auto result = mlirGen(condExpression, genContext);
         EXIT_IF_FAILED_OR_NO_VALUE(result)
 
@@ -1928,6 +1934,12 @@ namespace mlirgen
         auto location = loc(binaryExpressionAST);
 
         auto opCode = (SyntaxKind)binaryExpressionAST->operatorToken;
+        if (opCode == SyntaxKind::EqualsEqualsEqualsToken || opCode == SyntaxKind::EqualsEqualsToken
+            || opCode == SyntaxKind::ExclamationEqualsEqualsToken || opCode == SyntaxKind::ExclamationEqualsToken)
+        {
+            markTested(binaryExpressionAST->left, isLiteralOrNullish(binaryExpressionAST->right) ? TestedAs::Any : TestedAs::Nullish);
+            markTested(binaryExpressionAST->right, isLiteralOrNullish(binaryExpressionAST->left) ? TestedAs::Any : TestedAs::Nullish);
+        }
 
         // -mm=own: `o.run === undefined` of an optional function member is `!o.run`, which only looks at the member: compared as
         // a value, the function took the object ("'o' is used here after its value was moved", #1620)
@@ -2017,7 +2029,15 @@ namespace mlirgen
 
         if (opCode == SyntaxKind::InstanceOfKeyword)
         {
-            return mlirGenInstanceOfLogic(binaryExpressionAST, genContext);
+            // (it asks the object, and runs no code of the program's but a `[Symbol.hasInstance]`)
+            auto codeRunBefore = codeRunCount;
+            auto isInstance = mlirGenInstanceOfLogic(binaryExpressionAST, genContext);
+            if (!runsCode(binaryExpressionAST) && !accessorNames.contains(".hasInstance"))
+            {
+                codeRunCount = codeRunBefore;
+            }
+
+            return isInstance;
         }
 
         if (auto compared = constructorCompare(binaryExpressionAST, genContext))
@@ -2838,6 +2858,15 @@ namespace mlirgen
     ValueOrLogicalResult MLIRGenImpl::mlirGen(PropertyAccessExpression propertyAccessExpression, const GenContext &genContext)
     {
         auto location = loc(propertyAccessExpression);
+        // (the field read is one of a place's a test may have narrowed: `o.s.kind`)
+        auto fieldTested = std::exchange(testedField, StringRef());
+        auto fieldIsAsked = std::exchange(testedFieldIsAsked, false);
+        auto forMember = std::exchange(readForMember, false);
+        auto isTested = testedPlaces.contains(static_cast<const void *>(Node(propertyAccessExpression).operator->()));
+        if (propertyAccessExpression->questionDotToken)
+        {
+            markTested(propertyAccessExpression->expression.as<Expression>(), TestedAs::Nullish);
+        }
 
         // a property a local function is given after it (`f.count` of `const f = () => ++f.count; f.count = 0`): the hidden
         // `let` that holds it (lowerLocalExpandoProperties, #1937)
@@ -2894,7 +2923,12 @@ namespace mlirgen
             objectGenContext->clearReceiverTypes();
         }
 
+        testedField = MLIRHelper::getName(propertyAccessExpression->name, stringAllocator);
+        testedFieldIsAsked = isTested;
+        readForMember = !propertyAccessExpression->questionDotToken;
         auto result = mlirGen(expression, objectGenContext ? *objectGenContext : genContext);
+        testedField = StringRef();
+        testedFieldIsAsked = readForMember = false;
         EXIT_IF_FAILED(result)
         // a call that returns nothing (`f().then(cb)` of an `async function f()` returning nothing, #1238): its
         // value is undefined, whose members are any value's - `then` the default library's, which runs `cb`. With
@@ -3052,9 +3086,26 @@ namespace mlirgen
         auto fieldResult = mlirGenPropertyAccessExpression(location, expressionValue, namePtr, isConditional, genContext);
 
         // a narrowed field: read as it is now, cast to the type the test narrowed it to
-        auto safeType = safeTypesMap.lookup({ expressionValue.getType(), propAccessStrRef });
+        auto narrowed = safeTypesMap.lookup({ expressionValue.getType(), propAccessStrRef });
+        auto safeType = narrowed.type;
         if (safeType && !fieldResult.failed_or_no_value() && V(fieldResult).getType() != safeType)
         {
+            if ((narrowed.presentOnly && !forMember)
+                || readsAsDeclared(propertyAccessExpression, fieldTested, fieldIsAsked, V(fieldResult).getType(), narrowed, genContext))
+            {
+                return fieldResult;
+            }
+
+            if (mlir::failed(checkStillNarrowed(location, V(fieldResult), narrowed, genContext)))
+            {
+                return mlir::failure();
+            }
+
+            if (narrowed.presentOnly)
+            {
+                return fieldResult;
+            }
+
             LLVM_DEBUG(llvm::dbgs() << "\n\t...safe type fieldname: \t "
                 << propAccessStrRef << "." << namePtr << "type: " << expressionValue.getType() << " = " << safeType;);
             auto fieldValue = V(fieldResult);
@@ -3091,6 +3142,9 @@ namespace mlirgen
 
     ValueOrLogicalResult MLIRGenImpl::mlirGen(ElementAccessExpression elementAccessExpression, const GenContext &genContext)
     {
+        auto fieldTested = std::exchange(testedField, StringRef());
+        auto fieldIsAsked = std::exchange(testedFieldIsAsked, false);
+        auto forMember = std::exchange(readForMember, false);
         auto elementResult = mlirGenUnnarrowedElementAccess(elementAccessExpression, genContext);
         if (elementResult.failed_or_no_value() || narrowedPlaces.empty()
             || elementAccessExpression->argumentExpression != SyntaxKind::NumericLiteral
@@ -3108,13 +3162,25 @@ namespace mlirgen
         }
 
         auto elementValue = V(elementResult);
-        auto safeType = safeTypesMap.lookup({evaluate(elementAccessExpression->expression, genContext), StringRef(place)});
-        if (!safeType || safeType == elementValue.getType())
+        auto narrowed = safeTypesMap.lookup({evaluate(elementAccessExpression->expression, genContext), StringRef(place)});
+        auto safeType = narrowed.type;
+        if (!safeType || safeType == elementValue.getType() || (narrowed.presentOnly && !forMember)
+            || readsAsDeclared(elementAccessExpression, fieldTested, fieldIsAsked, elementValue.getType(), narrowed, genContext))
         {
             return elementResult;
         }
 
         auto location = loc(elementAccessExpression);
+        if (mlir::failed(checkStillNarrowed(location, elementValue, narrowed, genContext)))
+        {
+            return mlir::failure();
+        }
+
+        if (narrowed.presentOnly)
+        {
+            return elementResult;
+        }
+
         auto castValue = castToNarrowedType(location, elementValue, safeType, genContext);
         if (!castValue)
         {
@@ -11149,6 +11215,7 @@ namespace mlirgen
     ValueOrLogicalResult MLIRGenImpl::mlirGen(TypeOfExpression typeOfExpression, const GenContext &genContext)
     {
         auto location = loc(typeOfExpression);
+        markTested(typeOfExpression->expression);
 
         auto result = mlirGen(typeOfExpression->expression, genContext);
         EXIT_IF_FAILED_OR_NO_VALUE(result)
@@ -11321,6 +11388,7 @@ namespace mlirgen
     {
         auto location = loc(chainAST);
 
+        markTested(questionDotObject, TestedAs::Nullish);
         auto objectResult = mlirGen(questionDotObject, genContext);
         EXIT_IF_FAILED_OR_NO_VALUE(objectResult)
         auto objectValue = V(objectResult);
@@ -14308,6 +14376,7 @@ namespace mlirgen
         }
 
         // info: can't validate it here, in case of "print" etc
+        MLIRValueGuard<Node> readingGuard(readingName, identifier);
         return mlirGen(location, name, genContext);
     }
 

@@ -1518,13 +1518,13 @@ namespace mlirgen
     // The type a narrowing gave the field a binding element reads, where the pattern destructures a variable's
     // initializer (`const { bar } = o` in `if (o.bar)`): the narrowing is kept by the text of the access, `o.bar`
     // (addSafeCastStatement). Null when the field is not narrowed there.
-    mlir::Type MLIRGenImpl::narrowedFieldOfBindingSource(BindingElement objectBindingElement, mlir::Value init,
+    NarrowedPlaceType MLIRGenImpl::narrowedFieldOfBindingSource(BindingElement objectBindingElement, mlir::Value init,
                                                          mlir::Attribute fieldName)
     {
         auto fieldNameAttr = dyn_cast_or_null<mlir::StringAttr>(fieldName);
         if (!fieldNameAttr)
         {
-            return mlir::Type();
+            return NarrowedPlaceType();
         }
 
         // the path from the declaration's value to the field, through the patterns nested in it (`const { nested: {
@@ -1537,7 +1537,7 @@ namespace mlirgen
             Node pattern = element->parent;
             if (!pattern || pattern != SyntaxKind::ObjectBindingPattern)
             {
-                return mlir::Type();
+                return NarrowedPlaceType();
             }
 
             Node owner = pattern->parent;
@@ -1549,13 +1549,13 @@ namespace mlirgen
 
             if (!owner || owner != SyntaxKind::BindingElement)
             {
-                return mlir::Type();
+                return NarrowedPlaceType();
             }
 
             auto ownerField = dyn_cast_or_null<mlir::StringAttr>(getFieldNameFromBindingElement(owner.as<BindingElement>()));
             if (!ownerField)
             {
-                return mlir::Type();
+                return NarrowedPlaceType();
             }
 
             path = "." + ownerField.getValue().str() + path;
@@ -1564,7 +1564,7 @@ namespace mlirgen
 
         if (!declaration)
         {
-            return mlir::Type();
+            return NarrowedPlaceType();
         }
 
         auto initializer = declaration.as<VariableDeclaration>()->initializer;
@@ -1572,7 +1572,7 @@ namespace mlirgen
             || (initializer != SyntaxKind::Identifier && initializer != SyntaxKind::PropertyAccessExpression
                 && initializer != SyntaxKind::ThisKeyword))
         {
-            return mlir::Type();
+            return NarrowedPlaceType();
         }
 
         auto accessText = print(initializer) + path;
@@ -1732,9 +1732,15 @@ namespace mlirgen
 
             // a field narrowed where it is read (`if (o.bar) { const { bar } = o; }`) is what `o.bar` is there
             // (it was the field's declared type, `string | undefined`)
-            if (auto narrowedType = narrowedFieldOfBindingSource(objectBindingElement, init, fieldName);
-                narrowedType && value.getType() != narrowedType)
+            if (auto narrowed = narrowedFieldOfBindingSource(objectBindingElement, init, fieldName);
+                narrowed.type && !narrowed.presentOnly && value.getType() != narrowed.type)
             {
+                auto narrowedType = narrowed.type;
+                if (mlir::failed(checkStillNarrowed(location, value, narrowed, genContext)))
+                {
+                    return mlir::failure();
+                }
+
                 auto castValue = castToNarrowedType(location, value, narrowedType, genContext);
                 if (!castValue)
                 {
@@ -5445,6 +5451,21 @@ namespace mlirgen
                 }
                 else
                 {
+                    // (a closure may have given it another)
+                    NarrowedPlaceType narrowed{narrowedType, value.second->getNarrowedAt()};
+                    if (value.second->getNarrowedVariable())
+                    {
+                        if (readsAsDeclared(readingName, StringRef(), false, loadOp.getType(), narrowed, genContext))
+                        {
+                            return loadOp;
+                        }
+
+                        if (mlir::failed(checkStillNarrowed(location, loadOp, narrowed, genContext)))
+                        {
+                            return mlir::Value();
+                        }
+                    }
+
                     castValue = castToNarrowedType(location, loadOp, narrowedType, genContext);
                 }
 

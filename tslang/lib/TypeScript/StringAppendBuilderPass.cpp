@@ -675,11 +675,12 @@ class StringAppendBuilderPass
             return !llvm::all_of(op->getOperandTypes(), plain) || !llvm::all_of(op->getResultTypes(), plain);
         }
 
-        // the checks of a store into an array: they read no string, and what they throw leaves the function
+        // the checks of a store into an array, and of a narrowed field: they read no string, and what they throw leaves the function
         if (auto call = mlir::dyn_cast<mlir_ts::SymbolCallInternalOp>(op))
         {
             auto callee = call.getCallee();
-            return !(callee == ".array_index_check" || callee == ARRAY_READ_CHECK_FUNC_NAME || callee.starts_with(".array_grow"));
+            return !(callee == ".array_index_check" || callee == ARRAY_READ_CHECK_FUNC_NAME || callee == ".narrowed_check" ||
+                     callee.starts_with(".array_grow"));
         }
 
         // a branch; a return is where the buffer is left to others

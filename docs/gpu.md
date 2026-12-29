@@ -167,6 +167,10 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
   A function the kernel calls is usually inlined into it by then, so the way there names the kernel and what the
   compiler made (a throw), not each of your functions.
 
+- A field that a test narrowed and that is read after a call (`if (s.size !== null) { f(s); s.size + 1; }`) is checked, as
+  on the CPU. Where it holds another type by then the CPU throws a `TypeError`; the GPU stops the launch with a trap, which
+  the driver reports as a failed launch.
+
 - It can read the program's variables that hold a number, an integer, a float or a boolean (a top-level `let` or
   `const`), itself or in a function it calls. Each launch takes their values as they are when it is made, as it
   takes its arguments:
