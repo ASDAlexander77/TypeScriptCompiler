@@ -9,7 +9,11 @@
   64,000 pieces: 90 ms -> 0.6 (Node 1.9) (#2665). In a program with more than four functions of the type `reduce` is given,
   each step still copies.
 - `-mm=own`: `[...map].map(([k, v]) => k + v)` gives the array it made back, with what it holds; `Object.fromEntries(map)`
-  too (#2664).
+  too (#2664), and `f([["a" + i, i], ...pairs])` (#2668).
+- **`-mm=rc`, `-mm=own`: a variable of a `try`, a `catch` or a `finally` that a closure captures** gives its cell back:
+  13 bytes leaked each time the block ran, and on Linux for one declared in front of a typed catch too (#2667).
+- `-mm=own`: `const before = text; for (...) text = text + "z"; print(before)` compiles inside a `try` as it does outside
+  one (#2669).
 - `new Map(otherMap)` and `new Set(otherSet)` compile (#2663).
 - A function declared in another one reads a `const` declared after it (#2662).
 - `anyValue + true` is a text or a number, as in JavaScript: it was NaN, or an error (#2661).

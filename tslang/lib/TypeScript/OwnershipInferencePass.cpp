@@ -2779,7 +2779,9 @@ namespace own_inference
         if (auto retainSlotOp = mlir::dyn_cast<mlir_ts::RetainSlotOp>(retain))
         {
             auto varOp = retainSlotOp.getSlot().getDefiningOp<mlir_ts::VariableOp>();
-            auto init = varOp ? varOp.getInitializer() : mlir::Value();
+            // (one declared in a `try` stands in front of it, with no value: the store there gives it its value, #2669)
+            auto declaredBy = varOp && !varOp.getInitializer() ? slotDeclarationStore(retain) : mlir_ts::StoreOp();
+            auto init = declaredBy ? declaredBy.getValue() : varOp ? varOp.getInitializer() : mlir::Value();
             if (!init || !isCopyableValueAt(varOp, init.getType()) || isCellVariable(varOp.getResult()))
             {
                 return false;
@@ -2794,9 +2796,17 @@ namespace own_inference
                 return false;
             }
 
-            mlir::OpBuilder builder(varOp);
+            mlir::OpBuilder builder(declaredBy ? declaredBy.getOperation() : varOp.getOperation());
             auto copy = builder.create<mlir_ts::StringCopyOp>(varOp.getLoc(), init.getType(), init);
-            varOp.getInitializerMutable().assign(copy);
+            if (declaredBy)
+            {
+                declaredBy.getValueMutable().assign(copy);
+            }
+            else
+            {
+                varOp.getInitializerMutable().assign(copy);
+            }
+
             retain->erase();
             return true;
         }
