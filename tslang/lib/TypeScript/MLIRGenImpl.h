@@ -2153,6 +2153,11 @@ class MLIRGenImpl
             return mlir::success();
         }
 
+        if (disposeDepth != DisposeDepth::CurrentScope && disposeDepth != DisposeDepth::CurrentScopeKeepAfterUse)
+        {
+            markEarlyExit(location, *genContext);
+        }
+
         if (genContext->ownedVars != nullptr)
         {
             releaseScopeOwnedVars(location, *genContext->ownedVars);
@@ -2184,6 +2189,80 @@ class MLIRGenImpl
         return mlir::success();
     }
 
+    // The cell of a captured local of a TryOp's body stands in front of the TryOp (isHoistedInFrontOfTry), so it is there
+    // on a way out written before the local is declared: `try { for (..) { if (i == 1) continue; let c = i; f(() => c++); } }`.
+    // That exit was generated before the local was known. It is marked, by a constant nothing reads, and once the
+    // function is generated releaseHoistedCellsAtEarlyExits gives the cells of the locals declared later back there.
+    void markEarlyExit(mlir::Location location, const GenContext &genContext)
+    {
+        if (compileOptions.tracksOwnership() && genContext.isUnwindCleanupScope && genContext.unwindCleanupOp)
+        {
+            stampTryMoment(builder.create<mlir_ts::ConstantOp>(location, builder.getI32Type(), builder.getI32IntegerAttr(0)),
+                           genContext.unwindCleanupOp);
+        }
+    }
+
+    void stampTryMoment(mlir::Operation *op, mlir::Operation *tryOp)
+    {
+        if (!tryOp->hasAttr(TRY_NUMBER_ATTR_NAME))
+        {
+            tryOp->setAttr(TRY_NUMBER_ATTR_NAME, builder.getI32IntegerAttr(++tryMoments));
+        }
+
+        op->setAttr(TRY_NUMBER_ATTR_NAME, tryOp->getAttr(TRY_NUMBER_ATTR_NAME));
+        op->setAttr(TRY_MOMENT_ATTR_NAME, builder.getI32IntegerAttr(++tryMoments));
+    }
+
+    void releaseHoistedCellsAtEarlyExits(mlir::Operation *funcOp)
+    {
+        auto numberOf = [](mlir::Operation *op, llvm::StringRef name) {
+            return op->getAttrOfType<mlir::IntegerAttr>(name).getInt();
+        };
+
+        llvm::SmallVector<mlir_ts::VariableOp> cells;
+        llvm::SmallVector<mlir::Operation *> exits;
+        funcOp->walk([&](mlir::Operation *op) {
+            if (op->hasAttr(TRY_MOMENT_ATTR_NAME))
+            {
+                if (auto varOp = mlir::dyn_cast<mlir_ts::VariableOp>(op))
+                {
+                    cells.push_back(varOp);
+                }
+                else
+                {
+                    exits.push_back(op);
+                }
+            }
+            else
+            {
+                op->removeAttr(TRY_NUMBER_ATTR_NAME);
+            }
+        });
+
+        for (auto *exit : exits)
+        {
+            for (auto varOp : cells)
+            {
+                // (a copy of the code has its own of both)
+                auto *around = varOp->getBlock()->findAncestorOpInBlock(*exit);
+                if (isCapturedVariableCell(varOp) && around && varOp->isBeforeInBlock(around) &&
+                    numberOf(varOp, TRY_NUMBER_ATTR_NAME) == numberOf(exit, TRY_NUMBER_ATTR_NAME) &&
+                    numberOf(varOp, TRY_MOMENT_ATTR_NAME) > numberOf(exit, TRY_MOMENT_ATTR_NAME))
+                {
+                    mlir::OpBuilder(exit).create<mlir_ts::ReleaseCellOp>(exit->getLoc(), varOp);
+                }
+            }
+
+            exit->erase();
+        }
+
+        for (auto varOp : cells)
+        {
+            varOp->removeAttr(TRY_NUMBER_ATTR_NAME);
+            varOp->removeAttr(TRY_MOMENT_ATTR_NAME);
+        }
+    }
+
     // A scope exit generated before a closure that captures the variable - a `return` ahead of the
     // closure (`p = mk(8); if (c) return mk(5); const f = () => { p = ...; };`) - released the slot's value
     // (ReleaseSlot) where the variable's storage turned out to be a cell, which takes ReleaseCell: the cell
@@ -2191,6 +2270,8 @@ class MLIRGenImpl
     // releases (SCOPE_EXIT_RELEASE_ATTR_NAME) are given the cell's.
     void releaseCapturedSlotsAsCells(mlir::Operation *funcOp)
     {
+        releaseHoistedCellsAtEarlyExits(funcOp);
+
         llvm::SmallVector<mlir_ts::ReleaseSlotOp> releases;
         funcOp->walk([&](mlir_ts::ReleaseSlotOp releaseOp) {
             if (releaseOp->hasAttr(SCOPE_EXIT_RELEASE_ATTR_NAME))
@@ -5235,6 +5316,11 @@ class MLIRGenImpl
                     location, mlir_ts::RefType::get(variableDeclarationInfo.type),
                     variableDeclarationInfo.allocateOutsideOfOperation ? mlir::Value() : variableDeclarationInfo.initial,
                     builder.getBoolAttr(false), builder.getIndexAttr(0));
+                if (variableDeclarationInfo.allocateOutsideOfOperation && compileOptions.tracksOwnership() &&
+                    mlir::isa_and_nonnull<mlir_ts::TryOp>(genContext.currentOperation))
+                {
+                    stampTryMoment(varOpValue, genContext.currentOperation);
+                }
 
                 variableDeclarationInfo.setStorage(varOpValue);
             }
@@ -5832,7 +5918,8 @@ class MLIRGenImpl
     {
         auto takesOwnership = localTakesOwnership(location, variableDeclarationInfo, genContext);
         if (!compileOptions.tracksOwnership() || !mlir::isa_and_nonnull<mlir_ts::TryOp>(genContext.currentOperation) ||
-            genContext.ownedVars == nullptr || genContext.declaringCatchVariable || variableDeclarationInfo.isGlobal ||
+            genContext.generatorSwitchOperation || genContext.ownedVars == nullptr ||
+            genContext.declaringCatchVariable || variableDeclarationInfo.isGlobal ||
             variableDeclarationInfo.deleted || variableDeclarationInfo.allocateInContextThis)
         {
             return takesOwnership;
@@ -35302,6 +35389,9 @@ class MLIRGenImpl
     MLIRTypeHelper mth;
 
     CompileOptions &compileOptions;
+
+    // numbers for stampTryMoment
+    int tryMoments = 0;
 
     /// A "module" matches a TypeScript source file: containing a list of functions.
     mlir::ModuleOp theModule;

@@ -39,6 +39,41 @@ function loopInBody(k: number): number {
     } catch (e) { r = -1; }
     return r;
 }
+// the ways out written before the variable is declared
+function leftEarly(k: number): number {
+    let r = 0;
+    try {
+        for (let i = 0; i < 5; i++) {
+            if (i == k) continue;
+            if (i == k + 3) break;
+            if (k == 4) return r;
+            let c = i, s = "s" + i;
+            if (c == 2) continue;
+            call(x => { c += x; s = s + x; return "b"; });
+            r += c + s.length;
+        }
+        if (k == 2) return r;
+        let t = "t" + k;
+        call(x => { t += x; return "b"; });
+        if (k == 1) throw 1;
+        let last = 1;
+        call(x => { last += x; return "b"; });
+        r += t.length + last;
+    } catch (e) { r += 1000; }
+    return r;
+}
+function leftOuter(k: number): number {
+    let r = 0;
+    outer: for (let j = 0; j < 3; j++) {
+        try {
+            for (let i = 0; i < 3; i++) { if (i == k) continue outer; if (j == 2) break outer; let c = i; call(x => { c += x; return "b"; }); r += c; }
+            let d = j;
+            call(x => { d += x; return "b"; });
+            r += d;
+        } finally { r += 100; }
+    }
+    return r;
+}
 function branch(k: number): number {
     try { if (k == 2) { let c = 0; call(x => { c = x; return "b"; }); return c; } else { let d = 1; d++; return d + 10; } } catch (e) { return -1; }
 }
@@ -93,6 +128,12 @@ function main() {
         assert(inFinally(0) == 6 && inFinally(1) == 106, "in the finally");
         assert(clauseThrows() == 50, "the clause throws");
         assert(loopInBody(0) == 15 && loopInBody(3) == 12, "a loop in the body");
+        assert(leftEarly(0) == 18, "left early 0");
+        assert(leftEarly(1) == 1019, "left early 1");
+        assert(leftEarly(2) == 40, "left early 2");
+        assert(leftEarly(4) == 0, "left early 4");
+        assert(leftOuter(1) == 306, "left outer 1");
+        assert(leftOuter(5) == 331, "left outer 5");
         assert(branch(1) == 12 && branch(2) == 2, "a branch");
         assert(returnBefore(1) == 1 && returnBefore(2) == 22 && returnBefore(3) == 3, "a return before");
         assert(constOfBody(3) == 18, "a const");
