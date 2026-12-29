@@ -8,7 +8,7 @@
 - **A field narrowed by a test and changed by a call is checked where it is read again** (#2678): `if (typeof o.p === "string") { change(o); o.p.length }` crashed
   when `change` made `o.p` a number. It is a `TypeError` now, one that can be caught, as is a read of a field narrowed from `null`. A test after the call
   (`if (o.p === null) return;`, `o.p?.x`, `typeof o.p`) sees what the field holds. The check is a compare (for a class told apart from others, an `instanceof`), made only where a call, an accessor or an
-  `await` stands between the test and the read.
+  `await` stands between the test and the read. In a GPU kernel it is a trap.
 - `instanceof` narrows a field and an element as it does a variable: `if (this.shape instanceof Circle) this.shape.radius` was refused (#2691).
 - An element of a tuple or an array is narrowed by a test, as a field is: `if (t[1] !== null) t[1][0]` (#2676). A test of `a.b?.c` or `a.b!.c` narrows
   `a.b.c` (#2679).

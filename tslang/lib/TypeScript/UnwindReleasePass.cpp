@@ -2254,7 +2254,13 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
         llvm::SmallVector<mlir::Value> resources;
         llvm::DenseSet<mlir::Value> seen;
         llvm::DenseMap<mlir::Value, llvm::SmallVector<mlir::Operation *>> valueReleasesOf;
+        llvm::DenseMap<mlir::Value, llvm::SmallVector<mlir::Operation *>> valueRetainsOf;
         funcOp.walk([&](mlir::Operation *op) {
+            if (mlir::isa<mlir_ts::RetainOp>(op))
+            {
+                valueRetainsOf[op->getOperand(0)].push_back(op);
+            }
+
             if (auto resource = resourceOf(op))
             {
                 if (seen.insert(resource).second)
@@ -2385,14 +2391,24 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
                 // giving-up half of an overwrite) that every path from the value to the call passes - rc releases a
                 // temporary right after its last use. Nothing is owed for it; and walking on from the call for a
                 // release that is not there went to the end of the function, for each pair. In a loop, the one
-                // found going round again would be of the next turn's value, given back twice.
-                if (auto found = valueReleasesOf.find(resource); found != valueReleasesOf.end() &&
-                    llvm::any_of(found->second, [&](mlir::Operation *release) {
-                        return dominance.properlyDominates(release, site.call) &&
-                               (!definingOp || dominance.properlyDominates(definingOp, release)) && !handOver(release);
-                    }))
+                // found going round again would be of the next turn's value, given back twice. (Held twice and given
+                // back once - a field's value asked what it is, then read, with a call that throws between, #2678 - one is owed)
+                auto onTheWay = [&](mlir::Operation *op) {
+                    return dominance.properlyDominates(op, site.call) &&
+                           (!definingOp || dominance.properlyDominates(definingOp, op));
+                };
+                if (auto found = valueReleasesOf.find(resource); found != valueReleasesOf.end())
                 {
-                    continue;
+                    auto givenBack = llvm::count_if(
+                        found->second, [&](mlir::Operation *release) { return onTheWay(release) && !handOver(release); });
+                    if (givenBack > 0)
+                    {
+                        auto retains = valueRetainsOf.find(resource);
+                        if (retains == valueRetainsOf.end() || llvm::count_if(retains->second, onTheWay) <= givenBack)
+                        {
+                            continue;
+                        }
+                    }
                 }
 
                 // the handler an invoke unwinds to now must have nothing more to do with it: the

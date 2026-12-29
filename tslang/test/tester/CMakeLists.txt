@@ -13129,6 +13129,17 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
                          "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
                          -P "${CMAKE_CURRENT_SOURCE_DIR}/sanitize-address.cmake")
         set_tests_properties(test-compile-${sanitize_model}-sanitize-address-unwind-held PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+        # ...and what the check of a narrowed field leaves it holding (#2678)
+        add_test(NAME test-compile-${sanitize_model}-sanitize-address-narrowed-check-throws
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DSOURCE=${PROJECT_SOURCE_DIR}/test/tester/tests/00narrowed_check_throws.ts"
+                         "-DMODEL=${sanitize_model}"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/sanitize-address-narrowed-check-throws-${sanitize_model}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/sanitize-address.cmake")
+        set_tests_properties(test-compile-${sanitize_model}-sanitize-address-narrowed-check-throws PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
         add_test(NAME test-compile-${sanitize_model}-sanitize-address-unwind-held-di
                  COMMAND ${CMAKE_COMMAND}
                          "-DTSLANG=$<TARGET_FILE:tslang>"
@@ -13762,7 +13773,7 @@ endforeach()
 # back (#2664), as is the cell of a captured variable of a try (#2667); a text kept in a try (#2669)
 # Fields and elements narrowed and then written (#2670, #2676), loops that close their iterator (#2671), types of a key (#2672-#2675)
 foreach(grown_test 00top_level_loops 00nested_function_later_const 00text_grown_in_place 00spread_receiver_given_back 00captured_in_try 00text_kept_in_try
-        00narrowed_place_written 00narrowed_after_call 00key_and_parameter_types 00for_await_closes)
+        00narrowed_place_written 00narrowed_after_call 00narrowed_check_throws 00key_and_parameter_types 00for_await_closes)
 foreach(mm gc rc none own)
     tslang_add_test(NAME test-jit-${grown_test}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${grown_test}.ts")
     tslang_add_test(NAME test-compile-${grown_test}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${grown_test}.ts")
