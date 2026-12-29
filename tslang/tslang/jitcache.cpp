@@ -1056,6 +1056,10 @@ class JitUnitBuilder
                     return;
                 }
 
+                // compiled, and not tried again: the warnings held are said now (#2657)
+                llvm::errs() << node.heldDiagnostics;
+                node.heldDiagnostics.clear();
+
                 next = node.imports;
                 nodes[path] = std::move(node);
             }

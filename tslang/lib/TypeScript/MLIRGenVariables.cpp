@@ -519,6 +519,17 @@ namespace mlirgen
         {
             variableDeclarationInfo.isSpecialization = genContext.specialization;
             if (mlir::failed(createGlobalVariable(location, variableDeclarationInfo, genContext))) {
+                // Not left half made: a class's members are made again until each is, and a static field calling a method
+                // not made yet had two globals, the first with no value - "block with no terminator" for a generic
+                // class met first by the real pass (#2656). (A dry run erases what it made itself.)
+                if (auto globalOp = variableDeclarationInfo.globalOp; globalOp && !(genContext.dummyRun && genContext.cleanUpOps))
+                {
+                    forgetLastGlobalOf(globalOp->getParentOp());
+                    forgetModuleSymbol(globalOp);
+                    eraseGeneratedFunction(globalOp);
+                    variableDeclarationInfo.globalOp = mlir_ts::GlobalOp();
+                }
+
                 return mlir::Type();
             }
 

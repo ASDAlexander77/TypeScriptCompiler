@@ -1484,8 +1484,6 @@ namespace mlirgen
             mlirGenClassNew(classDeclarationAST, newClassPtr, classGenContext);
         }
 
-        mlirGenClassDefaultStaticConstructor(classDeclarationAST, newClassPtr, classGenContext);
-
         /*
         // to support call 'static v = new Class();'
         if (mlir::failed(mlirGenClassStaticFields(location, classDeclarationAST, newClassPtr, classGenContext)))
@@ -3165,6 +3163,13 @@ namespace mlirgen
                 {
                     return mlir::failure();
                 }
+            }
+
+            // Here, not before the members: it is the static fields just made that say they need it. Asked before, a class
+            // whose fields were first seen now had none, and `static v: number = C.later()` stayed 0 (#2656)
+            if (mlir::failed(mlirGenClassDefaultStaticConstructor(classDeclarationAST, newClassPtr, genContext)))
+            {
+                return mlir::failure();
             }
 
             for (auto &classMember : newClassPtr->extraMembersPost)

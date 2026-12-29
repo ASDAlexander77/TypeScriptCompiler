@@ -1,5 +1,8 @@
 # What's new
 
+- A static field with a written type whose initializer calls what is declared after it (`static value: number = C.make();
+  static make() { ... }`) is set: it stayed 0, and the call did not run (#2656).
+- `--emit=jit -mm=own`: the warnings of a file that imports a module not in the JIT cache yet are printed (#2657).
 - **`--emit=exe` compiles a program's modules at the same time**, on all hardware threads; `--jobs=<n>` limits it. A
   program of 77 modules: 134 s -> 17; one of 19 modules: 24 s -> 8.4, where one large module sets the limit (`-mm=gc
   --opt --opt_level=3`, Windows, 24 cores). A program of one file takes the same 0.25 s. `-mm=own`, `--obj`, modules
