@@ -13140,6 +13140,28 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
                          "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
                          -P "${CMAKE_CURRENT_SOURCE_DIR}/sanitize-address.cmake")
         set_tests_properties(test-compile-${sanitize_model}-sanitize-address-narrowed-check-throws PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+        # ...a module variable read again after a call (#2692)
+        add_test(NAME test-compile-${sanitize_model}-sanitize-address-narrowed-module-variable
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DSOURCE=${PROJECT_SOURCE_DIR}/test/tester/tests/00narrowed_module_variable.ts"
+                         "-DMODEL=${sanitize_model}"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/sanitize-address-narrowed-module-variable-${sanitize_model}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/sanitize-address.cmake")
+        set_tests_properties(test-compile-${sanitize_model}-sanitize-address-narrowed-module-variable PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+        # ...a variable a closure assigns (#2692)
+        add_test(NAME test-compile-${sanitize_model}-sanitize-address-narrowed-closure-variable
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DSOURCE=${PROJECT_SOURCE_DIR}/test/tester/tests/00narrowed_closure_variable.ts"
+                         "-DMODEL=${sanitize_model}"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/sanitize-address-narrowed-closure-variable-${sanitize_model}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/sanitize-address.cmake")
+        set_tests_properties(test-compile-${sanitize_model}-sanitize-address-narrowed-closure-variable PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
         # ...what an exception leaves of a literal being made, or an argument list (#2693)
         add_test(NAME test-compile-${sanitize_model}-sanitize-address-throw-in-literal
                  COMMAND ${CMAKE_COMMAND}
@@ -13796,7 +13818,7 @@ endforeach()
 # Fields and elements narrowed and then written (#2670, #2676), loops that close their iterator (#2671), types of a key (#2672-#2675)
 foreach(grown_test 00top_level_loops 00nested_function_later_const 00text_grown_in_place 00spread_receiver_given_back 00captured_in_try 00text_kept_in_try
         00narrowed_place_written 00narrowed_after_call 00narrowed_check_throws 00key_and_parameter_types 00for_await_closes
-        00throw_in_literal 00narrowed_module_variable 00await_argument_given_back)
+        00throw_in_literal 00narrowed_module_variable 00narrowed_closure_variable 00await_argument_given_back)
 foreach(mm gc rc none own)
     tslang_add_test(NAME test-jit-${grown_test}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${grown_test}.ts")
     tslang_add_test(NAME test-compile-${grown_test}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${grown_test}.ts")

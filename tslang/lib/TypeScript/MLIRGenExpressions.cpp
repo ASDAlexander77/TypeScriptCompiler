@@ -3250,7 +3250,10 @@ namespace mlirgen
             return V(builder.create<mlir_ts::UndefOp>(location, getUndefinedType()));
         }
 
+        // (`x[0]` reads a member of x, as `x.length` does)
+        testedField = elementAccessExpression->expression == SyntaxKind::Identifier ? "[" : StringRef();
         auto result = mlirGen(elementAccessExpression->expression.as<Expression>(), noReceiverGenContext);
+        testedField = StringRef();
         EXIT_IF_FAILED_OR_NO_VALUE(result)
         auto expression = V(result);
 

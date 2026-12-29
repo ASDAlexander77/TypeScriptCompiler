@@ -11,7 +11,8 @@
   `await` stands between the test and the read. In a GPU kernel it is a trap.
 - **A module's variable narrowed by a test is checked after a call too** (#2692): `if (c !== null) { change(); c.v }` read the value `c` had at the test. It is
   read afresh: a second test sees the new value, and where it is no longer of the type tested, a TypeError is thrown. So is a local that a closure
-  assigns, `number | string` too. Only a variable that a function of its file assigns is checked.
+  assigns, read in the function or in a closure that captured it. What takes any value (`console.log(q)`, a template, an `any` parameter, a variable
+  declared with the union) takes the one held now. Only a variable that a function of its file assigns is checked.
 - A field of a union of interfaces may be tested again after a call, and a `number | string | undefined` field read after one compiles (#2697).
 - `-mm=rc` and `-mm=own`: what is made for an array, an object, a rest parameter, a `push` or a constructor is given back where a later part of it
   throws: `[make(), fails()]` lost what `make` gave (#2693).

@@ -3362,7 +3362,14 @@ namespace mlirgen
             return;
         }
 
-        auto givenType = evaluate(initializer, genContext);
+        // (a name is read as the variable takes it: one a call may have changed since its test is as declared, readsAsDeclared)
+        GenContext initializerGenContext(genContext);
+        if (initializer == SyntaxKind::Identifier)
+        {
+            initializerGenContext.receiverType = unionType;
+        }
+
+        auto givenType = evaluate(initializer, initializerGenContext);
         if (!givenType)
         {
             return;
@@ -5455,6 +5462,15 @@ namespace mlirgen
             if (auto narrowedType = value.second->getNarrowedType())
             {
                 mlir::Value castValue;
+                auto unionType = dyn_cast<mlir_ts::UnionType>(loadOp.getType());
+                // a local a closure gave a number, read as the text it was tested to be: the number's text, as `"" + x` makes
+                // it. So is `true` read as a number. A text is no number, and a number has no member of a text (`x.length`): those
+                // are checked
+                auto converted = (readingNameField.empty() || readingNameField == "toString") && value.second->getNarrowedVariable() && !value.second->getNarrowedVariable()->getAssignedByCalls() && unionType
+                                 && (isa<mlir_ts::StringType>(narrowedType)
+                                     || (mth.isNumericType(narrowedType) && llvm::all_of(unionType.getTypes(), [&](mlir::Type member) {
+                                             return mth.isNumericType(member) || isa<mlir_ts::BooleanType>(member);
+                                         })));
                 if (value.second->getNarrowedVariable())
                 {
                     // (a call may have given it another)
@@ -5464,15 +5480,15 @@ namespace mlirgen
                         return loadOp;
                     }
 
-                    if (mlir::failed(checkStillNarrowed(location, loadOp, narrowed, genContext)))
+                    if (!converted && mlir::failed(checkStillNarrowed(location, loadOp, narrowed, genContext)))
                     {
                         return mlir::Value();
                     }
                 }
 
-                auto unionType = dyn_cast<mlir_ts::UnionType>(loadOp.getType());
-                if (value.second->getNarrowedVariable() && unionType && !llvm::is_contained(unionType.getTypes(), narrowedType)
-                    && (mth.isNumericType(narrowedType) || isa<mlir_ts::StringType, mlir_ts::BooleanType>(narrowedType)))
+                if (converted
+                    || (value.second->getNarrowedVariable() && unionType && !llvm::is_contained(unionType.getTypes(), narrowedType)
+                        && (mth.isNumericType(narrowedType) || isa<mlir_ts::StringType, mlir_ts::BooleanType>(narrowedType))))
                 {
                     // (a closure may have given the local a value of another type: that value converted, not its bits)
                     CAST_A(result, location, narrowedType, loadOp, genContext);

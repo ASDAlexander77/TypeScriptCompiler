@@ -10392,14 +10392,15 @@ class MLIRGenImpl
         }
 
         // A local a closure assigns is a view too, read at each use: a call may have given it another value since the test
-        // (`if (p != null) { make(2); print(p.n) }` printed the first p's, #2093).
+        // (`if (p != null) { make(2); print(p.n) }` printed the first p's, #2093). So is one the closure
+        // captured, its address loaded from what was captured (#2692).
         if (auto current = symbolTable.lookup(parameterName);
             current.first && current.second && current.second->getReadWriteAccess()
             && llvm::any_of(closureAssignedNamesStack, [&](auto &names) { return names && names->contains(parameterName); }))
         {
             auto loadOp = loadOfVariable(exprValue);
             if (loadOp && loadOp.getReference() == current.first
-                && isa_and_nonnull<mlir_ts::VariableOp, mlir_ts::ParamOp, mlir_ts::ParamOptionalOp>(current.first.getDefiningOp()))
+                && isa_and_nonnull<mlir_ts::VariableOp, mlir_ts::ParamOp, mlir_ts::ParamOptionalOp, mlir_ts::LoadOp>(current.first.getDefiningOp()))
             {
                 auto view = std::make_shared<VariableDeclarationDOM>(parameterName, safeType, location);
                 view->setReadWriteAccess();
