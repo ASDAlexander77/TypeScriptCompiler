@@ -58,8 +58,8 @@ Write the type and all of them give Node's result: `let s: number = 0`, `{ n: nu
 - **`length`, `s[i]`, `slice`, `indexOf`, `charCodeAt` and `padEnd` count UTF-8 bytes.** For ASCII text there is
   no difference. `"héllo😀".length` is `10`, in Node `7`. `for (const c of s)`, `[...s]` and
   `Array.from(s)` give whole characters.
-- `s[i]` past the end is not `undefined` ([#2699](https://github.com/ASDAlexander77/TypeScriptCompiler/issues/2699)). Compare `i` with `s.length`, or use `s.at(i)` or `s.charAt(i)`,
-  which work as in Node.
+- `s[i]` past the end is `undefined`, also in a `const c = s[i]`, but a place that holds a `string` cannot say so: in a
+  `let` that is assigned again, a field, or an element of a `string[]` it is `""`. Write `let c: string | undefined = s[i]`. And `s[i] === ""` is `true` there, in Node `false`.
 - A string cannot hold the character `"\0"`: it ends there.
 
 ## Objects and classes

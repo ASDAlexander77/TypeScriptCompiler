@@ -7873,8 +7873,30 @@ struct ElementRefOpLowering : public TsLlvmPattern<mlir_ts::ElementRefOp>
 
         auto elementType = MLIRHelper::getElementTypeOrSelf(elementOp.getArray().getType());
 
+        // `s[i]` of an i outside the string, or below zero, reads the NUL at its end: what was behind it was read, and
+        // was a character of something else, or a fault (#2699)
+        auto index = transformed.getIndex();
+        if (elementOp->hasAttr(STRING_READ_ATTR_NAME))
+        {
+            auto loc = elementOp->getLoc();
+            mlir::Value length = ch.getStringLength(loc, transformed.getArray());
+            auto indexWidth = cast<mlir::IntegerType>(index.getType()).getWidth();
+            auto lengthWidth = cast<mlir::IntegerType>(length.getType()).getWidth();
+            if (indexWidth < lengthWidth)
+            {
+                length = rewriter.create<LLVM::TruncOp>(loc, index.getType(), length);
+            }
+            else if (indexWidth > lengthWidth)
+            {
+                length = rewriter.create<LLVM::ZExtOp>(loc, index.getType(), length);
+            }
+
+            auto inside = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::ult, index, length);
+            index = rewriter.create<LLVM::SelectOp>(loc, inside, index, length);
+        }
+
         auto addr = ch.GetAddressOfArrayElement(elementType, elementOp.getArray().getType(),
-                                                transformed.getArray(), transformed.getIndex(),
+                                                transformed.getArray(), index,
                                                 elementOp->hasAttr(ARRAY_HEADER_NONNULL_ATTR_NAME));
         rewriter.replaceOp(elementOp, addr);
         return success();

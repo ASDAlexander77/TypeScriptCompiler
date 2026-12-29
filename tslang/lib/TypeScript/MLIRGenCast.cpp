@@ -2162,6 +2162,12 @@ function __table_layout<TTableLayout>(__text: TTableLayout, __header: string, __
     ValueOrLogicalResult MLIRGenImpl::mlirGenInspectString(mlir::Location location, mlir::Value value, bool nested,
         const GenContext &genContext)
     {
+        // `console.log(s[i])` past the end of the string
+        if (mayBeMissingCharacter(value))
+        {
+            value = characterOrUndefined(location, value);
+        }
+
         // `console.log(Color)` (#2204)
         if (auto members = enumAsObject(location, value))
         {
@@ -3159,6 +3165,25 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         }
 
         auto valueType = value.getType();
+
+        // `s[i]` past the end given to an `any` or a `string | undefined` is undefined there (#2699)
+        if (mayBeMissingCharacter(value))
+        {
+            auto unionType = dyn_cast<mlir_ts::UnionType>(type);
+            auto optionalType = dyn_cast<mlir_ts::OptionalType>(type);
+            if (optionalType && isa<mlir_ts::CharType>(optionalType.getElementType()))
+            {
+                return V(builder.create<mlir_ts::OptionalValueOp>(
+                    location, type, value, isMissingCharacter(location, value, SyntaxKind::ExclamationEqualsEqualsToken)));
+            }
+
+            // (`${s[i]}`: its text)
+            if (isa<mlir_ts::AnyType, mlir_ts::UnknownType>(type) || optionalType || (inTextConversion && isa<mlir_ts::StringType>(type))
+                || (unionType && llvm::any_of(unionType.getTypes(), [](mlir::Type member) { return isa<mlir_ts::UndefinedType>(member); })))
+            {
+                return cast(location, type, characterOrUndefined(location, value), genContext, disableStrictNullCheck);
+            }
+        }
 
         // `(a % b)` where an integer is wanted (an index, an operand of `|`, a variable of ints): the integer remainder, not
         // a number made of it and read back (#2698). By zero it is 0, as NaN is there

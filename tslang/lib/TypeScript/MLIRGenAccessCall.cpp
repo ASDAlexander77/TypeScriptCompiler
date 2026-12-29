@@ -2779,6 +2779,12 @@ namespace mlirgen
             elemRef->setAttr(ARRAY_CHECK_READ_ATTR_NAME, builder.getBoolAttr(checkedReadsThrow()));
         }
 
+        // a character past the end is the NUL there: undefined (isMissingCharacter)
+        if (isa<mlir_ts::StringType>(expression.getType()))
+        {
+            elemRef->setAttr(STRING_READ_ATTR_NAME, builder.getUnitAttr());
+        }
+
         return V(builder.create<mlir_ts::LoadOp>(location, elementType, elemRef));
     }
 
