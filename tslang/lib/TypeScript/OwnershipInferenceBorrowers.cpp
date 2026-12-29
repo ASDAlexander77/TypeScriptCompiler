@@ -108,6 +108,12 @@ namespace own_inference
                     }
                 }
 
+                // (a number taken out of a `number | string` is a copy)
+                if (!ownsHeap(argument))
+                {
+                    continue;
+                }
+
                 // what a view of it shows (`f(n, ...)` with `n` given as an interface): the value read
                 for (auto depth = 0; depth < 8 && isView(argument.getDefiningOp()) && !argument.getDefiningOp<mlir_ts::CastOp>();
                      depth++)
@@ -124,7 +130,8 @@ namespace own_inference
 
                 auto assignedByClosure = closureAssigns(local);
                 auto *write = findBetween(read, call, [&](mlir::Operation *op) {
-                    if (assignedByClosure && isCall(op))
+                    // (the check of what was read runs no closure)
+                    if (assignedByClosure && isCall(op) && calleeName(op) != ".narrowed_check")
                     {
                         return true;
                     }

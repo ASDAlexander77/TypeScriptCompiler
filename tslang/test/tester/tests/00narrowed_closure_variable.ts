@@ -27,6 +27,8 @@ function textGivenNumber() {
         assert(typeName(q) == "number", "an any parameter");
         const u: number | string = q;
         assert(typeof u == "number" && u == 5, "a union variable");
+        const either = list.length > 0 ? q : 1;
+        assert(`${either}` == "5", "a conditional");
         let threw = 0;
         try {
             print(q.length);
@@ -74,6 +76,20 @@ function numberGivenBoolean() {
     if (typeof q === "number") {
         ch();
         assert(q + 1 == 2, "true + 1");
+    }
+}
+
+function given(a: number): number { return a; }
+
+// tested as a number, given another: a number borrows nothing (-mm=own refused the calls)
+function numberGivenNumber() {
+    let q: number | string = 5;
+    const ch = () => { q = 6; };
+    if (typeof q === "number") {
+        ch();
+        assert(given(q) == 6, "an argument");
+        const z = q * 2 + given(q);
+        assert(z == 18, "arithmetic");
     }
 }
 
@@ -127,6 +143,7 @@ function main() {
         textGivenNumber();
         numberGivenText();
         numberGivenBoolean();
+        numberGivenNumber();
         shared = 5;
         moduleToUnion();
         captured();
