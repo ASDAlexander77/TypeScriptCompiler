@@ -61,6 +61,7 @@ process.ts emscripten-pthread   # (default library) fails linked by em++ with or
 00owned_async.ts emscripten,emscripten-pthread # async under --no-default-lib: Emscripten's async runtime is in the default library
 00param_assigned_owned.ts emscripten,emscripten-pthread # awaits, under --no-default-lib: Emscripten's async runtime is in the default library
 00promise_type.ts emscripten,emscripten-pthread # async under --no-default-lib: Emscripten's async runtime is in the default library
+00tslang_issue_213_await_finally.ts emscripten,emscripten-pthread # async under --no-default-lib: Emscripten's async runtime is in the default library
 
 # fails natively under the same model too (not run natively under it by ctest)
 01tuple.ts own                  # frees a block it does not own (native own: the program does not finish either)
