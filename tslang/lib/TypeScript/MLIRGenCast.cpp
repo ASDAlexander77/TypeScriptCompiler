@@ -8438,7 +8438,8 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             // (and a value where the function takes one or `undefined` - `(max = 3) => ...` given as `(max: number) =>
             // void`: it is given it, #1506)
             if (srcInput != destInput && !isOptionalTaking(srcInput, destInput) && !MLIRTypeHelper::takesWiderType(srcInput, destInput)
-                && !(isa<mlir_ts::NumberType>(srcInput) && isa<mlir::IntegerType, mlir::FloatType>(destInput))
+                // (an array of lengths has them as `index`, #2802)
+                && !(isa<mlir_ts::NumberType>(srcInput) && isa<mlir::IntegerType, mlir::IndexType, mlir::FloatType>(destInput))
                 && !(isa<mlir::FloatType>(srcInput) && isa<mlir_ts::NumberType>(destInput))
                 && !(isa<mlir_ts::AnyType, mlir_ts::UnknownType>(destInput) && !isa<mlir_ts::AnyType>(srcInput))
                 && !boxesInput && !objectNumbersWiden(srcInput, destInput) && !enumOfNumbers(srcInput, destInput)
@@ -13947,6 +13948,8 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         }
 
         SmallVector<mlir::Value, 4> noOperands;
+        MLIRValueGuard<mlir::Type> adapterFunctionGuard(anyCallAdapterFunction);
+        anyCallAdapterFunction = funcType;
         auto instance = mlirGenSpecialized(location, funcRef, typeArguments, noOperands, adapterGenContext);
         if (instance.failed_or_no_value())
         {
@@ -14133,7 +14136,11 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                                                                        const GenContext &genContext)
     {
         // (an adapter's own cast is to the type of the function in the box)
-        if (isInHelperSource(location, genContext) || mth.isGenericType(type) || !isa<mlir_ts::HybridFunctionType, mlir_ts::FunctionType>(type))
+        // (its arguments' are to what that function takes: `g(x => x * 3)` of a `g: any` gives a function of an `any` for one
+        // of a number, #2797)
+        auto isAdapterArgument = anyCallAdapterFunction && type != anyCallAdapterFunction;
+        if ((isInHelperSource(location, genContext) && !isAdapterArgument) || mth.isGenericType(type)
+            || !isa<mlir_ts::HybridFunctionType, mlir_ts::FunctionType>(type))
         {
             return std::nullopt;
         }
@@ -15442,6 +15449,51 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 }
             }
 
+            // `[index: number]: T` of the class: a typed array's elements, what a match of a pattern holds (#2794). A class
+            // with a `length` has the keys below it
+            if (classType)
+            {
+                std::function<const IndexInfo *(ClassInfo::TypePtr)> indexOf = [&](ClassInfo::TypePtr info) -> const IndexInfo * {
+                    if (!info || !info->indexes.empty())
+                    {
+                        return info ? &info->indexes.front() : nullptr;
+                    }
+
+                    for (auto &baseClass : info->baseClasses)
+                    {
+                        if (auto *found = indexOf(baseClass))
+                        {
+                            return found;
+                        }
+                    }
+
+                    return nullptr;
+                };
+
+                auto *indexInfo = indexOf(getClassInfoByFullName(classType.getName().getValue()));
+                if (indexInfo && indexInfo->get && indexInfo->getAccessLevel == mlir_ts::AccessLevel::Public
+                    && indexInfo->indexSignature && indexInfo->indexSignature.getNumInputs() > 0
+                    && indexInfo->indexSignature.getNumResults() > 0
+                    && mth.isNumericType(mth.stripLiteralType(indexInfo->indexSignature.getInput(0))))
+                {
+                    auto elementType = indexInfo->indexSignature.getResult(0);
+                    auto writable = indexInfo->set && indexInfo->setAccessLevel == mlir_ts::AccessLevel::Public
+                        && !isa<mlir_ts::UnionType>(mth.stripOptionalType(elementType));
+                    auto write = writable ? "if (op == " + set + ") { " +
+                                                anyKeyValueKindCheck(mth.stripLiteralType(elementType), isa<mlir_ts::OptionalType>(elementType), throwWrongKind) +
+                                                "o[i] = value; return undefined; }\n"
+                                          : noNewKey;
+                    src += "{ let i = -1; let isIndex = false;\n"
+                           "if (isNumber) { i = <number>key; isIndex = i >= 0 && i % 1 == 0; }\n"
+                           "else { const n = +k; if (\"\" + n == k) { i = n; isIndex = n >= 0 && n % 1 == 0; } }\n"
+                           "if (isIndex) {\n" + write +
+                           (llvm::is_contained(values, "length")
+                                ? "const inside = i < o.length;\nif (op == " + has + ") return <any>inside;\nreturn inside ? <any>o[i] : undefined;\n"
+                                : "const e = <any>o[i];\nreturn op == " + has + " ? <any>(typeof e != \"undefined\") : e;\n") +
+                           "} }\n";
+                }
+            }
+
             src += notThere + "}\n";
         }
 
@@ -15474,6 +15526,13 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             {
                 return;
             }
+        }
+
+        // (one the program only names - a match's `groups`, made by the library - has no members here yet: its keys were not
+        // known, and Object.isSealed(m.groups) was true, #2794)
+        if (isDictionary)
+        {
+            type = instantiatedDictionaryType(location, type, adapterGenContext);
         }
 
         NodeFactory nf(NodeFactoryFlags::None);
