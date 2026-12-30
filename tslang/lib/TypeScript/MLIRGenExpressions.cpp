@@ -784,6 +784,12 @@ namespace mlirgen
 
         // The value passed to next(value) - next()'s parameter, which a generator typed Generator<T, TReturn,
         // TNext> has - or undefined. It is read after the label: the turn that resumes here is the one that uses it.
+        // (a TNext that holds undefined, `number | undefined`, is given it by a next() with no value, #2752)
+        if (auto sent = resolveIdentifier(location, GENERATOR_SENT_OR_UNDEFINED_NAME, genContext))
+        {
+            return sent;
+        }
+
         if (auto sent = resolveIdentifier(location, GENERATOR_SENT_NAME, genContext))
         {
             // -mm=own: a value the generator uses is one it keeps (`const b = yield x` is a variable of the generator,
@@ -9313,7 +9319,7 @@ namespace mlirgen
         GenContext operandsGenContext(genContext);
         operandsGenContext.inspectArguments = isConsoleOutput;
         std::optional<GenContext> callGenContext;
-        if (auto callbackResult = mapCallbackResult(funcResult, callExpression->arguments, genContext))
+        if (auto callbackResult = mapCallbackResult(funcResult, callExpression->typeArguments, callExpression->arguments, genContext))
         {
             operandsGenContext.callbackResultType = callbackResult;
             operandsGenContext.callbackResultFor = callExpression->arguments[0].as<FunctionLikeDeclarationBase>().operator->();
@@ -13449,8 +13455,8 @@ namespace mlirgen
     mlir::Type MLIRGenImpl::unionMemberNamedByLiteral(mlir_ts::UnionType unionType, ObjectLiteralExpression objectLiteral,
                                                       const GenContext &genContext)
     {
-        // the literal's fields whose values are literals: their names and their literal types (a null one: `undefined`)
-        llvm::SmallVector<std::pair<mlir::Attribute, mlir_ts::LiteralType>> givenLiterals;
+        // the literal's fields whose values are literals: their names and their literal types (none: `undefined`)
+        llvm::SmallVector<std::pair<mlir::Attribute, llvm::SmallVector<mlir_ts::LiteralType>>> givenLiterals;
         // the names of all the fields it gives, and whether it may give more (a spread)
         llvm::SmallVector<mlir::Attribute> givenNames;
         auto hasSpread = false;
@@ -13500,7 +13506,7 @@ namespace mlirgen
             // `undefined`: the member whose field may be left out (`disc: undefined` for `{ disc?: false; ... }`)
             if (value == SyntaxKind::Identifier && value.as<Identifier>()->escapedText == S(UNDEFINED_NAME))
             {
-                givenLiterals.push_back({fieldId, mlir_ts::LiteralType()});
+                givenLiterals.push_back({fieldId, {}});
                 continue;
             }
 
@@ -13524,7 +13530,7 @@ namespace mlirgen
 
                 if (allLiterals)
                 {
-                    givenLiterals.push_back({fieldId, mlir_ts::LiteralType::get(builder.getStringAttr(text), getStringType())});
+                    givenLiterals.push_back({fieldId, {mlir_ts::LiteralType::get(builder.getStringAttr(text), getStringType())}});
                 }
 
                 continue;
@@ -13537,17 +13543,19 @@ namespace mlirgen
                 continue;
             }
 
-            auto literalType = dyn_cast_or_null<mlir_ts::LiteralType>(evaluate(value, genContext));
-            if (literalType)
+            // (a value of several, `op: "add" | "mul"`, names the member that takes each, #2749)
+            SmallVector<mlir_ts::LiteralType> literals;
+            if (auto valueType = evaluate(value, genContext); valueType && isOneOfLiterals(valueType, literals))
             {
-                givenLiterals.push_back({fieldId, literalType});
+                givenLiterals.push_back({fieldId, literals});
             }
         }
 
         mlir::Type found;
         for (auto member : unionType.getTypes())
         {
-            if (!isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(member))
+            // (a shape that names its own union is an interface: `{ k: "neg"; e: Expr }` of Expr, #2749)
+            if (!isa<mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::InterfaceType>(member))
             {
                 continue;
             }
@@ -13562,15 +13570,15 @@ namespace mlirgen
             auto conflicts = false;
             for (auto &field : fields)
             {
-                auto fieldLiteral = dyn_cast<mlir_ts::LiteralType>(mth.stripOptionalType(field.type));
-                if (!fieldLiteral)
+                SmallVector<mlir_ts::LiteralType> fieldLiterals;
+                if (!isOneOfLiterals(mth.stripOptionalType(field.type), fieldLiterals))
                 {
                     continue;
                 }
 
                 auto isOptional = isa<mlir_ts::OptionalType>(field.type);
                 auto given = false;
-                for (auto &[id, givenLiteral] : givenLiterals)
+                for (auto &[id, literals] : givenLiterals)
                 {
                     if (id != field.id)
                     {
@@ -13578,7 +13586,7 @@ namespace mlirgen
                     }
 
                     given = true;
-                    if (givenLiteral ? givenLiteral.getValue() == fieldLiteral.getValue() : isOptional)
+                    if (literals.empty() ? isOptional : eachIsAmong(literals, fieldLiterals))
                     {
                         named = true;
                     }

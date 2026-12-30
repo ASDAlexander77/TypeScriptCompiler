@@ -1647,7 +1647,10 @@ namespace mlirgen
         auto isObjectLiteralMember = (functionLikeDeclarationBaseAST == SyntaxKind::MethodDeclaration
                                       || functionLikeDeclarationBaseAST == SyntaxKind::GetAccessor
                                       || functionLikeDeclarationBaseAST == SyntaxKind::SetAccessor)
-            && memberParentKind == SyntaxKind::ObjectLiteralExpression;
+            && (memberParentKind == SyntaxKind::ObjectLiteralExpression
+                // (a generator's `next`, whose object the wrapper was given: no parent links there. Registered without its
+                // captures, the wrapper's result had no field for them, and nothing gave their box back under rc)
+                || (functionLikeDeclarationBaseAST->internalFlags & InternalFlags::GeneratorNext) == InternalFlags::GeneratorNext);
         // ...and an arrow or a function expression met where an expression is only evaluated for its type (a
         // parameter's default value, `bar(f = () => this)`): what it captures there is not what it captures where it
         // is generated
@@ -1660,7 +1663,20 @@ namespace mlirgen
             && (functionLikeDeclarationBaseAST == SyntaxKind::ArrowFunction
                 || functionLikeDeclarationBaseAST == SyntaxKind::FunctionExpression
                 || isNestedInModuleBlock
-                || isObjectLiteralMember)) || isEvaluatedExpression;
+                || isObjectLiteralMember))
+            // (and a function in one of those: `each(a, x => each(b, y => use(x, y, i)))` in a block of the module's code, #2746)
+            || (genContext.inModuleDiscoveryExpression
+                && (functionLikeDeclarationBaseAST == SyntaxKind::ArrowFunction
+                    || functionLikeDeclarationBaseAST == SyntaxKind::FunctionExpression
+                    || functionLikeDeclarationBaseAST == SyntaxKind::FunctionDeclaration
+                    || isObjectLiteralMember))
+            || isEvaluatedExpression;
+        // (it is made where it is generated, as one of the block itself is: its entry of this pass has no captures)
+        if (genContext.inModuleDiscoveryExpression && functionLikeDeclarationBaseAST == SyntaxKind::FunctionDeclaration)
+        {
+            functionLikeDeclarationBaseAST->internalFlags |= InternalFlags::InModuleBlock;
+        }
+
         if (!funcProto->getIsGeneric() && !isModuleDiscoveryExpression)
         {
             auto funcTypeIt = getFunctionTypeMap().find(fullName);
@@ -2037,6 +2053,16 @@ namespace mlirgen
         return true;
     }
 
+    // (see GenContext::inModuleDiscoveryExpression)
+    static bool isInModuleDiscoveryExpression(FunctionLikeDeclarationBase functionAST, const GenContext &genContext)
+    {
+        return genContext.inModuleDiscoveryExpression
+            || (genContext.dummyRun && !genContext.funcOp
+                && (functionAST == SyntaxKind::ArrowFunction || functionAST == SyntaxKind::FunctionExpression
+                    || (functionAST->parent && functionAST->parent == SyntaxKind::ObjectLiteralExpression)
+                    || (functionAST->internalFlags & InternalFlags::InModuleBlock) == InternalFlags::InModuleBlock));
+    }
+
     mlir::LogicalResult MLIRGenImpl::discoverFunctionReturnTypeAndCapturedVars(
         FunctionLikeDeclarationBase functionLikeDeclarationBaseAST, StringRef name, SmallVector<mlir::Type> &argTypes,
         const FunctionPrototypeDOM::TypePtr &funcProto, const GenContext &genContext)
@@ -2106,6 +2132,7 @@ namespace mlirgen
                 (functionLikeDeclarationBaseAST->internalFlags & InternalFlags::VarsInObjectContext) ==
                 InternalFlags::VarsInObjectContext;
             genContextWithPassResult.discoverParamsOnly = genContext.discoverParamsOnly;
+            genContextWithPassResult.inModuleDiscoveryExpression = isInModuleDiscoveryExpression(functionLikeDeclarationBaseAST, genContext);
             // a closure in a closure of a parameter's default value evaluated for its type (`f = () => () => this`):
             // what it captures there is not what it captures where it is made either (isEvaluatedExpression)
             genContextWithPassResult.evaluatingParameterDefault = genContext.evaluatingParameterDefault;
@@ -3174,6 +3201,13 @@ namespace mlirgen
         // `yield 1` could not be a Generator<number> ("can't assign '() => {value:s32, ...}'")
         TypeNode nextResultType = undefined;
         NodeArray<ParameterDeclaration> nextParameters;
+        // (a yield is TNext's default where next() is given none, unless TNext says it may be undefined, #2752)
+        auto sentName = [&](TypeNode sentType) {
+            auto isUndefined = [](TypeNode type) { return type == SyntaxKind::UndefinedKeyword; };
+            auto holdsUndefined = isUndefined(sentType)
+                || (sentType == SyntaxKind::UnionType && llvm::any_of(sentType.as<UnionTypeNode>()->types, isUndefined));
+            return holdsUndefined ? nf.createIdentifier(S(GENERATOR_SENT_OR_UNDEFINED_NAME)) : nf.createIdentifier(S(GENERATOR_SENT_NAME));
+        };
         // Generator<T, ...>: return(value: T) and throw(e) besides next() (generatorResumeMethods)
         TypeNode resumableYieldType = undefined;
         auto optionalReturnValue = false;
@@ -3205,7 +3239,7 @@ namespace mlirgen
                     if (typeName == "Generator" && typeReference->typeArguments.size() >= 3)
                     {
                         nextParameters.push_back(nf.createParameterDeclaration(
-                            undefined, undefined, nf.createIdentifier(S(GENERATOR_SENT_NAME)),
+                            undefined, undefined, sentName(typeReference->typeArguments[2]),
                             nf.createToken(SyntaxKind::QuestionToken), typeReference->typeArguments[2]));
                     }
                 }
@@ -3291,7 +3325,7 @@ namespace mlirgen
             {
                 TypeNode sentType = givenTo.size() == 1 && yields - unused == 1 ? givenTo.front()
                                                                                 : nf.createToken(SyntaxKind::AnyKeyword).as<TypeNode>();
-                nextParameters.push_back(nf.createParameterDeclaration(undefined, undefined, nf.createIdentifier(S(GENERATOR_SENT_NAME)),
+                nextParameters.push_back(nf.createParameterDeclaration(undefined, undefined, sentName(sentType),
                                                                        nf.createToken(SyntaxKind::QuestionToken), sentType));
             }
         }
@@ -3446,7 +3480,8 @@ namespace mlirgen
             // exported class was private, and an importer calling it by name found no symbol.
             methodOp->internalFlags |= functionLikeDeclarationBaseAST->internalFlags &
                                        (InternalFlags::DllExport | InternalFlags::DllImport | InternalFlags::IsPublic);
-            methodOp->internalFlags |= InternalFlags::GeneratorWrapper;
+            methodOp->internalFlags |= InternalFlags::GeneratorWrapper
+                | (functionLikeDeclarationBaseAST->internalFlags & InternalFlags::InModuleBlock);
 
             LLVM_DEBUG(printDebug(methodOp););
 
@@ -3462,7 +3497,9 @@ namespace mlirgen
             // copy location info, to fix issue with names of anonymous functions
             funcOp->pos = functionLikeDeclarationBaseAST->pos;
             funcOp->_end = functionLikeDeclarationBaseAST->_end;
-            funcOp->internalFlags |= InternalFlags::GeneratorWrapper;
+            // (declared in a block of the module's code, it reads the block's variables, #2746)
+            funcOp->internalFlags |= InternalFlags::GeneratorWrapper
+                | (functionLikeDeclarationBaseAST->internalFlags & InternalFlags::InModuleBlock);
 
             LLVM_DEBUG(printDebug(funcOp););
 
@@ -3635,6 +3672,7 @@ namespace mlirgen
         funcGenContext.funcOp = funcOp;
         int funcState = 1;
         funcGenContext.state = &funcState;
+        funcGenContext.inModuleDiscoveryExpression = isInModuleDiscoveryExpression(functionLikeDeclarationBaseAST, genContext);
         // if funcGenContext.passResult is null and allocateVarsInContextThis is true, this type should contain fully
         // defined object with local variables as fields
         funcGenContext.allocateVarsInContextThis =
@@ -3661,8 +3699,9 @@ namespace mlirgen
         // A function of a block of the module's code was entered by the pass over the module's declarations,
         // without the captures found here (isModuleDiscoveryExpression): its entry is this one. Called with the
         // old one's type, `foo()` had no captures to pass and crashed.
+        // (one in a function expression of the block is met by that one's dry run first, #2746)
         if ((functionLikeDeclarationBaseAST->internalFlags & InternalFlags::InModuleBlock) == InternalFlags::InModuleBlock
-            && !genContext.dummyRun)
+            && (!genContext.dummyRun || (genContext.funcOp && !genContext.inModuleDiscoveryExpression)))
         {
             getFunctionMap().erase(funcProto->getNameWithoutNamespace());
         }
@@ -3676,6 +3715,16 @@ namespace mlirgen
                 || functionLikeDeclarationBaseAST == SyntaxKind::FunctionExpression);
         if (!evaluatedDefault)
         {
+            // (entered by the pass over the module's declarations, which knows none of the block's variables: found again)
+            if (genContext.dummyRun && isInModuleDiscoveryExpression(functionLikeDeclarationBaseAST, genContext))
+            {
+                functionsOfModuleDiscovery.insert(funcProto->getName());
+            }
+            else
+            {
+                functionsOfModuleDiscovery.erase(funcProto->getName());
+            }
+
             registerFunctionOp(funcProto, funcOp);
         }
 

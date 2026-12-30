@@ -59,6 +59,8 @@ class VariableDeclarationDOM
     // a `const` that holds a function written there: its `name` and `length` (MLIRGenImpl::WrittenFunction, #2161)
     std::string functionName;
     int functionLength = -1;
+    // a block's `const` that holds a generic function, as the module's discovery saw it: the function's symbol
+    std::string genericFunctionSymbol;
     // a `const` of `Promise.reject(e)`, which holds e (MLIRGenImpl::isRejectedPromise, #2305)
     bool rejectedPromise = false;
 

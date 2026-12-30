@@ -1817,6 +1817,15 @@ class MLIRTypeHelper
 
                 return true;
             }
+
+            // ...and one of them is not an `any`: the address of its fields, where an `any` is a box with a type in front.
+            // Taken for a match, `(p: { n: string }) => void` given as `(p: any) => void` read the box as the object
+            // (#2741). An adapter converts it
+            if ((leftTuple && isa<mlir_ts::AnyType, mlir_ts::UnknownType>(right))
+                || (rightTuple && isa<mlir_ts::AnyType, mlir_ts::UnknownType>(left)))
+            {
+                return false;
+            }
         }
 
         if (isAnyOrUnknownOrObjectType(left) && isAnyOrUnknownOrObjectType(right)) return true;
@@ -2680,6 +2689,52 @@ class MLIRTypeHelper
         }
 
         return mlir::Type();
+    }
+
+    // whether a function of the type `from` can be given as one of the type `to`, of as many parameters: each takes what
+    // the type's gives or more, or the type's is an `any`; the same result, or one the type drops or takes as an `any`
+    bool isFunctionGivenAs(mlir::Type from, mlir::Type to)
+    {
+        if (!isa<mlir_ts::HybridFunctionType, mlir_ts::FunctionType>(from) || !isa<mlir_ts::HybridFunctionType, mlir_ts::FunctionType>(to)
+            || isGenericType(from) || isGenericType(to))
+        {
+            return false;
+        }
+
+        auto fromType = GetFunctionType(from);
+        auto toType = GetFunctionType(to);
+        if (!fromType || !toType || fromType.getNumInputs() != toType.getNumInputs() || fromType.isVarArg() != toType.isVarArg()
+            || fromType.isCVarArg() || toType.isCVarArg() || fromType.getNumResults() > 1 || toType.getNumResults() > 1)
+        {
+            return false;
+        }
+
+        for (auto [fromInput, toInput] : llvm::zip(fromType.getInputs(), toType.getInputs()))
+        {
+            if (!fromInput || !toInput
+                || (fromInput != toInput && !isa<mlir_ts::AnyType, mlir_ts::UnknownType>(toInput) && !takesWiderType(fromInput, toInput)))
+            {
+                return false;
+            }
+        }
+
+        auto toResult = toType.getNumResults() == 0 ? mlir::Type() : toType.getResult(0);
+        return !toResult || isa<mlir_ts::VoidType, mlir_ts::AnyType, mlir_ts::UnknownType>(toResult)
+            || fromType.getResults() == toType.getResults();
+    }
+
+    // of two function types of values given for one T, the one the other can be given as: null where there is none. Where
+    // each can, the one with an `any` (`handlers.indexOf(f)`, of `(p: any) => void`s and an `f: (p: number) => void`)
+    mlir::Type functionTypeOfBoth(mlir::Type first, mlir::Type second)
+    {
+        auto secondAsFirst = isFunctionGivenAs(second, first);
+        auto firstAsSecond = isFunctionGivenAs(first, second);
+        if (secondAsFirst && firstAsSecond)
+        {
+            return llvm::any_of(GetFunctionType(first).getInputs(), llvm::IsaPred<mlir_ts::AnyType, mlir_ts::UnknownType>) ? first : second;
+        }
+
+        return secondAsFirst ? first : firstAsSecond ? second : mlir::Type();
     }
 
     // Function types a value may have, as one type it can be called as (`c ? f : g`, `type H = (() => void) |

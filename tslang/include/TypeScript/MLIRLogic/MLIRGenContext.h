@@ -254,6 +254,9 @@ struct GenContext
     bool arrayLiteralAsTuple = false;
     bool forceDiscover = false;
     bool discoverParamsOnly = false;
+    // in a function expression met by the module's discovery pass, and what is in it: a local of the module's code is not
+    // one there, so what a function in it captures is not known either (#2746)
+    bool inModuleDiscoveryExpression = false;
     // the symbol scope the cases of a `switch` share: what is declared directly in a case is visible in the later ones,
     // so declare() puts it there and not in the case's own scope, which holds its narrowings. A name declared further
     // in - in a block, a loop, a catch or a function of the case - stays in its own scope (#2615)

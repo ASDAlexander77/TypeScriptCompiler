@@ -801,6 +801,8 @@
 // next(value) of a generator typed Generator<T, TReturn, TNext>: the value, the parameter of its next(), is what
 // the `yield` it resumes evaluates to
 #define GENERATOR_SENT_NAME ".sent"
+// ...of a TNext that holds undefined
+#define GENERATOR_SENT_OR_UNDEFINED_NAME ".sent_or_undefined"
 // return(v) / throw(e) of a generator typed Generator<...>: how the paused generator resumes - 0 as next() asks,
 // 1 throwing GENERATOR_THROWN_NAME at its yield, 2 returning there (its finally blocks run)
 #define GENERATOR_MODE_NAME ".mode"

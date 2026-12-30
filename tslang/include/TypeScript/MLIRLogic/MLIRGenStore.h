@@ -870,6 +870,9 @@ struct ClassInfo
     NodeArray<ClassElement> extraMembers;
     NodeArray<ClassElement> extraMembersPost;
 
+    // `readonly kind = "a"`, `kind = "a" as const`: the literals a union of classes is told apart by (#2750)
+    llvm::StringMap<mlir_ts::LiteralType> literalFields;
+
     // fields whose initializer has no type yet in a discovery pass (`fn = this.m`: the methods are
     // declared after the fields), typed again once the members are (mlirGenClassRetypeFields)
     llvm::SmallVector<PropertyDeclaration> fieldsTypedAfterMembers;

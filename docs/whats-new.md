@@ -1,5 +1,35 @@
 # What's new
 
+- `-mm=rc`: a text or an object made in a block at a file's top level and captured there by a closure or a class was never given
+  back: each turn of a loop leaked it (#2762).
+- `-mm=rc`: a value read before a call that gives its place another one is kept to its last use in `o.a?.[f()]`, `o.tup[1].t + f()`
+  and `switch (o.t) { case f(): }` too (#2763: they read freed memory).
+- `-mm=own`: a class in a function can read a `const` text of it, `const k = "s"; class C { f = k; }` (#2761).
+- **A function reads the file's variable where a block has one of the same name** (#2760): with `const h = 1; { const h = "s"; }`,
+  `function r() { return h; }` crashed. The same with a `for` or `catch` variable, and with functions of the name.
+- `o.tup[o.change()]` of a tuple reads the tuple before its index is evaluated, as an array is (#2759).
+- **Two blocks at a file's top level can each have a `const h = () => ({ f: () => ... })`** (#2758): the second was made with
+  the type of the first, or of a `const h` of the file, and refused.
+- `-mm=rc`: **`o.items[o.change()]` where `change` gives `o.items` another array** read the first one after it was freed (#2757).
+- `-mm=rc`: an object literal that does not leave its function, `const o = { f() { return k; } }`, gives back what its methods
+  capture: 32 bytes and the captured text were lost for each one (#2756).
+- **A function of an object shape can be given as one of `any`** (#2741): `listeners.push((p: { n: string }) => ...)` of
+  `((p: any) => void)[]` was refused. So can one be whose rest parameter is a tuple, or an array of other elements, as
+  `(...a: any[]) => any` (#2745, #2751), and a module's `const` be written with other parameter types than its function
+  (#2743). A function that took a string from an `any` inside a generic function did not link (#2747).
+- **A callback's empty array is of the type asked for** (#2742): `const g: Edge[][] = xs.map(() => [])` was refused.
+- `all.indexOf(f)` of a function of another type than the elements' (#2744).
+- **A function inside a function reads the variables of a block at a file's top level** (#2746): `for (let i = ...) { a.map(x =>
+  b.filter(y => y > i)); }` was refused, "value defined outside the region". So do a generator and a class's methods declared there.
+- **Members of a union told apart by a field of two values**, `{ k: "add" | "mul"; l: number }`: a `switch` over them all needs
+  no `return` after it (#2748), and `=== "num"` narrows, an object literal finds its member, and `any` is read as it (#2749).
+- **Classes are told apart by a literal field** (#2750): `kind: "a" = "a"`, `readonly kind = "a"`, `kind = "a" as const`.
+- **`const got: number | undefined = yield x` is `undefined` where `next()` is given nothing** (#2752): it was `0`.
+- **An array held as `any` is read as tuples, arrays and unions** (#2754): `const a: any = ["k", 1]; a as [string, number]` threw,
+  `[["k", 1]] as [string, number][]` gave `0`, `[[1, 2]]` as `number[][]` gave `NaN`, and as a union's array it crashed.
+- `-mm=rc`: the array made of an `any` that holds integers, `use(a as number[])`, or by a branch, `use(c ? [...q, 1] : q)`, is
+  given back where nothing keeps it (#2755).
+- An object held as `any` that has no `l` is taken where `{ v: number; l?: any }` is wanted (#2753).
 - **A generic method can be called with `?.`** (#2733) on an object that is never undefined or may be null, `p?.id("a")`: it failed
   in lowering.
 - **An object literal with a function can be given to a generic method whose type argument is written** (#2728):

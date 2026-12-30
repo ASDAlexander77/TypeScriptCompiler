@@ -149,11 +149,7 @@ class StackPromotionPass : public mlir::PassWrapper<StackPromotionPass, mlir::Op
             if (compileOptions.memoryModel == MemoryModelOwn)
             {
                 auto valueRefType = dyn_cast<mlir_ts::ValueRefType>(newOp.getType());
-                auto tupleType = valueRefType ? dyn_cast<mlir_ts::TupleType>(valueRefType.getElementType()) : mlir_ts::TupleType();
-                if (tupleType && llvm::any_of(tupleType.getFields(), [](mlir_ts::FieldInfo field) {
-                        auto name = mlir::dyn_cast_or_null<mlir::StringAttr>(field.id);
-                        return name && name.getValue() == CAPTURED_NAME;
-                    }))
+                if (valueRefType && hasCaptureBox(valueRefType.getElementType()))
                 {
                     return false;
                 }
@@ -173,6 +169,16 @@ class StackPromotionPass : public mlir::PassWrapper<StackPromotionPass, mlir::Op
         }
 
         return false;
+    }
+
+    // Does an object literal of this storage hold a box of the variables its methods capture (`.captured`)?
+    static bool hasCaptureBox(mlir::Type storageType)
+    {
+        auto tupleType = dyn_cast_or_null<mlir_ts::TupleType>(storageType);
+        return tupleType && llvm::any_of(tupleType.getFields(), [](mlir_ts::FieldInfo field) {
+                   auto name = mlir::dyn_cast_or_null<mlir::StringAttr>(field.id);
+                   return name && name.getValue() == CAPTURED_NAME;
+               });
     }
 
     // The storage the object's block holds, which is what goes on the stack.
@@ -405,7 +411,7 @@ class StackPromotionPass : public mlir::PassWrapper<StackPromotionPass, mlir::Op
         if (compileOptions.tracksOwnership() && moduleUsesShared)
         {
             MLIRTypeHelper mth(&getContext(), compileOptions);
-            if (mth.ownsHeapMemory(site->getLoc(), storageType))
+            if (mth.ownsHeapMemory(site->getLoc(), storageType) || hasCaptureBox(storageType))
             {
                 return "shared-handle";
             }
@@ -762,8 +768,11 @@ class StackPromotionPass : public mlir::PassWrapper<StackPromotionPass, mlir::Op
             }
         }
 
+        // (the box of what an object literal's methods capture is the object's, though `ownsHeapMemory` counts no
+        // reference into storage: the literal never gave it back, nor what it held, #2756)
         MLIRTypeHelper mth(&getContext(), compileOptions);
-        if (!mth.ownsHeapMemory(stackObject.getLoc(), storageTypeOf(stackObject.getType())))
+        auto storageType = storageTypeOf(stackObject.getType());
+        if (!mth.ownsHeapMemory(stackObject.getLoc(), storageType) && !hasCaptureBox(storageType))
         {
             return;
         }

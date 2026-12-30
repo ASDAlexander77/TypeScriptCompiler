@@ -7271,8 +7271,9 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                                 auto conflicts = false;
                                 for (auto &memberField : memberFields)
                                 {
-                                    auto memberLiteral = dyn_cast<mlir_ts::LiteralType>(mth.stripOptionalType(memberField.type));
-                                    if (!memberLiteral)
+                                    // (a field of two kinds, `k: "add" | "mul"`, is one of them, #2749)
+                                    SmallVector<mlir_ts::LiteralType> memberLiterals;
+                                    if (!isOneOfLiterals(mth.stripOptionalType(memberField.type), memberLiterals))
                                     {
                                         continue;
                                     }
@@ -7284,8 +7285,8 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                                             continue;
                                         }
 
-                                        auto sourceLiteral = dyn_cast<mlir_ts::LiteralType>(sourceField.type);
-                                        if (sourceLiteral && sourceLiteral.getValue() == memberLiteral.getValue())
+                                        SmallVector<mlir_ts::LiteralType> sourceLiterals;
+                                        if (isOneOfLiterals(sourceField.type, sourceLiterals) && eachIsAmong(sourceLiterals, memberLiterals))
                                         {
                                             named = true;
                                         }
@@ -7870,9 +7871,14 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                         return cast(location, type, boxes, genContext);
                     },
                     [&](mlir::Type) -> ValueOrLogicalResult {
-                        MLIRValueGuard<bool> guard(castingAnyHoldingBoxes);
-                        castingAnyHoldingBoxes = true;
-                        return cast(location, type, value, genContext);
+                        auto asItIs = [&]() -> ValueOrLogicalResult {
+                            MLIRValueGuard<bool> guard(castingAnyHoldingBoxes);
+                            castingAnyHoldingBoxes = true;
+                            return cast(location, type, value, genContext);
+                        };
+                        return isa<mlir_ts::ArrayType, mlir_ts::UnionType, mlir_ts::OptionalType>(arrayType.getElementType())
+                                && !isInHelperSource(location, genContext)
+                            ? castAnyToArrayByElements(location, arrayType, value, asItIs, genContext) : asItIs();
                     });
             }
 
@@ -7910,18 +7916,19 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             }
 
             // `JSON.parse('[["a", 1]]') as [string, number][]`: a box that holds an any[], its elements read as the tuple's, each
-            // by its type - it was "not an object of type '[string, number]'" (#2122)
+            // by its type - it was "not an object of type '[string, number]'" (#2122). An array of anything else too: a
+            // literal, `const a: any = ["a", 1]`, is held as one of its elements' union (#2754)
             if (auto tupleType = dyn_cast<mlir_ts::TupleType>(type);
                 tupleType && tupleType.size() > 0 && !genContext.allowPartialResolve && !castingAnyHoldingBoxes
                 && compileOptions.memoryModel != MemoryModelOwn && !isInHelperSource(location, genContext)
                 && llvm::all_of(tupleType.getFields(), [](auto &field) { return !field.id && !field.isRest; }))
             {
                 auto boxesType = getArrayType(getAnyType());
-                auto holdsBoxes = builder.create<mlir_ts::IsTupleOfLayoutOp>(location, getBooleanType(), value,
-                                                                             mlir::TypeAttr::get(boxesType));
-                return conditionalValue(location, holdsBoxes,
+                return conditionalValue(location, holdsArray(location, value),
                     [&]() -> ValueOrLogicalResult {
-                        mlir::Value boxes = builder.create<mlir_ts::CastOp>(location, boxesType, value);
+                        auto boxesResult = cast(location, boxesType, value, genContext);
+                        EXIT_IF_FAILED_OR_NO_VALUE(boxesResult)
+                        mlir::Value boxes = V(boxesResult);
                         SmallVector<mlir::Value> fields;
                         for (auto [index, field] : enumerate(tupleType.getFields()))
                         {
@@ -8354,7 +8361,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             if (srcInput != destInput && !isOptionalTaking(srcInput, destInput) && !MLIRTypeHelper::takesWiderType(srcInput, destInput)
                 && !(isa<mlir_ts::NumberType>(srcInput) && isa<mlir::IntegerType, mlir::FloatType>(destInput))
                 && !(isa<mlir::FloatType>(srcInput) && isa<mlir_ts::NumberType>(destInput))
-                && !(isa<mlir_ts::AnyType>(destInput) && !isa<mlir_ts::AnyType>(srcInput))
+                && !(isa<mlir_ts::AnyType, mlir_ts::UnknownType>(destInput) && !isa<mlir_ts::AnyType>(srcInput))
                 && !boxesInput && !objectNumbersWiden(srcInput, destInput) && !enumOfNumbers(srcInput, destInput)
                 && !shapesOfSameFields(srcInput, destInput) && !textOfOptionalText(srcInput, destInput))
             {
@@ -8485,6 +8492,23 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             && (srcResults == destResults || (isVoidResults(srcResults) && isVoidResults(destResults)));
     }
 
+    // adaptableSignature for a function whose rest parameter is a tuple given as a type whose is an array (`(...a: [string,
+    // number]) => void` as `(...a: any[]) => void`, a typed listener put with the others, #2745): the tuple is made of the
+    // array's elements. `srcExpanded` is the parameters with one for each of the tuple's
+    static bool adaptableTupleToRestArray(mlir::ArrayRef<mlir::Type> srcInputs, mlir::TypeRange srcResults,
+                                          mlir::ArrayRef<mlir::Type> destInputs, mlir::TypeRange destResults, mlir::Type sourceRest,
+                                          mlir::Type restArray, bool &dropResult, size_t &fixedCount,
+                                          SmallVectorImpl<mlir::Type> &srcExpanded)
+    {
+        srcExpanded.assign(srcInputs.begin(), srcInputs.end() - 1);
+        for (auto &field : cast<mlir_ts::TupleType>(sourceRest).getFields())
+        {
+            srcExpanded.push_back(field.type);
+        }
+
+        return adaptableToRestArray(srcExpanded, srcResults, destInputs, destResults, restArray, dropResult, fixedCount);
+    }
+
     // adaptableSignature for a function with a rest parameter given as a type with one, of the same arrays, and fewer
     // parameters before it (`(a, ...others) => ...` as `(...args: number[]) => number`, #1683): those the type has not are the
     // array's first elements, and the function's rest is a copy of the others
@@ -8493,7 +8517,16 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                                     mlir::Type sourceRest, mlir::Type restArray, bool &dropResult, size_t &fixedCount)
     {
         dropResult = false;
-        if (!sourceRest || sourceRest != restArray || !isa<mlir_ts::ArrayType>(restArray) || srcInputs.size() == destInputs.size())
+        if (!sourceRest || !isa<mlir_ts::ArrayType>(sourceRest) || !isa<mlir_ts::ArrayType>(restArray))
+        {
+            return false;
+        }
+
+        // (or of arrays of other elements, `(...a: number[]) => number` as `(...a: any[]) => any`: the copy converts each, #2751)
+        bool dropsNothing;
+        if (sourceRest == restArray ? srcInputs.size() == destInputs.size()
+                                    : !adaptableSignature(cast<mlir_ts::ArrayType>(sourceRest).getElementType(), {},
+                                                          cast<mlir_ts::ArrayType>(restArray).getElementType(), {}, dropsNothing))
         {
             return false;
         }
@@ -8829,7 +8862,8 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         auto restArray = restArrayOf(resFuncType);
         // ...or given by a function with a rest parameter of its own, which the adapter makes (#1530)
         auto sourceRest = restArrayOf(inFuncType);
-        auto restToRest = sourceRest && restArray;
+        auto tupleToRest = sourceRest && restArray && isa<mlir_ts::TupleType>(sourceRest) && isa<mlir_ts::ArrayType>(restArray);
+        auto restToRest = sourceRest && restArray && !tupleToRest;
         if (!symbolRefOp || !inFuncType || !resFuncType || (inFuncType.isVarArg() && !sourceRest)
             || inFuncType.isCVarArg() || (resFuncType.isVarArg() && !restArray) || resFuncType.isCVarArg()
             || (boundOp && (!closure || inFuncType.getInputs().empty())))
@@ -8851,7 +8885,10 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         size_t fixedCount = destInputs.size();
         SmallVector<mlir::Type> srcExpanded;
         auto restFrom = srcInputs.empty() ? size_t(0) : srcInputs.size() - 1;
-        auto adaptable = restToRest
+        auto adaptable = tupleToRest
+            ? adaptableTupleToRestArray(srcInputs, inFuncType.getResults(), destInputs, resFuncType.getResults(), sourceRest,
+                                        restArray, dropResult, fixedCount, srcExpanded)
+            : restToRest
             ? adaptableRestToRest(srcInputs, inFuncType.getResults(), destInputs, resFuncType.getResults(), sourceRest, restArray,
                                   dropResult, fixedCount)
             : sourceRest
@@ -8925,6 +8962,10 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 noLocation = locFuseWithScope(plainLocation);
             }
 
+            // (a loop one of the casts makes is of the adapter, not of the function it is made in: `(p: number[]) => void` as
+            // `(p: any) => void` in a generic function, #2747)
+            GenContext adapterGenContext(genContext);
+            adapterGenContext.funcOp = funcOp;
             auto &entryBlock = *funcOp.addEntryBlock();
             builder.setInsertionPointToStart(&entryBlock);
 
@@ -8969,9 +9010,9 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                     rest = builder.create<mlir_ts::LoadOp>(noLocation, restArray, restParam);
                 }
 
-                if (mlir::failed(expandRestArguments(noLocation, genContext, args, rest, restArray, fixedCount,
+                if (mlir::failed(expandRestArguments(noLocation, adapterGenContext, args, rest, restArray, fixedCount,
                                                      restToRest ? srcInputs.drop_back() : srcInputs, expandedArgs))
-                    || (restToRest && mlir::failed(passRestTail(noLocation, rest, srcInputs, fixedCount, expandedArgs, genContext))))
+                    || (restToRest && mlir::failed(passRestTail(noLocation, rest, srcInputs, fixedCount, expandedArgs, adapterGenContext))))
                 {
                     eraseGeneratedFunction(funcOp);
                     return mlir::Value();
@@ -8981,7 +9022,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             }
             if (mlir::failed(emitSignatureAdapterBody(noLocation, callee, leading, srcInputs, inFuncType.getResults(),
                                                       args, destResults,
-                                                      hasResult ? entryOp.getReference() : mlir::Value(), genContext,
+                                                      hasResult ? entryOp.getReference() : mlir::Value(), adapterGenContext,
                                                       sourceRest, restFrom)))
             {
                 eraseGeneratedFunction(funcOp);
@@ -9082,7 +9123,8 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             restArray = {};
         }
 
-        auto restToRest = sourceRest && restArray;
+        auto tupleToRest = sourceRest && restArray && isa<mlir_ts::TupleType>(sourceRest) && isa<mlir_ts::ArrayType>(restArray);
+        auto restToRest = sourceRest && restArray && !tupleToRest;
         if (!srcType || !destType || (!sameRest && srcType.isVarArg() && !sourceRest) || srcType.isCVarArg()
             || (!sameRest && destType.isVarArg() && !restArray)
             || destType.isCVarArg())
@@ -9114,7 +9156,9 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         size_t fixedCount = destInputs.size();
         SmallVector<mlir::Type> srcExpanded;
         auto restFrom = srcInputs.empty() ? size_t(0) : srcInputs.size() - 1;
-        if (!(restToRest ? adaptableRestToRest(srcInputs, srcType.getResults(), destInputs, destType.getResults(), sourceRest,
+        if (!(tupleToRest ? adaptableTupleToRestArray(srcInputs, srcType.getResults(), destInputs, destType.getResults(), sourceRest,
+                                                      restArray, dropResult, fixedCount, srcExpanded)
+              : restToRest ? adaptableRestToRest(srcInputs, srcType.getResults(), destInputs, destType.getResults(), sourceRest,
                                                restArray, dropResult, fixedCount)
               : sourceRest ? adaptableFromRest(srcInputs, srcType.getResults(), destInputs, destType.getResults(), sourceRest,
                                              dropResult, srcExpanded)
@@ -9183,6 +9227,10 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 noLocation = locFuseWithScope(plainLocation);
             }
 
+            // (a loop one of the casts makes is of the adapter, not of the function it is made in: `(p: number[]) => void` as
+            // `(p: any) => void` in a generic function, #2747)
+            GenContext adapterGenContext(genContext);
+            adapterGenContext.funcOp = funcOp;
             auto &entryBlock = *funcOp.addEntryBlock();
             builder.setInsertionPointToStart(&entryBlock);
 
@@ -9207,9 +9255,9 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             SmallVector<mlir::Value> expandedArgs;
             if (restArray)
             {
-                if (mlir::failed(expandRestArguments(noLocation, genContext, args, args.back(), restArray, fixedCount,
+                if (mlir::failed(expandRestArguments(noLocation, adapterGenContext, args, args.back(), restArray, fixedCount,
                                                      restToRest ? srcInputs.drop_back() : srcInputs, expandedArgs))
-                    || (restToRest && mlir::failed(passRestTail(noLocation, args.back(), srcInputs, fixedCount, expandedArgs, genContext))))
+                    || (restToRest && mlir::failed(passRestTail(noLocation, args.back(), srcInputs, fixedCount, expandedArgs, adapterGenContext))))
                 {
                     eraseGeneratedFunction(funcOp);
                     return mlir::Value();
@@ -9220,7 +9268,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
 
             if (mlir::failed(emitSignatureAdapterBody(noLocation, callee, leading, srcInputs, srcType.getResults(),
                                                       args, destResults,
-                                                      hasResult ? entryOp.getReference() : mlir::Value(), genContext,
+                                                      hasResult ? entryOp.getReference() : mlir::Value(), adapterGenContext,
                                                       sourceRest, restFrom)))
             {
                 eraseGeneratedFunction(funcOp);
@@ -9229,7 +9277,16 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
 
             builder.create<mlir_ts::ExitOp>(noLocation, hasResult ? entryOp.getReference() : mlir::Value());
 
-            pushFunction(funcOp);
+            // (kept from a dummy run, it called a helper no module had, as fewerParametersThunk's: `return f as (a: any) =>
+            // void` of a generic function, and its `.any_string`, #2747)
+            if (genContext.dummyRun)
+            {
+                eraseGeneratedFunction(funcOp);
+            }
+            else
+            {
+                pushFunction(funcOp);
+            }
         }
 
         // the box is the adapter's own, as a closure's capture box is (resolveFunctionWithCapture): it holds a
@@ -10966,6 +11023,30 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         return castOf(0);
     }
 
+    // `any` to an array of tuples, arrays or unions, laid out by their own types: the array the box holds where it is of the
+    // type itself, else - `const a: any = [["k", 1], ["l", 2]]` is an array of arrays of a union, `[[1, 2]]` one of int[]s -
+    // one made of its elements, each read as the type's. They were read as the type's, whatever they are: 0, NaN, a crash
+    // (#2754). `asItIs`: the array read as it is
+    ValueOrLogicalResult MLIRGenImpl::castAnyToArrayByElements(mlir::Location location, mlir_ts::ArrayType arrayType, mlir::Value value,
+                                                               std::function<ValueOrLogicalResult()> asItIs, const GenContext &genContext)
+    {
+        auto isOfType = builder.create<mlir_ts::IsTupleOfLayoutOp>(location, getBooleanType(), value, mlir::TypeAttr::get(arrayType));
+        return conditionalValue(location, isOfType, asItIs, [&](mlir::Type) -> ValueOrLogicalResult {
+            return conditionalValue(location, holdsArray(location, value),
+                [&]() -> ValueOrLogicalResult {
+                    // (the elements are values of their own, which may hold boxes again)
+                    MLIRValueGuard<bool> boxesGuard(castingAnyHoldingBoxes);
+                    castingAnyHoldingBoxes = false;
+                    MLIRValueGuard<bool> checkedGuard(castingAnyOfArrayChecked);
+                    castingAnyOfArrayChecked = false;
+                    auto boxes = cast(location, getArrayType(getAnyType()), value, genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(boxes)
+                    return cast(location, arrayType, V(boxes), genContext);
+                },
+                [&](mlir::Type) { return asItIs(); });
+        });
+    }
+
     // `any` to an array of strings, numbers, booleans or tuples (`<[string, string][]>a`), where the box may hold an array of
     // other elements: its elements were read as the type's, whatever they are, and garbage came out (#2199). Rows of one type
     // (`string[][]`) given for tuples of it are made those tuples; an array of any other of these elements is a TypeError. None
@@ -11035,9 +11116,17 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         std::function<ValueOrLogicalResult(size_t)> castOf = [&](size_t index) -> ValueOrLogicalResult {
             if (index == rows.size())
             {
-                MLIRValueGuard<bool> guard(castingAnyOfArrayChecked);
-                castingAnyOfArrayChecked = true;
-                return cast(location, arrayType, value, genContext);
+                auto asItIs = [&]() -> ValueOrLogicalResult {
+                    MLIRValueGuard<bool> guard(castingAnyOfArrayChecked);
+                    castingAnyOfArrayChecked = true;
+                    return cast(location, arrayType, value, genContext);
+                };
+                if (!tupleType || compileOptions.memoryModel == MemoryModelOwn || isInHelperSource(location, genContext))
+                {
+                    return asItIs();
+                }
+
+                return castAnyToArrayByElements(location, arrayType, value, asItIs, genContext);
             }
 
             return conditionalValue(location, holds(rows[index]),
@@ -11188,19 +11277,38 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             return std::nullopt;
         }
 
-        // the string literal fields of each member
-        SmallVector<llvm::StringMap<std::string>> literals;
+        // the string literal fields of each member (`k: "add" | "mul"` is one of two, #2749)
+        SmallVector<llvm::StringMap<SmallVector<std::string>>> literals;
         for (auto member : members)
         {
-            llvm::StringMap<std::string> ofMember;
+            llvm::StringMap<SmallVector<std::string>> ofMember;
             auto add = [&](mlir::Attribute id, mlir::Type fieldType) {
                 auto name = dyn_cast_or_null<mlir::StringAttr>(id);
-                auto literal = dyn_cast_or_null<mlir_ts::LiteralType>(fieldType);
-                auto text = literal ? dyn_cast<mlir::StringAttr>(literal.getValue()) : mlir::StringAttr();
-                if (name && text)
+                if (!name || !fieldType)
                 {
-                    ofMember[name.getValue()] = text.getValue().str();
+                    return;
                 }
+
+                SmallVector<mlir::Type> types{fieldType};
+                if (auto fieldUnion = dyn_cast<mlir_ts::UnionType>(fieldType))
+                {
+                    types.assign(fieldUnion.getTypes().begin(), fieldUnion.getTypes().end());
+                }
+
+                SmallVector<std::string> texts;
+                for (auto type : types)
+                {
+                    auto literal = dyn_cast<mlir_ts::LiteralType>(type);
+                    auto text = literal ? dyn_cast<mlir::StringAttr>(literal.getValue()) : mlir::StringAttr();
+                    if (!text)
+                    {
+                        return;
+                    }
+
+                    texts.push_back(text.getValue().str());
+                }
+
+                ofMember[name.getValue()] = std::move(texts);
             };
 
             if (auto interfaceType = dyn_cast<mlir_ts::InterfaceType>(member))
@@ -11244,7 +11352,8 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             llvm::StringSet<> texts;
             if (llvm::all_of(literals, [&](auto &ofMember) {
                     auto found = ofMember.find(candidate.first());
-                    return found != ofMember.end() && texts.insert(found->second).second;
+                    return found != ofMember.end()
+                        && llvm::all_of(found->second, [&](auto &text) { return texts.insert(text).second; });
                 })
                 && (tag.empty() || candidate.first() < tag))
             {
@@ -11282,10 +11391,16 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 return asMember();
             }
 
-            auto literal = builder.create<mlir_ts::ConstantOp>(location, getStringType(), builder.getStringAttr(literals[index][tag]));
-            auto isMember = builder.create<mlir_ts::StringCompareOp>(location, getBooleanType(), V(text), literal,
-                                                                     builder.getI32IntegerAttr((int)SyntaxKind::EqualsEqualsToken));
-            return conditionalValue(location, isMember, asMember, [&](mlir::Type) { return castOf(index + 1); });
+            auto &ofMember = literals[index][tag];
+            std::function<ValueOrLogicalResult(size_t)> ifOneFrom = [&](size_t which) -> ValueOrLogicalResult {
+                auto literal = builder.create<mlir_ts::ConstantOp>(location, getStringType(), builder.getStringAttr(ofMember[which]));
+                auto isMember = builder.create<mlir_ts::StringCompareOp>(location, getBooleanType(), V(text), literal,
+                                                                         builder.getI32IntegerAttr((int)SyntaxKind::EqualsEqualsToken));
+                return conditionalValue(location, isMember, asMember, [&](mlir::Type) {
+                    return which + 1 < ofMember.size() ? ifOneFrom(which + 1) : castOf(index + 1);
+                });
+            };
+            return ifOneFrom(0);
         };
 
         return castOf(0);
@@ -11405,7 +11520,8 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         std::string conditions;
         for (auto &field : storageTuple.getFields())
         {
-            if (!isa<mlir_ts::OptionalType>(field.type))
+            // (`l?: any` is an `any`, which undefined is one of, #2753)
+            if (!isa<mlir_ts::OptionalType, mlir_ts::AnyType, mlir_ts::UnknownType>(field.type))
             {
                 conditions += " && " + keyOf(field) + " in __v";
             }

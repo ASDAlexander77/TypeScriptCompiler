@@ -2125,7 +2125,7 @@ class OwnedReturnConsumptionPass
 
         // the global a read comes out of, or a place (a field, an element, a handle's value) is in,
         // through casts
-        auto globalOf = [](mlir::Value value, bool isPlace) -> mlir::StringRef {
+        auto globalOf = [&](mlir::Value value, bool isPlace) -> mlir::StringRef {
             // gone through a field or an element on the way: then a local is looked through
             auto inPlace = false;
             for (auto depth = 0; depth < 16 && value; depth++)
@@ -2168,6 +2168,8 @@ class OwnedReturnConsumptionPass
 
                 inPlace = mlir::isa_and_nonnull<mlir_ts::PropertyRefOp, mlir_ts::ElementRefOp, mlir_ts::SharedValueRefOp>(place);
                 value = inPlace ? place->getOperand(0) : mlir::Value();
+                // (a place in a place, `o.tup[1]` of a tuple the object holds itself, #2763)
+                isPlace = compileOptions.isRefCounted() && value && own_facts::isPlace(value);
             }
 
             return {};
@@ -2488,7 +2490,7 @@ class OwnedReturnConsumptionPass
                 }
 
                 auto loadOp = value.getDefiningOp<mlir_ts::LoadOp>();
-                auto *place = loadOp ? loadOp.getReference().getDefiningOp() : nullptr;
+                auto *place = loadOp ? loadOp.getReference().getDefiningOp() : inPlace && own_facts::isPlace(value) ? value.getDefiningOp() : nullptr;
                 if (mlir::isa_and_nonnull<mlir_ts::ParamOp>(place))
                 {
                     return inPlace;
@@ -2713,6 +2715,13 @@ class OwnedReturnConsumptionPass
                     return false;
                 }
 
+                // (a place in a place, `o.tup[1]` of a tuple the object holds itself: the outer one is written too, #2763)
+                if (own_facts::isPlace(object))
+                {
+                    ref = object;
+                    continue;
+                }
+
                 auto captured = false;
                 aliased = mayBeAliased(object, call, captured) || aliased;
                 written = written || (captured && mayWriteKind(call, "C"));
@@ -2848,6 +2857,73 @@ class OwnedReturnConsumptionPass
                        mth.ownsHeapMemory(op->getLoc(), loadOp.getResult().getType());
             };
 
+            // an operation in `at`, as `op` is: may it run after `op`? (a branch of a `?.`, a later case of a `switch`, #2763)
+            auto runsAfter = [&](mlir::Operation *user, mlir::Operation *at) {
+                for (auto *callAt = op; callAt != at; callAt = callAt->getParentOp())
+                {
+                    auto *around = callAt->getParentOp();
+                    if (mlir::isa<mlir_ts::WhileOp, mlir_ts::DoWhileOp, mlir_ts::ForOp>(around) && around->isProperAncestor(user))
+                    {
+                        return true;
+                    }
+
+                    auto *userAt = user;
+                    while (userAt && userAt != at && userAt->getParentRegion() != callAt->getParentRegion())
+                    {
+                        userAt = userAt->getParentOp();
+                    }
+
+                    if (!userAt || userAt == at || userAt == callAt)
+                    {
+                        continue;
+                    }
+
+                    if (userAt->getBlock() == callAt->getBlock() ? callAt->isBeforeInBlock(userAt)
+                                                                : blockReaches(callAt->getBlock(), userAt->getBlock()))
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+            };
+
+            // what a branch gives: a place read, or what a branch before it gave (`o.n?.t ?? "q"`, #2763)
+            std::function<bool(mlir::Value, int)> mayFreeGiven = [&](mlir::Value given, int depth) {
+                while (auto *made = given.getDefiningOp())
+                {
+                    if (!mlir::isa<mlir_ts::CastOp, mlir_ts::ValueOp, mlir_ts::OptionalValueOp>(made))
+                    {
+                        break;
+                    }
+
+                    given = made->getOperand(0);
+                }
+
+                auto *made = given.getDefiningOp();
+                if (!made || depth > 4)
+                {
+                    return false;
+                }
+
+                if (isPlaceRead(made))
+                {
+                    return mayFree(given);
+                }
+
+                if (!mlir::isa<mlir_ts::IfOp>(made))
+                {
+                    return false;
+                }
+
+                auto index = mlir::cast<mlir::OpResult>(given).getResultNumber();
+                return llvm::any_of(made->getRegions(), [&](mlir::Region &region) {
+                    auto *terminator = region.empty() || region.back().empty() ? nullptr : &region.back().back();
+                    return mlir::isa_and_nonnull<mlir_ts::ResultOp>(terminator) && index < terminator->getNumOperands() &&
+                           mayFreeGiven(terminator->getOperand(index), depth + 1);
+                });
+            };
+
             auto levels = 0;
             for (auto *at = op; at && !mlir::isa<mlir::FunctionOpInterface>(at) && levels < 6; at = at->getParentOp(), levels++)
             {
@@ -2873,19 +2949,47 @@ class OwnedReturnConsumptionPass
                                 anchor = anchor->getParentOp();
                             }
 
-                            if (!anchor || anchor == at || !at->isBeforeInBlock(anchor))
+                            // (in the operation the call is nested in: held over all of it where the use may come after the call)
+                            auto isBesideCall = anchor && anchor == at && at != op && user != at;
+                            if (!anchor || (!isBesideCall && (anchor == at || !at->isBeforeInBlock(anchor))))
                             {
                                 continue;
                             }
 
-                            if (!last || last->isBeforeInBlock(anchor))
+                            if ((!isBesideCall || runsAfter(user, at)) && (!last || last->isBeforeInBlock(anchor)))
                             {
                                 last = anchor;
+                            }
+
+                            // (a variable takes its count after it is made)
+                            if (auto varOp = mlir::dyn_cast<mlir_ts::VariableOp>(user); varOp && last == user)
+                            {
+                                for (auto *slotUser : varOp->getUsers())
+                                {
+                                    if (mlir::isa<mlir_ts::RetainSlotOp>(slotUser) && slotUser->getBlock() == block &&
+                                        last->isBeforeInBlock(slotUser))
+                                    {
+                                        last = slotUser;
+                                        break;
+                                    }
+                                }
                             }
 
                             if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user))
                             {
                                 toBlockEnd = toBlockEnd || storeOp.getValue() == used;
+                                continue;
+                            }
+
+                            // what a branch gives is the operation's result
+                            if (mlir::isa<mlir_ts::ResultOp>(user) && user != anchor)
+                            {
+                                auto *branches = user->getParentOp();
+                                if (use.getOperandNumber() < branches->getNumResults() && depth < 8)
+                                {
+                                    usesOf(branches->getResult(use.getOperandNumber()), depth + 1);
+                                }
+
                                 continue;
                             }
 
@@ -2896,9 +3000,11 @@ class OwnedReturnConsumptionPass
                             }
 
                             // (the same block seen as another type, or inside another value)
+                            // (or a place in it, `o.items[o.change()]`: what is read through it is read out of the block)
+                            auto isPlaceIn = user->getNumResults() == 1 && user->getOperand(0) == used && own_facts::isPlace(user->getResult(0));
                             for (auto result : user->getResults())
                             {
-                                if (!mth.ownsHeapMemory(op->getLoc(), result.getType()))
+                                if (!isPlaceIn && !mth.ownsHeapMemory(op->getLoc(), result.getType()))
                                 {
                                     continue;
                                 }
@@ -2975,7 +3081,7 @@ class OwnedReturnConsumptionPass
                                     }
                                 }
                             });
-                            return freed;
+                            return freed || mayFreeGiven(result, 0);
                         });
                     }
                 }
@@ -3165,7 +3271,51 @@ class OwnedReturnConsumptionPass
 
             if (compileOptions.isRefCounted() && !inGlobal)
             {
-                holdReadsBefore(op, [&](mlir::Value value) {
+                std::function<bool(mlir::Value, int)> mayFree;
+                // read through what a branch gave, `o.a?.[0].t`: freed with that (#2763)
+                auto mayFreeBranch = [&](mlir::Value value, int depth) {
+                    for (auto step = 0; step < 32 && value; step++)
+                    {
+                        auto *def = value.getDefiningOp();
+                        if (mlir::isa_and_nonnull<mlir_ts::CastOp, mlir_ts::ValueOp, mlir_ts::OptionalValueOp, mlir_ts::LoadOp,
+                                                  mlir_ts::PropertyRefOp, mlir_ts::ElementRefOp>(def))
+                        {
+                            value = def->getOperand(0);
+                            continue;
+                        }
+
+                        auto ifOp = mlir::dyn_cast_or_null<mlir_ts::IfOp>(def);
+                        if (!ifOp || depth > 3)
+                        {
+                            return false;
+                        }
+
+                        auto index = mlir::cast<mlir::OpResult>(value).getResultNumber();
+                        return llvm::any_of(ifOp->getRegions(), [&](mlir::Region &region) {
+                            auto *terminator = region.empty() || region.back().empty() ? nullptr : &region.back().back();
+                            if (!mlir::isa_and_nonnull<mlir_ts::ResultOp>(terminator) || index >= terminator->getNumOperands())
+                            {
+                                return false;
+                            }
+
+                            auto given = terminator->getOperand(index);
+                            while (auto *made = given.getDefiningOp())
+                            {
+                                if (!mlir::isa<mlir_ts::CastOp, mlir_ts::ValueOp, mlir_ts::OptionalValueOp>(made))
+                                {
+                                    break;
+                                }
+
+                                given = made->getOperand(0);
+                            }
+
+                            return given.getDefiningOp<mlir_ts::LoadOp>() ? mayFree(given, depth + 1) : false;
+                        });
+                    }
+
+                    return false;
+                };
+                auto mayFreeRead = [&](mlir::Value value) {
                     // (a captured local's cell, given a new value by a closure)
                     auto reference = stripCasts(value).getDefiningOp<mlir_ts::LoadOp>().getReference();
                     auto varOp = reference.getDefiningOp<mlir_ts::VariableOp>();
@@ -3179,7 +3329,9 @@ class OwnedReturnConsumptionPass
                     auto global = globalOf(value, false);
                     return readsAliasedPlace(value, op) || (readsParameterPlace(value) && mayAssignAnyGlobal(op)) ||
                            (!global.empty() && mayAssign(op, global));
-                });
+                };
+                mayFree = [&](mlir::Value value, int depth) { return mayFreeRead(value) || mayFreeBranch(value, depth); };
+                holdReadsBefore(op, [&](mlir::Value value) { return mayFree(value, 0); });
             }
         });
 
@@ -3269,6 +3421,24 @@ class OwnedReturnConsumptionPass
                                                                 entryBuilder.getBoolAttr(false),
                                                                 entryBuilder.getIndexAttr(0));
                 builder.create<mlir_ts::StoreOp>(location, argument, slot);
+            }
+
+            // ...and before each way out of what it is held over: a `return`, a `continue` in a case (#2763)
+            if (op->getNumRegions() > 0 && !own_facts::isCall(op))
+            {
+                op->walk([&](mlir::Operation *inner) {
+                    if (mlir::isa<mlir_ts::ReturnValOp, mlir_ts::ReturnOp>(inner) ||
+                        (mlir::isa<mlir_ts::BreakOp, mlir_ts::ContinueOp>(inner) && jumpLeavesBlock(inner, op->getBlock())))
+                    {
+                        mlir::OpBuilder exitBuilder(inner);
+                        exitBuilder.create<mlir_ts::ReleaseOp>(location, argument);
+                        if (slot)
+                        {
+                            exitBuilder.create<mlir_ts::StoreOp>(
+                                location, exitBuilder.create<mlir_ts::DefaultOp>(location, argument.getType()), slot);
+                        }
+                    }
+                });
             }
 
             builder.setInsertionPointAfter(op);
@@ -4480,6 +4650,19 @@ class OwnedReturnConsumptionPass
             // settles a literal's fields itself.
             std::function<bool(mlir::Value, mlir::Region *)> isLiteralOfBranchTemporary = [&](mlir::Value value,
                                                                                                mlir::Region *region) {
+                // (a tuple made of its values: the branch of `a as [string, number][]` that reads an element of an `any` array
+                // as a tuple holds the text it made of the first)
+                if (auto createTupleOp = producerOf(value).getDefiningOp<mlir_ts::CreateTupleOp>())
+                {
+                    return createTupleOp->getParentRegion() == region &&
+                           llvm::any_of(createTupleOp->getOperands(), [&](mlir::Value item) {
+                               auto stored = producerOf(item);
+                               return (stored.getDefiningOp() && ::typescript::mayTakeOverReference(stored) &&
+                                       stored.getDefiningOp()->getParentRegion() == region) ||
+                                      isLiteralOfBranchTemporary(item, region);
+                           });
+                }
+
                 auto loadOp = producerOf(value).getDefiningOp<mlir_ts::LoadOp>();
                 auto varOp = loadOp ? loadOp.getReference().getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
                 if (!varOp || varOp->getParentRegion() != region)
@@ -4508,7 +4691,16 @@ class OwnedReturnConsumptionPass
                        isLiteralOfBranchTemporary(resultOp->getOperand(0), resultOp->getParentRegion());
             };
 
-            if (llvm::none_of(yields, carriesOwned) && llvm::none_of(yields, borrowsBranchTemporary) &&
+            // ...or, under rc, some branch yields an array it made (`use(a as number[])` of an `any` that holds an int[]: the
+            // array made of its elements, or the one it holds; `use(c ? [s] : q)`), born uncounted. A receiver that keeps the
+            // result took a count and gave it back; one that only reads it did not, and nothing gave the array back (#2755)
+            auto yieldsNewArray = [&](mlir_ts::ResultOp resultOp) {
+                auto *definingOp = producerOf(resultOp->getOperand(0)).getDefiningOp();
+                return compileOptions.isRefCounted() && definingOp && isNewArray(definingOp) &&
+                       definingOp->getParentRegion() == resultOp->getParentRegion();
+            };
+
+            if (llvm::none_of(yields, carriesOwned) && llvm::none_of(yields, yieldsNewArray) && llvm::none_of(yields, borrowsBranchTemporary) &&
                 llvm::none_of(yields, readsNamedObjectField) && llvm::none_of(yields, yieldsLiteralOfBranchTemporary))
             {
                 return;

@@ -1416,6 +1416,54 @@ namespace mlirgen
 
         auto kind = (SyntaxKind)statementAST;
 
+        // what a statement with a scope of its own declares ends with it, for the pass over the module's declarations too
+        // (shadowedInDiscovery)
+        auto endsScope = genContext.moduleDiscovery && !genContext.funcOp
+            && (kind == SyntaxKind::Block || kind == SyntaxKind::ForStatement || kind == SyntaxKind::ForInStatement
+                || kind == SyntaxKind::ForOfStatement || kind == SyntaxKind::SwitchStatement || kind == SyntaxKind::TryStatement
+                || kind == SyntaxKind::IfStatement || kind == SyntaxKind::WhileStatement || kind == SyntaxKind::DoStatement
+                || kind == SyntaxKind::LabeledStatement);
+        MLIRValueGuard<int> discoveryScopesGuard(discoveryScopes);
+        discoveryScopes += endsScope ? 1 : 0;
+        auto shadowedBefore = shadowedInDiscovery.size();
+        auto restoreShadowed = llvm::make_scope_exit([&]() {
+            while (endsScope && shadowedInDiscovery.size() > shadowedBefore)
+            {
+                auto &shadowed = shadowedInDiscovery.back();
+                if (shadowed.variable)
+                {
+                    shadowed.globals->insert_or_assign(shadowed.name, shadowed.variable);
+                }
+                else
+                {
+                    blockLocalsInDiscovery.push_back({shadowed.globals, shadowed.name, shadowed.variable});
+                }
+
+                shadowedInDiscovery.pop_back();
+            }
+
+            // (a function of the file of the name, `const h = () => 1`, is no variable: known by its name again, whichever of
+            // the two comes first)
+            if (genContext.moduleDiscovery && !genContext.funcOp && discoveryScopes - (endsScope ? 1 : 0) == 0)
+            {
+                llvm::erase_if(blockLocalsInDiscovery, [&](ShadowedVariable &local) {
+                    // (`.u.<name>`: one named as a function of the default library)
+                    auto isFunction = [&](StringRef name) { return getFunctionMap().count(name) || getGenericFunctionMap().count(name); };
+                    if (local.globals != &getGlobalsMap() || !(isFunction(local.name) || isFunction((".u." + local.name))))
+                    {
+                        return false;
+                    }
+
+                    if (auto found = local.globals->find(local.name); found != local.globals->end() && found->getValue()->getModuleBlockLocal())
+                    {
+                        local.globals->erase(found);
+                    }
+
+                    return true;
+                });
+            }
+        });
+
         // a statement that runs is where a debugger stops; a declaration or a block is not (the
         // statements in it are)
         switch (kind)
@@ -5628,6 +5676,11 @@ namespace mlirgen
             {
                 auto fieldNameAttr = TupleFieldName(name, switchGenContext);
                 auto members = membersOf(typeOfObject);
+                // (a member of two kinds, `{ k: "add" | "mul"; l: number }`: each is a case, #2748)
+                auto isEachHandled = [&](mlir::Type type) {
+                    auto kinds = membersOf(type);
+                    return !kinds.empty() && llvm::all_of(kinds, isHandledByCase);
+                };
                 defaultHandlesNothing = !members.empty() && llvm::all_of(members, [&](mlir::Type member) {
                     // `source?.type` of an undefined `source` is undefined
                     if (isa<mlir_ts::UndefinedType, mlir_ts::NullType>(member))
@@ -5635,20 +5688,8 @@ namespace mlirgen
                         return isHandledByCase(member);
                     }
 
-                    if (auto tupleType = dyn_cast<mlir_ts::TupleType>(objectTypesAsTuples(member)))
-                    {
-                        auto fieldIndex = fieldIndexByName(tupleType, name, fieldNameAttr);
-                        return fieldIndex >= 0 && isHandledByCase(tupleType.getType(fieldIndex));
-                    }
-
-                    if (auto interfaceType = dyn_cast<mlir_ts::InterfaceType>(member))
-                    {
-                        auto interfaceInfo = getInterfaceInfoByFullName(interfaceType.getName().getValue());
-                        auto fieldInfo = interfaceInfo ? interfaceInfo->findField(fieldNameAttr) : nullptr;
-                        return fieldInfo && isHandledByCase(fieldInfo->type);
-                    }
-
-                    return false;
+                    auto fieldType = fieldTypeOfUnionMember(member, name, fieldNameAttr);
+                    return fieldType && isEachHandled(fieldType);
                 });
             }
 

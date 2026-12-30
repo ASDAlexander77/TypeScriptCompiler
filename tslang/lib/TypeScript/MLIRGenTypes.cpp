@@ -654,6 +654,12 @@ namespace mlirgen
                 else if (mergeTypes && !arrayMerge && mth.arrayIntegersWiden(existType.second, type))
                 {
                 }
+                // `handlers.indexOf(f)` of a function that can be given as one of the array's: T was a union of both types, and
+                // the array was read as one of such unions, where `f` was not found (#2744)
+                else if (auto functionType = mergeTypes && !arrayMerge ? mth.functionTypeOfBoth(existType.second, type) : mlir::Type())
+                {
+                    type = functionType;
+                }
                 else if (!isa<mlir_ts::NamedGenericType>(existType.second) && mergeTypes)
                 {
                     auto merged = false;
