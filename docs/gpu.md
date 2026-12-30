@@ -550,6 +550,7 @@ add(n, a, b, c);   // on the GPU, n threads
   `add(i, a, b, cpu)` running it once for one `i`, which is how a test compares the GPU with the CPU.
 - `gpuLaunch` and `gpuReduce` take a `@gpu` function as they take a `@kernel` one.
 - It is a function of the program's own file, by its name (a top-level `function`).
+- `@npu` is the same for an NPU: a call is `npuLaunch`'s ([npu.md](npu.md#launching-by-calling-npu)).
 
 ## Grids: images, matrices, volumes
 

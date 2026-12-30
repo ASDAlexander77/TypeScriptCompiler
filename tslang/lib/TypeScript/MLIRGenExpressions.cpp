@@ -8394,13 +8394,25 @@ namespace mlirgen
         }
 
         // a call of a @gpu function launches it (docs/gpu.md): `f(n, ...args)` is `gpuLaunch(f, n, ...args)`, and
-        // `f([w, h], ...args)` a grid. Inside a kernel (on the GPU already) it is a plain call.
-        if (!gpuLaunchedFunctions.empty() && callExpr == SyntaxKind::Identifier && callExpression->arguments.size() >= 1
-            && !(genContext.funcOp && genContext.funcOp->hasAttr("tslang.gpu_kernel")))
+        // `f([w, h], ...args)` a grid. One of an @npu function is `npuLaunch(f, n, ...args)` (docs/npu.md). Inside a
+        // kernel (on the GPU already) it is a plain call.
+        if ((!gpuLaunchedFunctions.empty() || !npuLaunchedFunctions.empty()) &&
+            callExpr == SyntaxKind::Identifier && callExpression->arguments.size() >= 1 &&
+            !(genContext.funcOp && genContext.funcOp->hasAttr("tslang.gpu_kernel")))
         {
             auto calleeName = MLIRHelper::getName(callExpr.as<Identifier>());
             {
-                if (gpuLaunchedFunctions.count(calleeName))
+                auto onGpu = gpuLaunchedFunctions.count(calleeName) != 0;
+                auto onNpu = npuLaunchedFunctions.count(calleeName) != 0;
+                if (onGpu && onNpu)
+                {
+                    emitError(location) << TSLANG_CODE(20901) << "'" << calleeName
+                                        << "' is marked @gpu and @npu, so a call does not say which runs it: mark it "
+                                           "@kernel, and call gpuLaunch or npuLaunch";
+                    return mlir::failure();
+                }
+
+                if (onGpu || onNpu)
                 {
                     NodeFactory nf(NodeFactoryFlags::None);
                     NodeArray<Expression> launchArguments;
@@ -8410,7 +8422,8 @@ namespace mlirgen
                         launchArguments.push_back(argument);
                     }
 
-                    auto launch = nf.createCallExpression(nf.createIdentifier(S("gpuLaunch")), undefined, launchArguments);
+                    auto launch = nf.createCallExpression(nf.createIdentifier(onNpu ? S("npuLaunch") : S("gpuLaunch")),
+                                                          undefined, launchArguments);
                     launch->pos = callExpression->pos;
                     launch->_end = callExpression->_end;
                     return mlirGen(launch.as<CallExpression>(), genContext);

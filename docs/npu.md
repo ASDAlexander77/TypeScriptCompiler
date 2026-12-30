@@ -339,6 +339,33 @@ Each call is a graph run, its arrays copied in and out, compiled once per kernel
 when it is part of a bigger graph - after a matrix product, say, in one `npuRun` - more than alone.
 `test/npu/npu_kernels.ts` checks kernels with selects, branches, `op=` and numbers against the CPU.
 
+### Launching by calling: `@npu`
+
+A function marked `@npu` instead of `@kernel` is one that a call launches on the NPU, as a call of an
+[`@gpu`](gpu.md#launching-by-calling-gpu) function does on the GPU: `blend(n, a, b, out, 1.5)` is
+`npuLaunch(blend, n, a, b, out, 1.5)`.
+
+```ts
+@npu
+function blend(i: int, a: f16[], b: f16[], out: f16[], scale: number) {
+    out[i] = a[i] > 0 ? a[i] * scale + b[i] : b[i];
+}
+
+blend(n, a, b, out, 1.5);   // on the NPU, n elements
+```
+
+- It has all that `npuLaunch` has and its limits, and the errors name `npuLaunch`: the body is element-wise, in `f16`,
+  and there are no grids (`f([w, h], ...)` of an `@gpu` function).
+- Calls one after another are one graph, with `npuLaunch`'s and `npuRun`'s among them, as `npuLaunch`'s are.
+- Outside kernels an `@npu` function cannot be called on the CPU (every call is a launch); a `@kernel` one can,
+  `blend(i, a, b, cpu, 1.5)` running it once for one `i`, which is how a test compares the NPU with the CPU.
+- `npuLaunch` takes an `@npu` function as it takes a `@kernel` one.
+- A function marked both `@gpu` and `@npu` is an error where it is called: mark it `@kernel`, and call `gpuLaunch` or
+  `npuLaunch`.
+- It is a function of the program's own file, by its name (a top-level `function`).
+
+`test/npu/npu_call.ts` checks calls, a group followed by a call that reads a neighbour, and fewer elements than the arrays have against the CPU.
+
 ### Neighbours and the index
 
 ```ts
@@ -655,7 +682,7 @@ times the integrated GPU's `float` products here (in `f16`). A discrete GPU is f
   than `f16`.
 - Other NPUs: AMD's and Qualcomm's have no Level Zero driver (DirectML reaches them on Windows).
 - Tests on CI, which has no NPU: `test/npu/CMakeLists.txt` compiles the calls and checks the errors; `npu_matmul.ts`,
-  `npu_run.ts`, `npu_conv_reduce.ts`, `npu_kernels.ts`, `npu_stencils.ts`, `npu_gather.ts`, `npu_index.ts`,
+  `npu_run.ts`, `npu_conv_reduce.ts`, `npu_kernels.ts`, `npu_call.ts`, `npu_stencils.ts`, `npu_gather.ts`, `npu_index.ts`,
   `npu_rows.ts`, `npu_values.ts`, `npu_index_values.ts`, `npu_loops.ts`, `npu_loop_bounds.ts`, `npu_sparse.ts`, `npu_ints.ts`, `npu_batches.ts`, `npu_views.ts`, `npu_pools.ts`, `npu_calls.ts`, `npu_array.ts`,
   `npu_long_lines.ts`,
   `npu_groups.ts` and `npu_group_repeat.ts` run by hand, and so does `test/fuzz/npu_fuzz.py`.

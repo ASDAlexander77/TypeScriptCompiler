@@ -2332,7 +2332,7 @@ namespace mlirgen
         declSymbolsInProgress.insert(std::string(SHARED_LIB_DECLARATIONS_2UNDERSCORE "_") + programSuffix);
         declSymbolsInProgress.insert(std::string(SHARED_LIB_DECLARATIONS_2UNDERSCORE "_generic_") + programSuffix);
 
-        // the @gpu functions, whose calls are launches: known before any call of one is generated
+        // the @gpu and @npu functions, whose calls are launches: known before any call of one is generated
         for (auto statement : module->statements)
         {
             if (statement == SyntaxKind::FunctionDeclaration && statement.as<FunctionDeclaration>()->name)
@@ -2346,7 +2346,13 @@ namespace mlirgen
                         gpuLaunchedFunctions.insert(MLIRHelper::getName(functionDeclaration->name));
                     }
 
-                    if (name == "kernel")
+                    if (name == "npu")
+                    {
+                        npuLaunchedFunctions.insert(MLIRHelper::getName(functionDeclaration->name));
+                    }
+
+                    // (an @npu function is a @kernel that a call launches: npuLaunch finds it here)
+                    if (name == "kernel" || name == "npu")
                     {
                         gpuKernelFunctions[MLIRHelper::getName(functionDeclaration->name)] = functionDeclaration;
                     }
