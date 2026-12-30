@@ -5656,6 +5656,8 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
 
         interfaceCasts.push_back({srcInterfaceInfo, interfaceInfo});
 
+        // a member the target requires and the source does not name: the object the value holds may have it (#2789)
+        auto lacksRequired = false;
         SmallVector<int32_t> vtableMap(interfaceInfo->getVTableSize() + INTERFACE_VTABLE_HEADER_SLOTS, -1);
         // the header is the value's, whatever interface it is seen through
         vtableMap[INTERFACE_VTABLE_TYPE_SLOT] = INTERFACE_VTABLE_TYPE_SLOT;
@@ -5784,6 +5786,10 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 {
                     cannotCast(builder.getStringAttr(method.name), "is a method of one and a field of the other");
                 }
+                else if (!method.isConditional)
+                {
+                    lacksRequired = true;
+                }
             }
 
             for (auto &field : info->fields)
@@ -5814,6 +5820,10 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                          fieldName && srcInterfaceInfo->findMethod(fieldName.getValue()))
                 {
                     cannotCast(field.id, "is a method of one and a field of the other");
+                }
+                else if (!field.isConditional)
+                {
+                    lacksRequired = true;
                 }
             }
         };
@@ -5866,6 +5876,12 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
 
         auto castOp = builder.create<mlir_ts::CastOp>(location, interfaceType, value);
         castOp->setAttr(INTERFACE_VTABLE_MAP_ATTR_NAME, builder.getDenseI32ArrayAttr(vtableMap));
+        if (lacksRequired)
+        {
+            castOp->setAttr(INTERFACE_HELD_VTABLE_ATTR_NAME, heldObjectFunction(
+                {"", "", currentNamespace, srcInterfaceInfo, srcInterfaceType, getOpaqueType(), location, interfaceType}));
+        }
+
         return V(castOp);
     }
 
@@ -7725,6 +7741,12 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 }
 
                 return castFromUnion(location, type, value, genContext);
+            }
+
+            // `(() => number) | null` has no tag either: the function's code was read as the text (#2782)
+            if (mlir::failed(verifyFunctionsAreNoText(location, type, unionType)))
+            {
+                return mlir::failure();
             }
 
             // ...and a @value type's `T | null` stored as T (MLIRTypeHelper::getValueNullNiche): null
@@ -12582,6 +12604,8 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
     {
         mlir::ScopedDiagnosticHandler diagHandler(builder.getContext(), [&](mlir::Diagnostic &) {});
         TempModuleScope tempModuleScope(*this);
+        // (a vtable made here, of a class for an interface, goes with the scratch module: it is not to be found after, #2789)
+        llvm::ScopedHashTableScope<StringRef, VariableDeclarationDOM::TypePtr> globalsScope(fullNameGlobalsMap);
         mlir::SmallVector<std::unique_ptr<mlir::Diagnostic>> postponedMessages;
         GenContext evalGenContext(genContext);
         evalGenContext.allowPartialResolve = true;
@@ -12633,6 +12657,30 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         return kindFrom == Kind::Other || kindTo == Kind::Other || kindFrom == kindTo;
     }
 
+    // `v as string` of a `(() => number) | string | null` (#2782): a function has no type of its own in the tag, so its union
+    // is not told apart (isUnionToldApartByTag) - but the member asked for is. A TypeError when the union holds another
+    std::optional<ValueOrLogicalResult> MLIRGenImpl::castUnionWithFunctionToItsMember(mlir::Location location, mlir::Type type, mlir::Value value,
+                                                                                      mlir_ts::UnionType unionType, const GenContext &genContext)
+    {
+        auto members = unionType.getTypes();
+        mlir::Type baseType;
+        if (!memberIsAsserted || !isa<mlir_ts::StringType, mlir_ts::NumberType, mlir_ts::BooleanType>(type)
+            || !llvm::is_contained(members, type)
+            || llvm::none_of(members, [&](mlir::Type member) { return mth.isAnyFunctionType(member); })
+            || !mth.isUnionTypeNeedsTag(location, unionType, baseType))
+        {
+            return std::nullopt;
+        }
+
+        MLIRValueGuard<bool> memberGuard(memberIsAsserted, false);
+        auto tag = builder.create<mlir_ts::GetTypeInfoFromUnionOp>(location, getStringType(), value);
+        mlir::Value holds = builder.create<mlir_ts::IsTypeTagOfOp>(location, getBooleanType(), tag, mlir::TypeAttr::get(type));
+        MLIRCodeLogicHelper mclh(builder, location, compileOptions);
+        return mclh.conditionalValue(
+            holds, [&]() { return ValueOrLogicalResult(builder.create<mlir_ts::GetValueFromUnionOp>(location, type, value)); },
+            [&](mlir::Type) { return mlirGenThrowTypeError(location, type, "Can't cast from union type", genContext); });
+    }
+
     // One or several of a union's members asked of it (`x as number[]` of a `number[] | Date`, `x as A | B` of an `A | B |
     // Date`): the one its tag names, given as it is. A member that can't be made one of them is none: a TypeError when the
     // union holds it, where the cast of every member made the whole refused, whatever the union held (#2394). Nothing
@@ -12644,6 +12692,11 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         if (!unionType || unionType == type)
         {
             return std::nullopt;
+        }
+
+        if (auto asserted = castUnionWithFunctionToItsMember(location, type, value, unionType, genContext))
+        {
+            return *asserted;
         }
 
         auto targetUnion = dyn_cast<mlir_ts::UnionType>(type);
@@ -12670,6 +12723,8 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             return std::nullopt;
         }
 
+        // (asserted, `v as string` of a `number | string | null`: null and a function are none either, #2782)
+        auto isAsserted = valueIsAsserted || memberIsAsserted;
         MLIRValueGuard<bool> valueGuard(valueIsAsserted, false);
         llvm::SmallDenseSet<mlir::Type> others;
         auto hasOtherObject = false;
@@ -12683,7 +12738,8 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             {
                 others.insert(member);
                 hasOtherObject |= isa<mlir_ts::ArrayType, mlir_ts::ClassType, mlir_ts::InterfaceType, mlir_ts::ObjectType,
-                                      mlir_ts::TupleType, mlir_ts::ConstTupleType>(member);
+                                      mlir_ts::TupleType, mlir_ts::ConstTupleType>(member)
+                    || (isAsserted && (isa<mlir_ts::NullType>(member) || mth.isAnyFunctionType(member)));
             }
         }
 
@@ -12752,6 +12808,25 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         return V(builder.create<mlir_ts::DefaultOp>(location, type));
     }
 
+    // A function has no text (docs/limitations.md): a union with one made a string names the function, as `${f}` does,
+    // not the null beside it (#2782)
+    mlir::LogicalResult MLIRGenImpl::verifyFunctionsAreNoText(mlir::Location location, mlir::Type type, mlir_ts::UnionType unionType)
+    {
+        if (isa<mlir_ts::StringType>(type))
+        {
+            for (auto member : unionType.getTypes())
+            {
+                if (mth.isAnyFunctionType(member))
+                {
+                    emitError(location) << TSLANG_CODE(20364) << "invalid cast from " << to_print(member) << " to " << to_print(type);
+                    return mlir::failure();
+                }
+            }
+        }
+
+        return mlir::success();
+    }
+
     ValueOrLogicalResult MLIRGenImpl::castFromUnion(mlir::Location location, mlir::Type type, mlir::Value value, const GenContext &genContext)
     {
         if (auto unionType = dyn_cast<mlir_ts::UnionType>(value.getType()))
@@ -12759,6 +12834,11 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             if (auto member = castUnionToItsMembers(location, type, value, genContext))
             {
                 return *member;
+            }
+
+            if (mlir::failed(verifyFunctionsAreNoText(location, type, unionType)))
+            {
+                return mlir::failure();
             }
 
             // a union of object shapes only, tested for truth (`if (u)`, the test of `u?.kind`): an object is true, and
@@ -14452,30 +14532,59 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             readerNamespace = readerNamespace->parentNamespace;
         }
 
-        auto known = llvm::find_if(heldObjectCalls, [&](auto &call) {
-            return call.interfaceType == interfaceType && call.resultType == resultType && call.readerName == readerName &&
-                   call.readerNamespace == readerNamespace;
+        auto declared = heldObjectFunction({"", readerName, readerNamespace, interfaceInfo, interfaceType, resultType, location, mlir::Type()});
+        auto funcRef = builder.create<mlir_ts::SymbolRefOp>(
+            location, getFunctionType({interfaceType}, {resultType}, false), declared);
+        SmallVector<mlir::Value, 4> operands{held};
+        return mlirGenCallExpression(location, funcRef, {}, operands, genContext);
+    }
+
+    // the declaration that stands for the function of the call until makeHeldObjectCalls makes it
+    mlir::FlatSymbolRefAttr MLIRGenImpl::heldObjectFunction(HeldObjectCall call)
+    {
+        while (call.readerNamespace->isFunctionNamespace)
+        {
+            call.readerNamespace = call.readerNamespace->parentNamespace;
+        }
+
+        auto known = llvm::find_if(heldObjectCalls, [&](auto &other) {
+            return other.interfaceType == call.interfaceType && other.resultType == call.resultType && other.readerName == call.readerName &&
+                   other.readerNamespace == call.readerNamespace && other.viewedAs == call.viewedAs;
         });
         if (known == heldObjectCalls.end())
         {
-            heldObjectCalls.push_back({".held_object_declared_" + std::to_string(heldObjectCalls.size()), readerName, readerNamespace,
-                                       interfaceInfo, interfaceType, resultType, location});
+            call.declaredName = ".held_object_declared_" + std::to_string(heldObjectCalls.size());
+            heldObjectCalls.push_back(call);
             known = std::prev(heldObjectCalls.end());
         }
 
-        auto funcType = getFunctionType({interfaceType}, {resultType}, false);
         if (!lookupModuleSymbol(known->declaredName))
         {
             mlir::OpBuilder::InsertionGuard guard(builder);
-            auto funcOp = mlir_ts::FuncOp::create(mlir::UnknownLoc::get(builder.getContext()), known->declaredName, funcType);
+            auto funcOp = mlir_ts::FuncOp::create(mlir::UnknownLoc::get(builder.getContext()), known->declaredName,
+                                                  getFunctionType({call.interfaceType}, {call.resultType}, false));
             funcOp.setPrivate();
             pushFunction(funcOp);
         }
 
-        auto funcRef = builder.create<mlir_ts::SymbolRefOp>(
-            location, funcType, mlir::FlatSymbolRefAttr::get(builder.getContext(), known->declaredName));
-        SmallVector<mlir::Value, 4> operands{held};
-        return mlirGenCallExpression(location, funcRef, {}, operands, genContext);
+        return mlir::FlatSymbolRefAttr::get(builder.getContext(), known->declaredName);
+    }
+
+    ValueOrLogicalResult MLIRGenImpl::mlirGenHeldVTable(mlir::Location location, CallExpression callExpression, const GenContext &genContext)
+    {
+        if (callExpression->typeArguments.size() == 1)
+        {
+            auto nullValue = builder.create<mlir_ts::NullOp>(location, getNullType());
+            return V(builder.create<mlir_ts::CastOp>(location, getOpaqueType(), nullValue));
+        }
+
+        auto type = getType(callExpression->typeArguments[0], genContext);
+        auto interfaceType = getType(callExpression->typeArguments[1], genContext);
+        auto object = mlirGen(callExpression->arguments.front(), genContext);
+        EXIT_IF_FAILED_OR_NO_VALUE(object)
+        auto thisPtr = builder.create<mlir_ts::ExtractInterfaceThisOp>(location, getOpaqueType(), V(object));
+        CAST_A(viewed, location, interfaceType, builder.create<mlir_ts::CastOp>(location, type, thisPtr), genContext);
+        return V(builder.create<mlir_ts::ExtractInterfaceVTableOp>(location, getOpaqueType(), viewed));
     }
 
     ValueOrLogicalResult MLIRGenImpl::mlirGenHeldObjectAs(mlir::Location location, CallExpression callExpression, bool isTest,
@@ -14589,6 +14698,11 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 if (call.interfaceInfo)
                 {
                     types = typesHeldBy(call.interfaceInfo);
+                    if (call.viewedAs)
+                    {
+                        // (an object that lacks a member of the interface is seen as it was: that member absent)
+                        llvm::erase_if(types, [&](mlir::Type type) { return !castCompiles(call.location, type, call.viewedAs, genContext); });
+                    }
                 }
                 else if (auto unionType = dyn_cast<mlir_ts::UnionType>(call.interfaceType))
                 {
@@ -14609,7 +14723,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 changed = true;
 
                 auto name = "held_object_" + std::to_string(index) + "_" + std::to_string(version++);
-                std::string typeParameters = "I, R";
+                std::string typeParameters = call.viewedAs ? "I, R, V" : "I, R";
                 std::string body;
                 NodeFactory nf(NodeFactoryFlags::None);
                 NodeArray<TypeNode> typeArguments;
@@ -14620,6 +14734,11 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 };
                 addTypeArgument(".HELD_I", call.interfaceType);
                 addTypeArgument(".HELD_R", call.resultType);
+                if (call.viewedAs)
+                {
+                    addTypeArgument(".HELD_V", call.viewedAs);
+                }
+
                 SmallVector<std::string> aliases;
                 for (auto [position, type] : llvm::enumerate(types))
                 {
@@ -14630,12 +14749,15 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 {
                     auto typeParameter = "T" + std::to_string(position);
                     typeParameters += ", " + typeParameter;
-                    body += "if (__is_held<" + typeParameter + ">(i)) return " + call.readerName + "(__held_as<" + typeParameter + ">(i));\n";
+                    body += "if (__is_held<" + typeParameter + ">(i)) return " +
+                            (call.viewedAs ? "__held_vtable<" + typeParameter + ", V>(i);\n"
+                                           : call.readerName + "(__held_as<" + typeParameter + ">(i));\n");
                     addTypeArgument(aliases[position], type);
                 }
 
                 auto src = "function __" + name + "<" + typeParameters + ">(i: I): R {\n" + body +
-                           throwTypeErrorSource("the type of the object in the interface value is not known: it was made in another module") +
+                           (call.viewedAs ? std::string("return __held_vtable<R>(i);")
+                                          : throwTypeErrorSource("the type of the object in the interface value is not known: it was made in another module")) +
                            "\n}\n";
 
                 mlir::OpBuilder::InsertionGuard insertionGuard(builder);

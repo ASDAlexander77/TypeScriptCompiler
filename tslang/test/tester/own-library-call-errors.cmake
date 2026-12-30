@@ -58,6 +58,7 @@ foreach(case "map_group_by:4:15: error: -mm=own: 'Map.groupBy' makes a 'Map' tha
              "json_stringify_any:3:11: error: -mm=own: 'JSON.stringify' of a value of type 'any' is not supported"
              "json_stringify_any_array:3:11: error: -mm=own: 'JSON.stringify' of a value of type 'any\\[\\]' is not supported"
              "json_stringify_any_field:3:11: error: -mm=own: 'JSON.stringify' of a value of type"
+             "filter_by_predicate:3:37: error: 'filter' would give an element of type 'Shape' a second owner"
              "shared_member_read_without_value:4:11: error: Can't resolve property 's' of type Shared<C>")
     string(FIND "${case}" ":" colon)
     string(SUBSTRING "${case}" 0 ${colon} file)

@@ -1,5 +1,12 @@
 # What's new
 
+- **An interface value asserted to a wider interface has the members its object has** (#2789): `(s as T).w` of an `S`, where `T
+  extends S` adds `w`, crashed. So did a type predicate's `s is T`.
+- `find` and `findLast` with a type predicate give what it says: `l.find((s): s is Rect => ...)` is a `Rect | undefined` (#2787).
+- `v as string` of a `number | string | null`, or of a union with a function, was refused (#2782). A function in a union made a
+  text is named in the error; as `(() => number) | null` its code was read as the text.
+- A `number | null` given as a `string` is an error, as a `number` is (#2788).
+- `-mm=own`: `filter` with a type predicate says which element cannot have a second owner, not that a member is missing (#2783).
 - `-mm=rc` and `-mm=own`: **`try`/`catch`/`finally` in a file's own code compiles** (#2768), and so does one in a function with
   another function that has an `e` of its own (#2776): "operand #0 does not dominate this use".
 - **A null held as an `O | null` and given to a wider union, `O | string | null`, is null there** (#2779): `console.log` and

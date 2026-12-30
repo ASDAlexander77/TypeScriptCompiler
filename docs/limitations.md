@@ -64,6 +64,7 @@ Write the type and all of them give Node's result: `let s: number = 0`, `{ n: nu
   `Array.from(s)` give whole characters.
 - `s[i]` past the end is `undefined`, also in a `const c = s[i]`, but a place that holds a `string` cannot say so: in a
   `let` that is assigned again, a field, or an element of a `string[]` it is `""`. Write `let c: string | undefined = s[i]`. And `s[i] === ""` is `true` there, in Node `false`.
+- A `string | number` given as a `string` is no compile error, as it is in TypeScript: a number it holds is made a text.
 - A string cannot hold the character `"\0"`: it ends there.
 
 ## Objects and classes
@@ -83,6 +84,8 @@ Write the type and all of them give Node's result: `let s: number = 0`, `{ n: nu
 - Decorators written as functions are a compile error, since they would never be called.
 - A class instance held as `any` can be read as an interface only if the class says `implements` it: `const i: I = a` throws a
   `TypeError` otherwise. Given as its own type, `const i: I = new P()`, any class with the fields will do.
+- `s as T` of an interface value whose object lacks a member that `T` requires: reading that member crashes, where Node gives
+  `undefined`. A class without `implements T` lacks one whose type differs, as `w = 7` (an integer) for `w: number` does.
 - A program's class cannot have the name of a library class, such as `Map`.
 
 ## Functions and generators
