@@ -1840,6 +1840,44 @@ class MLIRGenImpl
 
     std::optional<mlir::Value> functionOfBlock(mlir::Location location, StringRef name, const GenContext &genContext);
 
+    // How a function names itself in its body
+    struct SelfMentions
+    {
+        // called, by the function itself
+        bool called = false;
+        // read as a value: given to a call, stored, compared
+        bool value = false;
+        // read by a function in it
+        bool inner = false;
+        // the name is another's there (a parameter, a local), assigned, constructed or has a member read of it
+        bool other = false;
+        // the places it is read as a value, in the function itself and in those in it; and whether one of them may run again
+        int values = 0;
+        bool repeated = false;
+
+        bool any() const
+        {
+            return called || value || inner || other;
+        }
+    };
+
+    bool namesOnlyItself(VariableDeclaration item, VariableClass varClass, mlir::Type writtenType);
+
+    static void addMentionsOf(Node node, const std::string &name, SelfMentions &mentions);
+
+    static SelfMentions selfMentionsOf(FunctionLikeDeclarationBase function, const std::string &name);
+
+    // `function onTick() { c++; } on(onTick); off(onTick);`: a nested function read as a value in more than one place is
+    // one closure, as in JavaScript: `const onTick = function onTick() { ... }`. A closure was made at each place, and none of
+    // them was equal to another (#2828)
+    static void functionsReadAsValuesAsConsts(NodeArray<Statement> &statements);
+
+    // The `const` arrows that name themselves, and the type the variable has (declareSelf)
+    llvm::DenseMap<const void *, std::pair<std::string, mlir::Type>> selfNamedArrows;
+
+    mlir::LogicalResult declareSelf(mlir::Location location, FunctionLikeDeclarationBase function, mlir_ts::FuncOp funcOp,
+                                    FunctionPrototypeDOM::TypePtr funcProto, const GenContext &genContext);
+
     // set by an `if` whose test is true in this instance of a generic function, and whose branch leaves
     bool instanceNeverGoesOn = false;
 

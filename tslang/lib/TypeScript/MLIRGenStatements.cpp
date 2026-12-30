@@ -1137,6 +1137,10 @@ namespace mlirgen
         if (skipStatements == 0 && Node(genContext.functionBody) != Node(blockAST))
         {
             moveClosuresAfterWhatTheyRead(blockAST->statements);
+            if (compileOptions.memoryModel != MemoryModelOwn)
+            {
+                functionsReadAsValuesAsConsts(blockAST->statements);
+            }
         }
 
         if (skipStatements == 0)
