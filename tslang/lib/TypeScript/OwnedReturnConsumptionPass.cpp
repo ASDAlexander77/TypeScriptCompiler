@@ -2896,9 +2896,11 @@ class OwnedReturnConsumptionPass
                             }
 
                             // (the same block seen as another type, or inside another value)
+                            // (or a place in it, `o.items[o.change()]`: what is read through it is read out of the block)
+                            auto isPlaceIn = user->getNumResults() == 1 && user->getOperand(0) == used && own_facts::isPlace(user->getResult(0));
                             for (auto result : user->getResults())
                             {
-                                if (!mth.ownsHeapMemory(op->getLoc(), result.getType()))
+                                if (!isPlaceIn && !mth.ownsHeapMemory(op->getLoc(), result.getType()))
                                 {
                                     continue;
                                 }

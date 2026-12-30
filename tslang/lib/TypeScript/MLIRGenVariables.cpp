@@ -329,6 +329,28 @@ namespace mlirgen
                 && variableDeclarationInfo.varClass.type != VariableType::Var)
             {
                 variableDeclaration->setModuleBlockLocal();
+
+                // (`const run = <T>(x: T) => x`: a call of it is made for its types, so the name is the function itself)
+                auto initial = variableDeclarationInfo.isConst ? variableDeclarationInfo.initial : mlir::Value();
+                while (auto castOp = initial ? initial.getDefiningOp<mlir_ts::CastOp>() : mlir_ts::CastOp())
+                {
+                    initial = castOp.getIn();
+                }
+
+                if (auto symbolRefOp = initial ? initial.getDefiningOp<mlir_ts::SymbolRefOp>() : mlir_ts::SymbolRefOp();
+                    symbolRefOp && symbolRefOp->hasAttr(GENERIC_ATTR_NAME))
+                {
+                    variableDeclaration->genericFunctionSymbol = symbolRefOp.getIdentifier().str();
+                }
+            }
+
+            // (a file's variable of the name is itself again after the block: the functions read it, #2760)
+            if (discoveryScopes > 0 && variableDeclarationInfo.varClass.type != VariableType::Var)
+            {
+                auto &globals = getGlobalsMap();
+                auto shadowed = globals.find(variableDeclarationInfo.variableName);
+                shadowedInDiscovery.push_back({&globals, StringRef(variableDeclarationInfo.variableName).str(),
+                                               shadowed != globals.end() ? shadowed->getValue() : VariableDeclarationDOM::TypePtr()});
             }
 
             getGlobalsMap().insert_or_assign(variableDeclarationInfo.variableName, variableDeclaration);
@@ -6160,6 +6182,13 @@ namespace mlirgen
 
     mlir::Value MLIRGenImpl::resolveOwnIdentifier(mlir::Location location, StringRef name, const GenContext &genContext)
     {
+        // a variable of a block the pass over the module's declarations is in, over a function of the file (#2760)
+        if (llvm::any_of(shadowedInDiscovery, [&](auto &shadowed) { return shadowed.name == name && shadowed.globals == &getGlobalsMap(); })
+            && getGlobalsMap().count(name))
+        {
+            return globalVariableAccess(location, getGlobalsMap().lookup(name), false, genContext);
+        }
+
         // a variable of the program named as a function of the default library: the variable (one not declared yet is
         // not found, and what names it is made again later)
         if (isShadowingVariable(name))

@@ -5681,7 +5681,12 @@ class MLIRGenImpl
         builder.setInsertionPoint(block, block->begin());
 
         GenContext genContextWithNameReceiver(genContext);
-        if (variableDeclarationInfo.isConst)
+        // (a block's local of the module's code is a global of the discovery pass only: its function has the name of its
+        // place, as when the block is generated. Two blocks' `const h = () => ({ f: ... })` were one function `h`, and the
+        // second was given the first's result type, #2758)
+        auto isBlockLocal = genContext.moduleDiscovery && genContext.parentBlockContext
+            && variableDeclarationInfo.varClass.type != VariableType::Var;
+        if (variableDeclarationInfo.isConst && !isBlockLocal)
         {
             // the short name: getNameOfFunction qualifies it with the namespace itself, and the
             // function's name-without-namespace is what __decls prints inside `namespace X { }`
@@ -21416,6 +21421,23 @@ class MLIRGenImpl
             return std::nullopt;
         }
 
+        // the tuple is read before its index is evaluated, which may give its place another (`o.tup[o.change()]`): the
+        // elements are read out of the value read then, not where it was (#2759)
+        if (auto loadOp = expression.getDefiningOp<mlir_ts::LoadOp>())
+        {
+            auto *definingOp = loadOp.getOperation();
+            auto writes = definingOp->getBlock() != builder.getInsertionBlock();
+            for (auto *between = definingOp->getNextNode(); between && !writes; between = between->getNextNode())
+            {
+                writes = between->getNumRegions() > 0 || own_facts::isCall(between) || isa<mlir_ts::StoreOp>(between);
+            }
+
+            if (writes)
+            {
+                expression = builder.create<mlir_ts::CastOp>(location, expression.getType(), expression);
+            }
+        }
+
         SmallVector<mlir::Type> elementTypes;
         for (auto &field : tupleType.getFields())
         {
@@ -29625,6 +29647,14 @@ class MLIRGenImpl
             return mlir::Value();
         }
 
+        if (!value->genericFunctionSymbol.empty() && !asAddess)
+        {
+            auto symbolRefOp = builder.create<mlir_ts::SymbolRefOp>(
+                location, value->getType(), mlir::FlatSymbolRefAttr::get(builder.getContext(), value->genericFunctionSymbol));
+            symbolRefOp->setAttr(GENERIC_ATTR_NAME, mlir::BoolAttr::get(builder.getContext(), true));
+            return symbolRefOp;
+        }
+
         // a `never` global holds nothing to read (createGlobalVariableInitialization)
         if (isa<mlir_ts::NeverType>(value->getType()) && !asAddess)
         {
@@ -31300,6 +31330,14 @@ class MLIRGenImpl
                 methodInfos[methodIndex].orderWeight = orderWeight;
                 methodInfos[methodIndex].accessLevel = accessLevel;
                 methodInfos[methodIndex].isFinal = isFinal;
+                // (of a class in a block of the module's code: found first by the pass over the module's declarations, which
+                // knows none of the block's variables. What it returns - a closure, an object, a generator over them - has
+                // them in its type now, and a call with the old one was refused or crashed, #2746)
+                if (newClassPtr->inModuleBlock && funcOp)
+                {
+                    methodInfos[methodIndex].funcType = getFuncType();
+                }
+
                 if (newClassPtr->isCppVTable)
                 {
                     methodInfos[methodIndex].cppSlot = cppSlot;
@@ -36852,6 +36890,18 @@ class MLIRGenImpl
     llvm::StringSet<> preRegisteredFunctions;
     // full names of functions of blocks of the module's code entered by the pass over its declarations, captures not known
     llvm::StringSet<> functionsOfModuleDiscovery;
+    // the variables of the file (or of an outer block) whose names the blocks being gone over by that pass took, given back
+    // at the end of each: how many of its statements with a scope are open (mlirGen(Statement))
+    struct ShadowedVariable
+    {
+        llvm::StringMap<VariableDeclarationDOM::TypePtr> *globals;
+        std::string name;
+        VariableDeclarationDOM::TypePtr variable;
+    };
+    SmallVector<ShadowedVariable> shadowedInDiscovery;
+    // ...and the blocks' that shadowed none
+    SmallVector<ShadowedVariable> blockLocalsInDiscovery;
+    int discoveryScopes = 0;
     // the global constructors of the static blocks of the class being made, added after its static constructor's
     SmallVector<std::pair<mlir::Location, std::string>> staticBlockConstructors;
     // an any cast to a T[] whose box was found to hold no any[] (castFromAny): cast as it was

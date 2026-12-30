@@ -734,7 +734,13 @@ namespace mlirgen
             {
                 Expression value = nf.createIdentifier(stows(item.getKey().str()));
                 // (a copy: the function goes on using its own)
-                if (isa<mlir_ts::StringType>(mth.stripLiteralType(item.getValue()->getType())))
+                // (a const text, `const k = "s"`, is made again: a copy is a string, no value of the field's type "s", #2761)
+                auto literalType = dyn_cast<mlir_ts::LiteralType>(item.getValue()->getType());
+                if (auto text = literalType ? dyn_cast<mlir::StringAttr>(literalType.getValue()) : mlir::StringAttr())
+                {
+                    value = nf.createStringLiteral(stows(text.getValue().str()));
+                }
+                else if (isa<mlir_ts::StringType>(mth.stripLiteralType(item.getValue()->getType())))
                 {
                     value = nf.createBinaryExpression(nf.createStringLiteral(S("")), nf.createToken(SyntaxKind::PlusToken), value);
                 }
