@@ -2365,6 +2365,44 @@ namespace mlirgen
                     return {mlir::failure(), mlir_ts::FunctionType(), ""};
                 }
 
+                // instatiate all ArrowFunctions which are not yet instantiated
+                auto makeArrows = [&](mlir_ts::FunctionType madeType) -> mlir::LogicalResult {
+                    auto opIndex = skipThisParam ? 0 : -1;
+                    // TODO: this is hack, somehow we have difference between operands and call Operands due to CreateExtentionsFunction call
+                    // review example raytrace.ts function addLight in getNaturalColor (due to captured params)
+                    long operandsShift = static_cast<long>(operands.size()) - static_cast<long>(instantiateGenContext.callOperands.size());
+                    for (auto [callOpIndex, op] : enumerate(instantiateGenContext.callOperands))
+                    {
+                        opIndex++;
+                        if (isGenericFunctionReference(op))
+                        {
+                            LLVM_DEBUG(llvm::dbgs() << "\n!! delayed arrow func instantiation for func type: "
+                                                    << madeType << "\n";);
+                            // (one of a rest parameter's is an element of its array: past the first it had no type at all, #2348)
+                            auto lastInput = static_cast<int>(madeType.getNumInputs()) - 1;
+                            auto receiver = madeType.getInput(std::min(opIndex, lastInput));
+                            if (auto restArray = madeType.isVarArg() && opIndex >= lastInput ? dyn_cast<mlir_ts::ArrayType>(receiver) : mlir_ts::ArrayType())
+                            {
+                                receiver = restArray.getElementType();
+                            }
+
+                            auto result = instantiateSpecializedFunction(location, op, receiver, instantiateGenContext);
+                            if (mlir::failed(result))
+                            {
+                                return mlir::failure();
+                            }
+
+                            auto resultValue = V(result);
+                            if (resultValue)
+                            {
+                                operands[callOpIndex + operandsShift] = resultValue;
+                            }
+                        }
+                    }
+
+                    return mlir::success();
+                };
+
                 // A discovery pass (dummyRun) whose module is thrown away needs the instance's type only, and an
                 // instance made already has it in the function map: its module does not keep the function, so
                 // mlirGenFunctionLikeDeclaration found none and made it again - for each call. Every `x[k]` of an
@@ -2374,7 +2412,9 @@ namespace mlirgen
                 // is the one this call would make. Inferred too: `Math.max(a, b)`'s helper `.math_max2<any>`, called
                 // with none, was made again (with its dry run) for each call in each dry run, 64 times in
                 // golden_line_sound.ts. Not a call given an arrow whose types come from the instance (`map(a, (i)
-                // => i + 1)`): made below, after the instance, with them ("can't assign '() => void'").
+                // => i + 1)`): made below, after the instance, with them ("can't assign '() => void'"). With the type
+                // arguments given they are made here, from the instance's type (the second `b.fold<string>(s => s + 1, "")`
+                // of a method, #2716).
                 auto typeArgumentsGiven = typeArguments && typeArguments.size() == typeParams.size();
                 auto arrowsToMake = llvm::any_of(instantiateGenContext.callOperands,
                                                  [&](mlir::Value op) { return isGenericFunctionReference(op); });
@@ -2382,6 +2422,11 @@ namespace mlirgen
                 {
                     if (auto funcEntry = lookupFunctionMap(name))
                     {
+                        if (mlir::failed(makeArrows(funcEntry.funcType)))
+                        {
+                            return {mlir::failure(), mlir_ts::FunctionType(), ""};
+                        }
+
                         return {mlir::success(), funcEntry.funcType, fullName};
                     }
                 }
@@ -2418,39 +2463,9 @@ namespace mlirgen
 
                 functionGenericTypeInfo->processed = true;
 
-                // instatiate all ArrowFunctions which are not yet instantiated
-                auto opIndex = skipThisParam ? 0 : -1;
-                // TODO: this is hack, somehow we have difference between operands and call Operands due to CreateExtentionsFunction call
-                // review example raytrace.ts function addLight in getNaturalColor (due to captured params)
-                long operandsShift = static_cast<long>(operands.size()) - static_cast<long>(instantiateGenContext.callOperands.size());
-                for (auto [callOpIndex, op] : enumerate(instantiateGenContext.callOperands))
+                if (mlir::failed(makeArrows(funcOp.getFunctionType())))
                 {
-                    opIndex++;
-                    if (isGenericFunctionReference(op))
-                    {
-                        LLVM_DEBUG(llvm::dbgs() << "\n!! delayed arrow func instantiation for func type: "
-                                                << funcOp.getFunctionType() << "\n";);
-                        // (one of a rest parameter's is an element of its array: past the first it had no type at all, #2348)
-                        auto madeType = funcOp.getFunctionType();
-                        auto lastInput = static_cast<int>(madeType.getNumInputs()) - 1;
-                        auto receiver = madeType.getInput(std::min(opIndex, lastInput));
-                        if (auto restArray = madeType.isVarArg() && opIndex >= lastInput ? dyn_cast<mlir_ts::ArrayType>(receiver) : mlir_ts::ArrayType())
-                        {
-                            receiver = restArray.getElementType();
-                        }
-
-                        auto result = instantiateSpecializedFunction(location, op, receiver, instantiateGenContext);
-                        if (mlir::failed(result))
-                        {
-                            return {mlir::failure(), mlir_ts::FunctionType(), ""};
-                        }
-
-                        auto resultValue = V(result);
-                        if (resultValue)
-                        {
-                            operands[callOpIndex + operandsShift] = resultValue;
-                        }
-                    }
+                    return {mlir::failure(), mlir_ts::FunctionType(), ""};
                 }
 
                 return {mlir::success(), funcOp.getFunctionType(), funcOp.getName().str()};
