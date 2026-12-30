@@ -13274,6 +13274,37 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
                          -P "${CMAKE_CURRENT_SOURCE_DIR}/sanitize-address.cmake")
         set_tests_properties(test-compile-${sanitize_model}-sanitize-address-functions-of-a-union PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
         endif()
+        # ...texts joined with a condition or a null (#2708, #2720), and closures given as another type (#2715)
+        add_test(NAME test-compile-${sanitize_model}-sanitize-address-text-joined-by-condition
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DSOURCE=${PROJECT_SOURCE_DIR}/test/tester/tests/00text_joined_by_condition.ts"
+                         "-DMODEL=${sanitize_model}"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/sanitize-address-text-joined-by-condition-${sanitize_model}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/sanitize-address.cmake")
+        set_tests_properties(test-compile-${sanitize_model}-sanitize-address-text-joined-by-condition PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+        add_test(NAME test-compile-${sanitize_model}-sanitize-address-nullable-text-plus
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DSOURCE=${PROJECT_SOURCE_DIR}/test/tester/tests/00nullable_text_plus.ts"
+                         "-DMODEL=${sanitize_model}"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/sanitize-address-nullable-text-plus-${sanitize_model}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/sanitize-address.cmake")
+        set_tests_properties(test-compile-${sanitize_model}-sanitize-address-nullable-text-plus PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+        add_test(NAME test-compile-${sanitize_model}-sanitize-address-closure-given-as-other-type
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DSOURCE=${PROJECT_SOURCE_DIR}/test/tester/tests/00closure_given_as_other_type.ts"
+                         "-DMODEL=${sanitize_model}"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/sanitize-address-closure-given-as-other-type-${sanitize_model}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/sanitize-address.cmake")
+        set_tests_properties(test-compile-${sanitize_model}-sanitize-address-closure-given-as-other-type PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
         add_test(NAME test-compile-${sanitize_model}-sanitize-address-unwind-held-di
                  COMMAND ${CMAKE_COMMAND}
                          "-DTSLANG=$<TARGET_FILE:tslang>"
@@ -13925,6 +13956,18 @@ foreach(mm gc rc none)
     tslang_add_test(NAME test-compile-${grown_test}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${grown_test}.ts")
 endforeach()
 endforeach()
+# ...a text joined with a condition (#2708), one that may be null beside a number (#2720), a closure given as another function
+# type and used after it (#2715), and a built-in callback that takes no element (#2721)
+foreach(joined_test 00text_joined_by_condition 00nullable_text_plus 00closure_given_as_other_type 00callback_no_parameters)
+foreach(mm gc rc none own)
+    tslang_add_test(NAME test-jit-${joined_test}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${joined_test}.ts")
+    tslang_add_test(NAME test-compile-${joined_test}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${joined_test}.ts")
+endforeach()
+endforeach()
+add_test(NAME test-compile-own-closure-given-moved-error
+         COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/own_closure_given_moved_error.ts")
+set_tests_properties(test-compile-own-closure-given-moved-error PROPERTIES PASS_REGULAR_EXPRESSION "own_closure_given_moved_error[.]ts:8:38: error: 'cap' is used here after its value was moved"
+                                                                          FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed|bound_func")
 # ...and a local that some of the ways out only return, or yield (#2643)
 foreach(mm gc rc none own)
     tslang_add_test(NAME test-jit-00returned_on_some_ways-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00returned_on_some_ways.ts")

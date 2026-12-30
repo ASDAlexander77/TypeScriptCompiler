@@ -26,6 +26,14 @@ export function nested(n: int): string {
 }
 
 export function itself(n: int): string { const o = new Named(); o.add("ab"); for (let i = 0; i < n; i++) o.add(o.name); return o.name; }
+// (its characters read again after they are in the longer text, which may be where they were)
+export function twiceItself(n: int): string {
+    const o = new Named();
+    o.add("a");
+    for (let i = 0; i < n; i++) { o.name = o.name + "-" + o.name; if (i % 2 == 0) o.add("+"); }
+    return o.name;
+}
+
 export function lengths(n: int): number {
     const o = new Named();
     let sum = 0;
@@ -76,6 +84,8 @@ function main() {
     assert(eitherWay(5) == "eodeode", "either way");
     assert(nested(3) == "nnnnnn" && nested(1000).length == 2000, "nested");
     assert(itself(3) == "abababababababab", "itself");
+    assert(itself(16).length == 131072 && itself(16) == itself(15) + itself(15), "itself, long");
+    assert(twiceItself(3) == "a-a+-a-a+-a-a+-a-a++", "around itself " + twiceItself(3));
     assert(lengths(100) == 5050, "lengths");
     assert(untilLong() == "abcabcabcabc", "until long");
 
