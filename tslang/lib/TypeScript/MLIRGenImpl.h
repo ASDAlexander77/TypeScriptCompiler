@@ -4068,6 +4068,9 @@ class MLIRGenImpl
 
     mlir::Type literalsGivenFor(GenericFunctionInfo::TypePtr info, StringRef typeParamName, bool skipThisParam,
                                 mlir::ArrayRef<mlir::Value> operands);
+    void keepElementOfArrayGiven(mlir::Type paramType, GenericFunctionInfo::TypePtr functionGenericTypeInfo,
+                                 StringMap<mlir::Type> &inferredTypes, const GenContext &genContext);
+
     mlir::LogicalResult appendInferredTypes(mlir::Location location,
                                             llvm::SmallVector<TypeParameterDOM::TypePtr> &typeParams,
                                             StringMap<mlir::Type> &inferredTypes, IsGeneric &anyNamedGenericType,
@@ -7082,6 +7085,8 @@ class MLIRGenImpl
         // the array literal an element is in, the variable an initializer is of, the function declaration or the variable
         // a function's body is of
         llvm::DenseMap<const void *, Node> arrayOf, variableOf, functionOf;
+        // a value in an object literal: its property, and the literal
+        llvm::DenseMap<const void *, std::pair<Node, Node>> propertyOf;
         // the variables, functions and classes of a name, in the order of the file
         llvm::StringMap<SmallVector<Node, 1>> declared;
         // the calls, declarations and assignments a value may be given in, in the order of the file, and which of them name
@@ -10518,6 +10523,15 @@ class MLIRGenImpl
         if (isa<mlir_ts::AnyType>(exprValue.getType()))
         {
             if (inverse) return mlir::failure();
+            // `typeof f === "function"` (also "class", "interface") of an `any`: it stays one, called and read by its keys. As
+            // Opaque nothing could be done with it: "not a function to call" (#2801). (A helper of the compiler's own casts it;
+            // -mm=own reads no `any` by key and calls none, and a Map's text asks `"toString" in value` there)
+            if (isa<mlir_ts::OpaqueType>(safeType) && !isInHelperSource(location, genContext)
+                && compileOptions.memoryModel != MemoryModelOwn)
+            {
+                return mlir::success();
+            }
+
             castedValue = unboxNarrowedAny(location, exprValue, safeType, genContext);
         }
         else if (isa<mlir_ts::OptionalType>(exprValue.getType()) 
@@ -14303,8 +14317,14 @@ class MLIRGenImpl
         "function* __any_iterated<TAnyIterated>(__v: TAnyIterated): Generator<any> {\n"
         "    if (Array.isArray(__v) || typeof __v == 'tuple') { for (let __i = 0; __i < __v.length; __i++) yield __v[__i]; return; }\n"
         "    if (typeof __v == 'string') { for (const __c of <string>__v) yield __c; return; }\n"
+        "    const __kind = typeof __v;\n"
         "    const __none = __v === null || __v === undefined;\n"
         "    const __gives = !__none && typeof __v[Symbol.iterator] == 'function';\n"
+        // (a match of a pattern: a class with a `length` and elements by index, #2794)
+        "    if (!__none && !__gives && __kind == 'class' && typeof __v['next'] != 'function' && 'length' in __v && (__v['length'] == 0 || 0 in __v)) {\n"
+        "        for (let __i = 0; __i < __v['length']; __i++) yield __v[__i];\n"
+        "        return;\n"
+        "    }\n"
         "    if (!__gives && (__none || typeof __v['next'] != 'function')) throw new TypeError('the value of type any is not iterable');\n"
         "    const __it: any = __gives ? __v[Symbol.iterator]() : __v;\n"
         "    let __ended = false;\n"
@@ -15028,6 +15048,16 @@ class MLIRGenImpl
         }
 
         auto instanceOfPtr = builder.create<mlir_ts::VTableOffsetRefOp>(location, getOpaqueType(), vtablePtr, instanceOfSlot);
+
+        // a generic class the default library declares, named without its type arguments (`v instanceof Map` of an `any`): as
+        // above, asked by its generic's name - the one made of its default arguments has no rtti here (#2799)
+        auto nameOfGeneric = classType.getName().getValue().take_until([](char c) { return c == '<'; });
+        if (classInfo->getStaticFieldIndex(MLIRHelper::TupleFieldName(RTTI_NAME, builder.getContext())) < 0
+            && getGenericClassInfoByFullName(nameOfGeneric))
+        {
+            auto genericName = builder.create<mlir_ts::ConstantOp>(location, getStringType(), getStringAttr(nameOfGeneric.str()));
+            return mlirGenCallInstanceOf(location, instanceOfPtr, thisPtrValue, genericName, genContext);
+        }
 
         auto resultRtti = mlirGenPropertyAccessExpression(location, classRefVal, RTTI_NAME, genContext);
         if (resultRtti.failed_or_no_value())
@@ -17577,10 +17607,31 @@ class MLIRGenImpl
             }
         }
 
+        // `[a, b] = v` of an `any`: an array of what it gives (#2799)
+        if (isa<mlir_ts::AnyType>(rightExpressionValue.getType()) && canIterateAny(location, genContext))
+        {
+            if (!ensureSourceHelper(location, "any_iterated", ANY_ITERATED_HELPER_SOURCE, genContext))
+            {
+                return mlir::failure();
+            }
+
+            auto taken = callInspectHelper(location, "any_taken",
+                "function __any_taken<TAnyTaken>(__v: TAnyTaken): any[] {\n"
+                "    const __r: any[] = [];\n"
+                "    for (const __e of __any_iterated(__v)) __r.push(__e);\n"
+                "    return __r;\n"
+                "}\n", {rightExpressionValue}, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(taken)
+            return mlirGenSaveLogicArray(location, arrayLiteralExpression, V(taken), genContext);
+        }
+
         // `[x, , z] = new Set(...)`, `[a, b] = "hi"`: taken apart as a declaration does, `const [t0, , t1] = ...`, whose names
         // are then given to the targets (#2116)
+        // (and an array's with a rest, `[a, ...r] = xs`: r was given an element, or nothing, #2803)
         if (isa<mlir_ts::ClassType, mlir_ts::InterfaceType, mlir_ts::ObjectType, mlir_ts::StringType>(
-                mth.stripLiteralType(rightExpressionValue.getType())))
+                mth.stripLiteralType(rightExpressionValue.getType()))
+            || (isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType>(rightExpressionValue.getType())
+                && llvm::any_of(arrayLiteralExpression->elements, [](auto item) { return item == SyntaxKind::SpreadElement; })))
         {
             return mlirGenSaveLogicIterable(location, arrayLiteralExpression, rightExpressionValue, genContext);
         }
@@ -19215,6 +19266,35 @@ class MLIRGenImpl
                 && !isa<mlir_ts::UndefinedType, mlir_ts::NullType>(other.getType()))
             {
                 CAST(*value, location, mth.characterAsString(optionalType), *value, genContext)
+            }
+        }
+
+        // `a < b` of an `any` that may hold a string, against another or a string: two strings are compared as texts, anything
+        // else as numbers. They were numbers whatever they held, and `"a" < "b"` false (#2796)
+        if ((opCode == SyntaxKind::LessThanToken || opCode == SyntaxKind::LessThanEqualsToken
+             || opCode == SyntaxKind::GreaterThanToken || opCode == SyntaxKind::GreaterThanEqualsToken)
+            && !isInHelperSource(location, genContext))
+        {
+            auto isAny = [](mlir::Value operand) { return isa<mlir_ts::AnyType, mlir_ts::UnknownType>(operand.getType()); };
+            auto isText = [&](mlir::Value operand) { return isa<mlir_ts::StringType>(mth.stripLiteralType(operand.getType())); };
+            if ((isAny(leftExpressionValue) && (isAny(rightExpressionValue) || isText(rightExpressionValue)))
+                || (isText(leftExpressionValue) && isAny(rightExpressionValue)))
+            {
+                // -1, 0 or 1; NaN where neither is less nor equal
+                CAST_A(leftAny, location, getAnyType(), leftExpressionValue, genContext);
+                CAST_A(rightAny, location, getAnyType(), rightExpressionValue, genContext);
+                auto order = callInspectHelper(location, "any_order",
+                    "function __any_order<TA, TB>(__a: TA, __b: TB): number {\n"
+                    "    if (typeof __a == 'string' && typeof __b == 'string') {\n"
+                    "        const __s = <string>__a; const __t = <string>__b;\n"
+                    "        return __s < __t ? -1 : __s == __t ? 0 : 1;\n"
+                    "    }\n"
+                    "    const __m = <number>__a; const __n = <number>__b;\n"
+                    "    return __m < __n ? -1 : __m == __n ? 0 : __m > __n ? 1 : 0 / 0;\n"
+                    "}\n", {leftAny, rightAny}, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(order)
+                leftExpressionValue = V(order);
+                rightExpressionValue = builder.create<mlir_ts::ConstantOp>(location, getNumberType(), builder.getF64FloatAttr(0.0));
             }
         }
 
@@ -24129,6 +24209,9 @@ class MLIRGenImpl
     // type when it was boxed (TYPE_DESCR_CALL); a TypeError when it holds no function, or one with none
     void markAnyAdapterCalls(StringRef namePrefix);
 
+    // the type of the function a call adapter being made is of (ensureAnyCallAdapter)
+    mlir::Type anyCallAdapterFunction;
+
     ValueOrLogicalResult mlirGenAnyCall(mlir::Location location, mlir::Value callee, CallExpression callExpression,
                                         const GenContext &genContext);
 
@@ -24345,6 +24428,8 @@ class MLIRGenImpl
     // an enum itself, named: an object of its members (none for any other value)
     mlir::Value enumAsObject(mlir::Location location, mlir::Value value);
     Expression objectOfConstructor(Expression expression, const GenContext &genContext);
+    Expression anyOfConstructor(Expression expression, const GenContext &genContext);
+    ValueOrLogicalResult mlirGenClassTextOfAny(mlir::Location location, Expression object, int field, const GenContext &genContext);
     ValueOrLogicalResult mlirGenActualClassText(mlir::Location location, Expression object, int field, const GenContext &genContext);
 
     // `x.constructor` (#1974): the actual class of the object, a value of the type of x's class (ts.ActualClassValue)
@@ -32723,11 +32808,12 @@ class MLIRGenImpl
         return result;
     }
 
-    void evaluate(Expression expr, std::function<void(mlir::Value)> func, const GenContext &genContext)
+    // (whether it was made at all: a call of a function that gives nothing has no value either)
+    bool evaluate(Expression expr, std::function<void(mlir::Value)> func, const GenContext &genContext)
     {
         if (!expr)
         {
-            return;
+            return false;
         }
 
         // TODO: sometimes we need errors, sometimes, not,
@@ -32761,6 +32847,8 @@ class MLIRGenImpl
         {
             func(initValue);
         }
+
+        return !result.failed();
     }
 
     mlir::Value evaluatePropertyValue(mlir::Location location, mlir::Value exprValue, const std::string &propertyName, const GenContext &genContext)

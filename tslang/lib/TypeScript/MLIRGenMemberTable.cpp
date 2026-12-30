@@ -286,6 +286,55 @@ namespace mlirgen
         return V(builder.create<mlir_ts::ActualClassValueOp>(location, mlir_ts::ClassValueType::get(classType), value));
     }
 
+    // `x` of `x.constructor`, x an `any` (`catch (e) { e.constructor.name }`); undefined for anything else
+    Expression MLIRGenImpl::anyOfConstructor(Expression expression, const GenContext &genContext)
+    {
+        auto access = stripParentheses(expression);
+        if (access != SyntaxKind::PropertyAccessExpression || access.as<PropertyAccessExpression>()->questionDotToken
+            || MLIRHelper::getName(access.as<PropertyAccessExpression>()->name) != CONSTRUCTOR_NAME
+            // (which reads no `any` by key)
+            || compileOptions.memoryModel == MemoryModelOwn)
+        {
+            return undefined;
+        }
+
+        auto object = access.as<PropertyAccessExpression>()->expression.as<Expression>();
+        return object != SyntaxKind::SuperKeyword && isa_and_nonnull<mlir_ts::AnyType>(evaluate(object, genContext))
+            ? object : Expression(undefined);
+    }
+
+    // the text of the class of what an `any` holds (ts.ActualClassText): of a class object the class's, of anything else what
+    // JavaScript makes it with
+    ValueOrLogicalResult MLIRGenImpl::mlirGenClassTextOfAny(mlir::Location location, Expression object, int field, const GenContext &genContext)
+    {
+        auto result = mlirGen(object, genContext);
+        EXIT_IF_FAILED_OR_NO_VALUE(result)
+        auto anyValue = V(result);
+        auto typeOfValue = builder.create<mlir_ts::TypeOfAnyOp>(location, getStringType(), anyValue);
+        auto classTag = builder.create<mlir_ts::ConstantOp>(location, getStringType(), builder.getStringAttr("class"));
+        auto isClass = builder.create<mlir_ts::StringCompareOp>(location, getBooleanType(), typeOfValue, classTag,
+                                                                builder.getI32IntegerAttr((int)SyntaxKind::EqualsEqualsToken));
+        return conditionalValue(location, isClass,
+            [&]() -> ValueOrLogicalResult {
+                auto instance = cast(location, getOpaqueType(), anyValue, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(instance)
+                return V(builder.create<mlir_ts::ActualClassTextOp>(location, getStringType(), V(instance), builder.getI32IntegerAttr(field)));
+            },
+            [&](mlir::Type) -> ValueOrLogicalResult {
+                return callInspectHelper(location, "any_kind_class",
+                    "function __any_kind_class<TAnyKind>(__v: TAnyKind): string {\n"
+                    "    const __k = typeof __v;\n"
+                    "    if (__v == undefined) " + throwTypeErrorSource("a key of null or undefined can't be read or written") + "\n"
+                    "    if (__k == 'string') return 'String';\n"
+                    "    if (__k == 'boolean') return 'Boolean';\n"
+                    "    if (__k == 'array') return 'Array';\n"
+                    "    if (__k == 'function') return 'Function';\n"
+                    "    if (__is_number_tag(__k)) return 'Number';\n"
+                    "    return 'Object';\n"
+                    "}\n", {anyValue}, genContext);
+            });
+    }
+
     // `x.constructor === B`, `a.constructor !== b.constructor`: whether the actual classes are the same (#1691). None for any
     // other comparison
     std::optional<ValueOrLogicalResult> MLIRGenImpl::constructorCompare(BinaryExpression binaryExpressionAST, const GenContext &genContext)
@@ -300,13 +349,33 @@ namespace mlirgen
 
         auto leftObject = objectOfConstructor(binaryExpressionAST->left, genContext);
         auto rightObject = objectOfConstructor(binaryExpressionAST->right, genContext);
-        if (!leftObject && !rightObject)
+        // (of an `any` where the other is a class, or an object's)
+        auto leftAny = leftObject ? Expression(undefined) : anyOfConstructor(binaryExpressionAST->left, genContext);
+        auto rightAny = rightObject ? Expression(undefined) : anyOfConstructor(binaryExpressionAST->right, genContext);
+        if (!!leftAny || !!rightAny)
+        {
+            auto isClass = [&](Expression expression, Expression object) {
+                auto named = false;
+                evaluate(expression, [&](mlir::Value value) { named = !!value.getDefiningOp<mlir_ts::ClassRefOp>(); }, genContext);
+                return named || !!object;
+            };
+            if ((!leftAny && !isClass(binaryExpressionAST->left, leftObject)) || (!rightAny && !isClass(binaryExpressionAST->right, rightObject)))
+            {
+                return std::nullopt;
+            }
+        }
+        else if (!leftObject && !rightObject)
         {
             return std::nullopt;
         }
 
         auto location = loc(binaryExpressionAST);
-        auto nameOf = [&](Expression expression, Expression object) -> ValueOrLogicalResult {
+        auto nameOf = [&](Expression expression, Expression object, Expression any) -> ValueOrLogicalResult {
+            if (any)
+            {
+                return mlirGenClassTextOfAny(location, any, MEMBERS_HEADER_RTTI, genContext);
+            }
+
             if (object)
             {
                 return mlirGenActualClassText(location, object, MEMBERS_HEADER_RTTI, genContext);
@@ -324,9 +393,9 @@ namespace mlirgen
             return V(builder.create<mlir_ts::ConstantOp>(location, getStringType(),
                                                          getStringAttr(constructorNameOf(classType.getName().getValue()))));
         };
-        auto left = nameOf(binaryExpressionAST->left, leftObject);
+        auto left = nameOf(binaryExpressionAST->left, leftObject, leftAny);
         EXIT_IF_FAILED_OR_NO_VALUE(left)
-        auto right = nameOf(binaryExpressionAST->right, rightObject);
+        auto right = nameOf(binaryExpressionAST->right, rightObject, rightAny);
         EXIT_IF_FAILED_OR_NO_VALUE(right)
         return V(builder.create<mlir_ts::StringCompareOp>(
             location, getBooleanType(), V(left), V(right),

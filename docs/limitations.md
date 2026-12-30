@@ -54,6 +54,8 @@ Write the type and all of them give Node's result: `let s: number = 0`, `{ n: nu
 - There are no holes and no `undefined` in a `number[]`: the new elements of `new Array<number>(3)`, or of
   `a[5] = 1` on an empty array, are `0`.
 - A typed array gives `0` past its end, not `undefined`.
+- A class field `items = [3, 1]` with no type is an array of integers. Given where a `number[]` is expected it is copied, and
+  what is pushed there is lost: write `items: number[] = [3, 1]`.
 - **A tuple is a value, not a reference.** `const q = p; q[0] = 9` does not change `p`. A write that would be lost
   like that is compile error 20895; copy with `[...p]` if you want a copy.
 
@@ -82,6 +84,8 @@ Write the type and all of them give Node's result: `let s: number = 0`, `{ n: nu
   throws a `TypeError`; Node reads the new value. So is a module's variable, or a local that a closure assigns. Where any
   value is taken (`console.log(q)`, a template, an `any` parameter), the new value is read, as in Node.
 - Decorators written as functions are a compile error, since they would never be called.
+- A match held as `any` has its groups, `index`, `length` and `groups`, but is no array for `Array.isArray`, `Object.keys` and
+  the methods of arrays: use `[...m]`. A class held as `any` has no `name`; `o.constructor.name` of its object has.
 - A class instance held as `any` can be read as an interface only if the class says `implements` it: `const i: I = a` throws a
   `TypeError` otherwise. Given as its own type, `const i: I = new P()`, any class with the fields will do.
 - `s as T` of an interface value whose object lacks a member that `T` requires: reading that member crashes, where Node gives

@@ -1,0 +1,103 @@
+4
+1,2,3
+6,2,4
+2
+6
+2
+true
+2
+4
+2
+true true
+3 2
+3 0
+1 1
+2 2
+2 3 1
+7
+1 2
+1-2-3 3 3 1,2,3 1,2,3
+3 3 0
+1 2
+2 1
+2
+1 2
+1
+2,1,3
+1 1 false
+2
+a 1
+b 2
+a 1
+a 1
+true false
+3.14
+3.14159
+3 5 3
+true true true true true
+4.14159 2.14159 6.28318 1.570795 1.1415899999999999 9.869587728099999 -3.14159 3.14159 3 -4
+6.14159 6.14159
+3.14 false false 3
+y false 1 true 3.14159 3.14159
+A
+true false false
+1 3
+function
+3 2 undefined 6
+10 {"x":10}
+1 1 1 true [object Object]
+true true true true
+2 true true true
+Hello **Hello HelloHello Hello!
+ll 2 HeLLo
+o e el hello Hello
+H
+e
+l
+l
+o
+5 H
+HelloHello true true Hello e false
+-1 3 3 72
+{"the":2,"cat":1,"dog":1}
+10 20 7
+3 {"q":1,"r":2}
+1 20 undefined
+0,1,2,3 10 2 true 2 5 3 true 3
+HELLO el olleH HeLlo 72 Hello1 10 true true
+3.14 6.28318 true 3 -3.14159 3.14159 3.14159
+3 1 true true A
+5
+function
+7
+10 10 9
+2
+1
+null
+undefined
+obj k
+arr 1
+boolean
+function
+{a:[1,{b:null}],m:M1,d:D,s:x,u:undefined}
+SyntaxError
+two
+add 3
+neg -1
+3 -1 2
+3
+3
+a
+b
+1
+3
+b 3
+b
+6 0
+3 ab
+{"odd":[1,3],"even":[2,4]} 2 odd,even
+2 b 1,2 null 2.5 undefined
+1 a
+1 b
+{"users":[{"id":1,"tags":["a","b"]},{"id":9,"tags":[]}],"n":null,"f":1.5,"x":{"y":1}}
+done.

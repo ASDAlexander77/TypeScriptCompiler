@@ -1587,6 +1587,64 @@ namespace mlirgen
         return mlir::success();
     }
 
+    // `xs.sort((a: number, b: number) => a - b)` of an array of integers (`const xs = [3, 1, 2]`): T is what the array holds, and
+    // the function given is called with each made a number (castFunctionToFunction's adapter). T made a number by it, the array
+    // was converted into one of numbers, and that copy was sorted (#2802). Where a T goes out of the function given, it is what
+    // the function says. The library's others change no array: a copy of numbers is as good there, and its calls are direct
+    void MLIRGenImpl::keepElementOfArrayGiven(mlir::Type paramType, GenericFunctionInfo::TypePtr functionGenericTypeInfo,
+                                              StringMap<mlir::Type> &inferredTypes, const GenContext &genContext)
+    {
+        auto declaration = functionGenericTypeInfo->functionDeclaration;
+        if (inferredTypes.empty() || !declaration || !paramType || !mth.isAnyFunctionType(paramType)
+            || (isLocationInDefaultLib(loc(declaration)) && !functionGenericTypeInfo->name.ends_with(".sort")))
+        {
+            return;
+        }
+
+        SmallVector<std::string> kept;
+        for (auto &inferred : inferredTypes)
+        {
+            auto name = inferred.getKey();
+            auto known = genContext.typeParamsWithArgs.find(name);
+            if (!isa_and_nonnull<mlir_ts::NumberType>(inferred.getValue()) || known == genContext.typeParamsWithArgs.end()
+                || !isa_and_nonnull<mlir::IntegerType, mlir::IndexType>(known->getValue().second))
+            {
+                continue;
+            }
+
+            auto isElementOfArray = llvm::any_of(declaration->parameters, [&](ParameterDeclaration parameter) {
+                if (!parameter->type || parameter->type != SyntaxKind::ArrayType)
+                {
+                    return false;
+                }
+
+                auto element = parameter->type.as<ArrayTypeNode>()->elementType;
+                return element == SyntaxKind::TypeReference
+                    && element.as<TypeReferenceNode>()->typeName == SyntaxKind::Identifier
+                    && MLIRHelper::getName(element.as<TypeReferenceNode>()->typeName.as<Identifier>()) == name;
+            });
+            auto givesOneBack = false;
+            if (auto resultType = mth.getReturnTypeFromFuncRef(paramType))
+            {
+                mth.forEachTypes(resultType, [&](mlir::Type type) {
+                    auto namedGeneric = dyn_cast_or_null<mlir_ts::NamedGenericType>(type);
+                    givesOneBack = givesOneBack || (namedGeneric && namedGeneric.getName().getValue() == name);
+                    return !givesOneBack;
+                });
+            }
+
+            if (isElementOfArray && !givesOneBack)
+            {
+                kept.push_back(name.str());
+            }
+        }
+
+        for (auto &name : kept)
+        {
+            inferredTypes.erase(name);
+        }
+    }
+
     std::pair<mlir::LogicalResult, bool> MLIRGenImpl::resolveGenericParamFromFunctionCall(mlir::Location location, mlir::Type paramType, mlir::Value argOp, int paramIndex,
         GenericFunctionInfo::TypePtr functionGenericTypeInfo, IsGeneric &anyNamedGenericType,  GenContext &genericTypeGenContext)
     {
@@ -1619,6 +1677,7 @@ namespace mlirgen
         }
 
         inferType(location, paramType, argOp.getType(), inferredTypes, genericTypeGenContext);
+        keepElementOfArrayGiven(paramType, functionGenericTypeInfo, inferredTypes, genericTypeGenContext);
         if (mlir::failed(appendInferredTypes(location, functionGenericTypeInfo->typeParams, inferredTypes, anyNamedGenericType,
                                                 genericTypeGenContext, false, true)))
         {

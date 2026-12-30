@@ -1,5 +1,21 @@
 # What's new
 
+- **`xs.sort((a: number, b: number) => a - b)` sorts `const xs = [3, 1, 2]`** (#2802): an array of integers was copied into one of
+  numbers for a function of numbers, the copy was sorted, and `xs` stayed as it was, with no error. An array in an object
+  literal (`f({ k: [3, 1, 2] })`, `const o = { k: [3, 1, 2] }; f(o)`), one given as a `Record`, and the one `forEach` gives its
+  function as a `number[]` are the array itself too.
+- **`[a, ...r] = xs` of an array** (#2803) did not compile, or left `r` no array.
+- **What an `any` holds is read and called as in JavaScript** - in `-mm=gc` and `-mm=rc`, where an `any` is read by key:
+  - `m[0]` of a match, a typed array or a class with an index signature, and `m.groups.k` (#2794);
+  - `<`, `>`, `<=` and `>=` of strings, which were always false (#2796);
+  - functions without parameter types: `g(x => x * 3)`, `m.forEach((v, k) => ...)` of a `Map` or a `Set` crashed (#2797);
+  - `sort(compare)` and the others that change an array, `toString()`, `valueOf()`, `keys()`, `entries()`, `normalize()` and
+    `o.missing?.()` threw "not a function" (#2798);
+  - `instanceof Map` and `instanceof Set`, and `[a, b] = v` (#2799);
+  - `e.constructor.name` and `e.constructor === RangeError`, in a `catch` too (#2804);
+  - a function after `typeof f === "function"`: `f(1)` was refused as "a value of type 'Opaque'" (#2801);
+  - `JSON.stringify` calls its `toJSON`: a `Date` is its ISO text (#2800; with the default library built from now on).
+- A compile error in a program that reads an `any` is reported alone, not after five about the compiler's own helpers (#2795).
 - **Functions that call each other many levels deep compile again** (#2792): with `--opt` every function was copied into its
   callers without a limit. Ten levels of functions, each calling the one before twice, did not finish compiling in 25 s and
   take 0.2 s. A function too long to copy stays a call, and LLVM's inliner decides.
