@@ -10524,8 +10524,10 @@ class MLIRGenImpl
         {
             if (inverse) return mlir::failure();
             // `typeof f === "function"` (also "class", "interface") of an `any`: it stays one, called and read by its keys. As
-            // Opaque nothing could be done with it: "not a function to call" (#2801). (A helper of the compiler's own casts it)
-            if (isa<mlir_ts::OpaqueType>(safeType) && !isInHelperSource(location, genContext))
+            // Opaque nothing could be done with it: "not a function to call" (#2801). (A helper of the compiler's own casts it;
+            // -mm=own reads no `any` by key and calls none, and a Map's text asks `"toString" in value` there)
+            if (isa<mlir_ts::OpaqueType>(safeType) && !isInHelperSource(location, genContext)
+                && compileOptions.memoryModel != MemoryModelOwn)
             {
                 return mlir::success();
             }
