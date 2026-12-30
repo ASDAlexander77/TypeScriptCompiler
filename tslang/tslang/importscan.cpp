@@ -1,4 +1,5 @@
 #include "importscan.h"
+#include "heldmessages.h"
 
 #include "TypeScript/MLIRGen.h"
 
@@ -53,9 +54,13 @@ ImportScan scanImports(const std::string &mainPath, const CompileOptions &compil
             context->disableMultithreading();
             auto options = compileOptions;
             options.isJit = false;
+            // printed whole: other files are read at the same time (#2785)
+            HeldMessages messages;
+            options.messages = &messages;
             auto imports = typescript::directSourceImports(*context, path, options);
             {
                 std::lock_guard<std::mutex> lock(scanMutex);
+                messages.printTo(compileOptions.messageStream());
                 graph[path] = imports;
             }
 
