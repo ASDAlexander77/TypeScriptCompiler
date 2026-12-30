@@ -33615,6 +33615,7 @@ class MLIRGenImpl
                                                         builder.getI32IntegerAttr((int)SyntaxKind::EqualsEqualsToken));
     }
 
+    mlir::LogicalResult mlirGenRefuseOtherLayout(mlir::Location location, mlir::Value value, mlir::Value mayBeRead, const GenContext &genContext);
     ValueOrLogicalResult castAnyToArrayByElements(mlir::Location location, mlir_ts::ArrayType arrayType, mlir::Value value,
                                                   std::function<ValueOrLogicalResult()> asItIs, const GenContext &genContext);
     std::optional<ValueOrLogicalResult> castAnyToArrayChecked(mlir::Location location, mlir_ts::ArrayType arrayType,

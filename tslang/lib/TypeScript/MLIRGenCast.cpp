@@ -8011,14 +8011,10 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 && isa<mlir_ts::ObjectType, mlir_ts::InterfaceType>(arrayType.getElementType()))
             {
                 auto isOfType = builder.create<mlir_ts::IsTupleOfLayoutOp>(location, getBooleanType(), value, mlir::TypeAttr::get(arrayType));
-                // (a helper only borrows the value: cast here to ask its length, it had a second reference)
-                auto refused = callInspectHelper(location, "refuse_other_objects",
-                    "function __refuse_other_objects<TFlag>(__held: any, __isOfType: TFlag, __isArray: TFlag): boolean {\n"
-                    "    if (!__isOfType && __isArray && (<string[]>__held).length != 0) "
-                    + throwTypeErrorSource("the elements of the array in the value of type any are not of the type it is cast to") + "\n"
-                    "    return true;\n"
-                    "}\n", {value, isOfType, holdsArray(location, value)}, genContext);
-                EXIT_IF_FAILED_OR_NO_VALUE(refused)
+                if (mlir::failed(mlirGenRefuseOtherLayout(location, value, isOfType, genContext)))
+                {
+                    return mlir::failure();
+                }
             }
 
             // an array whose elements are laid out as another type's (#2199)
@@ -11169,6 +11165,20 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         return castOf(0);
     }
 
+    // -mm=own: a TypeError where `mayBeRead` is false, but for null and an empty array, which is one of any type. (A helper only borrows
+    // the value: cast here to ask its length, it had a second reference)
+    mlir::LogicalResult MLIRGenImpl::mlirGenRefuseOtherLayout(mlir::Location location, mlir::Value value, mlir::Value mayBeRead,
+                                                              const GenContext &genContext)
+    {
+        auto refused = callInspectHelper(location, "refuse_other_layout",
+            "function __refuse_other_layout(__held: any, __mayBeRead: boolean, __isArray: boolean, __isNull: boolean): boolean {\n"
+            "    if (!__mayBeRead && !__isNull && !(__isArray && (<string[]>__held).length == 0)) "
+            + throwTypeErrorSource("what the value of type any holds is not laid out as the type it is cast to") + "\n"
+            "    return true;\n"
+            "}\n", {value, mayBeRead, holdsArray(location, value), anyHoldsNull(location, value)}, genContext);
+        return refused.failed_or_no_value() ? mlir::failure() : mlir::success();
+    }
+
     // `any` to an array of tuples, arrays or unions, laid out by their own types: the array the box holds where it is of the
     // type itself, else - `const a: any = [["k", 1], ["l", 2]]` is an array of arrays of a union, `[[1, 2]]` one of int[]s -
     // one made of its elements, each read as the type's. They were read as the type's, whatever they are: 0, NaN, a crash
@@ -12457,9 +12467,52 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             storedType = *llvm::find_if_not(unionType.getTypes(), llvm::IsaPred<mlir_ts::NullType>);
         }
         // (-mm=own: a value moved out of the box in one branch has a second reference to it. A null box is read as the null
-        // pointer such a type holds)
+        // pointer such a type holds; what a class or an object type is given is asked first, by a helper that borrows it)
         else if (compileOptions.memoryModel == MemoryModelOwn)
         {
+            auto heldType = mth.stripOptionalType(storedType);
+            if (genContext.allowPartialResolve || isInHelperSource(location, genContext) || !isa<mlir_ts::ClassType, mlir_ts::ObjectType, mlir_ts::ArrayType>(heldType))
+            {
+                return std::nullopt;
+            }
+
+            // (an object or an array laid out in another way cannot be made one of the type in a branch, as it is where no
+            // null is: refused, it was read as it lay)
+            if (!isa<mlir_ts::ClassType>(heldType))
+            {
+                mlir::Value isOfType = builder.create<mlir_ts::IsTupleOfLayoutOp>(location, getBooleanType(), value, mlir::TypeAttr::get(heldType));
+                if (mlir::failed(mlirGenRefuseOtherLayout(location, value, isOfType, genContext)))
+                {
+                    return ValueOrLogicalResult(mlir::failure());
+                }
+
+                return std::nullopt;
+            }
+
+            GenContext helperGenContext(genContext);
+            helperGenContext.receiverType = mlir::Type();
+            helperGenContext.inspectArguments = false;
+            auto funcRef = ensureSourceHelper(location, "check_held",
+                "function __check_held<THeld>(__box: any, __isNull: boolean): boolean {\n"
+                "    if (__isNull) return true;\n"
+                "    const __held = <THeld>__box;\n"
+                "    return __held != null;\n"
+                "}\n", helperGenContext);
+            if (!funcRef)
+            {
+                return ValueOrLogicalResult(mlir::failure());
+            }
+
+            helperGenContext.typeAliasMap.insert_or_assign(".HELD_T", heldType);
+            NodeFactory nf(NodeFactoryFlags::None);
+            SmallVector<mlir::Value, 4> operands{value, anyHoldsNull(location, value)};
+            auto checked = mlirGenCallExpression(location, funcRef,
+                {nf.createTypeReferenceNode(nf.createIdentifier(S(".HELD_T")).as<Node>())}, operands, helperGenContext);
+            if (checked.failed_or_no_value())
+            {
+                return ValueOrLogicalResult(mlir::failure());
+            }
+
             return std::nullopt;
         }
 
