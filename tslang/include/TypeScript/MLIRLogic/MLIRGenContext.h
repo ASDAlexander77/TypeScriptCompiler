@@ -236,6 +236,9 @@ struct GenContext
     // a catch clause's variable is being declared: the landing pad writes it, not an initializer, so it
     // starts with nothing in it (MLIRGenImpl::adjustLocalVariableType)
     bool declaringCatchVariable = false;
+    // the variable a clause's code reads what was caught from is being declared: no closure captures it (one that is
+    // captured is declared by the clause's block)
+    bool declaringCaughtValue = false;
     // a `let x: C;` statement is being declared, written with a type and no value: under -mm=own one of a class or a
     // string starts empty and owns what it is given, as under rc (USER RULING 2026-11-28), and one of a union that owns
     // heap memory starts at its type's default in every model (MLIRGenImpl::adjustLocalVariableType)

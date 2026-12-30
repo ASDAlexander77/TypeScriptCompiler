@@ -92,6 +92,7 @@ set(not_compilable_alone
     # typed arrays: need the default library (test-counters-meet-defaultlib-ir, test-stepped-pairs-defaultlib-ir,
     # test-number-to-int-defaultlib-ir)
     00counters_meet_dl.ts
+    00step_stores_dl.ts
     00stepped_pairs_dl.ts
     00number_to_int_dl.ts
     00rounding_dl.ts

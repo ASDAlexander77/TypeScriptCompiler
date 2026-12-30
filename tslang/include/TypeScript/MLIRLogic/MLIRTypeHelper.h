@@ -443,6 +443,12 @@ class MLIRTypeHelper
     // field `f: (o: { a: number }) => number` is a function, not a method of an object `{ a: number }`
     static bool isThisParamType(mlir::Type type)
     {
+        // (a parameter whose type is not known yet, while a body is only tried)
+        if (!type)
+        {
+            return false;
+        }
+
         if (isa<mlir_ts::OpaqueType>(type))
         {
             return true;
@@ -1783,6 +1789,9 @@ class MLIRTypeHelper
     bool canMatch(mlir::Location location, mlir::Type left, mlir::Type right) {
         if (left == right) return true;
 
+        // a type not known yet, or never: `(x) => a` beside a name nobody declared is reported as that name
+        if (!left || !right) return false;
+
         left = stripLiteralType(left);
         right = stripLiteralType(right);
 
@@ -1872,7 +1881,7 @@ class MLIRTypeHelper
 
     bool isRefTuple(mlir::Type type)
     {
-        if (auto refType = dyn_cast<mlir_ts::RefType>(type))
+        if (auto refType = dyn_cast_or_null<mlir_ts::RefType>(type))
         {
             return isa<mlir_ts::TupleType>(refType.getElementType()) || isa<mlir_ts::ConstTupleType>(refType.getElementType());
         }

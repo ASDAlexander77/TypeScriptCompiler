@@ -811,7 +811,8 @@ class CastLogicHelper
                     // instead, a null `Handle | null` widened to `boolean | Handle | null` was a class
                     // holding a null pointer, which `=== null` did not see and `instanceof` read through.
                     auto storageTypes = mlir::cast<mlir_ts::UnionType>(baseType).getTypes();
-                    if (MLIRTypeHelper::isNullAbsorbingType(inType)
+                    // (an interface's value too: null when its `this` is)
+                    if ((MLIRTypeHelper::isNullAbsorbingType(inType) || isa<mlir_ts::InterfaceType>(inType))
                         && llvm::any_of(storageTypes, [](mlir::Type type) { return isa<mlir_ts::NullType>(type); }))
                     {
                         auto llvmStringType = tch.convertType(stringType);
@@ -819,9 +820,14 @@ class CastLogicHelper
                         auto nullTag = rewriter.create<mlir_ts::TypeOfOp>(loc, stringType, nullValue);
 
                         mlir::Value pointer = in;
+                        if (isa<mlir_ts::InterfaceType>(inType))
+                        {
+                            pointer = rewriter.create<mlir_ts::ExtractInterfaceThisOp>(loc, mlir_ts::OpaqueType::get(rewriter.getContext()), in);
+                        }
+
                         if (!isa<LLVM::LLVMPointerType>(pointer.getType()))
                         {
-                            pointer = rewriter.create<mlir_ts::DialectCastOp>(loc, th.getPtrType(), in);
+                            pointer = rewriter.create<mlir_ts::DialectCastOp>(loc, th.getPtrType(), pointer);
                         }
 
                         auto isNull = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, pointer,
@@ -1357,6 +1363,31 @@ class CastLogicHelper
     bool sameClassElements(mlir_ts::ArrayType srcArrayType, mlir::Type dstType)
     {
         auto dstArrayType = dyn_cast<mlir_ts::ArrayType>(dstType);
+        // (arrays of arrays, `("a" | "b")[][]` given as `string[][]`: by what the inner ones hold)
+        if (auto srcInner = dyn_cast<mlir_ts::ArrayType>(srcArrayType.getElementType());
+            srcInner && dstArrayType && isa<mlir_ts::ArrayType>(dstArrayType.getElementType()))
+        {
+            return srcInner == dstArrayType.getElementType() || sameClassElements(srcInner, dstArrayType.getElementType());
+        }
+
+        // (arrays of objects, `{ k: "a" | "b" }[]` given as `{ k: string }[]`: by their fields)
+        auto fieldsOf = [](mlir::Type type) {
+            auto objectType = dyn_cast<mlir_ts::ObjectType>(type);
+            return objectType ? dyn_cast<mlir_ts::TupleType>(objectType.getStorageType()) : mlir_ts::TupleType();
+        };
+        auto srcFields = fieldsOf(srcArrayType.getElementType());
+        auto dstFields = dstArrayType ? fieldsOf(dstArrayType.getElementType()) : mlir_ts::TupleType();
+        if (srcFields && dstFields)
+        {
+            return srcFields.getFields().size() == dstFields.getFields().size()
+                   && llvm::all_of(llvm::zip(srcFields.getFields(), dstFields.getFields()), [&](auto fields) {
+                          auto [srcField, dstField] = fields;
+                          return srcField.id == dstField.id
+                                 && (srcField.type == dstField.type
+                                     || sameClassElements(mlir_ts::ArrayType::get(srcField.type), mlir_ts::ArrayType::get(dstField.type)));
+                      });
+        }
+
         // (`any[]` given as `unknown[]`, or back: the same boxes)
         auto isBox = [](mlir::Type type) { return isa<mlir_ts::AnyType, mlir_ts::UnknownType>(type); };
         if (dstArrayType && isBox(srcArrayType.getElementType()) && isBox(dstArrayType.getElementType()))

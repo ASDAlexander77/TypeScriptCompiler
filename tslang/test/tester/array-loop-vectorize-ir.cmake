@@ -1,7 +1,7 @@
 # Array loops LLVM can vectorize (GitHub #1144 part b): the optimized IR of 00array_loop_vectorize.ts, under each
 # memory model in MODELS. Each function in VECTOR_FUNCS must hold a vector of double or float; each in
 # SCALAR_FUNCS (floating-point sums, which keep JavaScript's order) must hold none, and must be vectorized with
-# --fast-reductions. Each in VERSIONED_FUNCS has a loop copied for when its stores stay inside the array. Each in SPLIT_FUNCS has a loop IRCE split. Each in VECTOR_INLINED_FUNCS holds the loop of a function inlined into it, which must be a vector. With --no-alias-tags the IR carries no TBAA at all.
+# --fast-reductions. Each in VERSIONED_FUNCS has a loop copied for when its stores stay inside the array. Each in SPLIT_FUNCS has a loop IRCE split. Each in UNGUARDED_FUNCS has no vector of tested single stores. Each in VECTOR_INLINED_FUNCS holds the loop of a function inlined into it, which must be a vector. With --no-alias-tags the IR carries no TBAA at all.
 cmake_minimum_required(VERSION 3.17.3)
 
 foreach(var TSLANG FILE WORK_DIR MODELS)
@@ -11,7 +11,7 @@ foreach(var TSLANG FILE WORK_DIR MODELS)
 endforeach()
 
 # comma-separated on the command line, as add_test splits a CMake list into arguments
-foreach(var MODELS VECTOR_FUNCS SCALAR_FUNCS VECTOR_LOOPS VECTOR_INLINED_FUNCS VERSIONED_FUNCS SPLIT_FUNCS)
+foreach(var MODELS VECTOR_FUNCS SCALAR_FUNCS VECTOR_LOOPS VECTOR_INLINED_FUNCS VERSIONED_FUNCS SPLIT_FUNCS UNGUARDED_FUNCS)
     string(REPLACE "," ";" ${var} "${${var}}")
 endforeach()
 
@@ -121,6 +121,13 @@ foreach(mm ${MODELS})
         function_body("${ir}" ${name} body)
         if(body MATCHES "fmul" AND NOT body MATCHES "fmul <[0-9]+ x double>")
             string(APPEND failures "-mm=${mm}: the loop inlined into `${name}` is not vectorized:\n${body}\n\n")
+        endif()
+    endforeach()
+    # stores at a step (#2770): scalar, and not a vector whose every lane is tested and stored by itself
+    foreach(name ${UNGUARDED_FUNCS})
+        function_body("${ir}" ${name} body)
+        if(body MATCHES "\npred[.]store[.]if")
+            string(APPEND failures "-mm=${mm}: the stores of `${name}` are a vector of tested single stores\n")
         endif()
     endforeach()
     # name:count - a function with count loops, every one of them vectorized

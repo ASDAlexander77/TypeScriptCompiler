@@ -91,6 +91,7 @@
 #include "TypeScript/Pass/LibraryMathPass.h"
 #include "TypeScript/Pass/FastReductionsPass.h"
 #include "TypeScript/Pass/NarrowStoredValuePass.h"
+#include "TypeScript/Pass/GuardedStepStorePass.h"
 #include "TypeScript/Pass/NumberToIntPass.h"
 #include "TypeScript/Pass/HeldObjectLoadsPass.h"
 #include "TypeScript/Pass/SearchLoopCounterPass.h"
@@ -2112,6 +2113,7 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
 
             if (!loopSplitting)
             {
+                fpm.addPass(ts::GuardedStepStorePass());
                 return;
             }
 
@@ -2161,6 +2163,8 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
             fpm.addPass(ts::WholeAddendPass());
             // a number made a 32-bit integer in a loop: a call the vectorizer has vector forms of (#2530)
             fpm.addPass(ts::NumberToIntPass());
+            // a store at a step under a window test that stays (the sieve's): not a loop to vectorize (#2770)
+            fpm.addPass(ts::GuardedStepStorePass());
         });
         pb.registerVectorizerEndEPCallback([](llvm::FunctionPassManager &fpm, llvm::OptimizationLevel level) {
             if (level != llvm::OptimizationLevel::O2 && level != llvm::OptimizationLevel::O3)
