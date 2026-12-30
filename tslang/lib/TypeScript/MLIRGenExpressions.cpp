@@ -2946,6 +2946,7 @@ namespace mlirgen
         if (propertyAccessExpression->questionDotToken)
         {
             markTested(propertyAccessExpression->expression.as<Expression>(), TestedAs::Nullish);
+            markElementAsked(propertyAccessExpression->expression.as<Expression>());
         }
 
         // a property a local function is given after it (`f.count` of `const f = () => ++f.count; f.count = 0`): the hidden
@@ -3280,6 +3281,10 @@ namespace mlirgen
         auto location = loc(elementAccessExpression);
 
         auto conditinalAccess = !!elementAccessExpression->questionDotToken;
+        if (conditinalAccess)
+        {
+            markElementAsked(elementAccessExpression->expression.as<Expression>());
+        }
 
         // the type the access is expected to be is not the array's, nor the index's: `first([[k1]][0])` of
         // `first(ks: K[])` made the literal `[[k1]]` a K[] (#1385)
@@ -3349,7 +3354,7 @@ namespace mlirgen
             EXIT_IF_FAILED_OR_NO_VALUE(result2)
             auto argumentExpression = V(result2);
 
-            return mlirGenElementAccess(location, expression, argumentExpression, conditinalAccess, genContext);
+            return mlirGenElementRead(elementAccessExpression, expression, argumentExpression, genContext);
         }
 
         // <array>?.[index] access
@@ -3361,7 +3366,7 @@ namespace mlirgen
                 auto argumentExpression = V(result2);
 
                 // conditinalAccess should be false here
-                auto result3 = mlirGenElementAccess(location, expression, argumentExpression, false, genContext);
+                auto result3 = mlirGenElementRead(elementAccessExpression, expression, argumentExpression, genContext);
                 EXIT_IF_FAILED_OR_NO_VALUE(result3)
                 auto value = V(result3);
 
@@ -3374,6 +3379,66 @@ namespace mlirgen
             [&](mlir::Type trueValueType) { 
                 auto optUndefValue = builder.create<mlir_ts::OptionalUndefOp>(location, trueValueType);
                 return ValueOrLogicalResult(optUndefValue); 
+            });
+    }
+
+    // `object[index]`; of an array and asked about (markElementAsked), `T | undefined`: undefined outside the array
+    ValueOrLogicalResult MLIRGenImpl::mlirGenElementRead(ElementAccessExpression elementAccessExpression, mlir::Value object,
+                                                         mlir::Value index, const GenContext &genContext)
+    {
+        auto location = loc(elementAccessExpression);
+        // (`rows[i]?.[j]` is `T | undefined` anyway)
+        auto isAsked = compileOptions.checkReads
+            && (elementAccessExpression->questionDotToken
+                || elementsAsked.contains(static_cast<const void *>(Node(elementAccessExpression).operator->())));
+        // (`number[] | undefined`: there, as mlirGenElementAccess takes it)
+        if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(object.getType());
+            optionalType && isAsked && isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType, mlir_ts::UnionType>(optionalType.getElementType()))
+        {
+            object = builder.create<mlir_ts::ValueOp>(location, optionalType.getElementType(), object);
+        }
+
+        mlir::Type arrayType = object.getType();
+        if (auto unionType = dyn_cast<mlir_ts::UnionType>(arrayType); unionType && isAsked)
+        {
+            // (`number[] | null`, one pointer)
+            mlir::Type baseType;
+            if (!mth.isUnionTypeNeedsTag(location, unionType, baseType) && baseType)
+            {
+                arrayType = baseType;
+            }
+        }
+
+        if (!isAsked || !isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType>(arrayType)
+            || !mth.isNumericType(mth.stripLiteralType(index.getType())))
+        {
+            return mlirGenElementAccess(location, object, index, false, genContext);
+        }
+
+        if (arrayType != object.getType() || isa<mlir_ts::ConstArrayType>(arrayType))
+        {
+            auto valueType = isa<mlir_ts::ConstArrayType>(arrayType)
+                ? mlir::Type(getArrayType(mlir::cast<mlir_ts::ConstArrayType>(arrayType).getElementType())) : arrayType;
+            CAST(object, location, valueType, object, genContext);
+        }
+
+        // (a negative index is a large one here)
+        CAST_A(position, location, mth.getIndexType(), index, genContext);
+        CAST_A(length, location, mth.getIndexType(),
+               V(builder.create<mlir_ts::LengthOfOp>(location, builder.getIndexType(), object)), genContext);
+        CAST_A(unsignedPosition, location, builder.getIntegerType(64, false), position, genContext);
+        CAST_A(unsignedLength, location, builder.getIntegerType(64, false), length, genContext);
+        auto isInside = V(builder.create<mlir_ts::LogicalBinaryOp>(
+            location, getBooleanType(), builder.getI32IntegerAttr((int)SyntaxKind::LessThanToken), unsignedPosition, unsignedLength));
+        return conditionalValue(location, isInside,
+            [&]() -> ValueOrLogicalResult {
+                auto element = mlirGenElementAccess(location, object, position, false, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(element)
+                auto value = V(element);
+                return ValueOrLogicalResult(isa<mlir_ts::OptionalType>(value.getType()) ? value : mlirGenOptionalValueOf(location, value));
+            },
+            [&](mlir::Type trueValueType) {
+                return ValueOrLogicalResult(V(builder.create<mlir_ts::OptionalUndefOp>(location, trueValueType)));
             });
     }
 
@@ -6924,6 +6989,11 @@ namespace mlirgen
     ValueOrLogicalResult MLIRGenImpl::mlirGen(CallExpression callExpression, const GenContext &genContext)
     {
         llvm::SaveAndRestore<bool> notLiteralElements(castsLiteralElements, false);
+        if (callExpression->questionDotToken)
+        {
+            markElementAsked(callExpression->expression);
+        }
+
         if (auto givenClass = staticCallGivenClass(callExpression, genContext))
         {
             return mlirGen(givenClass, genContext);
@@ -11693,6 +11763,7 @@ namespace mlirgen
         auto location = loc(chainAST);
 
         markTested(questionDotObject, TestedAs::Nullish);
+        markElementAsked(questionDotObject);
         auto objectResult = mlirGen(questionDotObject, genContext);
         EXIT_IF_FAILED_OR_NO_VALUE(objectResult)
         auto objectValue = V(objectResult);

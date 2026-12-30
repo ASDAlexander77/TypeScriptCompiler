@@ -49,7 +49,8 @@ Write the type and all of them give Node's result: `let s: number = 0`, `{ n: nu
 
 - **A read past the end, or at a negative index, is not checked.** It gives whatever is in memory there, or
   crashes. So `const k = a[i]; if (k !== undefined)` does not protect you: compare `i` with `a.length`.
-  With [`--check-reads`](running.md#checking-array-reads---check-reads) such a read throws a `RangeError`.
+  With [`--check-reads`](running.md#checking-array-reads---check-reads) such a read throws a `RangeError`,
+  and `a[i] ?? d`, `a[i]?.x` and `rows[y]?.[x]` give `d` or `undefined` there, as in Node.
 - A store at a negative index throws. A store past the end grows the array, as in Node.
 - There are no holes and no `undefined` in a `number[]`: the new elements of `new Array<number>(3)`, or of
   `a[5] = 1` on an empty array, are `0`.

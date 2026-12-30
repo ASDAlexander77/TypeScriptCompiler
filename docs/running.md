@@ -330,6 +330,8 @@ function main() {
 }
 ```
 
+- An element the program asks about is `undefined` outside the array, as in JavaScript: `a[i] ?? d`, `a[i]?.x`, `a[i]?.()` and
+  `rows[y]?.[x]`. A test of another form (`if (a[i])`, `a[i] === undefined`) reads it first and throws.
 - `a[i] += v`, `a[i]++` and `a[i] ??= v` read the element first and are checked. `a[i] = v` past the end grows the array, as before.
 - Checked is the code compiled with the option, the default library's generic functions compiled into the program
   among it; the library's already compiled code is not. A typed array's read is not changed: outside it is 0.

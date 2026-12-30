@@ -4050,7 +4050,7 @@ foreach(array_index_name negative_start_loop negative_start_counted)
 endforeach()
 # --check-reads: an element read outside the array stops the program too (a RangeError with the default library:
 # checked_reads below), at any optimization; what reads inside it, or only stores, goes on
-foreach(checked_read_name checked_read_past_end checked_read_negative checked_read_in_range)
+foreach(checked_read_name checked_read_past_end checked_read_negative checked_read_in_range checked_read_asked)
     # (the line of the read that is outside, not of the first one checked: the JIT names it with --di, and without --opt)
     set(checked_read_line 2)
     if (checked_read_name STREQUAL "checked_read_past_end")
@@ -4069,7 +4069,7 @@ foreach(checked_read_name checked_read_past_end checked_read_negative checked_re
                      COMMAND $<TARGET_FILE:tslang> --emit=jit ${checked_read_flags} --no-default-lib -mm=${checked_read_model} --check-reads
                              --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
                              "${PROJECT_SOURCE_DIR}/test/tester/array-index/${checked_read_name}.ts")
-            if (checked_read_name STREQUAL "checked_read_in_range")
+            if (checked_read_name MATCHES "in_range|asked")
                 set_tests_properties(${checked_read_test}
                                      PROPERTIES PASS_REGULAR_EXPRESSION "done\\."
                                                 FAIL_REGULAR_EXPRESSION "[Aa]ssertion |error:|Stack dump|PLEASE submit")
@@ -13060,25 +13060,27 @@ add_test(NAME test-check-reads-inlined-ir
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
 set_tests_properties(test-check-reads-inlined-ir PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
 # --check-reads with the real default library: a RangeError the program catches, naming the index and the length
+foreach(checked_reads_name checked_reads checked_reads_asked)
 foreach(checked_reads_mm gc rc none own)
     foreach(checked_reads_mode jit compile)
-        add_test(NAME test-${checked_reads_mode}-${checked_reads_mm}-defaultlib-checked_reads
+        add_test(NAME test-${checked_reads_mode}-${checked_reads_mm}-defaultlib-${checked_reads_name}
                  COMMAND ${CMAKE_COMMAND}
                          "-DMODE=${checked_reads_mode}"
                          "-DMM=${checked_reads_mm}"
                          "-DEXTRA=--check-reads"
                          "-DTSLANG=$<TARGET_FILE:tslang>"
                          "-DTSLANG_BIN=${CMAKE_BINARY_DIR}/bin"
-                         "-DTEST=${CMAKE_CURRENT_SOURCE_DIR}/defaultlib/checked_reads.ts"
-                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/checked_reads-${checked_reads_mm}-${checked_reads_mode}"
+                         "-DTEST=${CMAKE_CURRENT_SOURCE_DIR}/defaultlib/${checked_reads_name}.ts"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/${checked_reads_name}-${checked_reads_mm}-${checked_reads_mode}"
                          "-DGC_LIB=${TEST_GC_LIBDIR}"
                          "-DLLVM_LIB=${defaultlib_collector_llvm_lib}"
                          "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
                          "-DOPT=${defaultlib_collector_opt}"
                          "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
                          -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
-        set_tests_properties(test-${checked_reads_mode}-${checked_reads_mm}-defaultlib-checked_reads PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+        set_tests_properties(test-${checked_reads_mode}-${checked_reads_mm}-defaultlib-${checked_reads_name} PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
     endforeach()
+endforeach()
 endforeach()
 # The same site is a stack site where nothing counts, and a heap site where a Shared count would see it.
 foreach(stack_case "gc|stack" "none|stack" "rc|heap: shared-handle" "own|heap: shared-handle")
