@@ -929,17 +929,71 @@ class MLIRCustomMethods
         return mlir::success();
     }
 
-    // The place of the array a push, pop, shift, unshift or splice changes: an array a call made
-    // (`Object.keys(o).push("z")`) has none of its own, so it is given one for the call (it is the
-    // same array: the call's result is too). A constant array has none, and is not changed.
     mlir::Value arrayReferenceOf(const mlir::Location &location, mlir::Value array)
     {
         MLIRCodeLogic mcl(builder, compileOptions);
+        auto reference = mcl.GetReferenceFromValue(location, array);
+        return reference ? reference : arrayPlaceOf(location, array);
+    }
+
+    // The arguments of `a.push(f())` may give `a` another array, and the one read before them is changed (#2731): the
+    // place where it was read is marked, for ArrayReceiverPass, by a push of no items, which gives an empty array its block.
+    bool markReceiver(const mlir::Location &location, mlir::Value array, mlir::Value reference)
+    {
+        auto load = array.getDefiningOp<mlir_ts::LoadOp>();
+        auto *block = builder.getInsertionBlock();
+        if (compileOptions.memoryModel == MemoryModelOwn || !load || load.getReference() != reference || load->getBlock() != block)
+        {
+            return false;
+        }
+
+        auto mayWrite = false;
+        auto *end = builder.getInsertionPoint() == block->end() ? nullptr : &*builder.getInsertionPoint();
+        for (auto *op = load->getNextNode(); op && op != end && !mayWrite; op = op->getNextNode())
+        {
+            mayWrite = op->getNumRegions() > 0 || mlir::isa<mlir::CallOpInterface, mlir_ts::StoreOp>(op) ||
+                       op->getName().getStringRef().contains("Accessor") || op->getName().getStringRef().contains("Yield") ||
+                       op->getName().getStringRef().contains("Await");
+        }
+
+        if (!mayWrite)
+        {
+            return false;
+        }
+
+        mlir::OpBuilder::InsertionGuard guard(builder);
+        builder.setInsertionPointAfter(load);
+        auto read = builder.create<mlir_ts::ArrayPushOp>(location, builder.getIndexType(), reference, mlir::ValueRange{});
+        read->setAttr(ARRAY_RECEIVER_ATTR_NAME, builder.getUnitAttr());
+        return true;
+    }
+
+    void markChange(mlir::Value result, bool isMarked)
+    {
+        if (isMarked)
+        {
+            result.getDefiningOp()->setAttr(ARRAY_RECEIVER_ATTR_NAME, builder.getUnitAttr());
+        }
+    }
+
+    // The place of the array a push, pop, shift, unshift or splice changes: an array a call made
+    // (`Object.keys(o).push("z")`) has none of its own, so it is given one for the call (it is the
+    // same array: the call's result is too). A constant array has none, and is not changed.
+    mlir::Value arrayReferenceOf(const mlir::Location &location, mlir::Value array, bool &isMarked)
+    {
+        isMarked = false;
+        MLIRCodeLogic mcl(builder, compileOptions);
         if (auto reference = mcl.GetReferenceFromValue(location, array))
         {
+            isMarked = markReceiver(location, array, reference);
             return reference;
         }
 
+        return arrayPlaceOf(location, array);
+    }
+
+    mlir::Value arrayPlaceOf(const mlir::Location &location, mlir::Value array)
+    {
         if (!isa<mlir_ts::ArrayType>(array.getType()) || array.getDefiningOp<mlir_ts::ConstantOp>())
         {
             return mlir::Value();
@@ -962,7 +1016,8 @@ class MLIRCustomMethods
             return mlir::failure();
         }
 
-        auto thisValueLoaded = arrayReferenceOf(location, thisValue);
+        auto isMarked = false;
+        auto thisValueLoaded = arrayReferenceOf(location, thisValue, isMarked);
         if (!thisValueLoaded)
         {
             emitError(location) << TSLANG_CODE(20020) << "Can't get reference of the array, ensure const array is not used";
@@ -973,6 +1028,7 @@ class MLIRCustomMethods
 
         mlir::Value sizeOfValue =
             builder.create<mlir_ts::ArrayPushOp>(location, builder.getIndexType(), thisValueLoaded, mlir::ValueRange{castedValues});
+        markChange(sizeOfValue, isMarked);
 
         return sizeOfValue;
     }    
@@ -1045,7 +1101,8 @@ class MLIRCustomMethods
             return mlir::failure();
         }
 
-        auto thisValueLoaded = arrayReferenceOf(location, thisValue);
+        auto isMarked = false;
+        auto thisValueLoaded = arrayReferenceOf(location, thisValue, isMarked);
         if (!thisValueLoaded)
         {
             emitError(location) << TSLANG_CODE(20020) << "Can't get reference of the array, ensure const array is not used";
@@ -1056,6 +1113,7 @@ class MLIRCustomMethods
 
         mlir::Value sizeOfValue =
             builder.create<mlir_ts::ArrayUnshiftOp>(location, builder.getIndexType(), thisValueLoaded, mlir::ValueRange{castedValues});
+        markChange(sizeOfValue, isMarked);
 
         return sizeOfValue;
     }    
@@ -1128,7 +1186,8 @@ class MLIRCustomMethods
             return mlir::failure();
         }
 
-        auto thisValueLoaded = arrayReferenceOf(location, thisValue);
+        auto isMarked = false;
+        auto thisValueLoaded = arrayReferenceOf(location, thisValue, isMarked);
         if (!thisValueLoaded)
         {
             emitError(location) << TSLANG_CODE(20020) << "Can't get reference of the array, ensure const array is not used";
@@ -1140,6 +1199,7 @@ class MLIRCustomMethods
         // JavaScript's splice gives back what it removed, as an array of the same element type
         mlir::Value removed = builder.create<mlir_ts::ArraySpliceOp>(
             location, thisValue.getType(), thisValueLoaded, startValue, deleteCountValue, mlir::ValueRange{castedValues});
+        markChange(removed, isMarked);
 
         // the same transfer as pop's, for each removed element: the array splice made holds the
         // reference the source block held, and that array is the receiver's

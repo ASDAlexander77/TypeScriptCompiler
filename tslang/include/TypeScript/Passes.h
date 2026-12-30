@@ -34,7 +34,9 @@ std::unique_ptr<mlir::Pass> createRelocateConstantPass();
 // growsUnique: the memory model counts or owns (rc, own), so a text held once is grown where it is
 std::unique_ptr<mlir::Pass> createStringAppendBuilderPass(bool growsUnique = false);
 /// Before it, -mm=gc: which of the module's variables keep their buffer from one call to the next (TEXT_MARK_ATTR_NAME)
-std::unique_ptr<mlir::Pass> createTextMarksPass();
+// `a.push(f())` changes the array read before `f` is called (#2731)
+std::unique_ptr<mlir::Pass> createArrayReceiverPass();
+std::unique_ptr<mlir::Pass> createTextMarksPass(bool isClosed = false);
 
 /// Checks that a slot which takes a reference gives it back on every path out of the function,
 /// unwind paths included. Runs at the affine level, where unwind paths are ordinary CFG edges,

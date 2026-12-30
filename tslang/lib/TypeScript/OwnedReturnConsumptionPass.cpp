@@ -3202,6 +3202,13 @@ class OwnedReturnConsumptionPass
 
         for (auto [op, argument] : held)
         {
+            // an array read before the arguments of the push that changes it (ArrayReceiverPass): held to the push, not to
+            // the slot the push is given it in
+            if (op->hasAttr(ARRAY_RECEIVER_ATTR_NAME) && mlir::isa<mlir_ts::VariableOp>(op) && op->hasOneUse())
+            {
+                op = *op->user_begin();
+            }
+
             auto location = op->getLoc();
 
             // From the read on, not from the call: an argument after it may give the global a new
