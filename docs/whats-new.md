@@ -7,6 +7,7 @@
 - **A variable that a closure assigns is narrowed in that closure** (#2771): `last = [a, b]; if (last) { const [x] = last; }` was
   refused, and `typeof v !== "string" && v` of a `number[] | string | null` crashed (#2778).
 - `{ ...o, z: 1 }` of an `o: O | null` after `if (o)` (#2772).
+- An unknown type name beside an arrow function without parameter types is reported; the compiler crashed (#2780).
 - **`f().catch(g).finally(h)` where the handlers capture different variables** (#2773): "using value defined outside the region".
 - **Arrays of a few texts are arrays of strings in arrays and in fields too**: `("#" | ".")[][]` as `string[][]` (#2769), `{ k: "x" |
   "y" }[]` as `{ k: string }[]` (#2774); and `[1, "b"]` in a variable is given as a `(string | number)[]` (#2777).

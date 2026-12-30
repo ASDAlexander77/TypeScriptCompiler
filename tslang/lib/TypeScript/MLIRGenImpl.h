@@ -11431,11 +11431,17 @@ class MLIRGenImpl
             auto isNull = [](mlir::Type member) { return isa<mlir_ts::NullType>(member); };
             mlir::Type baseType;
             auto arrayOrNull = llvm::all_of(unionType.getTypes(), [&](mlir::Type member) {
-                // (and an object, `{ ...o, a: 1 }` after `if (o)`: its fields were those of what may be null)
-                return isNull(member) || isa<mlir_ts::ArrayType, mlir_ts::GpuArrayType, mlir_ts::NpuArrayType,
-                                             mlir_ts::ObjectType, mlir_ts::ClassType, mlir_ts::InterfaceType>(member) ||
+                return isNull(member) || isa<mlir_ts::ArrayType, mlir_ts::GpuArrayType, mlir_ts::NpuArrayType>(member) ||
                        mth.isAnyFunctionType(member);
             });
+            // (and an object the function spreads, `{ ...o, a: 1 }` after `if (o)`: its fields were those of what may be
+            // null. Any other is read through the variable: the narrowed one is one more borrow of a list's node, which
+            // -mm=own refused in walks it takes otherwise)
+            arrayOrNull = arrayOrNull
+                || (llvm::all_of(unionType.getTypes(), [&](mlir::Type member) {
+                        return isNull(member) || isa<mlir_ts::ObjectType, mlir_ts::ClassType, mlir_ts::InterfaceType>(member);
+                    })
+                    && isSpreadIntoObject(exprVal, genContext));
             if ((mth.isUnionTypeNeedsTag(loc(exprVal), unionType, baseType) || arrayOrNull)
                 && llvm::any_of(unionType.getTypes(), isNull))
             {
@@ -11457,6 +11463,54 @@ class MLIRGenImpl
         }
 
         return mlir::failure();
+    }
+
+    // Is `o`, or `x.o`, spread into an object (`{ ...o }`, `Object.assign({}, o)`) in the function being made? By its name:
+    // a "yes" too many costs a count
+    bool isSpreadIntoObject(Expression expr, const GenContext &genContext)
+    {
+        auto nameOf = [&](Expression node) {
+            node = stripParentheses(node);
+            return node == SyntaxKind::Identifier ? MLIRHelper::getName(node.as<Identifier>())
+                 : node == SyntaxKind::PropertyAccessExpression ? MLIRHelper::getName(node.as<PropertyAccessExpression>()->name)
+                                                                : std::string();
+        };
+        auto name = nameOf(expr);
+        Node body = genContext.functionBody;
+        if (!body)
+        {
+            body = sourceFile;
+        }
+
+        if (name.empty() || !body)
+        {
+            return false;
+        }
+
+        // (every body is walked once)
+        auto [found, isNew] = spreadNames.try_emplace(static_cast<const void *>(body.operator->()));
+        auto &names = found->second.second;
+        if (isNew)
+        {
+            found->second.first = body;
+            ts::visitPreorder(body, [&](Node node) {
+                if (node == SyntaxKind::SpreadAssignment)
+                {
+                    names.insert(nameOf(node.as<SpreadAssignment>()->expression));
+                }
+                else if (node == SyntaxKind::CallExpression && nameOf(node.as<CallExpression>()->expression) == "assign")
+                {
+                    for (auto argument : node.as<CallExpression>()->arguments)
+                    {
+                        names.insert(nameOf(argument));
+                    }
+                }
+
+                return true;
+            });
+        }
+
+        return names.contains(name);
     }
 
     Expression stripParentheses(Expression exprVal)
@@ -37844,6 +37898,9 @@ private:
     // the nodes of the compiler's own TypeScript, with the text they were parsed from (parsePartialStatements);
     // each node is held, so a node taken out of its tree leaves no address for another to be taken for it
     llvm::DenseMap<const void *, std::pair<Node, ts::SourceFile>> helperNodeSources;
+
+    // the names a function's body, or a file, spreads into objects (isSpreadIntoObject); each node is held, as above
+    std::map<const void *, std::pair<Node, llvm::StringSet<>>> spreadNames;
 };
 } // namespace mlirgen
 } // namespace typescript

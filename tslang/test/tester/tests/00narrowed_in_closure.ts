@@ -42,4 +42,12 @@ assert(byTest({ a: 1.5 }) == 2.5 && byTest(null) == -1);
 assert(byNull({ a: 1.5 }) == 2.5 && byNull(null) == -1);
 assert(byReturn({ a: 1.5 }) == 2 && byReturn(null) == -1);
 assert(byUndefined({ a: 1.5 }) == 2.5 && byUndefined(undefined) == -1);
+class Holder { o: P | null = null; }
+function ofField(h: Holder): number { if (h.o) { const q = { ...h.o, z: 1 }; return q.a + q.z; } return -1; }
+const h = new Holder();
+assert(ofField(h) == -1);
+h.o = { a: 1.5 };
+assert(ofField(h) == 2.5);
+const top: P | null = h.o;
+if (top) { const q = { ...top, z: 2 }; assert(q.a + q.z == 3.5); }
 print("done.");

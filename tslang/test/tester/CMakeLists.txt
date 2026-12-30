@@ -7921,6 +7921,8 @@ set(crash_error_cases
     "interface_extends_cycle.ts|interface_extends_cycle\\.ts:1:22: error: type 'I8' recursively references itself as a base type"
     "for_in_unresolved.ts|for_in_unresolved\\.ts:2:19: error: can't resolve name: something"
     "index_signature_unresolved.ts|index_signature_unresolved\\.ts:2:21: error: can't find type by name: Missing"
+    # a body tried before that name is reported: the arrow's parameter has no type yet (#2780)
+    "arrow_beside_unresolved.ts|arrow_beside_unresolved\\.ts:1:44: error: can't find type by name: Missing"
     "template_literal_unresolved.ts|template_literal_unresolved\\.ts:1:14: error: can't find type by name: Missing"
     "record_unresolved.ts|record_unresolved\\.ts:1:23: error: can't find type by name: Missing"
     "overload_more_params.ts|overload_more_params\\.ts:2:14: error: function 'bar' has more parameters than another declaration of the same name"
