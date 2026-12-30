@@ -1,5 +1,8 @@
 # What's new
 
+- **A file's own `const` object given as an interface is shared under `-mm=own`** (#2790): `g(o)`, where `g` takes an
+  interface, gave the function a copy of the top-level `const o`, and what it wrote was lost. A `let`, an exported `const`
+  and an element of a literal are copied as before, with the "Cloned object is used" warning.
 - **An interface value asserted to a wider interface has the members its object has** (#2789): `(s as T).w` of an `S`, where `T
   extends S` adds `w`, crashed. So did a type predicate's `s is T`.
 - `find` and `findLast` with a type predicate give what it says: `l.find((s): s is Rect => ...)` is a `Rect | undefined` (#2787).

@@ -6840,6 +6840,7 @@ namespace mlirgen
 
     ValueOrLogicalResult MLIRGenImpl::mlirGen(CallExpression callExpression, const GenContext &genContext)
     {
+        llvm::SaveAndRestore<bool> notLiteralElements(castsLiteralElements, false);
         if (auto givenClass = staticCallGivenClass(callExpression, genContext))
         {
             return mlirGen(givenClass, genContext);
@@ -10431,6 +10432,7 @@ namespace mlirgen
 
     ValueOrLogicalResult MLIRGenImpl::mlirGen(NewExpression newExpression, const GenContext &genContext)
     {
+        llvm::SaveAndRestore<bool> notLiteralElements(castsLiteralElements, false);
         auto location = loc(newExpression);
 
         // 3 cases, name, index access, method call
@@ -12137,6 +12139,7 @@ namespace mlirgen
 
     ValueOrLogicalResult MLIRGenImpl::mlirGen(ts::ArrayLiteralExpression arrayLiteral, const GenContext &genContext)
     {
+        llvm::SaveAndRestore<bool> literalElements(castsLiteralElements, true);
         auto result = mlirGenArrayLiteral(arrayLiteral, genContext);
         // (the receiver of a method giving it back, `[1, 2, 3].fill(n)`: its value under -mm=own, #2034)
         if (freshReceiverLiteral == static_cast<const void *>(arrayLiteral.operator->()) && !result.failed_or_no_value())
@@ -13717,6 +13720,7 @@ namespace mlirgen
 
     ValueOrLogicalResult MLIRGenImpl::mlirGen(ts::ObjectLiteralExpression objectLiteral, const GenContext &genContext)
     {
+        llvm::SaveAndRestore<bool> literalElements(castsLiteralElements, true);
         auto location = loc(objectLiteral);
 
         // -mm=own: `{ ...{ s: "q" + i }, k: i }` is `{ s: "q" + i, k: i }`. The literal spread was a value of its own, read

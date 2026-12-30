@@ -61,6 +61,7 @@
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSet.h"
+#include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/StringSaver.h"
 #include "llvm/Support/MemoryBuffer.h"
@@ -6176,6 +6177,7 @@ class MLIRGenImpl
     }
 
     void noteAssignedByCalls(VariableDeclarationDOM::TypePtr variable, const VariableDeclarationInfo &info);
+    void noteWrittenOnce(const VariableDeclarationInfo &info, const GenContext &genContext);
     mlir::LogicalResult registerVariableDeclaration(mlir::Location location, VariableDeclarationDOM::TypePtr variableDeclaration, struct VariableDeclarationInfo &variableDeclarationInfo, bool showWarnings, const GenContext &genContext);
 
     void takeOwnershipOfLocal(mlir::Location location, struct VariableDeclarationInfo &variableDeclarationInfo, const GenContext &genContext);
@@ -33260,6 +33262,12 @@ class MLIRGenImpl
         return inGlobal && compileOptions.tracksOwnership() && !compileOptions.isRefCounted();
     }
 
+    // the module's own `const` variables by their full names, exported and imported ones left out
+    // (registerVariableDeclaration, copyOtherGlobalsObjectUnderOwn)
+    llvm::StringSet<> writtenOnceGlobals;
+    // the elements of an array or an object literal are being generated, not a call's arguments in one
+    bool castsLiteralElements = false;
+
     // MLIRGenImpl::cast: under -mm=own, in a global's initializer, the object read out of another global that may be
     // assigned again is copied into a block of its own (with the "Cloned object is used" warning); null otherwise
     // (anywhere, given as an interface: the cast that copied it before - `var c: A.Counter = <A.Counter>A.counterObj` of a
@@ -33283,6 +33291,14 @@ class MLIRGenImpl
         }
 
         auto globalOp = theModule.lookupSymbol<mlir_ts::GlobalOp>(addressOfOp.getGlobalNameAttr());
+        // (a `const` beside top-level code is no constant of the module, but it is stored once: as immortal, #2790. By its
+        // name: a function that reads it is generated before the global is. An element of a literal takes its copy: own
+        // cannot hold a borrow there)
+        if (!castsLiteralElements && writtenOnceGlobals.contains(addressOfOp.getGlobalName()))
+        {
+            return mlir::Value();
+        }
+
         if (globalOp && globalOp.getConstant() && !globalOp->hasAttr("export") && !globalOp->hasAttr("import"))
         {
             return mlir::Value();

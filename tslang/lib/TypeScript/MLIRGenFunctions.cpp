@@ -4588,6 +4588,7 @@ namespace mlirgen
                                             StringRef name, mlir_ts::FuncOp funcOp, FunctionPrototypeDOM::TypePtr funcProto,
                                             const GenContext &genContext)
     {
+        llvm::SaveAndRestore<bool> notLiteralElements(castsLiteralElements, false);
         LLVM_DEBUG(llvm::dbgs() << "\n!! >>>> FUNCTION: '" << funcProto->getName() << "' ~~~ " << (genContext.dummyRun ? "dummy run" : "") <<  (genContext.allowPartialResolve ? " allowed partial resolve" : "") << "\n";);
 
         if (!functionLikeDeclarationBaseAST->body || declarationMode && !genContext.dummyRun)
@@ -5001,6 +5002,7 @@ namespace mlirgen
                                             const GenContext &genContext,
                                             int firstParam, bool isPublic)
     {
+        llvm::SaveAndRestore<bool> notLiteralElements(castsLiteralElements, false);
         if (lookupModuleSymbol(fullFuncName))
         {
             return mlir::success();
