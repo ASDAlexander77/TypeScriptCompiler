@@ -20,8 +20,13 @@ namespace typescript
         // see MLIRPrinter::getRecursiveAliasName
         using RecursiveAliasNameFn = std::function<std::string(mlir::Type)>;
 
-        MLIRDeclarationPrinter(raw_ostream &os, ClassSpecializationFn getClassSpecialization = {}, RecursiveAliasNameFn getRecursiveAliasName = {})
-            : os(os), getClassSpecialization(std::move(getClassSpecialization)), getRecursiveAliasName(std::move(getRecursiveAliasName)) {};
+        // see MLIRPrinter::getMembersAsWritten
+        using MembersAsWrittenFn = std::function<SmallVector<mlir::Type>(mlir_ts::UnionType)>;
+
+        MLIRDeclarationPrinter(raw_ostream &os, ClassSpecializationFn getClassSpecialization = {}, RecursiveAliasNameFn getRecursiveAliasName = {},
+                               MembersAsWrittenFn getMembersAsWritten = {})
+            : os(os), getClassSpecialization(std::move(getClassSpecialization)), getRecursiveAliasName(std::move(getRecursiveAliasName)),
+              getMembersAsWritten(std::move(getMembersAsWritten)) {};
 
         // object types are references (object-literal references; not under -mm=own yet): `{...}` an object type, a
         // named value tuple `[x: T]`, no @boxed (MLIRPrinter::objectTypesAreReferences)
@@ -40,6 +45,7 @@ namespace typescript
     protected:
         ClassSpecializationFn getClassSpecialization;
         RecursiveAliasNameFn getRecursiveAliasName;
+        MembersAsWrittenFn getMembersAsWritten;
         // the alias being declared, by its full name: it names itself inside without its namespace, as its source does
         std::string declaredAlias;
 

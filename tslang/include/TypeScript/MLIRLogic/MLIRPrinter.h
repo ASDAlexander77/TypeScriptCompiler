@@ -51,6 +51,10 @@ class MLIRPrinter
     // Unset for diagnostics.
     std::function<std::string(mlir::Type)> getRecursiveAliasName;
 
+    // a union's members in the order they were written in (MLIRGenImpl::membersAsWritten): a mapped type over the union has
+    // its fields so, and an importer that reads the union sorted would lay them out in another order. Unset for diagnostics.
+    std::function<SmallVector<mlir::Type>(mlir_ts::UnionType)> getMembersAsWritten;
+
     template <typename T>
     void printFieldName(T &out, mlir::Attribute id)
     {
@@ -384,7 +388,16 @@ class MLIRPrinter
     void printUnionType(T &out, U t, const char *S)
     {
         auto first = true;
-        for (auto subType : t.getTypes())
+        SmallVector<mlir::Type> members(t.getTypes());
+        if constexpr (std::is_same_v<U, mlir_ts::UnionType>)
+        {
+            if (getMembersAsWritten)
+            {
+                members = getMembersAsWritten(t);
+            }
+        }
+
+        for (auto subType : members)
         {
             if (!first)
             {
