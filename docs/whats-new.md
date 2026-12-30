@@ -56,6 +56,7 @@
 - **An array whose last use is a loop that reads it at `a[i % n]` is not freed while the loop runs** (#2735): under `-mm=gc` with `--opt` such a loop could read freed memory and crash.
 - **`-mm=rc`: a value read out of a variable that a later part of the expression replaces** (#2730): `log += f()` where `f` writes `log`, `s + (s = g())`, `[s, f()]`. The value read was freed.
 - **The length of an array or a text is 64 bits wide in arithmetic on wasm32** (#2725): `a.length * 1000000000` and `a.length + i` wrapped at 32 bits there.
+- **A debug wasm program that names a `GpuArray` or `NpuArray` type** (#2739) did not link: the routine that gives one back called the GPU runtime, which wasm has not got.
 - **A text joined with a condition is grown in place** (#2708): `s += (s ? "," : "") + x`, `s = s ? s + "," + x : x`, `if (s) s += ","`, `g = g + x` of a module's
   variable or a field, and `reduce((s, x) => (s ? s + "," : "") + x, "")` copied the text at each step; 40,000 pieces took 30 to 180 milliseconds and take one.
 - `s + 5` of an `s: string | null` was refused with an internal type, and an undefined one gave `null5`: the text is joined, a null is added as 0,
