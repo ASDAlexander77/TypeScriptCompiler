@@ -596,12 +596,21 @@ class MLIRGenImpl
     // the name its DEFAULT_EXPORT_MARKER line gives a module's declarations: none, no default export
     static std::string defaultExportOf(StringRef declarations)
     {
+        return markedNameOf(declarations, DEFAULT_EXPORT_MARKER);
+    }
+    // ...and its EXPORT_EQUALS_MARKER line: none, no `export =`
+    static std::string exportEqualsOf(StringRef declarations)
+    {
+        return markedNameOf(declarations, EXPORT_EQUALS_MARKER);
+    }
+    static std::string markedNameOf(StringRef declarations, StringRef marker)
+    {
         for (auto lines = declarations; !lines.empty();)
         {
             auto [line, rest] = lines.split('\n');
             lines = rest;
             line = line.trim();
-            if (line.consume_front(DEFAULT_EXPORT_MARKER))
+            if (line.consume_front(marker))
             {
                 return line.trim().str();
             }
@@ -36622,9 +36631,11 @@ class MLIRGenImpl
 
     // Is there a file (a folder) at the path, where an import is looked for: one that is not is noted
     // (CompileOptions::importsNotFoundAt), as the import may name another file once it is there.
+    // (No path, the import names no such file: noted, it was the current folder, which is there, and what imports a
+    // JSON file was compiled again by every run.)
     bool isImportAt(StringRef path, bool found)
     {
-        if (!found)
+        if (!found && !path.empty())
         {
             SmallString<256> absolute(path);
             sys::fs::make_absolute(absolute);

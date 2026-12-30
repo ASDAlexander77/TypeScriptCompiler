@@ -420,6 +420,9 @@
 // then, of a module with a default export, `// @default <name>`: the declaration it is (`export default function f`
 // is declared as `function f`), which `import x from` of the module names
 #define DEFAULT_EXPORT_MARKER "// @default "
+// then, of a module that says `export = X`, `// @export= <name>`: what `import x = require(...)` and `import * as x` of
+// the module name
+#define EXPORT_EQUALS_MARKER "// @export= "
 #define MEMBER_KIND_FIELD 0
 #define MEMBER_KIND_ACCESSOR 1
 #define MEMBER_KIND_METHOD 2

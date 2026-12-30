@@ -11960,8 +11960,8 @@ add_test(NAME test-jit-cache-warnings
                  "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/jit-cache-warnings"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/jit-cache-warnings.cmake")
 # What a file imports, changed, taken away or first there, and own's files compiled again in the order of their imports
-# (#2627, #2629-#2631: jit-cache-imports.cmake).
-foreach(case direct undeclared appeared deferred)
+# (#2627, #2629-#2631, #2822: jit-cache-imports.cmake).
+foreach(case direct undeclared appeared deferred export-equals)
     add_test(NAME test-jit-cache-imports-${case}
              COMMAND ${CMAKE_COMMAND}
                      "-DTSLANG=$<TARGET_FILE:tslang>"
