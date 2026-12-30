@@ -14,6 +14,8 @@
 - `Uint8Array.from` and the others take a `Set`, a `Map`'s keys, a generator and `{ length: n }`, with a function to map by (#2775).
 - **A sieve is up to 3.7 times faster** (#2770): a loop that stores at a step, `for (let j = k * k; j < n; j += k) s[j] = 1`, was made a
   vector whose every element was tested and stored by itself.
+- **`@npu`: a function that a call launches on the NPU**, as `@gpu` does on the GPU: `blend(n, a, b, out, 1.5)` is
+  `npuLaunch(blend, n, a, b, out, 1.5)` ([npu.md](npu.md#launching-by-calling-npu)).
 - `-mm=rc` and `-mm=own`: **an object given as a type of fewer fields gives back all it holds** (#2764): `function mk(k): { f():
   number } { return { f() { return k; } }; }` leaked what `f` captured at each call, and `{ a, b }` returned as `{ a }` its `b`.
 - `-mm=rc`: `(a as number[]).length` and `(a as number[])[i]` of an `any` no longer count the array up and down at each read (#2766).

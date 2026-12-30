@@ -1119,7 +1119,7 @@ namespace mlirgen
                 "atomic", "borrows", "boxed", "cdecl", "copies", "cpp", "cppname", "cppnontrivial", "cppvtable",
                 "destructor", "dictionary", "dllexport", "dllimport", "dllname", "dynamic", "final", "gpu",
                 "immortalizes", "inline", "invariant", "keeps", "kernel", "lends", "linkname", "nodrops", "noinline",
-                "nontemporal", "optnone", "owned", "record", "sharedElements", "sharesElements", "slot", "static",
+                "nontemporal", "npu", "optnone", "owned", "record", "sharedElements", "sharesElements", "slot", "static",
                 "stdcall", "used", "value", "varargs", "virtual", "volatile", "vtablesize", "weak"};
 
         auto result = mlir::success();

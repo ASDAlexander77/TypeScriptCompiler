@@ -2,6 +2,7 @@
 # __tslang_npu_matmul, one form each; npuRun's arrows to the runtime's programs), and the errors are checked. Running
 # them needs an NPU and its driver: npu_matmul.ts and npu_run.ts (against the CPU), npu_matmul_bench.ts and
 # npu_run_bench.ts (speed) by hand; npu_conv_reduce.ts too (convolutions and reductions against the CPU), and
+# npu_call.ts (@npu functions launched by calling them, against loops on the CPU),
 # npu_kernels.ts (npuLaunch's kernels against the same kernels on the CPU), npu_stencils.ts (kernels reading
 # neighbours and comparing their index, against the CPU), npu_gather.ts (kernels reading x[a * i + b] and
 # x[idx[i]], against the CPU), npu_rows.ts (gathers by a
@@ -304,6 +305,25 @@ set_tests_properties(test-npu-compile-launch-unrolled PROPERTIES
 tslang_add_npu_error_test(launch-numbers launch_numbers.ts
     "npuLaunch: 'x' of 'twice' is an f16\\[\\], Float16Array or NpuArray \\(the NPU computes in f16\\) or a number, not 'number\\[\\]'")
 tslang_add_npu_error_test(launch-not-kernel launch_not_kernel.ts "npuLaunch: 'twice' is not a @kernel function")
+
+# a call of an @npu function is npuLaunch's: the same program and inputs, before the function is defined too; calls one
+# after another a group, with npuLaunch's; a call from a kernel a plain one, in no group; under -mm=rc and -mm=own too
+foreach(mm gc rc own)
+    add_test(NAME test-npu-compile-call-${mm}
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=${mm} "${npu_compile_dir}/call.ts" -o -)
+    set_tests_properties(test-npu-compile-call-${mm} PROPERTIES
+                         PASS_REGULAR_EXPRESSION "p0 p1 mul s0.*define[^\n]*main.*call void @__tslang_npu_group_begin.*call void @__tslang_npu_run_number\\(double 1.5.*call void @__tslang_npu_run_end.*call void @__tslang_npu_run_end.*call void @__tslang_npu_run_end.*call void @__tslang_npu_group_end"
+                         FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}|call void @__tslang_gpu_launch" TIMEOUT 120)
+endforeach()
+add_test(NAME test-npu-compile-call-in-kernel
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib "${npu_compile_dir}/call_in_kernel.ts")
+set_tests_properties(test-npu-compile-call-in-kernel PROPERTIES
+                     PASS_REGULAR_EXPRESSION "@twiceBoth"
+                     FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}|__tslang_npu_" TIMEOUT 120)
+tslang_add_npu_error_test(call-neighbour call_neighbour.ts
+    "npuLaunch: 'squares' runs on the NPU element-wise, so it reads x\\[i\\]")
+tslang_add_npu_error_test(call-both call_both.ts
+    "'twice' is marked @gpu and @npu, so a call does not say which runs it")
 
 # convolutions, pooling, batch normalization, reductions, reshapes, transposes, concatenations, slices, gathers, scatters, pads, resizes, top-k, layer and group norm, attention and GELU: conv<strides>,<pads>,<dilations> and r<name><axis>k<keepDims>
 add_test(NAME test-npu-compile-conv-reduce
