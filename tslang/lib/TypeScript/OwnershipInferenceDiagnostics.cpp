@@ -211,8 +211,8 @@ namespace own_inference
             }
         });
 
-        // a folded `const` without --di: its value's defining op carries the name
-        if (name == "this value" && value.getDefiningOp() && mlir::isa<mlir::NameLoc>(value.getDefiningOp()->getLoc()))
+        // a folded `const`: its value's defining op carries the name (inside the scope's location under --di)
+        if (name == "this value" && value.getDefiningOp())
         {
             name = nameAt(value.getDefiningOp()->getLoc());
         }
@@ -250,7 +250,7 @@ namespace own_inference
                         continue;
                     }
 
-                    if (mlir::isa<mlir::NameLoc>(user->getLoc()) && name == "this value")
+                    if (name == "this value")
                     {
                         name = nameAt(user->getLoc());
                     }

@@ -3809,6 +3809,77 @@ class MLIRGenImpl
     Statement separatedYield(ExpressionStatement expressionStatementAST);
     mlir::LogicalResult mlirGen(ExpressionStatement expressionStatementAST, const GenContext &genContext);
 
+    Statement textAssignedByCondition(Expression expression, const GenContext &genContext);
+
+    Expression plusOverCondition(BinaryExpression root, const GenContext &genContext);
+
+    // the variable or field a chain of `+`, or a template, starts with (`s` of `s + "," + x`), null where it does not
+    Expression textAddedTo(Expression expression)
+    {
+        auto isAdded = false;
+        for (expression = stripParentheses(expression);
+             expression == SyntaxKind::BinaryExpression
+             && (SyntaxKind)expression.as<BinaryExpression>()->operatorToken == SyntaxKind::PlusToken;
+             expression = stripParentheses(expression.as<BinaryExpression>()->left))
+        {
+            isAdded = true;
+        }
+
+        // `${s},${x}`
+        if (expression == SyntaxKind::TemplateExpression)
+        {
+            auto text = expression.as<TemplateExpression>();
+            if (text->head->text.empty() && !text->templateSpans.empty())
+            {
+                expression = stripParentheses(text->templateSpans.front()->expression);
+                isAdded = true;
+            }
+        }
+
+        return isAdded && (expression == SyntaxKind::Identifier || expression == SyntaxKind::PropertyAccessExpression) ? expression
+                                                                                                                        : Expression();
+    }
+
+    // an expression that can be made twice, or as a statement: nothing in it declares, waits or writes; counts its nodes
+    static bool isPlainShort(Expression expression, unsigned &nodes, unsigned maxNodes)
+    {
+        auto isPlain = true;
+        VisitorAST visitor([&](Node node) {
+            nodes++;
+            switch ((SyntaxKind)node)
+            {
+            case SyntaxKind::ArrowFunction:
+            case SyntaxKind::FunctionExpression:
+            case SyntaxKind::ClassExpression:
+            case SyntaxKind::ObjectLiteralExpression:
+            case SyntaxKind::ArrayLiteralExpression:
+            case SyntaxKind::RegularExpressionLiteral:
+            case SyntaxKind::YieldExpression:
+            case SyntaxKind::AwaitExpression:
+            case SyntaxKind::DeleteExpression:
+            case SyntaxKind::PostfixUnaryExpression:
+                isPlain = false;
+                break;
+            case SyntaxKind::PrefixUnaryExpression:
+            {
+                auto operatorToken = (SyntaxKind)node.as<PrefixUnaryExpression>()->_operator;
+                isPlain &= operatorToken != SyntaxKind::PlusPlusToken && operatorToken != SyntaxKind::MinusMinusToken;
+                break;
+            }
+            case SyntaxKind::BinaryExpression:
+            {
+                auto operatorToken = (SyntaxKind)node.as<BinaryExpression>()->operatorToken;
+                isPlain &= operatorToken != SyntaxKind::EqualsToken && !MLIRLogicHelper::isNeededToSaveData(operatorToken);
+                break;
+            }
+            default:
+                break;
+            }
+        });
+        visitor.visit(expression);
+        return isPlain && nodes <= maxNodes;
+    }
+
     // After a call of an assertion function (`asserts value`, `asserts x is T`) whose result is `result`: what it
     // asserts narrows its argument for the code that follows in this scope
     void narrowByAssertionCall(Expression expression, mlir::Value result, const GenContext &genContext);
@@ -18396,6 +18467,113 @@ class MLIRGenImpl
         return unionType && llvm::any_of(unionType.getTypes(), [&](mlir::Type member) { return mth.isNumericType(member); });
     }
 
+    // a `string | null`, a `string | undefined`, or both
+    bool isTextOrNothing(mlir::Type type)
+    {
+        if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(type))
+        {
+            auto elementType = optionalType.getElementType();
+            return isa<mlir_ts::StringType>(mth.stripLiteralType(elementType)) || isTextOrNothing(elementType);
+        }
+
+        auto unionType = dyn_cast<mlir_ts::UnionType>(type);
+        auto isText = [&](mlir::Type member) { return isa<mlir_ts::StringType>(mth.stripLiteralType(member)); };
+        return unionType && llvm::any_of(unionType.getTypes(), isText) && llvm::all_of(unionType.getTypes(), [&](mlir::Type member) {
+                   return isText(member) || isa<mlir_ts::NullType, mlir_ts::UndefinedType>(member);
+               });
+    }
+
+    // such a one beside what is no text, or beside another: a text only where it, or the other, holds one
+    bool isSumOfTextOrNothing(mlir::Type left, mlir::Type right)
+    {
+        auto isOther = [&](mlir::Type type) {
+            type = mth.stripLiteralType(type);
+            return mth.isNumericType(type) || isa<mlir_ts::BooleanType, mlir_ts::BigIntType, mlir_ts::AnyType, mlir_ts::NullType,
+                                                  mlir_ts::UndefinedType>(type) || isTextOrNothing(type);
+        };
+        return (isTextOrNothing(left) && isOther(right)) || (isOther(left) && isTextOrNothing(right));
+    }
+
+    // `left + right` of isSumOfTextOrNothing, by whether each is a text: the two joined where one is, their sum as numbers where
+    // none is - a null is 0, an undefined NaN - as a text; or an `any` beside an `any`. (Not through a box of the text: under
+    // -mm=own that borrows it, and `this.s += 5` was refused.)
+    ValueOrLogicalResult mlirGenSumOfTextOrNothing(mlir::Location location, mlir::Value left, mlir::Value right,
+                                                   const GenContext &genContext)
+    {
+        auto isAny = isa<mlir_ts::AnyType>(left.getType()) || isa<mlir_ts::AnyType>(right.getType());
+        auto resultType = isAny ? mlir::Type(getAnyType()) : mlir::Type(getStringType());
+        auto isLeft = isTextOrNothing(left.getType());
+        auto value = isLeft ? left : right;
+        if (!isTextOrNothing(value.getType()))
+        {
+            auto isText = [&](mlir::Value side) { return isa<mlir_ts::StringType>(mth.stripLiteralType(side.getType())); };
+            if (isText(left) || isText(right))
+            {
+                for (auto *side : {&left, &right})
+                {
+                    if (isa<mlir_ts::NullType, mlir_ts::UndefinedType>((*side).getType()))
+                    {
+                        *side = builder.create<mlir_ts::ConstantOp>(
+                            location, getStringType(),
+                            builder.getStringAttr(isa<mlir_ts::NullType>((*side).getType()) ? "null" : "undefined"));
+                    }
+                }
+
+                auto joined = mlirGenBinaryValues(location, SyntaxKind::PlusToken, left, right, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(joined)
+                return V(joined).getType() == resultType ? joined : cast(location, resultType, V(joined), genContext);
+            }
+
+            CAST_A(leftAny, location, getAnyType(), left, genContext);
+            CAST_A(rightAny, location, getAnyType(), right, genContext);
+            auto sum = mlirGenAnyPlusAny(location, leftAny, rightAny, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(sum)
+            return isAny ? sum : cast(location, resultType, V(sum), genContext);
+        }
+
+        auto sumWith = [&](mlir::Value side) {
+            return isLeft ? mlirGenSumOfTextOrNothing(location, side, right, genContext)
+                          : mlirGenSumOfTextOrNothing(location, left, side, genContext);
+        };
+        auto sumWithNull = [&]() { return sumWith(builder.create<mlir_ts::NullOp>(location, getNullType())); };
+        auto sumWithUndefined = [&]() { return sumWith(builder.create<mlir_ts::UndefOp>(location, getUndefinedType())); };
+        auto isNothing = [&](SyntaxKind compare) {
+            return mlirGenBinaryValues(location, compare, value, builder.create<mlir_ts::NullOp>(location, getNullType()), genContext);
+        };
+
+        auto nothing = isNothing(SyntaxKind::EqualsEqualsToken);
+        EXIT_IF_FAILED_OR_NO_VALUE(nothing)
+        return conditionalValue(
+            location, V(nothing),
+            [&]() -> ValueOrLogicalResult {
+                auto mayBeNull = holdsMember<mlir_ts::NullType>(value.getType());
+                if (!mayBeNull || !holdsMember<mlir_ts::UndefinedType>(value.getType()))
+                {
+                    return mayBeNull ? sumWithNull() : sumWithUndefined();
+                }
+
+                auto isNull = isNothing(SyntaxKind::EqualsEqualsEqualsToken);
+                EXIT_IF_FAILED_OR_NO_VALUE(isNull)
+                return conditionalValue(location, V(isNull), sumWithNull, [&](mlir::Type) { return sumWithUndefined(); });
+            },
+            [&](mlir::Type) -> ValueOrLogicalResult {
+                CAST_A(text, location, getStringType(), value, genContext);
+                return sumWith(text);
+            });
+    }
+
+    // whether a union, or an optional (which may be undefined), holds a value of `Member`
+    template <typename Member> bool holdsMember(mlir::Type type)
+    {
+        if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(type))
+        {
+            return std::is_same_v<Member, mlir_ts::UndefinedType> || holdsMember<Member>(optionalType.getElementType());
+        }
+
+        auto unionType = dyn_cast<mlir_ts::UnionType>(type);
+        return unionType && llvm::any_of(unionType.getTypes(), [](mlir::Type member) { return isa<Member>(member); });
+    }
+
     // whether `a + b` joins or adds only by what a union of strings and numbers holds: one side is such a union, the other
     // one too or a number
     bool isPrimitiveSumOfUnion(mlir::Type left, mlir::Type right)
@@ -21297,6 +21475,21 @@ class MLIRGenImpl
     void constraintArgumentReceivers(mlir::Value funcResult, NodeArray<Expression> arguments,
                                      SmallVector<mlir::Type> &receivers, const GenContext &genContext);
 
+    // whether the callback of a built-in forEach, map... takes the element: `xs.forEach(() => count++)` does not, and was
+    // called with one more argument than it has (#2721)
+    bool callbackTakesElement(mlir::Value callback)
+    {
+        auto funcType = mth.GetFunctionType(callback.getType());
+        if (!funcType)
+        {
+            return true;
+        }
+
+        // (a bound function's first parameter is its captures, or its object)
+        auto bound = isa<mlir_ts::BoundFunctionType>(callback.getType()) ? 1u : 0u;
+        return funcType.isVarArg() || funcType.getInputs().size() > bound;
+    }
+
     mlir::LogicalResult mlirGenArrayForEach(mlir::Location location, ArrayRef<mlir::Value> operands,
                                             const GenContext &outerContext)
     {
@@ -21329,13 +21522,19 @@ class MLIRGenImpl
         auto declList = nf.createVariableDeclarationList(declarations, NodeFlags::Const);
 
         NodeArray<Expression> argumentsArray;
-        argumentsArray.push_back(_v_ident);
+        if (callbackTakesElement(funcSrc))
+        {
+            argumentsArray.push_back(_v_ident);
+        }
 
         auto forOfStat = nf.createForOfStatement(
             undefined, declList, _src_array_ident,
             nf.createExpressionStatement(nf.createCallExpression(_func_ident, undefined, argumentsArray)));
 
-        mlirGen(forOfStat, genContext);
+        if (mlir::failed(mlirGen(forOfStat, genContext)))
+        {
+            return mlir::failure();
+        }
 
         return mlir::success();
     }
@@ -21382,7 +21581,10 @@ class MLIRGenImpl
         auto declList = nf.createVariableDeclarationList(declarations, NodeFlags::Const);
 
         NodeArray<Expression> argumentsArray;
-        argumentsArray.push_back(_v_ident);
+        if (callbackTakesElement(funcSrc))
+        {
+            argumentsArray.push_back(_v_ident);
+        }
 
         auto forOfStat = nf.createForOfStatement(
             undefined, declList, _src_array_ident,
@@ -21393,7 +21595,10 @@ class MLIRGenImpl
                                               nf.createCallExpression(_func_ident, undefined, argumentsArray))),
                 nf.createBreakStatement(), undefined));
 
-        mlirGen(forOfStat, genContext);
+        if (mlir::failed(mlirGen(forOfStat, genContext)))
+        {
+            return mlir::failure();
+        }
 
         return resolveIdentifier(location, varName, genContext);
     }
@@ -21440,7 +21645,10 @@ class MLIRGenImpl
         auto declList = nf.createVariableDeclarationList(declarations, NodeFlags::Const);
 
         NodeArray<Expression> argumentsArray;
-        argumentsArray.push_back(_v_ident);
+        if (callbackTakesElement(funcSrc))
+        {
+            argumentsArray.push_back(_v_ident);
+        }
 
         auto forOfStat = nf.createForOfStatement(
             undefined, declList, _src_array_ident,
@@ -21449,7 +21657,10 @@ class MLIRGenImpl
                                           nf.createCallExpression(_func_ident, undefined, argumentsArray)),
                 nf.createBreakStatement(), undefined));
 
-        mlirGen(forOfStat, genContext);
+        if (mlir::failed(mlirGen(forOfStat, genContext)))
+        {
+            return mlir::failure();
+        }
 
         return resolveIdentifier(location, varName, genContext);
     }
@@ -21519,7 +21730,10 @@ class MLIRGenImpl
         auto declList = nf.createVariableDeclarationList(declarations, NodeFlags::Const);
 
         NodeArray<Expression> argumentsArray;
-        argumentsArray.push_back(_v_ident);
+        if (callbackTakesElement(funcSrc))
+        {
+            argumentsArray.push_back(_v_ident);
+        }
 
         auto _yield_expr = nf.createYieldExpression(undefined,
             nf.createCallExpression(_func_ident, undefined, argumentsArray));
@@ -21582,7 +21796,10 @@ class MLIRGenImpl
         auto declList = nf.createVariableDeclarationList(declarations, NodeFlags::Const);
 
         NodeArray<Expression> argumentsArray;
-        argumentsArray.push_back(_v_ident);
+        if (callbackTakesElement(funcSrc))
+        {
+            argumentsArray.push_back(_v_ident);
+        }
 
         auto [pos, _end] = LocationHelper::getSpan(location);
 

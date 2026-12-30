@@ -1883,6 +1883,82 @@ namespace mlirgen
         return placed(nf.createBlock(statements, false), expressionStatementAST).template as<Statement>();
     }
 
+    // `s = s ? s + "," + x : x` of a text `s`, its value not used, is `if (s) s = s + "," + x; else s = x;`: the append is a
+    // write of its own, which makes the text longer in place, where the value of a condition was a new text each time (#2708).
+    // Null where it is not that.
+    Statement MLIRGenImpl::textAssignedByCondition(Expression expression, const GenContext &genContext)
+    {
+        if (expression != SyntaxKind::BinaryExpression
+            || (SyntaxKind)expression.as<BinaryExpression>()->operatorToken != SyntaxKind::EqualsToken)
+        {
+            return {};
+        }
+
+        auto assignment = expression.as<BinaryExpression>();
+        auto target = assignment->left;
+        auto isPlace = target == SyntaxKind::Identifier;
+        if (target == SyntaxKind::PropertyAccessExpression)
+        {
+            auto object = target.as<PropertyAccessExpression>()->expression;
+            isPlace = object == SyntaxKind::ThisKeyword || object == SyntaxKind::Identifier;
+        }
+
+        auto value = stripParentheses(assignment->right);
+        auto nodes = 0u;
+        if (!isPlace || (value != SyntaxKind::ConditionalExpression && value != SyntaxKind::BinaryExpression)
+            || !isPlainShort(value, nodes, 200))
+        {
+            return {};
+        }
+
+        if (value == SyntaxKind::BinaryExpression)
+        {
+            if ((SyntaxKind)value.as<BinaryExpression>()->operatorToken == SyntaxKind::PlusToken)
+            {
+                value = plusOverCondition(value.as<BinaryExpression>(), genContext);
+            }
+
+            if (!value || value != SyntaxKind::ConditionalExpression)
+            {
+                return {};
+            }
+        }
+
+        auto condition = value.as<ConditionalExpression>();
+        auto grows = [&](Expression branch) {
+            auto text = textAddedTo(branch);
+            return text && isSamePlaceExpression(text, target);
+        };
+        if (!grows(condition->whenTrue) && !grows(condition->whenFalse))
+        {
+            return {};
+        }
+
+        // a text by its declaration: a `string | null` that is one here is given its other values too, and what it is known
+        // to be after the write is not told by an `if`
+        auto isText = false;
+        evaluate(target, [&](mlir::Value place) {
+            auto load = place.getDefiningOp<mlir_ts::LoadOp>();
+            isText = load && isa<mlir_ts::StringType>(load.getType());
+        }, genContext);
+        if (!isText)
+        {
+            return {};
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        auto placed = [&](auto node) {
+            node->pos = expression->pos;
+            node->_end = expression->_end;
+            return node;
+        };
+        auto write = [&](Expression branch) {
+            return placed(nf.createExpressionStatement(
+                placed(nf.createBinaryExpression(target, nf.createToken(SyntaxKind::EqualsToken), branch)))).template as<Statement>();
+        };
+        return placed(nf.createIfStatement(condition->condition, write(condition->whenTrue), write(condition->whenFalse))).as<Statement>();
+    }
+
     mlir::LogicalResult MLIRGenImpl::mlirGen(ExpressionStatement expressionStatementAST, const GenContext &genContext)
     {
         if (auto separated = separatedYield(expressionStatementAST))
@@ -1915,6 +1991,11 @@ namespace mlirgen
                 discarded = expression.operator->();
                 discardedAssignments.insert(discarded);
             }
+        }
+
+        if (auto written = textAssignedByCondition(expression, genContext))
+        {
+            return mlirGen(written, genContext);
         }
 
         MLIRValueGuard<bool> calledNeverGuard(calledNever, false);

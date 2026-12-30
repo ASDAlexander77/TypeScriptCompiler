@@ -2050,6 +2050,14 @@ namespace mlirgen
             return mlirGenSaveLogic(binaryExpressionAST, genContext);
         }
 
+        if (opCode == SyntaxKind::PlusToken && !genContext.allowConstEval)
+        {
+            if (auto distributed = plusOverCondition(binaryExpressionAST, genContext))
+            {
+                return mlirGen(distributed, genContext);
+            }
+        }
+
         // `a + "-" + b + "!"`: one string built for the whole chain, not one per `+`
         if (opCode == SyntaxKind::PlusToken && !genContext.allowConstEval
             && leftExpression == SyntaxKind::BinaryExpression
@@ -2165,6 +2173,61 @@ namespace mlirgen
     // run of constants merged into one constant), and the run ends in one StringConcat, as a
     // template literal does. An operand of any other type (any, a union, an object) ends the run:
     // the string built so far and that operand go through the `+` they always did.
+    // `(s ? s + "," : "") + x` is `s ? s + "," + x : "" + x`, in JavaScript too, whatever the values are: the text is copied
+    // once, and `s = ...` of it can make `s` longer in place (textAssignedByCondition, #2708). Only where one of the two starts
+    // with a text that is added to, and what is added after them is short, as it is made twice. Null where it is not that.
+    Expression MLIRGenImpl::plusOverCondition(BinaryExpression root, const GenContext &genContext)
+    {
+        auto isPlus = [](Expression expression) {
+            return expression == SyntaxKind::BinaryExpression
+                && (SyntaxKind)expression.as<BinaryExpression>()->operatorToken == SyntaxKind::PlusToken;
+        };
+        SmallVector<BinaryExpression> chain{root};
+        auto first = stripParentheses(root->left);
+        while (isPlus(first))
+        {
+            chain.push_back(first.as<BinaryExpression>());
+            first = stripParentheses(chain.back()->left);
+        }
+
+        if (first != SyntaxKind::ConditionalExpression)
+        {
+            return {};
+        }
+
+        auto condition = first.as<ConditionalExpression>();
+        auto isGrown = [&](Expression branch) {
+            auto text = textAddedTo(branch);
+            return text && isa_and_nonnull<mlir_ts::StringType>(evaluate(text, genContext));
+        };
+        const auto maxNodes = 24u;
+        auto nodes = 0u;
+        auto isShort = llvm::all_of(chain, [&](BinaryExpression plus) { return isPlainShort(plus->right, nodes, maxNodes); });
+        if (!isShort || (!isGrown(condition->whenTrue) && !isGrown(condition->whenFalse)))
+        {
+            return {};
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        auto placed = [&](auto node) {
+            node->pos = root->pos;
+            node->_end = root->_end;
+            return node;
+        };
+        auto added = [&](Expression branch) {
+            branch = stripParentheses(branch);
+            for (auto plus : llvm::reverse(chain))
+            {
+                branch = placed(nf.createBinaryExpression(branch, nf.createToken(SyntaxKind::PlusToken), plus->right)).as<Expression>();
+            }
+
+            return branch;
+        };
+        return placed(nf.createConditionalExpression(condition->condition, nf.createToken(SyntaxKind::QuestionToken),
+                                                     added(condition->whenTrue), nf.createToken(SyntaxKind::ColonToken),
+                                                     added(condition->whenFalse))).as<Expression>();
+    }
+
     ValueOrLogicalResult MLIRGenImpl::mlirGenPlusChain(BinaryExpression root, const GenContext &genContext)
     {
         SmallVector<Expression> operands;
@@ -2437,6 +2500,17 @@ namespace mlirgen
         if (auto folded = foldLiteralCompare(location, opCode, leftExpressionValue, rightExpressionValue))
         {
             return *folded;
+        }
+
+        // `s + 5` of an `s: string | null`: the text joined, or the null added as a 0 (an undefined as NaN), by what it holds.
+        // The number was made a `string | null`, which nothing adds (#2720), and `1 + s` was typed a number
+        if (opCode == SyntaxKind::PlusToken && leftExpressionValue && rightExpressionValue
+            && isSumOfTextOrNothing(leftExpressionValue.getType(), rightExpressionValue.getType()))
+        {
+            auto sumResult = mlirGenSumOfTextOrNothing(location, leftExpressionValue, rightExpressionValue, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(sumResult)
+            auto sum = V(sumResult);
+            return saveResult ? mlirGenSaveLogicOneItem(location, leftExpressionValue, sum, genContext) : ValueOrLogicalResult(sum);
         }
 
         auto resultReturnUnions =

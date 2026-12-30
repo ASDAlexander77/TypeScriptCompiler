@@ -5470,6 +5470,14 @@ struct CastOpLowering : public TsLlvmPattern<mlir_ts::CastOp>
             return success();
         }
 
+        // a closure given as another function type: its captures with the adapter's code
+        if (auto adapter = op->getAttrOfType<mlir::FlatSymbolRefAttr>(CLOSURE_ADAPTER_ATTR_NAME))
+        {
+            auto code = rewriter.create<LLVM::AddressOfOp>(loc, LLVM::LLVMPointerType::get(rewriter.getContext()), adapter);
+            rewriter.replaceOpWithNewOp<LLVM::InsertValueOp>(op, in, code, ArrayRef<int64_t>{DATA_VALUE_INDEX});
+            return success();
+        }
+
         CastLogicHelper castLogic(op, rewriter, tch, tsLlvmContext->compileOptions);
         // in case of Union we need mlir_ts::UnionType value
         auto result = castLogic.cast(isa<mlir_ts::UnionType>(op.getIn().getType()) ? op.getIn() : in, op.getIn().getType(), resType);
