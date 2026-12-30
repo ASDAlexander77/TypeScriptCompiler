@@ -6249,9 +6249,22 @@ class MLIRGenImpl
             return inBody;
         }
 
-        // (code of the module has no function's body to look in)
+        // (a closure elsewhere in the function with a name of its own like a clause's `e` - `xs.map(e => e.x)` - was taken to
+        // capture it, and the slot was made in the clause, out of the `finally`'s sight)
+        if (genContext.declaringCaughtValue)
+        {
+            return !inBody;
+        }
+
+        // (code of the module has no function's body to look in: the statements of the file are looked in. Every one was
+        // taken for captured, and a top-level `try { } catch { } finally { }` had the caught value's slot in the clause,
+        // where the `finally` that gives it back does not see it)
         Node body = genContext.functionBody;
-        auto captured = !genContext.funcOp || !body || closureNames(body, variableDeclarationInfo.variableName.str());
+        auto name = variableDeclarationInfo.variableName.str();
+        auto captured = body ? closureNames(body, name)
+                             : !sourceFile || llvm::any_of(sourceFile->statements, [&](auto statement) {
+                                   return closureNames(statement, name);
+                               });
         return inBody ? captured : !captured;
     }
 
@@ -10378,8 +10391,19 @@ class MLIRGenImpl
             return result.failed_or_no_value() ? mlir::Value() : V(result);
         }
 
-        if (isa<mlir_ts::UnionType>(exprType))
+        if (auto unionType = dyn_cast<mlir_ts::UnionType>(exprType))
         {
+            // what is left has no tag (`number[] | string | null` without the string is the array's own pointer): read out
+            // of the union, as addSafeCastStatement does
+            mlir::Type safeBaseType, exprBaseType;
+            if (auto safeUnionType = dyn_cast<mlir_ts::UnionType>(safeType);
+                safeUnionType && !mth.isUnionTypeNeedsTag(location, safeUnionType, safeBaseType) && safeBaseType
+                && mth.isUnionTypeNeedsTag(location, unionType, exprBaseType))
+            {
+                auto baseValue = builder.create<mlir_ts::GetValueFromUnionOp>(location, safeBaseType, exprValue);
+                return builder.create<mlir_ts::CastOp>(location, safeType, baseValue).getResult();
+            }
+
             return isa<mlir_ts::UnionType>(safeType)
                 ? builder.create<mlir_ts::CastOp>(location, safeType, exprValue).getResult()
                 : builder.create<mlir_ts::GetValueFromUnionOp>(location, safeType, exprValue).getResult();
@@ -10750,6 +10774,7 @@ class MLIRGenImpl
                 view->setNarrowedType(safeType);
                 view->setNarrowedAt(narrowedBefore.value_or(codeRunCount));
                 view->setNarrowedVariable(current.second->getNarrowedVariable() ? current.second->getNarrowedVariable() : current.second);
+                view->setNarrowedInFunction(functionOf(genContext));
                 return declare(location, view, loadOp.getReference(), narrowingGenContext);
             }
         }
@@ -10816,6 +10841,13 @@ class MLIRGenImpl
         }
 
         return mlir_ts::LoadOp();
+    }
+
+    // the function being made (VariableDeclarationDOM::getNarrowedInFunction)
+    static const void *functionOf(const GenContext &genContext)
+    {
+        auto funcOp = genContext.funcOp;
+        return funcOp ? funcOp.getOperation() : nullptr;
     }
 
     // the module's variable at `address`, if a function assigns it (globalVariableAccess)
@@ -11399,7 +11431,9 @@ class MLIRGenImpl
             auto isNull = [](mlir::Type member) { return isa<mlir_ts::NullType>(member); };
             mlir::Type baseType;
             auto arrayOrNull = llvm::all_of(unionType.getTypes(), [&](mlir::Type member) {
-                return isNull(member) || isa<mlir_ts::ArrayType, mlir_ts::GpuArrayType, mlir_ts::NpuArrayType>(member) ||
+                // (and an object, `{ ...o, a: 1 }` after `if (o)`: its fields were those of what may be null)
+                return isNull(member) || isa<mlir_ts::ArrayType, mlir_ts::GpuArrayType, mlir_ts::NpuArrayType,
+                                             mlir_ts::ObjectType, mlir_ts::ClassType, mlir_ts::InterfaceType>(member) ||
                        mth.isAnyFunctionType(member);
             });
             if ((mth.isUnionTypeNeedsTag(loc(exprVal), unionType, baseType) || arrayOrNull)
@@ -14240,7 +14274,20 @@ class MLIRGenImpl
     {
         auto members = llvm::to_vector(mlir::cast<mlir_ts::UnionType>(unionValue.getType()).getTypes());
         std::stable_partition(members.begin(), members.end(), [](mlir::Type member) { return !isa<mlir_ts::ClassType>(member); });
+        // A null first, and by its value: the tag of a null that was held as an `O | null` is the object's
+        // (MLIRTypeHelper::isNullAbsorbingType), and the object was read through the null
+        std::stable_partition(members.begin(), members.end(), [](mlir::Type member) { return isa<mlir_ts::NullType>(member); });
         auto tag = builder.create<mlir_ts::GetTypeInfoFromUnionOp>(location, getStringType(), unionValue);
+        auto holdsMember = [&](mlir::Type member) -> mlir::Value {
+            if (isa<mlir_ts::NullType>(member))
+            {
+                auto nullValue = builder.create<mlir_ts::NullOp>(location, getNullType());
+                return builder.create<mlir_ts::LogicalBinaryOp>(
+                    location, getBooleanType(), builder.getI32IntegerAttr((int)SyntaxKind::EqualsEqualsEqualsToken), unionValue, nullValue);
+            }
+
+            return builder.create<mlir_ts::IsTypeTagOfOp>(location, getBooleanType(), tag, mlir::TypeAttr::get(member));
+        };
 
         std::function<ValueOrLogicalResult(size_t)> ofIndex = [&](size_t index) -> ValueOrLogicalResult {
             auto asMember = [&]() -> ValueOrLogicalResult {
@@ -14260,8 +14307,7 @@ class MLIRGenImpl
                 return asMember();
             }
 
-            auto holds = builder.create<mlir_ts::IsTypeTagOfOp>(location, getBooleanType(), tag,
-                                                                mlir::TypeAttr::get(members[index]));
+            auto holds = holdsMember(members[index]);
             auto ifOp = builder.create<mlir_ts::IfOp>(location, mlir::TypeRange{resultType}, holds, true);
 
             builder.setInsertionPointToStart(&ifOp.getThenRegion().front());
@@ -14849,7 +14895,13 @@ class MLIRGenImpl
 
         return mclh.conditionalValue(
             tagIs("class"),
-            [&]() { return askInstance(builder.create<mlir_ts::GetValueFromUnionOp>(location, classMember, value).getResult()); },
+            [&]() -> ValueOrLogicalResult {
+                // (a null that was a `C | null` has the class's tag)
+                mlir::Value instance = builder.create<mlir_ts::GetValueFromUnionOp>(location, classMember, value);
+                auto isSet = cast(location, getBooleanType(), instance, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(isSet)
+                return mclh.conditionalValue(V(isSet), [&]() { return askInstance(instance); }, notInstance);
+            },
             askInterface);
     }
 
@@ -23077,6 +23129,9 @@ class MLIRGenImpl
         body.push_back(placed(nf.createTryStatement(placed(nf.createBlock(tried, false)), catchClause, finallyBlock)));
         auto arrow = placed(nf.createArrowFunction(undefined, undefined, NodeArray<ParameterDeclaration>(), undefined,
                                                    nf.createToken(SyntaxKind::EqualsGreaterThanToken), placed(nf.createBlock(body, false))));
+        // (at the member's name: a function is named by where it starts, and in `f().catch(g).finally(h)` both calls start at
+        // `f`. The two were taken for one function, and h's captures for g's)
+        arrow->pos = access->name->pos;
         return placed(nf.createCallExpression(placed(nf.createParenthesizedExpression(arrow)), undefined, NodeArray<Expression>()))
             .template as<Expression>();
     }
@@ -28290,7 +28345,28 @@ class MLIRGenImpl
             }
         }
 
-        auto tag = builder.create<mlir_ts::GetTypeInfoFromUnionOp>(location, getStringType(), unionValue);
+        // `{ a: number } | null` has no tag: it is the object's own reference, or null. It was asked for one ("operand #0
+        // does not dominate this use")
+        mlir::Type baseType;
+        auto hasTag = mth.isUnionTypeNeedsTag(location, unionType, baseType);
+        auto isNullish = [](mlir::Type member) { return isa<mlir_ts::NullType, mlir_ts::UndefinedType>(member); };
+        if (!hasTag && llvm::count_if(members, [&](mlir::Type member) { return !isNullish(member); }) != 1)
+        {
+            return std::nullopt;
+        }
+
+        auto tag = hasTag ? mlir::Value(builder.create<mlir_ts::GetTypeInfoFromUnionOp>(location, getStringType(), unionValue))
+                          : mlir::Value(builder.create<mlir_ts::NullOp>(location, getNullType()));
+        auto holdsMember = [&](mlir::Type member) -> mlir::Value {
+            if (hasTag)
+            {
+                return builder.create<mlir_ts::IsTypeTagOfOp>(location, getBooleanType(), tag, mlir::TypeAttr::get(member));
+            }
+
+            auto opCode = isNullish(member) ? SyntaxKind::EqualsEqualsEqualsToken : SyntaxKind::ExclamationEqualsEqualsToken;
+            return builder.create<mlir_ts::LogicalBinaryOp>(location, getBooleanType(), builder.getI32IntegerAttr((int)opCode),
+                                                            unionValue, tag);
+        };
         for (auto &unionField : unionFields)
         {
             SmallVector<mlir::Type> types;
@@ -28327,8 +28403,7 @@ class MLIRGenImpl
                     return ofMember();
                 }
 
-                auto holds = builder.create<mlir_ts::IsTypeTagOfOp>(location, getBooleanType(), tag,
-                                                                    mlir::TypeAttr::get(members[index]));
+                auto holds = holdsMember(members[index]);
                 return conditionalValue(location, holds, ofMember, [&](mlir::Type) { return fieldOf(index + 1); });
             };
 

@@ -38,6 +38,10 @@ Write the type and all of them give Node's result: `let s: number = 0`, `{ n: nu
 - `typeof` of such an integer gives `"s32"`. The comparison `typeof x === "number"` is still true.
 - `a % 0` is `NaN`, but `0` where an integer is stored, and for 64-bit integers (`s64`, `u64`, or a variable that
   starts above 2147483647).
+- `|`, `&`, `^` and `~` of such a 64-bit integer keep 64 bits: after `let crc = 0xffffffff`, `~crc` is not `0`. Write
+  `let crc: number = 0xffffffff`, or `0xffffffff | 0`.
+- A whole number between 2^53 and 2^63 written in the program is kept exactly: `9007199254740993` prints as written, where
+  Node prints `9007199254740992`.
 - `bigint` is a 64-bit signed integer. A larger literal is a compile error; arithmetic past the end wraps
   around, and `BigInt("...")` of a larger number gives the largest 64-bit one.
 
@@ -140,6 +144,7 @@ and run, though `tsc --strict` refuses them:
   `process.getEnv("PATH")`. There is no `process.exitCode`; call `process.exit(code)`. See
   [process / fs](https://github.com/ASDAlexander77/TypeScriptCompilerDefaultLib/blob/main/docs/process-fs.md).
 - Not there: `Buffer`, `AbortController`, `EventTarget`, `crypto`, `Intl.PluralRules`.
+- The getters of an invalid `Date` (`new Date("x").getFullYear()`) give a whole number, not `NaN`; `getTime()` is `NaN`.
 - `Intl.NumberFormat` ignores the language: `"de-DE"` prints `1,234.5`.
 - `localeCompare` ignores its language argument.
 

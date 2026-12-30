@@ -7421,6 +7421,7 @@ namespace mlirgen
                 // yield in it is an error). As a field of the generator, `e = x` of a generator's `e` read one field
                 // into another - a copy, which -mm=own can't make of an `any` holding an object - where a local is moved
                 declarationGenContext.allocateVarsInContextThis = false;
+                declarationGenContext.declaringCaughtValue = true;
                 if (unwindScope)
                 {
                     declarationGenContext.currentOperation = unwindScope->unwindCleanupOp;

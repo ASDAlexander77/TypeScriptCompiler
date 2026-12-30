@@ -6166,9 +6166,42 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             return unionType ? llvm::all_of(unionType.getTypes(), [&](mlir::Type member) { return isa<mlir_ts::StringType>(mth.stripLiteralType(member)); })
                              : isa<mlir_ts::StringType>(mth.stripLiteralType(type));
         };
-        if (srcElementType != elementType && isText(srcElementType) && isText(elementType))
+        // (and arrays of arrays of them, `("#" | ".")[][]` given as `string[][]`, and of objects with such a field, `{ k: "x" |
+        // "y" }[]` as `{ k: string }[]`: the inner arrays and the objects are the same ones too)
+        auto textMadeLiteral = false;
+        std::function<bool(mlir::Type, mlir::Type)> sameButTexts = [&](mlir::Type srcType, mlir::Type destType) {
+            if (srcType == destType)
+            {
+                return true;
+            }
+
+            if (isText(srcType) && isText(destType))
+            {
+                textMadeLiteral = textMadeLiteral || isa<mlir_ts::StringType>(srcType);
+                return true;
+            }
+
+            auto srcArray = dyn_cast<mlir_ts::ArrayType>(srcType);
+            auto destArray = dyn_cast<mlir_ts::ArrayType>(destType);
+            if (srcArray && destArray)
+            {
+                return sameButTexts(srcArray.getElementType(), destArray.getElementType());
+            }
+
+            auto srcObject = dyn_cast<mlir_ts::ObjectType>(srcType);
+            auto destObject = dyn_cast<mlir_ts::ObjectType>(destType);
+            auto srcTuple = srcObject ? dyn_cast<mlir_ts::TupleType>(srcObject.getStorageType()) : mlir_ts::TupleType();
+            auto destTuple = destObject ? dyn_cast<mlir_ts::TupleType>(destObject.getStorageType()) : mlir_ts::TupleType();
+            return srcTuple && destTuple && srcTuple.getFields().size() == destTuple.getFields().size()
+                && llvm::all_of(llvm::zip(srcTuple.getFields(), destTuple.getFields()), [&](auto fields) {
+                       auto [srcField, destField] = fields;
+                       return srcField.id == destField.id && sameButTexts(srcField.type, destField.type);
+                   });
+        };
+
+        if (srcElementType != elementType && sameButTexts(srcElementType, elementType))
         {
-            if (!asserted && isa<mlir_ts::StringType>(srcElementType))
+            if (!asserted && textMadeLiteral)
             {
                 emitError(location) << TSLANG_CODE(20363) << "type '" << to_print(srcArrayType) << "' is not assignable to type '" << to_print(arrayType) << "'";
                 return ValueOrLogicalResult(mlir::failure());
@@ -6196,6 +6229,12 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             if (isNumericSource(srcType) && isNumericTarget(destType))
             {
                 return true;
+            }
+
+            // (a field of a few texts beside it, `{ k: "x" | "y", n: s32 }` given as `{ k: string, n: number }`)
+            if (isText(srcType) && isText(destType))
+            {
+                return asserted || !isa<mlir_ts::StringType>(srcType);
             }
 
             auto srcArray = dyn_cast<mlir_ts::ArrayType>(srcType);
@@ -6263,7 +6302,13 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             SmallVector<mlir::Type> srcMembers, members;
             addMembers(srcElementType, srcMembers);
             addMembers(elementType, members);
-            return llvm::all_of(srcMembers, [&](mlir::Type member) { return llvm::is_contained(members, member); });
+            // (or a number, a text or a boolean of a kind the union has: `[1, "b"]`, an `(s32 | string)[]`, and
+            // `(1 | "b")[]` given as `(number | string)[]`)
+            return llvm::all_of(srcMembers, [&](mlir::Type member) {
+                return llvm::is_contained(members, member)
+                    || (!isa<mlir_ts::ArrayType, mlir_ts::UnionType>(member) && isNumericSource(member) && llvm::any_of(members, isNumeric))
+                    || (isa<mlir_ts::LiteralType>(member) && llvm::is_contained(members, mth.stripLiteralType(member)));
+            });
         };
 
         if (srcElementType == elementType

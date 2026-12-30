@@ -1,0 +1,15 @@
+null
+{ a: 7, b: 't' }
+null
+true
+{ a: 1, b: 's' }
+false
+null
+[ null, 'e' ]
+[ 1, 2 ]
+[ [ 1, 2 ], 'e' ]
+null
+[ 3 ]
+1e1f3
+s5
+done.

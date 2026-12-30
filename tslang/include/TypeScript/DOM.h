@@ -38,6 +38,7 @@ class VariableDeclarationDOM
     size_t narrowedAt = 0;
     bool assignedByCalls = false;
     std::shared_ptr<VariableDeclarationDOM> narrowedVariable;
+    const void *narrowedInFunction = nullptr;
     // a `const` declared before its initializer is given (a function in it reads the const): a variable that
     // is assigned once, by the declaration, and refuses any other assignment
     bool constAssignedOnce = false;
@@ -244,6 +245,17 @@ class VariableDeclarationDOM
     void setNarrowedVariable(std::shared_ptr<VariableDeclarationDOM> value)
     {
         narrowedVariable = value;
+    }
+
+    // The function whose test narrowed the name: only there is it narrowed, as a closure runs later. (Before what a closure
+    // captures is known, the variable it reads is the outer function's own, and is no sign of where the test was)
+    const void *getNarrowedInFunction() const
+    {
+        return narrowedInFunction;
+    }
+    void setNarrowedInFunction(const void *value)
+    {
+        narrowedInFunction = value;
     }
     void setDisposeGuard(mlir::Value value)
     {

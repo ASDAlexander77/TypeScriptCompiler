@@ -5397,7 +5397,17 @@ namespace mlirgen
             }
 
             // (a narrowed `let` assigned somewhere: the variable itself, closureWidenedNarrowing)
-            if (isOuterVar)
+            // (narrowed by a test of this function it is what the test says, though what it reads is the outer function's: no
+            // capture is made yet. Read as declared, `if (last) f(...last)` of a `let last: [number] | null` the closure
+            // assigns did not compile)
+            auto captured = value.second;
+            auto narrowedHere = isOuterVar && value.second->getNarrowedVariable() && value.second->getNarrowedInFunction()
+                && value.second->getNarrowedInFunction() == functionOf(genContext);
+            if (narrowedHere)
+            {
+                captured = value.second->getNarrowedVariable();
+            }
+            else if (isOuterVar)
             {
                 if (value.second->getNarrowedVariable())
                 {
@@ -5413,6 +5423,8 @@ namespace mlirgen
                 {
                     value = *widened;
                 }
+
+                captured = value.second;
             }
 
             if (isOuterVar && genContext.passResult && !isGenericFunctionReference(value.first))
@@ -5428,8 +5440,8 @@ namespace mlirgen
 
                 // special case, to prevent capturing ".a" because of reference to outer VaribleOp, which is hack (review
                 // solution for it)
-                genContext.passResult->outerVariables.insert({value.second->getName(), value.second});
-                genContext.passResult->outerVariableUses.insert({value.second->getName(), mlir::LocationAttr(location)});
+                genContext.passResult->outerVariables.insert({captured->getName(), captured});
+                genContext.passResult->outerVariableUses.insert({captured->getName(), mlir::LocationAttr(location)});
             }
 
             // a local of another function read where nothing captures it: a class's static block, or the table its

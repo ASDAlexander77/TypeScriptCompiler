@@ -1,5 +1,18 @@
 # What's new
 
+- `-mm=rc` and `-mm=own`: **`try`/`catch`/`finally` in a file's own code compiles** (#2768), and so does one in a function with
+  another function that has an `e` of its own (#2776): "operand #0 does not dominate this use".
+- **A null held as an `O | null` and given to a wider union, `O | string | null`, is null there** (#2779): `console.log` and
+  `instanceof` read the object through it and crashed, and an interface's null was not `=== null`.
+- **A variable that a closure assigns is narrowed in that closure** (#2771): `last = [a, b]; if (last) { const [x] = last; }` was
+  refused, and `typeof v !== "string" && v` of a `number[] | string | null` crashed (#2778).
+- `{ ...o, z: 1 }` of an `o: O | null` after `if (o)` (#2772).
+- **`f().catch(g).finally(h)` where the handlers capture different variables** (#2773): "using value defined outside the region".
+- **Arrays of a few texts are arrays of strings in arrays and in fields too**: `("#" | ".")[][]` as `string[][]` (#2769), `{ k: "x" |
+  "y" }[]` as `{ k: string }[]` (#2774); and `[1, "b"]` in a variable is given as a `(string | number)[]` (#2777).
+- `Uint8Array.from` and the others take a `Set`, a `Map`'s keys, a generator and `{ length: n }`, with a function to map by (#2775).
+- **A sieve is up to 3.7 times faster** (#2770): a loop that stores at a step, `for (let j = k * k; j < n; j += k) s[j] = 1`, was made a
+  vector whose every element was tested and stored by itself.
 - `-mm=rc` and `-mm=own`: **an object given as a type of fewer fields gives back all it holds** (#2764): `function mk(k): { f():
   number } { return { f() { return k; } }; }` leaked what `f` captured at each call, and `{ a, b }` returned as `{ a }` its `b`.
 - `-mm=rc`: `(a as number[]).length` and `(a as number[])[i]` of an `any` no longer count the array up and down at each read (#2766).

@@ -8548,6 +8548,40 @@ namespace mlirgen
             }
         }
 
+        // `Float64Array.from({ length: n }, (_, i) => i / n)`, `Uint8Array.from(new Set(bytes))`: the default library's `from`
+        // of a typed array takes an array ("can't find type by name: U"): it is given `Array.from` of any other source, and
+        // of the same function
+        if (callExpr == SyntaxKind::PropertyAccessExpression
+            && callExpr.as<PropertyAccessExpression>()->expression == SyntaxKind::Identifier
+            && MLIRHelper::getName(callExpr.as<PropertyAccessExpression>()->name) == "from"
+            && StringRef(MLIRHelper::getName(callExpr.as<PropertyAccessExpression>()->expression.as<Identifier>())).ends_with("Array")
+            && MLIRHelper::getName(callExpr.as<PropertyAccessExpression>()->expression.as<Identifier>()) != "Array"
+            && (callExpression->arguments.size() == 1 || callExpression->arguments.size() == 2)
+            && llvm::none_of(callExpression->arguments, [](auto arg) { return arg == SyntaxKind::SpreadElement; }))
+        {
+            auto classType = dyn_cast_or_null<mlir_ts::ClassType>(evaluate(callExpr.as<PropertyAccessExpression>()->expression, genContext));
+            auto className = classType ? classType.getName().getValue() : StringRef();
+            if (className.starts_with("TypedArray<") || className.starts_with("ConvertingTypedArray<"))
+            {
+                auto sourceType = evaluate(callExpression->arguments.front(), genContext);
+                if (sourceType && !isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType>(sourceType))
+                {
+                    NodeFactory nf(NodeFactoryFlags::None);
+                    auto placed = [&](Expression call) {
+                        call->pos = callExpression->pos;
+                        call->_end = callExpression->_end;
+                        return call;
+                    };
+                    NodeArray<Expression> items;
+                    items.push_back(placed(nf.createCallExpression(
+                        nf.createPropertyAccessExpression(nf.createIdentifier(S("Array")), nf.createIdentifier(S("from"))), undefined,
+                        callExpression->arguments)));
+                    return mlirGen(placed(nf.createCallExpression(callExpr, callExpression->typeArguments, items)).as<CallExpression>(),
+                                   genContext);
+                }
+            }
+        }
+
         // `Array.from(x, f)` is `Array.from(x).map(f)`: map's parameters give f's their types (the default library's
         // from takes one argument, and an arrow given to it untyped was "can't find type by name: TGenParam_x").
         // `Array.from({ length: n })` is n elements, each undefined: an object of a length and no iterator is no
