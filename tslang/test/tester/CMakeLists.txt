@@ -13179,7 +13179,7 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # array the index of its element replaces (#2757), and the functions and arrays read out of an `any` as others
     foreach(sanitize_test sanitize/leaks_any_arrays sanitize/leaks_object_literal_boxes sanitize/leaks_block_text_captured tests/00value_held_over_call tests/00index_replaces_array tests/00any_array_as_tuples tests/00function_shape_as_any
             tests/00rest_tuple_as_rest_array tests/00block_captured_two_deep tests/00union_member_of_two_kinds tests/00block_shadows_file_variable
-            tests/00class_reads_const_text)
+            tests/00class_reads_const_text tests/00object_seen_as_narrower tests/00any_array_only_read)
         get_filename_component(sanitize_name ${sanitize_test} NAME)
         add_test(NAME test-compile-rc-sanitize-address-${sanitize_name}
                  COMMAND ${CMAKE_COMMAND}
@@ -13192,6 +13192,17 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
                          -P "${CMAKE_CURRENT_SOURCE_DIR}/sanitize-address.cmake")
         set_tests_properties(test-compile-rc-sanitize-address-${sanitize_name} PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
     endforeach()
+    # ...and an object given as a type of fewer fields under own too (#2764)
+    add_test(NAME test-compile-own-sanitize-address-object_seen_as_narrower
+             COMMAND ${CMAKE_COMMAND}
+                     "-DTSLANG=$<TARGET_FILE:tslang>"
+                     "-DSOURCE=${PROJECT_SOURCE_DIR}/test/tester/tests/00object_seen_as_narrower.ts"
+                     "-DMODEL=own"
+                     "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/sanitize-address-own-object_seen_as_narrower"
+                     "-DGC_LIB=${TEST_GC_LIBDIR}"
+                     "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/sanitize-address.cmake")
+    set_tests_properties(test-compile-own-sanitize-address-object_seen_as_narrower PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
     # what LeakSanitizer found given back by nothing (a bigint made a string, an array builtin's receiver made from a
     # constant array, a tag's strings, an array given to a union parameter): each given back now
     foreach(sanitize_model rc own)
@@ -14036,13 +14047,13 @@ endforeach()
 # tuple as a rest array (#2745); a block's variable two functions deep (#2746), members of a union told apart by a field of two
 # values (#2748-#2750), a yield given nothing (#2752), and an `any` read as an object without a field (#2753) or as tuples (#2754)
 foreach(given_test 00const_named_function_type 00block_captured_two_deep 00switch_member_of_two_kinds 00union_member_of_two_kinds
-        00generator_sent_undefined 00union_member_chosen_at_run_time 00block_shadows_file_variable 00class_reads_const_text)
+        00generator_sent_undefined 00union_member_chosen_at_run_time 00block_shadows_file_variable 00class_reads_const_text 00object_seen_as_narrower)
 foreach(mm gc rc none own)
     tslang_add_test(NAME test-jit-${given_test}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${given_test}.ts")
     tslang_add_test(NAME test-compile-${given_test}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${given_test}.ts")
 endforeach()
 endforeach()
-foreach(given_test 00function_shape_as_any 00rest_tuple_as_rest_array 00any_without_optional_field 00any_array_as_tuples 00index_replaces_array 00value_held_over_call)
+foreach(given_test 00function_shape_as_any 00rest_tuple_as_rest_array 00any_without_optional_field 00any_array_as_tuples 00index_replaces_array 00value_held_over_call 00any_array_only_read)
 foreach(mm gc rc none)
     tslang_add_test(NAME test-jit-${given_test}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${given_test}.ts")
     tslang_add_test(NAME test-compile-${given_test}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${given_test}.ts")

@@ -308,6 +308,7 @@ class OwnershipRoutineLogic
         auto instanceValue = rewriter.create<LLVM::LoadOp>(loc, th.getPtrType(), entryBlock->getArgument(0));
         emitIfLastReference(instanceValue, [&]() {
             releaseFields(objectType.getStorageType(), instanceValue, /*nullReleased=*/false, borrowed);
+            emitRestOfObject(objectType.getStorageType(), instanceValue, REST_RELEASE);
             emitFreeBlock(instanceValue);
         });
 
@@ -315,6 +316,209 @@ class OwnershipRoutineLogic
 
         dropDebugLocations(funcOp);
         return name;
+    }
+
+    // === The rest of an object (#2764) ===
+    //
+    // An object given as a type of fewer fields (`return { f() { return k; } }` as `{ f(): number }`) is the same
+    // block, released and shared by the routines of the type it is seen as, which know nothing of its other fields:
+    // what those held leaked. So a block of an object that owns something ends with the address of a routine of the type
+    // it was made as, and the first half of its header (a string's length, 0 in other blocks) says where that address
+    // is. A release that sees fewer fields than that calls the routine for the fields past its own.
+    //
+    // `void tsrest_<type>(ptr object, i32 from, i32 what)`: releases (REST_RELEASE) or shares (REST_SHARE) each
+    // field at or past the offset `from`.
+    static constexpr int32_t REST_RELEASE = 0;
+    static constexpr int32_t REST_SHARE = 1;
+
+    // The record with one more pointer after its fields: that pointer's offset is where the fields end. Null when the
+    // record is of another shape.
+    LLVM::LLVMStructType getRecordWithRest(mlir::Type recordType)
+    {
+        TypeHelper th(rewriter);
+        TypeConverterHelper tch(typeConverter);
+        auto structType = dyn_cast<LLVM::LLVMStructType>(tch.convertType(recordType));
+        if (!structType || structType.isOpaque() || structType.getBody().size() != getFieldTypes(recordType).size())
+        {
+            return {};
+        }
+
+        llvm::SmallVector<mlir::Type> fields(structType.getBody().begin(), structType.getBody().end());
+        fields.push_back(th.getPtrType());
+        return LLVM::LLVMStructType::getLiteral(rewriter.getContext(), fields, structType.isPacked());
+    }
+
+    // The block of an object made as this record: the record, then the address of its rest routine - past the record's tail
+    // padding, which a copy of the whole record writes too (wasm32's `{ id: number, name: string }`: 8, 4 and 4 bytes)
+    LLVM::LLVMStructType getBlockWithRest(mlir::Type recordType)
+    {
+        TypeHelper th(rewriter);
+        TypeConverterHelper tch(typeConverter);
+        return LLVM::LLVMStructType::getLiteral(rewriter.getContext(), {tch.convertType(recordType), th.getPtrType()});
+    }
+
+    // the offset of a field, or for one index 1 past a record the record's size, as `intType`
+    mlir::Value emitOffsetOf(mlir::Location loc, mlir::Type intType, LLVM::LLVMStructType recordType, ArrayRef<LLVM::GEPArg> indices)
+    {
+        TypeHelper th(rewriter);
+        auto null = rewriter.create<LLVM::ZeroOp>(loc, th.getPtrType());
+        auto field = rewriter.create<LLVM::GEPOp>(loc, th.getPtrType(), recordType, null, indices);
+        return rewriter.create<LLVM::PtrToIntOp>(loc, intType, field);
+    }
+
+    // whether an object made as this record needs a rest routine: some field of it owns something
+    bool hasRest(mlir::Type recordType)
+    {
+        return compileOptions.tracksOwnership() && getRecordWithRest(recordType) &&
+               llvm::any_of(getFieldTypes(recordType), [&](mlir::Type fieldType) {
+                   auto refType = dyn_cast<mlir_ts::RefType>(fieldType);
+                   return refType ? isa<mlir_ts::TupleType>(refType.getElementType()) : ownsHeapMemory(fieldType);
+               });
+    }
+
+    std::string getOrCreateRestRoutine(mlir::Type recordType, ArrayRef<int32_t> borrowed)
+    {
+        std::stringstream nameStream;
+        nameStream << "tsrest_" << MLIRHelper::hashOfType(recordType);
+        for (auto index : borrowed)
+        {
+            nameStream << "_" << index;
+        }
+
+        auto name = nameStream.str();
+        auto parentModule = op->getParentOfType<ModuleOp>();
+        if (LLVMGlobalsIndex::lookupOwnSymbolAs<LLVM::LLVMFuncOp>(compileOptions, parentModule, name))
+        {
+            return name;
+        }
+
+        TypeHelper th(rewriter);
+        auto loc = op->getLoc();
+
+        OpBuilder::InsertionGuard insertGuard(rewriter);
+        rewriter.setInsertionPointToStart(parentModule.getBody());
+
+        auto i32Type = th.getI32Type();
+        auto funcOp = LLVMGlobalsIndex::createSymbol<LLVM::LLVMFuncOp>(
+            compileOptions, rewriter, loc, name, th.getFunctionType(th.getVoidType(), {th.getPtrType(), i32Type, i32Type}),
+            LLVM::Linkage::Internal);
+
+        auto *entryBlock = funcOp.addEntryBlock(rewriter);
+        rewriter.setInsertionPointToStart(entryBlock);
+
+        auto object = entryBlock->getArgument(0);
+        auto from = entryBlock->getArgument(1);
+        auto isWhat = [&](int32_t what) {
+            return rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, entryBlock->getArgument(2),
+                                                 rewriter.create<LLVM::ConstantOp>(loc, i32Type, rewriter.getI32IntegerAttr(what)));
+        };
+
+        emitIfTrueBlock(isWhat(REST_RELEASE), [&]() { releaseFields(recordType, object, /*nullReleased=*/false, borrowed, from); });
+        if (sharesBlocks())
+        {
+            emitIfTrueBlock(isWhat(REST_SHARE), [&]() { shareFields(recordType, object, from); });
+        }
+
+        rewriter.create<LLVM::ReturnOp>(loc, ValueRange{});
+
+        dropDebugLocations(funcOp);
+        return name;
+    }
+
+    // `then` for the field `index` when it is at or past `from`, or always when there is no `from`
+    void emitIfFieldFrom(mlir::Type recordType, int32_t index, mlir::Value from, llvm::function_ref<void()> then)
+    {
+        if (!from)
+        {
+            then();
+            return;
+        }
+
+        auto loc = op->getLoc();
+        auto offset = emitOffsetOf(loc, from.getType(), getRecordWithRest(recordType), {0, index});
+        emitIfTrueBlock(rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::uge, offset, from), then);
+    }
+
+    // the size of the block of an object made as `recordType`, with its rest routine's address
+    mlir::Value emitSizeWithRest(mlir::Type recordType, mlir::Type llvmIndexType)
+    {
+        return emitOffsetOf(op->getLoc(), llvmIndexType, getBlockWithRest(recordType), {1});
+    }
+
+    // puts the rest routine into a new block of emitSizeWithRest bytes
+    void emitStoreRest(mlir::Type recordType, mlir::Value object, ArrayRef<int32_t> borrowed)
+    {
+        TypeHelper th(rewriter);
+        auto loc = op->getLoc();
+        auto routineName = getOrCreateRestRoutine(recordType, borrowed);
+        auto blockType = getBlockWithRest(recordType);
+
+        auto restPtr = rewriter.create<LLVM::GEPOp>(loc, th.getPtrType(), blockType, object, ArrayRef<LLVM::GEPArg>{0, 1});
+        rewriter.create<LLVM::StoreOp>(loc, rewriter.create<LLVM::AddressOfOp>(loc, th.getPtrType(), routineName), restPtr);
+
+        LLVMCodeHelperBase ch(op, rewriter, typeConverter, compileOptions);
+        rewriter.create<LLVM::StoreOp>(loc, emitOffsetOf(loc, th.getI32Type(), blockType, {0, 1}),
+                                       ch.getStringLengthPtr(loc, object));
+    }
+
+    // releases or shares the fields `object` has past those of `seenType`, the record it is seen as
+    void emitRestOfObject(mlir::Type seenType, mlir::Value object, int32_t what)
+    {
+        auto withRest = getRecordWithRest(seenType);
+        if (!withRest)
+        {
+            return;
+        }
+
+        TypeHelper th(rewriter);
+        auto loc = op->getLoc();
+        auto i32Type = th.getI32Type();
+
+        LLVMCodeHelperBase ch(op, rewriter, typeConverter, compileOptions);
+        auto restAt = rewriter.create<LLVM::LoadOp>(loc, i32Type, ch.getStringLengthPtr(loc, object));
+        auto seenEnd = emitOffsetOf(loc, i32Type, withRest, {0, static_cast<int32_t>(withRest.getBody().size() - 1)});
+        emitIfTrueBlock(rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::ugt, restAt, seenEnd), [&]() {
+            rewriter.create<LLVM::CallOp>(
+                loc, TypeRange{}, FlatSymbolRefAttr::get(rewriter.getContext(), getOrCreateCallRestHelper()),
+                ValueRange{object, restAt, seenEnd,
+                           rewriter.create<LLVM::ConstantOp>(loc, i32Type, rewriter.getI32IntegerAttr(what))});
+        });
+    }
+
+    // `void __tslang_call_rest(ptr object, i32 restAt, i32 from, i32 what)`: calls the rest routine the block has at
+    // `restAt`. Never inlined: LLVM guessed the routine called, and put a comparison and a body for each into every
+    // object's release - 9% of a loop that releases objects with no rest at all
+    std::string getOrCreateCallRestHelper()
+    {
+        const char *helperName = "__tslang_call_rest";
+        auto parentModule = op->getParentOfType<ModuleOp>();
+        if (LLVMGlobalsIndex::lookupOwnSymbolAs<LLVM::LLVMFuncOp>(compileOptions, parentModule, helperName))
+        {
+            return helperName;
+        }
+
+        TypeHelper th(rewriter);
+        auto loc = op->getLoc();
+        auto i32Type = th.getI32Type();
+
+        OpBuilder::InsertionGuard insertGuard(rewriter);
+        rewriter.setInsertionPointToStart(parentModule.getBody());
+        auto helper = LLVMGlobalsIndex::createSymbol<LLVM::LLVMFuncOp>(
+            compileOptions, rewriter, loc, helperName,
+            th.getFunctionType(th.getVoidType(), {th.getPtrType(), i32Type, i32Type, i32Type}), LLVM::Linkage::Internal);
+        helper.setPassthroughAttr(rewriter.getStrArrayAttr({"noinline", "cold"}));
+
+        auto *entryBlock = helper.addEntryBlock(rewriter);
+        rewriter.setInsertionPointToStart(entryBlock);
+        auto object = entryBlock->getArgument(0);
+        auto restPtr = rewriter.create<LLVM::GEPOp>(loc, th.getPtrType(), th.getI8Type(), object, ValueRange{entryBlock->getArgument(1)});
+        auto routine = rewriter.create<LLVM::LoadOp>(loc, th.getPtrType(), restPtr);
+        rewriter.create<LLVM::CallOp>(loc, th.getFunctionType(th.getVoidType(), {th.getPtrType(), i32Type, i32Type}),
+                                      ValueRange{routine, object, entryBlock->getArgument(2), entryBlock->getArgument(3)});
+        rewriter.create<LLVM::ReturnOp>(loc, ValueRange{});
+
+        dropDebugLocations(helper);
+        return helperName;
     }
 
     // Symbol name of the retain routine for `type`, generating it if needed. Empty when the
@@ -2218,8 +2422,9 @@ class OwnershipRoutineLogic
     // Releases each field a record-shaped value owns. `basePtr` addresses the record itself. With
     // `nullReleased`, each field released is then zeroed. `left` names fields a borrowing record's box
     // does not own (own spec 32): their values are someone else's.
+    // With `from`, only the fields at or past that offset (the rest of an object).
     void releaseFields(mlir::Type recordType, mlir::Value basePtr, bool nullReleased = false,
-                       ArrayRef<int32_t> left = {})
+                       ArrayRef<int32_t> left = {}, mlir::Value from = {})
     {
         TypeHelper th(rewriter);
         TypeConverterHelper tch(typeConverter);
@@ -2285,16 +2490,18 @@ class OwnershipRoutineLogic
                 continue;
             }
 
-            auto fieldPtr = rewriter.create<LLVM::GEPOp>(loc, th.getPtrType(), llvmRecordType, basePtr,
-                                                         ArrayRef<LLVM::GEPArg>{0, (int32_t)index});
-            rewriter.create<LLVM::CallOp>(loc, TypeRange{},
-                                          FlatSymbolRefAttr::get(rewriter.getContext(), routineName),
-                                          ValueRange{fieldPtr});
-            if (nullReleased)
-            {
-                auto llvmFieldType = tch.convertType(fieldType);
-                rewriter.create<LLVM::StoreOp>(loc, rewriter.create<LLVM::ZeroOp>(loc, llvmFieldType), fieldPtr);
-            }
+            emitIfFieldFrom(recordType, static_cast<int32_t>(index), from, [&]() {
+                auto fieldPtr = rewriter.create<LLVM::GEPOp>(loc, th.getPtrType(), llvmRecordType, basePtr,
+                                                             ArrayRef<LLVM::GEPArg>{0, (int32_t)index});
+                rewriter.create<LLVM::CallOp>(loc, TypeRange{},
+                                              FlatSymbolRefAttr::get(rewriter.getContext(), routineName),
+                                              ValueRange{fieldPtr});
+                if (nullReleased)
+                {
+                    auto llvmFieldType = tch.convertType(fieldType);
+                    rewriter.create<LLVM::StoreOp>(loc, rewriter.create<LLVM::ZeroOp>(loc, llvmFieldType), fieldPtr);
+                }
+            });
         }
     }
 
@@ -2896,6 +3103,7 @@ class OwnershipRoutineLogic
                 else
                 {
                     releaseFields(storageType, instanceValue);
+                    emitRestOfObject(storageType, instanceValue, REST_RELEASE);
                 }
                 // under own, an object WeakRefs still refer to stays as a tombstone (spec 84)
                 if (compileOptions.memoryModel == MemoryModelOwn && isa<mlir_ts::ClassType>(type))
@@ -3505,7 +3713,7 @@ class OwnershipRoutineLogic
     // The fields of a record-shaped value, `basePtr` addressing the record. Every field the release
     // routine would visit, and the ones it leaves to an owner elsewhere too: marking more than
     // another thread can reach costs atomic counts, marking less costs a race.
-    void shareFields(mlir::Type recordType, mlir::Value basePtr)
+    void shareFields(mlir::Type recordType, mlir::Value basePtr, mlir::Value from = {})
     {
         TypeHelper th(rewriter);
         TypeConverterHelper tch(typeConverter);
@@ -3534,10 +3742,12 @@ class OwnershipRoutineLogic
                 continue;
             }
 
-            auto fieldPtr = rewriter.create<LLVM::GEPOp>(loc, th.getPtrType(), llvmRecordType, basePtr,
-                                                         ArrayRef<LLVM::GEPArg>{0, (int32_t)index});
-            rewriter.create<LLVM::CallOp>(loc, TypeRange{}, FlatSymbolRefAttr::get(rewriter.getContext(), routineName),
-                                          ValueRange{fieldPtr});
+            emitIfFieldFrom(recordType, static_cast<int32_t>(index), from, [&]() {
+                auto fieldPtr = rewriter.create<LLVM::GEPOp>(loc, th.getPtrType(), llvmRecordType, basePtr,
+                                                             ArrayRef<LLVM::GEPArg>{0, (int32_t)index});
+                rewriter.create<LLVM::CallOp>(loc, TypeRange{}, FlatSymbolRefAttr::get(rewriter.getContext(), routineName),
+                                              ValueRange{fieldPtr});
+            });
         }
     }
 
@@ -3606,7 +3816,13 @@ class OwnershipRoutineLogic
                                                              : cast<mlir_ts::ObjectType>(type).getStorageType();
 
             auto instanceValue = rewriter.create<LLVM::LoadOp>(loc, ptrTy, slotPtr);
-            emitMarkBlockShared(instanceValue, [&]() { shareFields(storageType, instanceValue); });
+            emitMarkBlockShared(instanceValue, [&]() {
+                shareFields(storageType, instanceValue);
+                if (isa<mlir_ts::ObjectType>(type))
+                {
+                    emitRestOfObject(storageType, instanceValue, REST_SHARE);
+                }
+            });
             return;
         }
 
