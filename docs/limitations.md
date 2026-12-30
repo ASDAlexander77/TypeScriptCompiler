@@ -30,6 +30,7 @@ integer (`s32`), not a `number`:
 | `function f(a = 1) { return a; }  f(2.5)` | `2.5` | `2`, no warning |
 | `let a = 100000; a * a` | `10000000000` | `1410065408` |
 | `let a = 1, z = 0; a %= z; a` | `NaN` | `0`: an integer can't hold `NaN` |
+| `parseInt("x")` | `NaN` | `0`, no warning: it gives an integer, so `isNaN(parseInt(s))` is never true. `Number(s)` and `parseFloat(s)` give `NaN` |
 | `class X { a = 1 }` given to `interface I { a: number }` | works | compile error 20433 |
 
 Write the type and all of them give Node's result: `let s: number = 0`, `{ n: number }`, `a: number = 1`,
@@ -78,6 +79,8 @@ Write the type and all of them give Node's result: `let s: number = 0`, `{ n: nu
   => Shape`): error 20341. Write the type, `const m: { sq: new (n: number) => Shape } = { sq: Square }`.
 - **There are no prototypes.** `Object.getPrototypeOf`, `Object.create(proto)`, and adding methods to
   `Array.prototype` are compile errors.
+- **A key that `{ ... } as T` leaves out is there all the same**, unless it is optional: `{} as Record<"a" | "b", number>` prints as
+  `{"a":0,"b":0}`, and `"a" in o` is true. It is `0`, `""`, `false` or `null`. Use `Partial<T>`, or a `Map`, for keys that may be missing.
 - **An object has the keys of its type.** A new key on `{ a: 1 }` held as `any` throws a `TypeError`. For keys
   known only at run time use `Record<string, T>`, `Map`, or an empty `{}` typed `any`.
 - `Object.keys` follows the order of the declared type, not the order the literal was written in.
