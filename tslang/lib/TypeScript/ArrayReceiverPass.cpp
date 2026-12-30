@@ -33,11 +33,9 @@ class ArrayReceiverPass : public mlir::PassWrapper<ArrayReceiverPass, mlir::Oper
   public:
     MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(ArrayReceiverPass)
 
-    explicit ArrayReceiverPass(bool isRefCounted) : isRefCounted(isRefCounted)
-    {
-    }
+    ArrayReceiverPass() = default;
 
-    ArrayReceiverPass(const ArrayReceiverPass &other) : PassWrapper(other), isRefCounted(other.isRefCounted)
+    ArrayReceiverPass(const ArrayReceiverPass &other) : PassWrapper(other)
     {
     }
 
@@ -357,6 +355,8 @@ class ArrayReceiverPass : public mlir::PassWrapper<ArrayReceiverPass, mlir::Oper
         return mlir::isa_and_nonnull<mlir_ts::PropertyRefOp>(placeOp);
     }
 
+    // (Under rc the arguments may let go of its last other reference: OwnedReturnConsumptionPass holds what is read before
+    // a call or a store that may write its place.)
     void takeReadArray(mlir::Operation *read, mlir::Operation *change)
     {
         kept.insert(read);
@@ -366,23 +366,13 @@ class ArrayReceiverPass : public mlir::PassWrapper<ArrayReceiverPass, mlir::Oper
         mlir::OpBuilder builder(read);
         builder.setInsertionPointAfter(read);
         mlir::Value array = builder.create<mlir_ts::LoadOp>(loc, arrayType, place);
-        // held while the arguments are made, which may let go of the last other reference
-        if (isRefCounted)
-        {
-            builder.create<mlir_ts::RetainOp>(loc, array);
-        }
-
+        // (its slot made at the change, so that the array is used after the arguments: that is what is held, to the change)
         builder.setInsertionPoint(change);
         auto variable = builder.create<mlir_ts::VariableOp>(loc, place.getType(), array, builder.getBoolAttr(false), builder.getIndexAttr(0));
+        variable->setAttr(ARRAY_RECEIVER_ATTR_NAME, builder.getUnitAttr());
         change->setOperand(0, variable.getReference());
-        if (isRefCounted)
-        {
-            builder.setInsertionPointAfter(change);
-            builder.create<mlir_ts::ReleaseOp>(loc, array);
-        }
     }
 
-    bool isRefCounted;
     llvm::SmallVector<Write> writes;
     llvm::DenseMap<mlir::Operation *, Uses> usesOfFunction;
     llvm::SmallPtrSet<mlir::Operation *, 4> kept;
@@ -391,7 +381,7 @@ class ArrayReceiverPass : public mlir::PassWrapper<ArrayReceiverPass, mlir::Oper
 
 } // namespace
 
-std::unique_ptr<mlir::Pass> mlir_ts::createArrayReceiverPass(bool isRefCounted)
+std::unique_ptr<mlir::Pass> mlir_ts::createArrayReceiverPass()
 {
-    return std::make_unique<ArrayReceiverPass>(isRefCounted);
+    return std::make_unique<ArrayReceiverPass>();
 }

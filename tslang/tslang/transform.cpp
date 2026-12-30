@@ -245,7 +245,7 @@ int runMLIRPasses(mlir::MLIRContext &context, llvm::SourceMgr &sourceMgr, mlir::
     bool isLoweringToLLVM = emitAction >= Action::DumpMLIRLLVM;
 
     // `a.push(f())` where `f` writes `a` (not under own: MLIRGen marks none)
-    pm.addPass(mlir::typescript::createArrayReceiverPass(compileOptions.isRefCounted()));
+    pm.addPass(mlir::typescript::createArrayReceiverPass());
 
     // Before anything is lowered, and in every memory model: the ops it removes erase on the
     // way to LLVM under `gc` and `none` anyway, so doing this here keeps the IR the same shape

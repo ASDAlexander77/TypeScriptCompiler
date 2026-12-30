@@ -35,7 +35,7 @@ std::unique_ptr<mlir::Pass> createRelocateConstantPass();
 std::unique_ptr<mlir::Pass> createStringAppendBuilderPass(bool growsUnique = false);
 /// Before it, -mm=gc: which of the module's variables keep their buffer from one call to the next (TEXT_MARK_ATTR_NAME)
 // `a.push(f())` changes the array read before `f` is called (#2731)
-std::unique_ptr<mlir::Pass> createArrayReceiverPass(bool isRefCounted);
+std::unique_ptr<mlir::Pass> createArrayReceiverPass();
 std::unique_ptr<mlir::Pass> createTextMarksPass(bool isClosed = false);
 
 /// Checks that a slot which takes a reference gives it back on every path out of the function,
