@@ -11960,8 +11960,8 @@ add_test(NAME test-jit-cache-warnings
                  "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/jit-cache-warnings"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/jit-cache-warnings.cmake")
 # What a file imports, changed, taken away or first there, and own's files compiled again in the order of their imports
-# (#2627, #2629-#2631, #2822: jit-cache-imports.cmake).
-foreach(case direct undeclared appeared deferred export-equals)
+# (#2627, #2629-#2631, #2822, #2824: jit-cache-imports.cmake).
+foreach(case direct undeclared appeared deferred export-equals key-order)
     add_test(NAME test-jit-cache-imports-${case}
              COMMAND ${CMAKE_COMMAND}
                      "-DTSLANG=$<TARGET_FILE:tslang>"
@@ -14107,6 +14107,11 @@ foreach(mode jit compile)
     endif()
     tslang_add_test(NAME test-${mode}-00any_given_to_nullable_own-own COMMAND test-runner ${mode_flag} -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_given_to_nullable_own.ts")
 endforeach()
+# the fields of a mapped type in the order its keys were written in (#2824), and such a type as an object under own (#2825)
+foreach(mm gc rc own none)
+    tslang_add_test(NAME test-jit-00mapped_type_key_order-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00mapped_type_key_order.ts")
+    tslang_add_test(NAME test-compile-00mapped_type_key_order-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00mapped_type_key_order.ts")
+endforeach()
 # try/finally in a file's own code (#2768, #2776), a null given to a wider union (#2779), stores at a step (#2770), a variable a
 # closure assigns and narrows (#2771, #2772, #2778), and arrays of texts and of several kinds given as wider ones (#2769, #2774, #2777)
 foreach(round_test 00try_finally_at_top 00null_in_wider_union 00steps_marked)
@@ -15371,6 +15376,19 @@ foreach(returned_record_mm "-mm=rc" "-mm=own --own-fallback=count")
                      "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_returned_record_loop.ts")
     set_tests_properties(test-jit-own-fallback-returned-record-loop${returned_record_name}
                          PROPERTIES PASS_REGULAR_EXPRESSION "400018890"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+# ...or a value read out of a parameter (a field, an element, a spread, a string beside an object, #2825): counted once, by
+# the whole record's retain; looped under rc and the flag
+foreach(param_place_mm "-mm=rc" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" param_place_args "${param_place_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" param_place_name "${param_place_mm}")
+    add_test(NAME test-jit-own-fallback-literal-of-param-place-loop${param_place_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${param_place_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_literal_of_param_place_loop.ts")
+    set_tests_properties(test-jit-own-fallback-literal-of-param-place-loop${param_place_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "450101670"
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
 # -mm=own --own-fallback=count: a parameter a closure captures and that is assigned (in the function, inside the

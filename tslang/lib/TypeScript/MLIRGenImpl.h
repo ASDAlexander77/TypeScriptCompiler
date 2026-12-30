@@ -33860,6 +33860,10 @@ class MLIRGenImpl
 
     mlir::Type ExtractTypes(mlir::Location location, mlir::Type type, mlir::Type extract);
 
+    // a mapped type's fields as an object type, as `{ ... }` is: a reference to the object (`Partial<T>`; it was a value, and
+    // `const q = p` of one a copy, #2197, #2825). Any other type as it is
+    mlir::Type mappedTypeAsObject(mlir::Type type);
+
     mlir::Type RecordType(mlir::Location location, mlir::Type keys, mlir::Type valueType, const GenContext &genContext);
 
     mlir::Type PickTypes(mlir::Type type, mlir::Type keys);

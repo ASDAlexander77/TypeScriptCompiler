@@ -1969,6 +1969,9 @@ class OwnershipInferencePass
     // --own-fallback=count: the retain of an object literal moved into a box that owns its fields, every field holding a
     // parameter's value or a constant - kept, counted, as rc's count of each field
     bool countsLiteralOfParams(mlir::Operation *retain);
+    // `value` is read out of a parameter's place (`p.o`, `p.inner.o`, `p[0]`) which holds it until `retain`: no call and
+    // no store but into the literal `record` between them
+    static bool readOfParamPlaceUntil(mlir::Value value, mlir_ts::VariableOp record, mlir::Operation *retain);
 
     // The named shapes of a second reference to `root` (spec 21.2). False when it is none of them.
     bool reportShapeOfSecondReference(mlir::Operation *op, mlir::Value root, llvm::StringRef name);
@@ -2160,6 +2163,9 @@ class OwnershipInferencePass
         // The counted values of this function: each the unit countedUnitOf gives - the root of a value,
         // or the slot of a local or a parameter whose reads it is - in the order they were found.
         llvm::DenseSet<mlir::Value> countedValues;
+        // the object literals whose whole record's retain is the count of each field (countsLiteralOfParams): a store into
+        // one takes no count of its own
+        llvm::SmallPtrSet<mlir::Operation *, 4> literalsCountedWhole;
         llvm::SmallVector<mlir::Value> countedOrder;
         // the boxes of the borrowing records counted as rc's (countRefusedRecords), and the stores of the fields they
         // borrowed, each given a count after the real run (ownCountedRecords)

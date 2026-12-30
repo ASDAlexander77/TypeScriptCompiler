@@ -169,18 +169,7 @@ namespace mlirgen
         }
         else if (kind == SyntaxKind::MappedType)
         {
-            // an object type as `{ ... }` is: a reference to the object (`Partial<T>`; it was a value, and `const q = p` of
-            // one a copy, #2197). A value still under -mm=own, which moves a returned `{ ...fields }` of one
-            auto type = getMappedType(typeReferenceAST.as<MappedTypeNode>(), genContext);
-            if (auto tupleType = dyn_cast_or_null<mlir_ts::TupleType>(type);
-                tupleType && objectTypesAreReferences && compileOptions.memoryModel != MemoryModelOwn && !tupleType.getFields().empty()
-                && !isIteratorResultShape(tupleType.getFields()) && !hasConstructSignature(tupleType.getFields())
-                && llvm::all_of(tupleType.getFields(), [](auto &field) { return isa_and_nonnull<mlir::StringAttr>(field.id); }))
-            {
-                return getObjectType(type);
-            }
-
-            return type;
+            return mappedTypeAsObject(getMappedType(typeReferenceAST.as<MappedTypeNode>(), genContext));
         }
         else if (kind == SyntaxKind::TemplateLiteralType)
         {
@@ -2025,11 +2014,11 @@ namespace mlirgen
             case EmbeddedType::Extract:
                 return ExtractTypes(location, firstType, secondType);
             case EmbeddedType::Pick:
-                return PickTypes(firstType, secondType);
+                return mappedTypeAsObject(PickTypes(firstType, secondType));
             case EmbeddedType::Omit:
-                return OmitTypes(firstType, secondType);
+                return mappedTypeAsObject(OmitTypes(firstType, secondType));
             case EmbeddedType::Record:
-                return RecordType(location, firstType, secondType, genContext);
+                return mappedTypeAsObject(RecordType(location, firstType, secondType, genContext));
             default:
                 return mlir::Type();
         }
@@ -2185,6 +2174,19 @@ namespace mlirgen
         return resultType;
     }
 
+    mlir::Type MLIRGenImpl::mappedTypeAsObject(mlir::Type type)
+    {
+        auto tupleType = dyn_cast_or_null<mlir_ts::TupleType>(type);
+        if (tupleType && objectTypesAreReferences && !tupleType.getFields().empty()
+            && !isIteratorResultShape(tupleType.getFields()) && !hasConstructSignature(tupleType.getFields())
+            && llvm::all_of(tupleType.getFields(), [](auto &field) { return isa_and_nonnull<mlir::StringAttr>(field.id); }))
+        {
+            return getObjectType(type);
+        }
+
+        return type;
+    }
+
     mlir::Type MLIRGenImpl::RecordType(mlir::Location location, mlir::Type keys, mlir::Type valueType,
                                        const GenContext &genContext)
     {
@@ -2260,7 +2262,7 @@ namespace mlirgen
             SmallVector<mlir::Type> pickedTypes;
             for (auto subType : unionType)
             {
-                pickedTypes.push_back(PickTypes(subType, keys));
+                pickedTypes.push_back(mappedTypeAsObject(PickTypes(subType, keys)));
             }
 
             return getUnionType(pickedTypes);
@@ -2287,7 +2289,7 @@ namespace mlirgen
 
             if (auto unionType = dyn_cast<mlir_ts::UnionType>(keys))
             {
-                for (auto keyType : unionType.getTypes())
+                for (auto keyType : membersAsWritten(unionType))
                 {
                     pickTypesProcessKey(keyType);
                 }

@@ -1,5 +1,10 @@
 # What's new
 
+- **The fields of a `Record`, `Partial`, `Pick`, `Omit` or `{ [k in K]: T }` are in the order the keys were written in** (#2824):
+  `const r: Record<"on" | "off", number> = { on: 1, off: 2 }` was `{"off":2,"on":1}` to `JSON.stringify`, `Object.keys` and `for...in`.
+- **Under `-mm=own` such a type is an object, as every other object type is** (#2825): a write to one by a closure or by a key was lost
+  with no error, and one to a parameter was refused. The same without the default library in every model. `--own-fallback=count` takes
+  an object literal of values read out of a parameter (`{ ...todo }`, `{ a: h.inner }`), which it refused.
 - **A field made `null` or `undefined` in an object literal is of the type the object is given to** (#2818): `const node = { v, next:
   null }; this.head = node` made a copy, so a list built that way lost its elements, and `const st = { user: null }; login(st)`
   left `st.user` null.
