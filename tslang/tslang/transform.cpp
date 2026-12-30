@@ -25,6 +25,7 @@
 #include "TypeScript/Pass/MemAllocFixPass.h"
 #include "TypeScript/Pass/AliasPass.h"
 #include "TypeScript/Pass/FunctionAdaptersPass.h"
+#include "TypeScript/Pass/HeldBasesPass.h"
 
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/BuiltinOps.h"
@@ -2275,6 +2276,12 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
         if (compileOptions.isWasm && *ol != llvm::OptimizationLevel::O0)
         {
             mpm.addPass(llvm::createModuleToFunctionPassAdaptor(WasmFunctionDataAccessPass()));
+        }
+
+        // the collector finds an array a loop reads by a pointer into it, which the code generator may not keep (#2735)
+        if (compileOptions.memoryModel == MemoryModelGC && *ol != llvm::OptimizationLevel::O0)
+        {
+            mpm.addPass(llvm::createModuleToFunctionPassAdaptor(ts::HeldBasesPass()));
         }
 
 #ifdef SAVE_VIA_PASS

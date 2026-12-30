@@ -47,7 +47,12 @@
 - That equality holds between the files of a program and across shared libraries too (#2723): a function kept by a library's `on(f)` is found by its `off(f)`.
 - **A text made longer by a callback is grown in place**: `words.reduce((s, x) => s + x, "")` copied the text at each step where the program had other callbacks of the
   same type; 40,000 words took 2 seconds and take 2 milliseconds (#2689).
-- **A text appended to a module's variable by a function called in a loop grows where it is under `-mm=gc`** (#2722): `function add(x) { log += x; }`, 60,000 calls: 767 ms, now 0.8. Each call copied the text. A field, a static field and an exported variable still do (#2732).
+- **A text appended to a module's variable by a function called in a loop grows where it is under `-mm=gc`** (#2722): `function add(x) { log += x; }`, 60,000 calls: 767 ms, now 0.8. Each call copied the text.
+- **So does one appended to a field, a static field or an exported variable, and one appended to in a `try`** (#2732): `this.out += x`, `C.log += x`, `try { s += f() } catch {}`,
+  60,000 appends: 1026, 985 and 758 ms, now under 1.5. A class or a variable another module of the program reads still copies, and a field an interface or `any` reads.
+- **`a.push(f())` where `f` gives `a` another array puts the item into the array read before the call**, as JavaScript does (#2731): it went into the new one. So do `unshift` and
+  `splice`, of a variable, a field and a captured variable. Not under `-mm=own`, where the old array is gone by then.
+- **An array whose last use is a loop that reads it at `a[i % n]` is not freed while the loop runs** (#2735): under `-mm=gc` with `--opt` such a loop could read freed memory and crash.
 - **`-mm=rc`: a value read out of a variable that a later part of the expression replaces** (#2730): `log += f()` where `f` writes `log`, `s + (s = g())`, `[s, f()]`. The value read was freed.
 - **The length of an array or a text is 64 bits wide in arithmetic on wasm32** (#2725): `a.length * 1000000000` and `a.length + i` wrapped at 32 bits there.
 - **A text joined with a condition is grown in place** (#2708): `s += (s ? "," : "") + x`, `s = s ? s + "," + x : x`, `if (s) s += ","`, `g = g + x` of a module's

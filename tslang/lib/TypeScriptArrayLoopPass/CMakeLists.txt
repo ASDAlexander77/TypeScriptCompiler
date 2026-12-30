@@ -28,6 +28,7 @@ add_llvm_library(TypeScriptArrayLoopPass
   FastReductionsPass.cpp
   FunctionAdaptersPass.cpp
   GrownTextPass.cpp
+  HeldBasesPass.cpp
   HeldObjectLoadsPass.cpp
   InstanceOfPass.cpp
   IntegerRemainderPass.cpp
