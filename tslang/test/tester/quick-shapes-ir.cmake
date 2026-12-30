@@ -92,6 +92,8 @@ foreach(mm ${MODELS})
         string(SUBSTRING "${ir}" ${begin} -1 body)
         string(FIND "${body}" "\n}" end)
         string(SUBSTRING "${body}" 0 ${end} body)
+        # (no call in the program: it keeps an array's pointer to the end of a loop for the collector, HeldBasesPass)
+        string(REGEX REPLACE "\n[^\n]*@llvm[.]fake[.]use[^\n]*" "" body "${body}")
 
         if(rule STREQUAL "must" AND NOT body MATCHES "${pattern}")
             string(APPEND failures "-mm=${mm}${where}: ${name} has no ${pattern}\n")
