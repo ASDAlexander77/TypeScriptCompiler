@@ -4430,7 +4430,7 @@ class OwnedReturnConsumptionPass
                 }
 
                 auto castOp = mlir::dyn_cast<mlir_ts::CastOp>(definingOp);
-                auto loadOp = castOp && mlir::isa<mlir_ts::AnyType>(castOp.getIn().getType())
+                auto loadOp = castOp && mlir::isa<mlir_ts::AnyType, mlir_ts::UnknownType>(castOp.getIn().getType())
                                   ? castOp.getIn().getDefiningOp<mlir_ts::LoadOp>()
                                   : mlir_ts::LoadOp();
                 return loadOp && mlir::isa_and_nonnull<mlir_ts::ParamOp, mlir_ts::VariableOp>(loadOp.getReference().getDefiningOp());

@@ -268,6 +268,21 @@ namespace mlirgen
                                      && (info.isExternal || info.isImport || !sourceFile || namesAssignedByFunctions().contains(info.variableName)));
     }
 
+    // a module's `const` no other module reads, stored once (writtenOnceGlobals). Not a block's, which is a global in the
+    // discovery pass only, and not a `using`, released at its scope's end
+    void MLIRGenImpl::noteWrittenOnce(const VariableDeclarationInfo &info, const GenContext &genContext)
+    {
+        if (info.varClass.declaredConst && !info.isExport && !info.isImport && !info.isExternal
+            && !info.varClass.isUsing && !genContext.parentBlockContext)
+        {
+            writtenOnceGlobals.insert(info.fullName);
+        }
+        else
+        {
+            writtenOnceGlobals.erase(info.fullName);
+        }
+    }
+
     mlir::LogicalResult MLIRGenImpl::registerVariableDeclaration(mlir::Location location, VariableDeclarationDOM::TypePtr variableDeclaration, struct VariableDeclarationInfo &variableDeclarationInfo, bool showWarnings, const GenContext &genContext)
     {
         if (variableDeclarationInfo.deleted)
@@ -308,7 +323,8 @@ namespace mlirgen
                 builder.create<mlir_ts::DebugVariableOp>(namedLoc, variableDeclarationInfo.initial);
             }
         }
-        else if (noteAssignedByCalls(variableDeclaration, variableDeclarationInfo); variableDeclarationInfo.isFullName)
+        else if (noteAssignedByCalls(variableDeclaration, variableDeclarationInfo),
+                 noteWrittenOnce(variableDeclarationInfo, genContext); variableDeclarationInfo.isFullName)
         {
             fullNameGlobalsMap.insert(variableDeclarationInfo.fullName, variableDeclaration);
             if (auto *unit = recordingImportUnit())
@@ -4074,6 +4090,8 @@ namespace mlirgen
             // every function's locals too, and declared them to importers as `@dllimport` globals
             // in a `.f_<function>` namespace, which no library defines.
             auto itemVarClass = varClass;
+            itemVarClass.declaredConst = genContext.rootStatementWasConst
+                || (variableDeclarationListAST->flags & NodeFlags::Const) == NodeFlags::Const;
             // A root's statements held back into its entry function are still the module's
             // (rootStatementsFuncOp): `export const k = 5` beside top-level code was not exported,
             // and the importer of the library could not resolve k (#448).

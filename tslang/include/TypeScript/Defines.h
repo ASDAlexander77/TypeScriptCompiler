@@ -449,6 +449,9 @@
 // source's that holds it, or -1 for an optional member the source lacks. The cast then gives the
 // value a vtable built from its own one, kept once per content (CastOpLowering).
 #define INTERFACE_VTABLE_MAP_ATTR_NAME "__vtable_map"
+// ...and the function that gives the vtable of the object the value holds, null when it is not known: the target has a
+// member the value's own interface does not name (`s as T` of a `T extends S`, #2789)
+#define INTERFACE_HELD_VTABLE_ATTR_NAME "__held_vtable"
 // An interface `v?: T` field's slot is the field's offset from `this`, or -1 when absent. A class
 // stores its `v?: T` as optional<T> - {T, flag}, value first - and its slot carries this bit on top
 // of the offset: an access then reads the flag (false is undefined), and a write sets it.

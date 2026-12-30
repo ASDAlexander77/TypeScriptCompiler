@@ -820,7 +820,7 @@ namespace own_inference
         // of it is kept - the box stays its owner's. (The cast of a box holding `{ code: 7 }`, an s32 field, is one cast
         // for each layout it may hold: each a read so, it was "a second reference" - TSLANG 211)
         if (auto castOp = mlir::dyn_cast<mlir_ts::CastOp>(user);
-            castOp && castOp.getIn() == value && mlir::isa<mlir_ts::AnyType>(value.getType())
+            castOp && castOp.getIn() == value && mlir::isa<mlir_ts::AnyType, mlir_ts::UnknownType>(value.getType())
             && mlir::isa<mlir_ts::TupleType>(castOp.getType()) && !own_facts::ownsHeap(castOp.getLoc(), castOp.getType()))
         {
             return true;
@@ -935,7 +935,7 @@ namespace own_inference
         // an `any` cast back borrows). Taken for a move, the box's release went and nothing released the cast: each box
         // leaked, and the closure it held with it.
         if (auto castOp = mlir::dyn_cast<mlir_ts::CastOp>(user);
-            castOp && castOp.getIn() == value && mlir::isa<mlir_ts::AnyType>(value.getType()) &&
+            castOp && castOp.getIn() == value && mlir::isa<mlir_ts::AnyType, mlir_ts::UnknownType>(value.getType()) &&
             !mlir::isa<mlir_ts::AnyType, mlir_ts::UnknownType>(castOp.getType()))
         {
             auto result = castOp.getResult();

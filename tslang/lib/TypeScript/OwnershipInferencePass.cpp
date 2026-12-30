@@ -1767,7 +1767,7 @@ namespace own_inference
                 };
                 auto stored = storedValue(castOp.getResult());
                 auto *def = rootOf(castOp.getIn()).getDefiningOp();
-                if (stored && !mlir::isa<mlir_ts::AnyType>(castOp.getIn().getType()) && def &&
+                if (stored && !mlir::isa<mlir_ts::AnyType, mlir_ts::UnknownType>(castOp.getIn().getType()) && def &&
                     isFresh(rootOf(castOp.getIn())) && !def->hasAttr(OWNED_RESULT_NAMED_ATTR_NAME) &&
                     llvm::none_of(def->getUsers(), [](mlir::Operation *user) { return mlir::isa<mlir_ts::VariableOp>(user); }) &&
                     reporting())

@@ -61,6 +61,7 @@
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSet.h"
+#include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/StringSaver.h"
 #include "llvm/Support/MemoryBuffer.h"
@@ -6176,6 +6177,7 @@ class MLIRGenImpl
     }
 
     void noteAssignedByCalls(VariableDeclarationDOM::TypePtr variable, const VariableDeclarationInfo &info);
+    void noteWrittenOnce(const VariableDeclarationInfo &info, const GenContext &genContext);
     mlir::LogicalResult registerVariableDeclaration(mlir::Location location, VariableDeclarationDOM::TypePtr variableDeclaration, struct VariableDeclarationInfo &variableDeclarationInfo, bool showWarnings, const GenContext &genContext);
 
     void takeOwnershipOfLocal(mlir::Location location, struct VariableDeclarationInfo &variableDeclarationInfo, const GenContext &genContext);
@@ -6767,7 +6769,38 @@ class MLIRGenImpl
         auto to = stringOrNumber(destType);
         return (from != StringOrNumber::Neither && to != StringOrNumber::Neither && from != to)
                || isStringLiteralMismatch(valueType, destType) || isUnionMemberMismatch(valueType, destType)
+               || isUnionOfOtherPrimitives(valueType, destType)
                || isObjectToStringMismatch(valueType, destType) || isPrimitiveToLiteralUnionMismatch(valueType, destType);
+    }
+
+    // A `number | null` given to a string, a `string | undefined` to a number (#2788): however it was narrowed, no member of
+    // it is one. A `string | number` given to either is left to the run-time conversion (isUnionMemberMismatch)
+    bool isUnionOfOtherPrimitives(mlir::Type valueType, mlir::Type destType)
+    {
+        if (!isa<mlir_ts::UnionType, mlir_ts::OptionalType>(valueType))
+        {
+            return false;
+        }
+
+        auto kindsOf = [&](mlir::Type type, llvm::SmallVectorImpl<StringOrNumber> &kinds) {
+            llvm::SmallVector<mlir::Type> members;
+            unionMembersOf(type, members);
+            for (auto member : members)
+            {
+                if (isa<mlir_ts::NullType, mlir_ts::UndefinedType>(member))
+                {
+                    continue;
+                }
+
+                kinds.push_back(stringOrNumber(member));
+            }
+
+            return !kinds.empty() && !llvm::is_contained(kinds, StringOrNumber::Neither);
+        };
+        llvm::SmallVector<StringOrNumber> given;
+        llvm::SmallVector<StringOrNumber> allowed;
+        return kindsOf(valueType, given) && kindsOf(destType, allowed)
+               && llvm::none_of(given, [&](StringOrNumber kind) { return llvm::is_contained(allowed, kind); });
     }
 
     // a string, a number or a boolean given to a union of literals (`"a" | 0`, `1.25 | 2.1`) that is written as a type:
@@ -7859,11 +7892,7 @@ class MLIRGenImpl
                 for (auto sharedType : sharedTypes)
                 {
                     auto type = mth.stripLiteralType(sharedType);
-                    // a string, and a union of one with data nothing owns (`number | string`), is copied
-                    // rather than given a second owner (own_facts::isCopyableValue)
-                    if (!type || mlir::isa<mlir_ts::NamedGenericType, mlir_ts::StringType, mlir_ts::AnyType, mlir_ts::UnknownType>(type) ||
-                        own_facts::isCopyableValue(type) ||
-                        MLIRTypeHelper::isSharedHandleType(type) || !mth.ownsHeapMemory(location, type))
+                    if (!cannotBeSharedUnderOwn(location, type))
                     {
                         continue;
                     }
@@ -15053,17 +15082,28 @@ class MLIRGenImpl
         return ValueOrLogicalResult(callResult.getResult(0));
     }
 
-    // calls of `filter` whose result is converted already (mlirGenFilterByPredicate)
+    // -mm=own: a value of the type can't be given a second owner (`@sharesElements`, 20773). A string, and a union of
+    // one with data nothing owns (`number | string`), is copied rather than given one (own_facts::isCopyableValue)
+    bool cannotBeSharedUnderOwn(mlir::Location location, mlir::Type type)
+    {
+        type = type ? mth.stripLiteralType(type) : type;
+        return type && !mlir::isa<mlir_ts::NamedGenericType, mlir_ts::StringType, mlir_ts::AnyType, mlir_ts::UnknownType>(type)
+            && !own_facts::isCopyableValue(type) && !MLIRTypeHelper::isSharedHandleType(type)
+            && mth.ownsHeapMemory(location, type);
+    }
+
+    // calls of `filter`, `find` and `findLast` whose result is converted already (mlirGenFilterByPredicate)
     llvm::DenseSet<const void *> narrowedFilterCalls;
 
     // `xs.filter(isString)`, isString a type predicate, is an array of what the predicate says, as TypeScript's overload
-    // has it (#1607): `xs.filter(isString).map(v => <string>v)`. No value where the call is not one
+    // has it (#1607): `xs.filter(isString).map(v => <string>v)`. And what `find` and `findLast` give is one or undefined
+    // (#2787). No value where the call is not one
     std::optional<ValueOrLogicalResult> mlirGenFilterByPredicate(CallExpression callExpression, const GenContext &genContext)
     {
         auto callee = callExpression->expression;
         if (callee != SyntaxKind::PropertyAccessExpression || callExpression->arguments.size() != 1
             || callExpression->typeArguments.size() > 0
-            || MLIRHelper::getName(callee.as<PropertyAccessExpression>()->name) != "filter"
+            || !llvm::is_contained({"filter", "find", "findLast"}, MLIRHelper::getName(callee.as<PropertyAccessExpression>()->name))
             || narrowedFilterCalls.contains(callExpression.operator->()))
         {
             return std::nullopt;
@@ -15104,9 +15144,13 @@ class MLIRGenImpl
             return std::nullopt;
         }
 
+        auto isFilter = MLIRHelper::getName(callee.as<PropertyAccessExpression>()->name) == "filter";
+
         // -mm=own: an element that owns something can't be handed on twice, and neither can one of an iterator (without the
-        // default library `filter` gives one, whose `map` borrows it): left as it was, of the array's own type
-        if (compileOptions.memoryModel == MemoryModelOwn)
+        // default library `filter` gives one, whose `map` borrows it): left as it was, of the array's own type.
+        // (`filter` is refused for such elements, `@sharesElements`: said here, before what is done with its result is refused
+        // for a member that the array's own type lacks, #2783)
+        if (isFilter && compileOptions.memoryModel == MemoryModelOwn)
         {
             auto isPlain = [&](mlir::Type type) {
                 type = mth.stripLiteralType(type);
@@ -15115,12 +15159,23 @@ class MLIRGenImpl
             auto elementType = mth.stripOptionalType(arrayType.getElementType());
             auto unionType = dyn_cast<mlir_ts::UnionType>(elementType);
             auto plain = unionType ? llvm::all_of(unionType.getTypes(), isPlain) : isPlain(elementType);
+            auto isRefused = !plain && cannotBeSharedUnderOwn(loc(callExpression), arrayType.getElementType());
             narrowedFilterCalls.insert(callExpression.operator->());
-            auto givesArray = plain && isa_and_nonnull<mlir_ts::ArrayType>(evaluate(callExpression.as<Expression>(), genContext));
+            auto givesArray = (plain || isRefused) && isa_and_nonnull<mlir_ts::ArrayType>(evaluate(callExpression.as<Expression>(), genContext));
             narrowedFilterCalls.erase(callExpression.operator->());
             if (!givesArray)
             {
                 return std::nullopt;
+            }
+
+            if (isRefused)
+            {
+                // (checkCannotShare says the same of a call that is not typed by its predicate)
+                auto elementName = to_print(mth.stripLiteralType(arrayType.getElementType()));
+                emitError(loc(callExpression)) << TSLANG_CODE(20773) << "'filter' would give an element of type '" << elementName
+                                               << "' a second owner, which -mm=own cannot do; hold the elements as 'Shared<"
+                                               << elementName << ">'";
+                return ValueOrLogicalResult(mlir::failure());
             }
         }
 
@@ -15131,6 +15186,19 @@ class MLIRGenImpl
             return made;
         };
         GenContext narrowedGenContext(genContext);
+        if (!isFilter)
+        {
+            // (the call's own value, taken for what the predicate says of it)
+            narrowedGenContext.typeAliasMap.insert(
+                {".FILTER_S", isa<mlir_ts::OptionalType>(predicateType) ? predicateType : mlir_ts::OptionalType::get(predicateType)});
+            auto foundType = nf.createTypeReferenceNode(nf.createIdentifier(S(".FILTER_S")).as<Node>()).as<TypeNode>();
+            auto found = placed(nf.createAsExpression(callExpression, foundType));
+            narrowedFilterCalls.insert(callExpression.operator->());
+            auto result = mlirGen(found.as<Expression>(), narrowedGenContext);
+            narrowedFilterCalls.erase(callExpression.operator->());
+            return result;
+        }
+
         narrowedGenContext.typeAliasMap.insert({".FILTER_S", predicateType});
         NodeArray<ParameterDeclaration> parameters;
         parameters.push_back(placed(nf.createParameterDeclaration(undefined, undefined, placed(nf.createIdentifier(S("v"))))));
@@ -24185,9 +24253,14 @@ class MLIRGenImpl
         mlir::Type interfaceType;
         mlir::Type resultType;
         mlir::Location location;
+        // `i as T`, T with a member that `i`'s interface does not name (#2789): the function gives the vtable of a T that
+        // the object has, null when the object is no T or not known: `if (__is_held<T0>(i)) return __held_vtable<T0, T>(i);`
+        mlir::Type viewedAs;
     };
 
     SmallVector<HeldObjectCall> heldObjectCalls;
+    mlir::FlatSymbolRefAttr heldObjectFunction(HeldObjectCall call);
+    ValueOrLogicalResult mlirGenHeldVTable(mlir::Location location, CallExpression callExpression, const GenContext &genContext);
     // what interface values are made of, and the casts of one interface to another: what an `i` can hold
     SmallVector<std::pair<InterfaceInfo::TypePtr, mlir::Type>> heldObjectTypes;
     SmallVector<std::pair<InterfaceInfo::TypePtr, InterfaceInfo::TypePtr>> interfaceCasts;
@@ -33189,6 +33262,12 @@ class MLIRGenImpl
         return inGlobal && compileOptions.tracksOwnership() && !compileOptions.isRefCounted();
     }
 
+    // the module's own `const` variables by their full names, exported and imported ones left out
+    // (registerVariableDeclaration, copyOtherGlobalsObjectUnderOwn)
+    llvm::StringSet<> writtenOnceGlobals;
+    // the elements of an array or an object literal are being generated, not a call's arguments in one
+    bool castsLiteralElements = false;
+
     // MLIRGenImpl::cast: under -mm=own, in a global's initializer, the object read out of another global that may be
     // assigned again is copied into a block of its own (with the "Cloned object is used" warning); null otherwise
     // (anywhere, given as an interface: the cast that copied it before - `var c: A.Counter = <A.Counter>A.counterObj` of a
@@ -33212,6 +33291,14 @@ class MLIRGenImpl
         }
 
         auto globalOp = theModule.lookupSymbol<mlir_ts::GlobalOp>(addressOfOp.getGlobalNameAttr());
+        // (a `const` beside top-level code is no constant of the module, but it is stored once: as immortal, #2790. By its
+        // name: a function that reads it is generated before the global is. An element of a literal takes its copy: own
+        // cannot hold a borrow there)
+        if (!castsLiteralElements && writtenOnceGlobals.contains(addressOfOp.getGlobalName()))
+        {
+            return mlir::Value();
+        }
+
         if (globalOp && globalOp.getConstant() && !globalOp->hasAttr("export") && !globalOp->hasAttr("import"))
         {
             return mlir::Value();
@@ -33419,12 +33506,17 @@ class MLIRGenImpl
     // whether a `from` can be made a `to`, tried in a module of its own with nothing said
     bool castCompiles(mlir::Location location, mlir::Type from, mlir::Type to, const GenContext &genContext);
 
+    std::optional<ValueOrLogicalResult> castUnionWithFunctionToItsMember(mlir::Location location, mlir::Type type, mlir::Value value,
+                                                                         mlir_ts::UnionType unionType, const GenContext &genContext);
+
     // one or several of a union's members asked of it, when another of its members can't be made one (#2394)
     std::optional<ValueOrLogicalResult> castUnionToItsMembers(mlir::Location location, mlir::Type type, mlir::Value value,
                                                               const GenContext &genContext);
 
     // throws a TypeError where a value of `type` is wanted
     ValueOrLogicalResult mlirGenThrowTypeError(mlir::Location location, mlir::Type type, StringRef message, const GenContext &genContext);
+
+    mlir::LogicalResult verifyFunctionsAreNoText(mlir::Location location, mlir::Type type, mlir_ts::UnionType unionType);
 
     ValueOrLogicalResult castFromUnion(mlir::Location location, mlir::Type type, mlir::Value value, const GenContext &genContext);
     // the union casts whose helper is being made: the same one met again in it (its `return t` not narrowed, a

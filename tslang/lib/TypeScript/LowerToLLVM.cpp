@@ -1152,7 +1152,7 @@ class ReleaseOpLowering : public TsLlvmPattern<mlir_ts::ReleaseOp>
             {
                 orl.emitReleaseArrayShallow(arrayType, transformed.getReference());
             }
-            else if (isa<mlir_ts::AnyType>(op.getReference().getType()) && op->hasAttr(OWN_SHALLOW_RELEASE_ATTR_NAME))
+            else if (isa<mlir_ts::AnyType, mlir_ts::UnknownType>(op.getReference().getType()) && op->hasAttr(OWN_SHALLOW_RELEASE_ATTR_NAME))
             {
                 // an `any` box that only borrowed what it holds (-mm=own's classifyBorrowingBoxes)
                 orl.emitReleaseAnyShallow(transformed.getReference());
@@ -1321,7 +1321,7 @@ class ReleaseSlotOpLowering : public TsLlvmPattern<mlir_ts::ReleaseSlotOp>
                 }
 
                 // a local `any` box that only borrowed what it holds (classifyBorrowingBoxes)
-                if (isa<mlir_ts::AnyType>(elementType) && op->hasAttr(OWN_SHALLOW_RELEASE_ATTR_NAME))
+                if (isa<mlir_ts::AnyType, mlir_ts::UnknownType>(elementType) && op->hasAttr(OWN_SHALLOW_RELEASE_ATTR_NAME))
                 {
                     TypeHelper th(rewriter);
                     auto box = rewriter.create<LLVM::LoadOp>(op->getLoc(), th.getPtrType(), transformed.getSlot());
@@ -2322,7 +2322,7 @@ class StringCopyOpLowering : public TsLlvmPattern<mlir_ts::StringCopyOp>
 
         // An `any` box: a new box of the same bytes. A payload that owns nothing (its descriptor has
         // no release routine) is copied with them; a string payload is copied in turn, as above.
-        if (mlir::isa<mlir_ts::AnyType>(op.getIn().getType()))
+        if (mlir::isa<mlir_ts::AnyType, mlir_ts::UnknownType>(op.getIn().getType()))
         {
             AnyLogic al(op, rewriter, tch, loc, tsLlvmContext->compileOptions);
             TypeDescriptorLogic tdl(rewriter, tch, loc, tsLlvmContext->compileOptions);
@@ -5534,8 +5534,21 @@ struct CastOpLowering : public TsLlvmPattern<mlir_ts::CastOp>
 
         if (auto vtableMap = op->getAttrOfType<mlir::DenseI32ArrayAttr>(INTERFACE_VTABLE_MAP_ATTR_NAME))
         {
-            rewriter.replaceOp(op, remapInterfaceVTable(op, in, vtableMap.asArrayRef(), rewriter, getTypeConverter(),
-                                                        tsLlvmContext->compileOptions));
+            auto remapped = remapInterfaceVTable(op, in, vtableMap.asArrayRef(), rewriter, getTypeConverter(),
+                                                 tsLlvmContext->compileOptions);
+            // the vtable of the object it holds, where that is known: the value's own lacks a member (#2789)
+            if (auto heldVTable = op->getAttrOfType<mlir::FlatSymbolRefAttr>(INTERFACE_HELD_VTABLE_ATTR_NAME))
+            {
+                auto ptrType = LLVM::LLVMPointerType::get(rewriter.getContext());
+                mlir::Value held = rewriter.create<LLVM::CallOp>(loc, TypeRange{ptrType}, heldVTable, ValueRange{in}).getResult();
+                mlir::Value nullPtr = rewriter.create<LLVM::ZeroOp>(loc, ptrType);
+                mlir::Value isKnown = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::ne, held, nullPtr);
+                mlir::Value own = rewriter.create<LLVM::ExtractValueOp>(loc, remapped, ArrayRef<int64_t>{DATA_VALUE_INDEX});
+                mlir::Value vtable = rewriter.create<LLVM::SelectOp>(loc, isKnown, held, own);
+                remapped = rewriter.create<LLVM::InsertValueOp>(loc, remapped, vtable, ArrayRef<int64_t>{DATA_VALUE_INDEX});
+            }
+
+            rewriter.replaceOp(op, remapped);
             return success();
         }
 

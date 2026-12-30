@@ -307,6 +307,16 @@ struct TypeScriptInlinerInterface : public mlir::DialectInlinerInterface
     // Analysis Hooks
     //===--------------------------------------------------------------------===//
 
+    // more operations than a copy for each call is worth, what was inlined into it counted
+    static bool isLongFunction(mlir_ts::FuncOp funcOp)
+    {
+        constexpr auto mostCopied = 400;
+        auto count = 0;
+        return funcOp.walk([&](mlir::Operation *) {
+            return ++count > mostCopied ? mlir::WalkResult::interrupt() : mlir::WalkResult::advance();
+        }).wasInterrupted();
+    }
+
     /// All call operations within TypeScript(but recursive) can be inlined.
     // TODO: find out how to prevent recursive calls in better way
     // TODO: something happening when inlining class methods
@@ -327,6 +337,13 @@ struct TypeScriptInlinerInterface : public mlir::DialectInlinerInterface
                              // (and what the GPU's copy drops the calls of, in a program with kernels:
                              // mlirGenArrayIndexCheck. Elsewhere inlined here, which a loop's vectorizing needs)
                              callableFunc->hasAttr(GPU_DROPS_CALLS_ATTR_NAME)))
+        {
+            return false;
+        }
+
+        // a copy of a long function for each call: functions that each call the one before twice doubled the code at every
+        // level, 2^n of it (#2792). LLVM's inliner, which weighs what a copy costs, decides for these
+        if (auto callableFunc = dyn_cast<mlir_ts::FuncOp>(callable); wouldBeCloned && callableFunc && isLongFunction(callableFunc))
         {
             return false;
         }
