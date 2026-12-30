@@ -425,7 +425,8 @@ namespace mlirgen
                 // a launch, and a call on the CPU, give it the typed array's view (mlirGenTypedArrayView)
                 if (auto typedElement = typedArrayElementType(type);
                     typedElement && (MLIRHelper::hasDecorator(parametersContextAST, "kernel") ||
-                                     MLIRHelper::hasDecorator(parametersContextAST, "gpu")))
+                                     MLIRHelper::hasDecorator(parametersContextAST, "gpu") ||
+                                     MLIRHelper::hasDecorator(parametersContextAST, "npu")))
                 {
                     // a Uint8ClampedArray is a u8[] there whose writes are clamped (mlirGenClampedWrite)
                     if (isClampedTypedArray(type))
@@ -443,7 +444,8 @@ namespace mlirgen
                 if (auto arrayType = dyn_cast_or_null<mlir_ts::ArrayType>(type);
                     arrayType && isa<mlir_ts::ObjectType>(arrayType.getElementType()) &&
                     (MLIRHelper::hasDecorator(parametersContextAST, "kernel") ||
-                     MLIRHelper::hasDecorator(parametersContextAST, "gpu")))
+                     MLIRHelper::hasDecorator(parametersContextAST, "gpu") ||
+                     MLIRHelper::hasDecorator(parametersContextAST, "npu")))
                 {
                     if (auto valueTuple = gpuValueTupleOf(arrayType.getElementType());
                         valueTuple != arrayType.getElementType())

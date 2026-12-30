@@ -1935,9 +1935,11 @@ class MLIRGenImpl
         blockFunctions.push_back(std::move(blockFunctionNames));
         auto endBlockFunctions = llvm::make_scope_exit([&]() { blockFunctions.pop_back(); });
 
-        // NPU calls one after another (npuLaunch, npuRun, npuMatMul whose arguments are names and numbers): a group,
-        // which the runtime runs as one graph (NpuRuntime.c's npuGroupRun)
-        auto npuGroups = npuGroupsOf(blockAST->statements, skipStatements);
+        // NPU calls one after another (npuLaunch, an @npu function, npuRun, npuMatMul whose arguments are names and
+        // numbers): a group, which the runtime runs as one graph (NpuRuntime.c's npuGroupRun)
+        // (not in a kernel, where a call of an @npu function is a plain one)
+        auto inKernel = genContext.funcOp && genContext.funcOp->hasAttr("tslang.gpu_kernel");
+        auto npuGroups = inKernel ? std::map<int, int>() : npuGroupsOf(blockAST->statements, skipStatements);
         auto npuGroupLast = -1;
         auto statementIndex = -1;
 
@@ -2023,7 +2025,8 @@ class MLIRGenImpl
         return mlir::success();
     }
 
-    // an NPU call a group may keep for later (NpuRuntime.c's groups): npuLaunch, npuRun or npuMatMul as a statement,
+    // an NPU call a group may keep for later (NpuRuntime.c's groups): npuLaunch, a call of an @npu function (which is
+    // npuLaunch's), npuRun or npuMatMul as a statement,
     // its arguments names, numbers, `x.length`, arrays of them, npuMatMul's options and npuRun's arrow - nothing a
     // call before it must have run for (a read of its result), nor what may throw before it is kept
     bool isNpuGroupable(Statement statement)
@@ -2046,7 +2049,7 @@ class MLIRGenImpl
         }
 
         auto name = MLIRHelper::getName(callExpression->expression.as<Identifier>());
-        if (name != "npuLaunch" && name != "npuRun" && name != "npuMatMul")
+        if (name != "npuLaunch" && name != "npuRun" && name != "npuMatMul" && !npuLaunchedFunctions.count(name))
         {
             return false;
         }
@@ -8124,7 +8127,7 @@ class MLIRGenImpl
             }
 
             auto decoratorName = MLIRHelper::getName(callExpression->expression.as<Node>());
-            if (decoratorName != "kernel" && decoratorName != "gpu")
+            if (decoratorName != "kernel" && decoratorName != "gpu" && decoratorName != "npu")
             {
                 continue;
             }
@@ -8233,8 +8236,9 @@ class MLIRGenImpl
             }
 
             // a GPU kernel (prototype): `gpuLaunch(kernel, n, ...args)` runs it on n GPU threads (tslang/gpu.cpp);
-            // and one that a call launches: `f(n, ...args)` is `gpuLaunch(f, n, ...args)` (mlirGen(CallExpression))
-            if (name == "kernel" || name == "gpu")
+            // and one that a call launches: `f(n, ...args)` is `gpuLaunch(f, n, ...args)`, or npuLaunch's for an @npu
+            // function (mlirGen(CallExpression))
+            if (name == "kernel" || name == "gpu" || name == "npu")
             {
                 addAttr("tslang.gpu_kernel", mlir::UnitAttr::get(builder.getContext()));
                 // `@kernel({ block: [16, 16] })`: its block's shape
@@ -37156,8 +37160,10 @@ class MLIRGenImpl
     // the program's @gpu functions, by name: a call of one is a launch (mlirGen(CallExpression)). Found in the source
     // before anything is generated (mlirGenSourceFile), as a call may come before the function it calls.
     std::set<std::string> gpuLaunchedFunctions;
-    // and its @kernel functions: a call of one on the CPU gives a typed array its view (mlirGen(CallExpression)),
-    // as the T[] its declaration says (a kernel may come after the call)
+    // its @npu functions: a call of one is npuLaunch's
+    std::set<std::string> npuLaunchedFunctions;
+    // and its @kernel functions (the @npu ones too): a call of one on the CPU gives a typed array its view
+    // (mlirGen(CallExpression)), as the T[] its declaration says (a kernel may come after the call)
     std::map<std::string, FunctionDeclaration> gpuKernelFunctions;
     // the module's top-level functions with bodies: npuLaunch's kernels inline their calls (mlirGenNpuLaunch)
     std::map<std::string, FunctionDeclaration> moduleFunctionDeclarations;

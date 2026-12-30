@@ -908,3 +908,4 @@ In the text, `…` stands for the parts of the message made at compile time (nam
 | 20898 | warning | C would call this function with its own text, which is no 'string' (it has no length): declare the parameter 'Ref<char>', and make a string of it with '<string>' | MLIRGenImpl.h |
 | 20899 | warning | the C function may put its own text in this variable, which is no 'string' (it has no length): declare the variable 'Ref<char>' and the parameter 'Ref<Ref<char>>' | MLIRGenImpl.h |
 | 20900 | error | the function can end without a 'return', which gives undefined, and its type '…' does not include undefined: add a 'return' or a 'throw' at its end, or '\| undefined' to the type | MLIRGenFunctions.cpp |
+| 20901 | error | '…' is marked @gpu and @npu, so a call does not say which runs it: mark it @kernel, and call gpuLaunch or npuLaunch | MLIRGenExpressions.cpp |

@@ -184,11 +184,28 @@ function main() {
 }
 ```
 
+A function marked `@npu` runs on it by being called, as an `@gpu` one does on the GPU: `n` elements, one graph.
+
+```typescript
+@npu
+function blend(i: int, a: f16[], b: f16[], out: f16[], scale: number) {
+    out[i] = a[i] > 0 ? a[i] * scale + b[i] : b[i];
+}
+
+function main() {
+    const a: f16[] = [1, -2, 3];
+    const b: f16[] = [4, 5, 6];
+    const out: f16[] = [0, 0, 0];
+    blend(3, a, b, out, 1.5);
+    console.log(out); // [ 5.5, 5, 10.5 ]
+}
+```
+
 What runs on the NPU:
 
 - **Graphs of operations** (`npuRun`): matrix products, batches of many matrices, convolutions, pooling,
   normalizations, attention, reshapes, transposes, slices and element-wise math. Calls one after another become one graph.
-- **Element-wise kernels** (`npuLaunch`): an `@kernel` becomes one graph. Its `if`s become selects, and its loops and
+- **Element-wise kernels** (`@npu`, or `npuLaunch` of a `@kernel`): each becomes one graph. Its `if`s become selects, and its loops and
   the functions it calls are inlined. It may read its neighbours (`x[i - 1]`), use its index as a value
   (`i % w`), and gather through index arrays (`x[idx[i] + k]`).
 - **Data that stays on the NPU:** `NpuArray` keeps a model's weights in the NPU's memory, and `npuWrite` updates a part.

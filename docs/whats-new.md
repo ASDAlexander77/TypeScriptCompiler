@@ -1,5 +1,7 @@
 # What's new
 
+- **`@npu`: a function that a call launches on the NPU**, as `@gpu` does on the GPU: `blend(n, a, b, out, 1.5)` is
+  `npuLaunch(blend, n, a, b, out, 1.5)` ([npu.md](npu.md#launching-by-calling-npu)).
 - `-mm=rc` and `-mm=own`: **an object given as a type of fewer fields gives back all it holds** (#2764): `function mk(k): { f():
   number } { return { f() { return k; } }; }` leaked what `f` captured at each call, and `{ a, b }` returned as `{ a }` its `b`.
 - `-mm=rc`: `(a as number[]).length` and `(a as number[])[i]` of an `any` no longer count the array up and down at each read (#2766).
