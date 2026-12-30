@@ -11,11 +11,6 @@ internals.ts                    # inline_asm with x86 instructions
 00stdcall_winapi.ts             # calls the Windows API (GetCurrentProcessId): the host has none of it
 00cppvtable_hidden_return.ts    # a @cpp class returning a struct needs the MSVC or a 64-bit Itanium ABI (excluded on i686 too)
 fetch.ts                        # (default library) fetch(): the host has no network, so the request throws
-websocket.ts                    # (default library) WebSocket: a client of Windows and Linux, the host has no sockets
-fetch_handles.ts                # (default library) counts the handles of a Windows process
-fetch_session.ts                # (default library) fetch(): needs the test server of the library and a network
-fetch_bytes.ts                  # (default library) fetch(): as fetch_session.ts
-fetch_timeout.ts                # (default library) fetch(): as fetch_session.ts
 json.ts none                    # (default library) builds a 100000-character string a character at a time: -mm=none frees none of the ~5 GB, more than a wasm memory holds
 00weak_field.ts rc              # @weak fields are an error under rc by design (own spec 93), as WeakRef is
 regexp_property_escapes.ts wasm32,wasm64 # (default library) \p{...}: the host matches with JavaScript's RegExp over the text's bytes, which has no property escapes for UTF-8
