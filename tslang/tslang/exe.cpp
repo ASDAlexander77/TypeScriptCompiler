@@ -1432,6 +1432,13 @@ int linkBinary(const char *argv0, const LinkRequest &request, CompileOptions &co
         }
     }
 
+    // ELF: the libraries it loads find the one list of adapted functions by its name (TypeScriptAsyncRuntime/
+    // FunctionAdapters.inc)
+    if (!win && !wasm && !shared && isTslangLibNeeded && compileOptions.importsSharedLibrary)
+    {
+        args.push_back("-Wl,--export-dynamic-symbol=__tslang_adapter_chains");
+    }
+
     if (isTslangLibNeeded)
     {
         if (useMimalloc && win)

@@ -2610,14 +2610,18 @@ def TypeScript_StringConcatOp : TypeScript_Op<"StringConcat"> {
 // A part that is the buffer itself (`s += s`) is copied from where the buffer is after it grew.
 def TypeScript_StringAppendOp : TypeScript_Op<"StringAppend"> {
   let arguments = (ins TypeScript_Ref:$slot, TypeScript_Ref:$lengthSlot, TypeScript_Ref:$capacitySlot,
-                       Variadic<TypeScript_String>:$parts, UnitAttr:$releaseOld, UnitAttr:$retainNew);
+                       Variadic<TypeScript_String>:$parts, UnitAttr:$releaseOld, UnitAttr:$retainNew,
+                       OptionalAttr<FlatSymbolRefAttr>:$mark);
 }
 
 // The builder's buffer about to be seen by others (StringAppendBuilderPass, before a read of the variable that may
 // keep it): its capacity back to 0, and when the spare room is more than 4096 bytes and more than a quarter
 // of the text's length, the buffer first shrunk to its text (MemoryRealloc), the slot given where it is now.
+// With a mark (TEXT_MARK_ATTR_NAME) nobody has seen the buffer yet: it is left as it is, for the next append of
+// another function.
 def TypeScript_StringAppendResetOp : TypeScript_Op<"StringAppendReset"> {
-  let arguments = (ins TypeScript_Ref:$slot, TypeScript_Ref:$lengthSlot, TypeScript_Ref:$capacitySlot);
+  let arguments = (ins TypeScript_Ref:$slot, TypeScript_Ref:$lengthSlot, TypeScript_Ref:$capacitySlot,
+                       OptionalAttr<FlatSymbolRefAttr>:$mark);
 }
 
 // A copy of a string: a new block holding the same text, null when `in` is null (or, for an

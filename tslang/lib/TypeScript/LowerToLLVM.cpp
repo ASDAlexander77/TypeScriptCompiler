@@ -1940,6 +1940,24 @@ class StringConcatOpLowering : public TsLlvmPattern<mlir_ts::StringConcatOp>
 // are the builder's two hidden variables; the capacity is 0 while the buffer is not the builder's - it is then
 // copied into one that is. The old value goes only after every part is copied: a part may be that very text
 // (`s += s`), read from where the buffer is now.
+// The size of a marked variable's buffer (TEXT_MARK_ATTR_NAME) that needs `needed` bytes: rounded up to a quarter of its
+// highest bit. The size is the same for every length it has room for, so the text's length tells how large its buffer is.
+static mlir::Value markedTextSize(mlir::Location loc, mlir::Value needed, ConversionPatternRewriter &rewriter)
+{
+    auto type = mlir::cast<mlir::IntegerType>(needed.getType());
+    auto constant = [&](int64_t value) -> mlir::Value {
+        return rewriter.create<LLVM::ConstantOp>(loc, type, rewriter.getIntegerAttr(type, value));
+    };
+    mlir::Value leading = rewriter.create<LLVM::CountLeadingZerosOp>(loc, type, needed, false);
+    mlir::Value top = rewriter.create<LLVM::LShrOp>(loc, constant(static_cast<int64_t>(1) << (type.getWidth() - 2)), leading);
+    // a quarter of the highest bit, and 32 bytes at least
+    mlir::Value quarter = rewriter.create<LLVM::LShrOp>(loc, top, constant(1));
+    mlir::Value isMore = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::ugt, quarter, constant(32));
+    mlir::Value step = rewriter.create<LLVM::SelectOp>(loc, isMore, quarter, constant(32));
+    mlir::Value up = rewriter.create<LLVM::AddOp>(loc, needed, rewriter.create<LLVM::SubOp>(loc, step, constant(1)));
+    return rewriter.create<LLVM::AndOp>(loc, up, rewriter.create<LLVM::SubOp>(loc, constant(0), step));
+}
+
 class StringAppendOpLowering : public TsLlvmPattern<mlir_ts::StringAppendOp>
 {
   public:
@@ -2049,6 +2067,39 @@ class StringAppendOpLowering : public TsLlvmPattern<mlir_ts::StringAppendOp>
         auto buffer = clh.conditionalBlocksLowering(
             TypeRange(bufferTypes), fresh,
             [&](OpBuilder &, Location) -> ValueRange {
+                // the module's variable: its buffer when nobody else has seen it, else one with room
+                if (op.getMark())
+                {
+                    mlir::Value mark = rewriter.create<LLVM::AddressOfOp>(loc, i8PtrTy, *op.getMark());
+                    mlir::Value none = rewriter.create<LLVM::ZeroOp>(loc, i8PtrTy);
+                    mlir::Value marked = rewriter.create<LLVM::AtomicRMWOp>(loc, LLVM::AtomicBinOp::xchg, mark, none,
+                                                                            LLVM::AtomicOrdering::acq_rel);
+                    auto oldText = nullStringAsText(loc, text, rewriter, tch);
+                    mlir::Value oldLength = ch.getStringLength(loc, oldText);
+                    mlir::Value used = add(oldLength, constant(1));
+                    mlir::Value needed = add(used, added);
+                    mlir::Value room = markedTextSize(loc, used, rewriter);
+                    auto isMarked = rewriter.create<LLVM::AndOp>(
+                        loc, rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::ne, text, none),
+                        rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, text, marked));
+                    mlir::Value fits = rewriter.create<LLVM::AndOp>(
+                        loc, isMarked, rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::ule, needed, room));
+                    return clh.conditionalBlocksLowering(
+                        TypeRange(bufferTypes), fits,
+                        [&](OpBuilder &, Location) -> ValueRange {
+                            uniqueValues = {text, oldLength, room, flag(false)};
+                            return ValueRange(uniqueValues);
+                        },
+                        [&](OpBuilder &, Location) -> ValueRange {
+                            // (a new block, the old one left to the collector: another thread may read it)
+                            mlir::Value size = markedTextSize(loc, needed, rewriter);
+                            mlir::Value newBuffer = ch.StringAlloc(size);
+                            ch.MemoryCopy(newBuffer, size, oldText, oldLength);
+                            copiedValues = {newBuffer, oldLength, size, flag(true)};
+                            return ValueRange(copiedValues);
+                        });
+                }
+
                 // not the builder's
                 if (!growsUnique)
                 {
@@ -2184,6 +2235,24 @@ class StringAppendResetOpLowering : public TsLlvmPattern<mlir_ts::StringAppendRe
         auto overQuarter = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::sgt, spare, quarter);
         auto overPage = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::sgt, spare, clh.createIndexConstantOf(llvmIndexType, 4096));
         auto shrink = rewriter.create<LLVM::AndOp>(loc, overQuarter, overPage);
+
+        if (op.getMark())
+        {
+            // given back for the next append, when it has the room a marked one's length tells (capacity 0 has not)
+            mlir::Value hasRoom = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::uge, capacity, markedTextSize(loc, used, rewriter));
+            clh.conditionalBlocksLowering(
+                hasRoom,
+                [&](OpBuilder &, Location) -> ValueRange {
+                    mlir::Value text = rewriter.create<LLVM::LoadOp>(loc, th.getPtrType(), slot);
+                    rewriter.create<LLVM::StoreOp>(loc, text, rewriter.create<LLVM::AddressOfOp>(loc, th.getPtrType(), *op.getMark()));
+                    return ValueRange{};
+                },
+                [&](OpBuilder &, Location) -> ValueRange { return ValueRange{}; });
+
+            rewriter.create<LLVM::StoreOp>(loc, clh.createIndexConstantOf(llvmIndexType, 0), capacitySlot);
+            rewriter.eraseOp(op);
+            return success();
+        }
 
         clh.conditionalBlocksLowering(
             shrink,
@@ -4177,7 +4246,8 @@ struct FuncOpLowering : public TsLlvmPattern<mlir_ts::FuncOp>
                 std::find(skipAttrs.begin(), skipAttrs.end(), name) == skipAttrs.end();
             // (a GPU kernel's block, "x,y,z", which tslang/gpu.cpp reads; the borrowed parameters, which
             // transform.cpp makes captures(address))
-            if (addAttr && (name == DLL_NAME || name == "tslang.gpu_block" || name == BORROWED_PARAMS_ATTR_NAME))
+            if (addAttr && (name == DLL_NAME || name == "tslang.gpu_block" || name == BORROWED_PARAMS_ATTR_NAME ||
+                            name == ADAPTER_FUNCTION_ATTR_NAME))
                 funcAttrs.push_back(ArrayAttr::get(rewriter.getContext(), {name, attr.getValue()}));
             else if (addAttr)
                 funcAttrs.push_back(name);
@@ -12479,48 +12549,34 @@ static void moveComdatsFirst(mlir::ModuleOp m)
 }
 
 // A function given as another function type (its result dropped or widened, fewer parameters than the type has) is an
-// adapter that calls it, and was not equal to it: `handlers.indexOf(f)` did not find `f` (#2714). Where a module compares
-// functions and has adapters, they are compared by what the adapters call, `.same_function(code, this, code, this)`.
-// An adapter another module made is not known here.
+// adapter that calls it, and was not equal to it: `handlers.indexOf(f)` did not find `f` (#2714). A module that compares
+// functions compares them by what the adapters call, `__tslang_same_function(code, this, code, this)`, which
+// FunctionAdaptersPass makes, with the list of the adapters.
 static void addSameFunction(ModuleOp m, mlir::Type intPtrType)
 {
-    struct Adapter
-    {
-        mlir::FlatSymbolRefAttr name;
-        // the function it calls with the same `this`; none: its box holds the function value
-        mlir::FlatSymbolRefAttr callee;
-        // ...which is a pointer to the code alone, not one with a `this`
-        bool holdsPlain;
-    };
-
-    SmallVector<Adapter> adapters;
+    llvm::MapVector<mlir::Attribute, std::pair<mlir_ts::FuncOp, mlir::Attribute>> adapters;
     for (auto funcOp : m.getBody()->getOps<mlir_ts::FuncOp>())
     {
-        auto adapterOf = funcOp->getAttr(ADAPTER_OF_ATTR_NAME);
-        if (!adapterOf)
+        if (auto adapterOf = funcOp->removeAttr(ADAPTER_OF_ATTR_NAME))
         {
-            continue;
-        }
-
-        funcOp->removeAttr(ADAPTER_OF_ATTR_NAME);
-        auto name = mlir::FlatSymbolRefAttr::get(funcOp.getSymNameAttr());
-        if (auto callee = dyn_cast<mlir::StringAttr>(adapterOf))
-        {
-            // (inlined into its adapter and gone, or renamed: nothing here names it to compare it)
-            if (isa_and_nonnull<mlir_ts::FuncOp>(m.lookupSymbol(callee)))
-            {
-                adapters.push_back({name, mlir::FlatSymbolRefAttr::get(callee), false});
-            }
-        }
-        else
-        {
-            adapters.push_back({name, {}, isa<mlir_ts::FunctionType>(cast<mlir::TypeAttr>(adapterOf).getValue())});
+            adapters.insert({funcOp.getSymNameAttr(), {funcOp, adapterOf}});
         }
     }
 
-    if (adapters.empty())
+    for (auto &[name, adapter] : adapters)
     {
-        return;
+        auto [funcOp, adapterOf] = adapter;
+        // an adapter of an adapter is one of what that one calls: the one between may be inlined and gone
+        for (auto next = adapters.find(adapterOf); next != adapters.end(); next = adapters.find(adapterOf))
+        {
+            adapterOf = next->second.second;
+        }
+
+        auto callee = dyn_cast<mlir::StringAttr>(adapterOf);
+        auto holds = callee ? llvm::StringRef()
+                     : isa<mlir_ts::FunctionType>(cast<mlir::TypeAttr>(adapterOf).getValue()) ? llvm::StringRef(ADAPTER_HOLDS_PLAIN)
+                                                                                             : llvm::StringRef(ADAPTER_HOLDS_WITH_THIS);
+        funcOp->setAttr(ADAPTER_FUNCTION_ATTR_NAME, callee ? callee : mlir::StringAttr::get(m.getContext(), holds));
     }
 
     auto isFunction = [](mlir::Type type) {
@@ -12540,134 +12596,10 @@ static void addSameFunction(ModuleOp m, mlir::Type intPtrType)
         return;
     }
 
-    auto loc = mlir::UnknownLoc::get(m.getContext());
     OpBuilder builder(m.getContext());
     builder.setInsertionPointToEnd(m.getBody());
-    auto ptrType = LLVM::LLVMPointerType::get(m.getContext());
-    auto i1Type = builder.getI1Type();
-    auto functionType = LLVM::LLVMStructType::getLiteral(m.getContext(), {intPtrType, intPtrType});
-    auto isEqual = [&](mlir::Value left, mlir::Value right) -> mlir::Value {
-        return builder.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, left, right);
-    };
-    auto addressOf = [&](mlir::FlatSymbolRefAttr name) -> mlir::Value {
-        return builder.create<LLVM::PtrToIntOp>(loc, intPtrType, builder.create<LLVM::AddressOfOp>(loc, ptrType, name));
-    };
-
-    // what a function calls once its adapters are looked through, with its `this`: an adapter may call another one
-    auto originalOp = builder.create<LLVM::LLVMFuncOp>(
-        loc, SAME_FUNCTION_NAME ".original", LLVM::LLVMFunctionType::get(functionType, {intPtrType, intPtrType}),
-        LLVM::Linkage::Internal);
-    {
-        OpBuilder::InsertionGuard guard(builder);
-        auto *entry = originalOp.addEntryBlock(builder);
-        auto addBlock = [&](mlir::TypeRange types) {
-            auto *block = builder.createBlock(&originalOp.getBody(), originalOp.getBody().end(), types,
-                                              SmallVector<mlir::Location>(types.size(), loc));
-            return block;
-        };
-        auto *look = addBlock({intPtrType, intPtrType, intPtrType});
-        auto *direct = addBlock({});
-        auto *done = addBlock({});
-        auto *boxed = addBlock({});
-        auto *boxedWithThis = addBlock({});
-
-        builder.setInsertionPointToStart(entry);
-        mlir::Value zero = builder.create<LLVM::ConstantOp>(loc, intPtrType, builder.getIntegerAttr(intPtrType, 0));
-        mlir::Value no = builder.create<LLVM::ConstantOp>(loc, i1Type, builder.getBoolAttr(false));
-        SmallVector<mlir::Value> names;
-        SmallVector<mlir::Value> callees;
-        for (auto &adapter : adapters)
-        {
-            names.push_back(addressOf(adapter.name));
-            callees.push_back(adapter.callee ? addressOf(adapter.callee) : mlir::Value());
-        }
-
-        // (as many adapters over one another at most: a linker that folds functions of identical code into one could
-        // make a circle of them)
-        const auto maxAdapters = 32;
-        mlir::Value most = builder.create<LLVM::ConstantOp>(loc, intPtrType, builder.getIntegerAttr(intPtrType, maxAdapters));
-        mlir::Value one = builder.create<LLVM::ConstantOp>(loc, intPtrType, builder.getIntegerAttr(intPtrType, 1));
-        builder.create<LLVM::BrOp>(loc, ValueRange{entry->getArgument(0), entry->getArgument(1), most}, look);
-
-        builder.setInsertionPointToStart(look);
-        auto code = look->getArgument(0);
-        auto thisValue = look->getArgument(1);
-        mlir::Value left = builder.create<LLVM::SubOp>(loc, look->getArgument(2), one);
-        auto isLast = isEqual(left, zero);
-        mlir::Value called = code;
-        auto holds = no;
-        auto holdsPlain = no;
-        for (auto [index, adapter] : llvm::enumerate(adapters))
-        {
-            auto isThis = isEqual(code, names[index]);
-            if (adapter.callee)
-            {
-                called = builder.create<LLVM::SelectOp>(loc, isThis, callees[index], called);
-                continue;
-            }
-
-            holds = builder.create<LLVM::OrOp>(loc, holds, isThis);
-            if (adapter.holdsPlain)
-            {
-                holdsPlain = builder.create<LLVM::OrOp>(loc, holdsPlain, isThis);
-            }
-        }
-
-        mlir::Value yes = builder.create<LLVM::ConstantOp>(loc, i1Type, builder.getBoolAttr(true));
-        mlir::Value notLast = builder.create<LLVM::XOrOp>(loc, isLast, yes);
-        builder.create<LLVM::CondBrOp>(loc, builder.create<LLVM::AndOp>(loc, holds, notLast), boxed, direct);
-
-        builder.setInsertionPointToStart(direct);
-        builder.create<LLVM::CondBrOp>(loc, builder.create<LLVM::OrOp>(loc, isEqual(called, code), isLast), done,
-                                        ValueRange{}, look, ValueRange{called, thisValue, left});
-
-        builder.setInsertionPointToStart(done);
-        mlir::Value result = builder.create<LLVM::UndefOp>(loc, functionType);
-        result = builder.create<LLVM::InsertValueOp>(loc, result, code, ArrayRef<int64_t>{0});
-        result = builder.create<LLVM::InsertValueOp>(loc, result, thisValue, ArrayRef<int64_t>{1});
-        builder.create<LLVM::ReturnOp>(loc, result);
-
-        // the function value is the box's one field
-        builder.setInsertionPointToStart(boxed);
-        mlir::Value box = builder.create<LLVM::IntToPtrOp>(loc, ptrType, thisValue);
-        mlir::Value heldCode = builder.create<LLVM::LoadOp>(loc, intPtrType, box);
-        builder.create<LLVM::CondBrOp>(loc, holdsPlain, look, ValueRange{heldCode, zero, left}, boxedWithThis, ValueRange{});
-
-        builder.setInsertionPointToStart(boxedWithThis);
-        mlir::Value heldThisRef = builder.create<LLVM::GEPOp>(loc, ptrType, intPtrType, box, ArrayRef<LLVM::GEPArg>{THIS_VALUE_INDEX});
-        mlir::Value heldThis = builder.create<LLVM::LoadOp>(loc, intPtrType, heldThisRef);
-        builder.create<LLVM::BrOp>(loc, ValueRange{heldCode, heldThis, left}, look);
-    }
-
-    auto sameOp = builder.create<LLVM::LLVMFuncOp>(
-        loc, SAME_FUNCTION_NAME,
-        LLVM::LLVMFunctionType::get(i1Type, {intPtrType, intPtrType, intPtrType, intPtrType}), LLVM::Linkage::Internal);
-    auto *entry = sameOp.addEntryBlock(builder);
-    auto *same = builder.createBlock(&sameOp.getBody(), sameOp.getBody().end());
-    auto *look = builder.createBlock(&sameOp.getBody(), sameOp.getBody().end());
-
-    builder.setInsertionPointToStart(entry);
-    mlir::Value isSame = builder.create<LLVM::AndOp>(loc, isEqual(entry->getArgument(0), entry->getArgument(2)),
-                                                     isEqual(entry->getArgument(1), entry->getArgument(3)));
-    builder.create<LLVM::CondBrOp>(loc, isSame, same, look);
-
-    builder.setInsertionPointToStart(same);
-    mlir::Value yes = builder.create<LLVM::ConstantOp>(loc, i1Type, builder.getBoolAttr(true));
-    builder.create<LLVM::ReturnOp>(loc, yes);
-
-    builder.setInsertionPointToStart(look);
-    auto original = [&](unsigned index) {
-        return builder.create<LLVM::CallOp>(loc, originalOp,
-                                            ValueRange{entry->getArgument(index), entry->getArgument(index + 1)}).getResult();
-    };
-    auto left = original(0);
-    auto right = original(2);
-    auto part = [&](mlir::Value function, int64_t index) -> mlir::Value {
-        return builder.create<LLVM::ExtractValueOp>(loc, function, ArrayRef<int64_t>{index});
-    };
-    mlir::Value sameOriginal = builder.create<LLVM::AndOp>(loc, isEqual(part(left, 0), part(right, 0)),
-                                                           isEqual(part(left, 1), part(right, 1)));
-    builder.create<LLVM::ReturnOp>(loc, sameOriginal);
+    builder.create<LLVM::LLVMFuncOp>(mlir::UnknownLoc::get(m.getContext()), SAME_FUNCTION_NAME,
+                                     LLVM::LLVMFunctionType::get(builder.getI1Type(), {intPtrType, intPtrType, intPtrType, intPtrType}));
 }
 
 void TypeScriptToLLVMLoweringPass::runOnOperation()

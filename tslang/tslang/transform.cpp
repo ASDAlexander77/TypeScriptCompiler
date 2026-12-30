@@ -24,6 +24,7 @@
 #endif
 #include "TypeScript/Pass/MemAllocFixPass.h"
 #include "TypeScript/Pass/AliasPass.h"
+#include "TypeScript/Pass/FunctionAdaptersPass.h"
 
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/BuiltinOps.h"
@@ -349,6 +350,11 @@ int runMLIRPasses(mlir::MLIRContext &context, llvm::SourceMgr &sourceMgr, mlir::
         // promotion, which could put a concatenation on the stack, where it could not grow. Every model.
         if (!noStringAppendBuilder)
         {
+            if (compileOptions.memoryModel == MemoryModelGC)
+            {
+                pm.addPass(mlir::typescript::createTextMarksPass());
+            }
+
             pm.nest<mlir::typescript::FuncOp>().addPass(mlir::typescript::createStringAppendBuilderPass(compileOptions.tracksOwnership()));
             pm.nest<mlir::func::FuncOp>().addPass(mlir::typescript::createStringAppendBuilderPass(compileOptions.tracksOwnership()));
         }
@@ -2245,6 +2251,12 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
             mpm.addPass(pb.buildO0DefaultPipeline(*ol));
         else
             mpm.addPass(pb.buildPerModuleDefaultPipeline(*ol));
+        // `f === g` of functions given as another function type, over every file and library of the program (#2723).
+        // An executable's files are linked together, and know of one another without the runtime.
+        // (a wasm program loads no library)
+        auto loadsLibrary = !compileOptions.isWasm && compileOptions.importsSharedLibrary;
+        auto sharesAdapters = !compileOptions.isWasm && (!compileOptions.isExecutable || loadsLibrary);
+        mpm.addPass(ts::FunctionAdaptersPass(sharesAdapters, loadsLibrary));
         mpm.addPass(llvm::createModuleToFunctionPassAdaptor(ts::NumberWrapPass()));
         // Math.trunc/floor/ceil kept as numbers where the target has no instruction for them: x86-64 before SSE4.1,
         // the default CPU (#2547). With --mcpu or --mattr naming a newer one they stay the instruction.

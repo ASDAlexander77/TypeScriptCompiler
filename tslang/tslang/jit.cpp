@@ -169,6 +169,8 @@ extern "C" void __tslang_gpu_seed(int64_t);
 
 // the f16 conversions LLVM calls (lib/TypeScriptAsyncRuntime/Half*.c, compiler-rt's), in its half ABI
 #include "../lib/TypeScriptAsyncRuntime/HalfFloatAbi.h"
+// the adapters of functions compared across libraries: an executable links TypeScriptAsyncRuntime's
+#include "../lib/TypeScriptAsyncRuntime/FunctionAdapters.inc"
 extern "C" tslang_half_t __truncsfhf2(float);
 extern "C" tslang_half_t __truncdfhf2(double);
 extern "C" float __extendhfsf2(tslang_half_t);
@@ -1547,6 +1549,8 @@ static std::unique_ptr<llvm::orc::LLJIT> createJit(llvm::orc::JITTargetMachineBu
             llvm::orc::ExecutorAddr::fromPtr(&__tslang_gpu_vtables_to), llvm::JITSymbolFlags::Exported};
         // a Float16Array's element read and write: an executable links them from TypeScriptAsyncRuntime, and
         // TypeScriptRuntime.dll, which exports them too, is loaded for gc alone
+        dynamicLibrarySymbols[interner("__tslang_share_function_adapters")] = {
+            llvm::orc::ExecutorAddr::fromPtr(&__tslang_share_function_adapters), llvm::JITSymbolFlags::Exported};
         dynamicLibrarySymbols[interner("__truncsfhf2")] = {
             llvm::orc::ExecutorAddr::fromPtr(&__truncsfhf2), llvm::JITSymbolFlags::Exported};
         dynamicLibrarySymbols[interner("__truncdfhf2")] = {

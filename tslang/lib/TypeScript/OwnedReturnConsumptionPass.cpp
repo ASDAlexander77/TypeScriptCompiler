@@ -2826,6 +2826,161 @@ class OwnedReturnConsumptionPass
         llvm::SmallVector<std::pair<mlir::Operation *, mlir::Value>> held;
         // (a value read before two calls is held once, to its last use)
         llvm::DenseSet<std::pair<mlir::Operation *, const void *>> heldAcross;
+        // #2492, rc: a value read out of a place before this call and used after it - `o.name + o.change()`,
+        // `f(o.name, o.change())`, `[o.name, o.change()]`, `${o.name}${o.change()}` - where the call may give the
+        // place a new value: the store frees the block the value is, and what uses it next reads freed memory.
+        // The read is borrowed from the place, so the function holds it from the read to its last use after the
+        // call, as it holds an argument across a call that may overwrite what it was read from. (Seen from the
+        // call and from each operation the call is nested in - a branch of a `?:`, the right side of an `&&`.)
+        auto holdReadsBefore = [&](mlir::Operation *op, llvm::function_ref<bool(mlir::Value)> mayFree) {
+            auto isPlaceRead = [&](mlir::Operation *read) {
+                auto loadOp = mlir::dyn_cast<mlir_ts::LoadOp>(read);
+                if (!loadOp)
+                {
+                    return false;
+                }
+
+                // (a variable's too: a module's, a local's, or a captured one's cell read in the closure, #2730)
+                auto *from = loadOp.getReference().getDefiningOp();
+                auto isCell = mlir::isa_and_nonnull<mlir_ts::LoadOp>(from) && mlir::isa<mlir_ts::RefType>(from->getResult(0).getType());
+                return (own_facts::isPlace(loadOp.getReference()) || isCell ||
+                        mlir::isa_and_nonnull<mlir_ts::AddressOfOp, mlir_ts::VariableOp>(from)) &&
+                       mth.ownsHeapMemory(op->getLoc(), loadOp.getResult().getType());
+            };
+
+            auto levels = 0;
+            for (auto *at = op; at && !mlir::isa<mlir::FunctionOpInterface>(at) && levels < 6; at = at->getParentOp(), levels++)
+            {
+                auto *block = at->getBlock();
+                if (!block)
+                {
+                    break;
+                }
+
+                // held from where `value` is made to its last use after the call, in the block of both
+                auto holdToLastUse = [&](mlir::Value value, llvm::function_ref<bool()> freed) {
+                    mlir::Operation *last = nullptr;
+                    // what keeps the value with no count of its own - a field of a literal not made an object
+                    // yet, an optional of it - is read later than the store: held to the end of the block
+                    auto toBlockEnd = false;
+                    std::function<void(mlir::Value, int)> usesOf = [&](mlir::Value used, int depth) {
+                        for (auto &use : used.getUses())
+                        {
+                            auto *user = use.getOwner();
+                            auto *anchor = user;
+                            while (anchor && anchor->getBlock() != block)
+                            {
+                                anchor = anchor->getParentOp();
+                            }
+
+                            if (!anchor || anchor == at || !at->isBeforeInBlock(anchor))
+                            {
+                                continue;
+                            }
+
+                            if (!last || last->isBeforeInBlock(anchor))
+                            {
+                                last = anchor;
+                            }
+
+                            if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user))
+                            {
+                                toBlockEnd = toBlockEnd || storeOp.getValue() == used;
+                                continue;
+                            }
+
+                            // a call takes a count of what it keeps, and so does what makes a value of its own
+                            if (own_facts::isCall(user) || user->hasAttr(OWNED_RESULT_ATTR_NAME))
+                            {
+                                continue;
+                            }
+
+                            // (the same block seen as another type, or inside another value)
+                            for (auto result : user->getResults())
+                            {
+                                if (!mth.ownsHeapMemory(op->getLoc(), result.getType()))
+                                {
+                                    continue;
+                                }
+
+                                if (depth < 4)
+                                {
+                                    usesOf(result, depth + 1);
+                                }
+                                else
+                                {
+                                    toBlockEnd = true;
+                                }
+                            }
+                        }
+                    };
+                    usesOf(value, 0);
+                    if (!last)
+                    {
+                        return;
+                    }
+
+                    if (toBlockEnd && !block->empty() && block->back().hasTrait<mlir::OpTrait::IsTerminator>() &&
+                        block->back().getPrevNode())
+                    {
+                        last = block->back().getPrevNode();
+                    }
+
+                    if (last->hasTrait<mlir::OpTrait::IsTerminator>() || !freed())
+                    {
+                        return;
+                    }
+
+                    if (heldAcross.insert({last, value.getAsOpaquePointer()}).second)
+                    {
+                        held.push_back({last, value});
+                    }
+                };
+
+                // (a value of an expression: read in the statement the call is in)
+                auto looked = 0;
+                for (auto *before = at->getPrevNode(); before && looked < 512; before = before->getPrevNode(), looked++)
+                {
+                    if (isPlaceRead(before))
+                    {
+                        auto value = before->getResult(0);
+                        holdToLastUse(value, [&]() { return mayFree(value); });
+                        continue;
+                    }
+
+                    // one of two values, read in a branch (`(c ? o.name : "") + o.change()`): what the branches give
+                    if (before->getNumRegions() == 0 || own_facts::isCall(before))
+                    {
+                        continue;
+                    }
+
+                    for (auto result : before->getResults())
+                    {
+                        if (!mth.ownsHeapMemory(op->getLoc(), result.getType()))
+                        {
+                            continue;
+                        }
+
+                        holdToLastUse(result, [&]() {
+                            auto freed = false;
+                            before->walk([&](mlir::Operation *inner) {
+                                freed = freed || (isPlaceRead(inner) && mayFree(inner->getResult(0)));
+                                // (read before the branches: `(s || "n") + o.change()`)
+                                if (mlir::isa<mlir_ts::ResultOp>(inner))
+                                {
+                                    for (auto given : inner->getOperands())
+                                    {
+                                        auto *read = stripCasts(given).getDefiningOp();
+                                        freed = freed || (read && isPlaceRead(read) && mayFree(read->getResult(0)));
+                                    }
+                                }
+                            });
+                            return freed;
+                        });
+                    }
+                }
+            }
+        };
         module.walk([&](mlir::Operation *op) {
             // a global's initializer too, for a new array given to the call (`const n = count(1, "x")` of a
             // `count(...a: any[])`): under rc the rest array, and what it holds, was given back by nothing - under
@@ -3008,150 +3163,42 @@ class OwnedReturnConsumptionPass
                 held.push_back({op, argument});
             }
 
-            // #2492, rc: a value read out of a place before this call and used after it - `o.name + o.change()`,
-            // `f(o.name, o.change())`, `[o.name, o.change()]`, `${o.name}${o.change()}` - where the call may give the
-            // place a new value: the store frees the block the value is, and what uses it next reads freed memory.
-            // The read is borrowed from the place, so the function holds it from the read to its last use after the
-            // call, as it holds an argument across a call that may overwrite what it was read from. (Seen from the
-            // call and from each operation the call is nested in - a branch of a `?:`, the right side of an `&&`.)
             if (compileOptions.isRefCounted() && !inGlobal)
             {
-                auto mayFree = [&](mlir::Value value) {
+                holdReadsBefore(op, [&](mlir::Value value) {
+                    // (a captured local's cell, given a new value by a closure)
+                    auto reference = stripCasts(value).getDefiningOp<mlir_ts::LoadOp>().getReference();
+                    auto varOp = reference.getDefiningOp<mlir_ts::VariableOp>();
+                    if (varOp || reference.getDefiningOp<mlir_ts::LoadOp>())
+                    {
+                        // (the GPU runtime reads what it is given, and gives no variable a value)
+                        return !calleeOf(op).starts_with("__tslang_gpu_") &&
+                               (!varOp || varOp.getCaptured().value_or(false)) && mayWriteKind(op, "C");
+                    }
+
                     auto global = globalOf(value, false);
                     return readsAliasedPlace(value, op) || (readsParameterPlace(value) && mayAssignAnyGlobal(op)) ||
                            (!global.empty() && mayAssign(op, global));
-                };
-                auto isPlaceRead = [&](mlir::Operation *read) {
-                    auto loadOp = mlir::dyn_cast<mlir_ts::LoadOp>(read);
-                    return loadOp && own_facts::isPlace(loadOp.getReference()) &&
-                           mth.ownsHeapMemory(op->getLoc(), loadOp.getResult().getType());
-                };
-
-                auto levels = 0;
-                for (auto *at = op; at && !mlir::isa<mlir::FunctionOpInterface>(at) && levels < 6; at = at->getParentOp(), levels++)
-                {
-                    auto *block = at->getBlock();
-                    if (!block)
-                    {
-                        break;
-                    }
-
-                    // held from where `value` is made to its last use after the call, in the block of both
-                    auto holdToLastUse = [&](mlir::Value value, llvm::function_ref<bool()> freed) {
-                        mlir::Operation *last = nullptr;
-                        // what keeps the value with no count of its own - a field of a literal not made an object
-                        // yet, an optional of it - is read later than the store: held to the end of the block
-                        auto toBlockEnd = false;
-                        std::function<void(mlir::Value, int)> usesOf = [&](mlir::Value used, int depth) {
-                            for (auto &use : used.getUses())
-                            {
-                                auto *user = use.getOwner();
-                                auto *anchor = user;
-                                while (anchor && anchor->getBlock() != block)
-                                {
-                                    anchor = anchor->getParentOp();
-                                }
-
-                                if (!anchor || anchor == at || !at->isBeforeInBlock(anchor))
-                                {
-                                    continue;
-                                }
-
-                                if (!last || last->isBeforeInBlock(anchor))
-                                {
-                                    last = anchor;
-                                }
-
-                                if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user))
-                                {
-                                    toBlockEnd = toBlockEnd || storeOp.getValue() == used;
-                                    continue;
-                                }
-
-                                // a call takes a count of what it keeps, and so does what makes a value of its own
-                                if (own_facts::isCall(user) || user->hasAttr(OWNED_RESULT_ATTR_NAME))
-                                {
-                                    continue;
-                                }
-
-                                // (the same block seen as another type, or inside another value)
-                                for (auto result : user->getResults())
-                                {
-                                    if (!mth.ownsHeapMemory(op->getLoc(), result.getType()))
-                                    {
-                                        continue;
-                                    }
-
-                                    if (depth < 4)
-                                    {
-                                        usesOf(result, depth + 1);
-                                    }
-                                    else
-                                    {
-                                        toBlockEnd = true;
-                                    }
-                                }
-                            }
-                        };
-                        usesOf(value, 0);
-                        if (!last)
-                        {
-                            return;
-                        }
-
-                        if (toBlockEnd && !block->empty() && block->back().hasTrait<mlir::OpTrait::IsTerminator>() &&
-                            block->back().getPrevNode())
-                        {
-                            last = block->back().getPrevNode();
-                        }
-
-                        if (last->hasTrait<mlir::OpTrait::IsTerminator>() || !freed())
-                        {
-                            return;
-                        }
-
-                        if (heldAcross.insert({last, value.getAsOpaquePointer()}).second)
-                        {
-                            held.push_back({last, value});
-                        }
-                    };
-
-                    // (a value of an expression: read in the statement the call is in)
-                    auto looked = 0;
-                    for (auto *before = at->getPrevNode(); before && looked < 512; before = before->getPrevNode(), looked++)
-                    {
-                        if (isPlaceRead(before))
-                        {
-                            auto value = before->getResult(0);
-                            holdToLastUse(value, [&]() { return mayFree(value); });
-                            continue;
-                        }
-
-                        // one of two values, read in a branch (`(c ? o.name : "") + o.change()`): what the branches give
-                        if (before->getNumRegions() == 0 || own_facts::isCall(before))
-                        {
-                            continue;
-                        }
-
-                        for (auto result : before->getResults())
-                        {
-                            if (!mth.ownsHeapMemory(op->getLoc(), result.getType()))
-                            {
-                                continue;
-                            }
-
-                            holdToLastUse(result, [&]() {
-                                auto freed = false;
-                                before->walk([&](mlir::Operation *inner) {
-                                    freed = freed || (isPlaceRead(inner) && mayFree(inner->getResult(0)));
-                                });
-                                return freed;
-                            });
-                        }
-                    }
-                }
+                });
             }
         });
+
+        // ...and one the expression itself gives another value: `s + (s = mk())` (#2730)
+        if (compileOptions.isRefCounted())
+        {
+            module.walk([&](mlir_ts::StoreOp storeOp) {
+                if (storeOp->getParentOfType<mlir::FunctionOpInterface>() &&
+                    mth.ownsHeapMemory(storeOp.getLoc(), storeOp.getValue().getType()))
+                {
+                    holdReadsBefore(storeOp, [&](mlir::Value value) {
+                        // (`q.child = p.child`: the place written keeps the value read, by a count of its own)
+                        return storeOp.getValue() != value &&
+                               mayBeSamePlace(storeOp.getReference(),
+                                              stripCasts(value).getDefiningOp<mlir_ts::LoadOp>().getReference());
+                    });
+                }
+            });
+        }
 
         for (auto [op, argument] : held)
         {

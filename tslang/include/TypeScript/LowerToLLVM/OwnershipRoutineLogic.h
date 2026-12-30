@@ -2933,9 +2933,15 @@ class OwnershipRoutineLogic
 
         // a GpuArray's handle (gpuArray, under -mm=rc: the GPU runtime's counted block): the last reference gives the
         // array's GPU memory back, and the handle, through the runtime (GpuRuntime.c's __tslang_gpu_array_release); an
-        // NpuArray's the same (NpuRuntime.c's __tslang_npu_array_release)
+        // NpuArray's the same (NpuRuntime.c's __tslang_npu_array_release). On wasm no such array is made, and there is no
+        // runtime to call.
         if (isa<mlir_ts::GpuArrayType, mlir_ts::NpuArrayType>(type))
         {
+            if (compileOptions.isWasm)
+            {
+                return;
+            }
+
             auto handle = rewriter.create<LLVM::LoadOp>(loc, ptrTy, slotPtr);
             emitIfLastReference(handle, [&]() {
                 LLVMCodeHelperBase ch(op, rewriter, typeConverter, compileOptions);

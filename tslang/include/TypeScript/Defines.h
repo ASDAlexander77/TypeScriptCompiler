@@ -223,8 +223,15 @@
 // the same `this`, or the type of the function value its box holds. Two functions are compared through their adapters
 // (`handlers.indexOf(f)`, #2714)
 #define ADAPTER_OF_ATTR_NAME "__adapter_of"
-// compares two functions through this module's adapters: `(code, this, code, this) => bool`
-#define SAME_FUNCTION_NAME ".same_function"
+// on a module's private string variable: the symbol of its mark, which holds the variable's text while nothing else has
+// seen its buffer, so an append in any function may write its spare room (StringAppendBuilderPass, -mm=gc, #2722)
+#define TEXT_MARK_ATTR_NAME "__text_mark"
+// the same on the LLVM function (FunctionAdaptersPass): the name of the function it calls, or what its box holds
+#define ADAPTER_FUNCTION_ATTR_NAME "tslang-adapter-of"
+#define ADAPTER_HOLDS_PLAIN "*"
+#define ADAPTER_HOLDS_WITH_THIS "*this"
+// compares two functions through the program's adapters: `(code, this, code, this) => bool`
+#define SAME_FUNCTION_NAME "__tslang_same_function"
 
 // On such a closure, under -mm=own: a dictionary from each captured variable's name to where the
 // closure's body first uses it, which is where an error about the capture points.
