@@ -3171,7 +3171,9 @@ class OwnedReturnConsumptionPass
                     auto varOp = reference.getDefiningOp<mlir_ts::VariableOp>();
                     if (varOp || reference.getDefiningOp<mlir_ts::LoadOp>())
                     {
-                        return (!varOp || varOp.getCaptured().value_or(false)) && mayWriteKind(op, "C");
+                        // (the GPU runtime reads what it is given, and gives no variable a value)
+                        return !calleeOf(op).starts_with("__tslang_gpu_") &&
+                               (!varOp || varOp.getCaptured().value_or(false)) && mayWriteKind(op, "C");
                     }
 
                     auto global = globalOf(value, false);
