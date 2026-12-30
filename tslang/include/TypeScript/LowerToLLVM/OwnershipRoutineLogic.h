@@ -331,8 +331,8 @@ class OwnershipRoutineLogic
     static constexpr int32_t REST_RELEASE = 0;
     static constexpr int32_t REST_SHARE = 1;
 
-    // The record with one more pointer after its fields: that pointer's offset is where the fields end, and in a
-    // block that has a rest routine, where its address is. Null when the record is of another shape.
+    // The record with one more pointer after its fields: that pointer's offset is where the fields end. Null when the
+    // record is of another shape.
     LLVM::LLVMStructType getRecordWithRest(mlir::Type recordType)
     {
         TypeHelper th(rewriter);
@@ -346,6 +346,15 @@ class OwnershipRoutineLogic
         llvm::SmallVector<mlir::Type> fields(structType.getBody().begin(), structType.getBody().end());
         fields.push_back(th.getPtrType());
         return LLVM::LLVMStructType::getLiteral(rewriter.getContext(), fields, structType.isPacked());
+    }
+
+    // The block of an object made as this record: the record, then the address of its rest routine - past the record's tail
+    // padding, which a copy of the whole record writes too (wasm32's `{ id: number, name: string }`: 8, 4 and 4 bytes)
+    LLVM::LLVMStructType getBlockWithRest(mlir::Type recordType)
+    {
+        TypeHelper th(rewriter);
+        TypeConverterHelper tch(typeConverter);
+        return LLVM::LLVMStructType::getLiteral(rewriter.getContext(), {tch.convertType(recordType), th.getPtrType()});
     }
 
     // the offset of a field, or for one index 1 past a record the record's size, as `intType`
@@ -433,7 +442,7 @@ class OwnershipRoutineLogic
     // the size of the block of an object made as `recordType`, with its rest routine's address
     mlir::Value emitSizeWithRest(mlir::Type recordType, mlir::Type llvmIndexType)
     {
-        return emitOffsetOf(op->getLoc(), llvmIndexType, getRecordWithRest(recordType), {1});
+        return emitOffsetOf(op->getLoc(), llvmIndexType, getBlockWithRest(recordType), {1});
     }
 
     // puts the rest routine into a new block of emitSizeWithRest bytes
@@ -442,14 +451,13 @@ class OwnershipRoutineLogic
         TypeHelper th(rewriter);
         auto loc = op->getLoc();
         auto routineName = getOrCreateRestRoutine(recordType, borrowed);
-        auto withRest = getRecordWithRest(recordType);
-        auto restIndex = static_cast<int32_t>(withRest.getBody().size() - 1);
+        auto blockType = getBlockWithRest(recordType);
 
-        auto restPtr = rewriter.create<LLVM::GEPOp>(loc, th.getPtrType(), withRest, object, ArrayRef<LLVM::GEPArg>{0, restIndex});
+        auto restPtr = rewriter.create<LLVM::GEPOp>(loc, th.getPtrType(), blockType, object, ArrayRef<LLVM::GEPArg>{0, 1});
         rewriter.create<LLVM::StoreOp>(loc, rewriter.create<LLVM::AddressOfOp>(loc, th.getPtrType(), routineName), restPtr);
 
         LLVMCodeHelperBase ch(op, rewriter, typeConverter, compileOptions);
-        rewriter.create<LLVM::StoreOp>(loc, emitOffsetOf(loc, th.getI32Type(), withRest, {0, restIndex}),
+        rewriter.create<LLVM::StoreOp>(loc, emitOffsetOf(loc, th.getI32Type(), blockType, {0, 1}),
                                        ch.getStringLengthPtr(loc, object));
     }
 
