@@ -4840,7 +4840,12 @@ namespace mlirgen
 
             auto nested = !lexicalFuncOps.empty() || kind == SyntaxKind::FunctionExpression
                 || (currentNamespace->parentNamespace && currentNamespace->parentNamespace->isFunctionNamespace);
-            if (mentions.other || !(mentions.value && (nested || !function->type)) && !(mentions.inner && nested))
+            // (one that only calls itself calls it with the box it was given, not with a new one for each call; what it captures
+            // is found without this)
+            auto callsWithItsBox = mentions.called && !mentions.value && !mentions.inner && nested && !genContext.dummyRun
+                && genContext.capturedVars && compileOptions.memoryModel != MemoryModelOwn;
+            if (mentions.other
+                || !(mentions.value && (nested || !function->type)) && !(mentions.inner && nested) && !callsWithItsBox)
             {
                 return mlir::success();
             }
