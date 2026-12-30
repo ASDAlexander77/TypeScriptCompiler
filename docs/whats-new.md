@@ -14,6 +14,8 @@
 - **`const got: number | undefined = yield x` is `undefined` where `next()` is given nothing** (#2752): it was `0`.
 - **An array held as `any` is read as tuples, arrays and unions** (#2754): `const a: any = ["k", 1]; a as [string, number]` threw,
   `[["k", 1]] as [string, number][]` gave `0`, `[[1, 2]]` as `number[][]` gave `NaN`, and as a union's array it crashed.
+- `-mm=rc`: the array made of an `any` that holds integers, `use(a as number[])`, or by a branch, `use(c ? [...q, 1] : q)`, is
+  given back where nothing keeps it (#2755).
 - An object held as `any` that has no `l` is taken where `{ v: number; l?: any }` is wanted (#2753).
 - **A generic method can be called with `?.`** (#2733) on an object that is never undefined or may be null, `p?.id("a")`: it failed
   in lowering.

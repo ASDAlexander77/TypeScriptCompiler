@@ -4508,7 +4508,16 @@ class OwnedReturnConsumptionPass
                        isLiteralOfBranchTemporary(resultOp->getOperand(0), resultOp->getParentRegion());
             };
 
-            if (llvm::none_of(yields, carriesOwned) && llvm::none_of(yields, borrowsBranchTemporary) &&
+            // ...or, under rc, some branch yields an array it made (`use(a as number[])` of an `any` that holds an int[]: the
+            // array made of its elements, or the one it holds; `use(c ? [s] : q)`), born uncounted. A receiver that keeps the
+            // result took a count and gave it back; one that only reads it did not, and nothing gave the array back (#2755)
+            auto yieldsNewArray = [&](mlir_ts::ResultOp resultOp) {
+                auto *definingOp = producerOf(resultOp->getOperand(0)).getDefiningOp();
+                return compileOptions.isRefCounted() && definingOp && isNewArray(definingOp) &&
+                       definingOp->getParentRegion() == resultOp->getParentRegion();
+            };
+
+            if (llvm::none_of(yields, carriesOwned) && llvm::none_of(yields, yieldsNewArray) && llvm::none_of(yields, borrowsBranchTemporary) &&
                 llvm::none_of(yields, readsNamedObjectField) && llvm::none_of(yields, yieldsLiteralOfBranchTemporary))
             {
                 return;
