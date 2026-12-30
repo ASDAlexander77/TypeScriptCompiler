@@ -223,9 +223,14 @@
 // the same `this`, or the type of the function value its box holds. Two functions are compared through their adapters
 // (`handlers.indexOf(f)`, #2714)
 #define ADAPTER_OF_ATTR_NAME "__adapter_of"
+// on a push, unshift or splice whose arguments may give its variable another array, and on the push of no items before
+// them (ArrayReceiverPass)
+#define ARRAY_RECEIVER_ATTR_NAME "__array_receiver"
 // on a module's private string variable: the symbol of its mark, which holds the variable's text while nothing else has
 // seen its buffer, so an append in any function may write its spare room (StringAppendBuilderPass, -mm=gc, #2722)
 #define TEXT_MARK_ATTR_NAME "__text_mark"
+// on the module: the marks of its classes' text fields, by class and position (#2732)
+#define FIELD_TEXT_MARKS_ATTR_NAME "ts.field_text_marks"
 // the same on the LLVM function (FunctionAdaptersPass): the name of the function it calls, or what its box holds
 #define ADAPTER_FUNCTION_ATTR_NAME "tslang-adapter-of"
 #define ADAPTER_HOLDS_PLAIN "*"

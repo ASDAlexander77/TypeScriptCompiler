@@ -2068,9 +2068,8 @@ class StringAppendOpLowering : public TsLlvmPattern<mlir_ts::StringAppendOp>
             TypeRange(bufferTypes), fresh,
             [&](OpBuilder &, Location) -> ValueRange {
                 // the module's variable: its buffer when nobody else has seen it, else one with room
-                if (op.getMark())
+                if (auto mark = transformed.getMark())
                 {
-                    mlir::Value mark = rewriter.create<LLVM::AddressOfOp>(loc, i8PtrTy, *op.getMark());
                     mlir::Value none = rewriter.create<LLVM::ZeroOp>(loc, i8PtrTy);
                     mlir::Value marked = rewriter.create<LLVM::AtomicRMWOp>(loc, LLVM::AtomicBinOp::xchg, mark, none,
                                                                             LLVM::AtomicOrdering::acq_rel);
@@ -2236,7 +2235,7 @@ class StringAppendResetOpLowering : public TsLlvmPattern<mlir_ts::StringAppendRe
         auto overPage = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::sgt, spare, clh.createIndexConstantOf(llvmIndexType, 4096));
         auto shrink = rewriter.create<LLVM::AndOp>(loc, overQuarter, overPage);
 
-        if (op.getMark())
+        if (auto mark = transformed.getMark())
         {
             // given back for the next append, when it has the room a marked one's length tells (capacity 0 has not)
             mlir::Value hasRoom = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::uge, capacity, markedTextSize(loc, used, rewriter));
@@ -2244,7 +2243,7 @@ class StringAppendResetOpLowering : public TsLlvmPattern<mlir_ts::StringAppendRe
                 hasRoom,
                 [&](OpBuilder &, Location) -> ValueRange {
                     mlir::Value text = rewriter.create<LLVM::LoadOp>(loc, th.getPtrType(), slot);
-                    rewriter.create<LLVM::StoreOp>(loc, text, rewriter.create<LLVM::AddressOfOp>(loc, th.getPtrType(), *op.getMark()));
+                    rewriter.create<LLVM::StoreOp>(loc, text, mark);
                     return ValueRange{};
                 },
                 [&](OpBuilder &, Location) -> ValueRange { return ValueRange{}; });

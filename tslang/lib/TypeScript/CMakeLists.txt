@@ -34,7 +34,8 @@ add_mlir_dialect_library(MLIRTypeScript
     LowerToAffineLoops.cpp
     LowerToLLVM.cpp
     RelocateConstantPass.cpp
-    StringAppendBuilderPass.cpp
+    ArrayReceiverPass.cpp
+  StringAppendBuilderPass.cpp
     OwnershipVerifierPass.cpp
     OwnershipInferencePass.cpp
     OwnershipInferenceBorrowers.cpp

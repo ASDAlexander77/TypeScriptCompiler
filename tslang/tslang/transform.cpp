@@ -243,6 +243,9 @@ int runMLIRPasses(mlir::MLIRContext &context, llvm::SourceMgr &sourceMgr, mlir::
     bool isLoweringToAffine = emitAction >= Action::DumpMLIRAffine;
     bool isLoweringToLLVM = emitAction >= Action::DumpMLIRLLVM;
 
+    // `a.push(f())` where `f` writes `a` (not under own: MLIRGen marks none)
+    pm.addPass(mlir::typescript::createArrayReceiverPass(compileOptions.isRefCounted()));
+
     // Before anything is lowered, and in every memory model: the ops it removes erase on the
     // way to LLVM under `gc` and `none` anyway, so doing this here keeps the IR the same shape
     // in all three and keeps the ownership verifier checking one thing rather than two.
@@ -352,7 +355,10 @@ int runMLIRPasses(mlir::MLIRContext &context, llvm::SourceMgr &sourceMgr, mlir::
         {
             if (compileOptions.memoryModel == MemoryModelGC)
             {
-                pm.addPass(mlir::typescript::createTextMarksPass());
+                // (the program's own module, which no other reads: as the signature pass is told below own)
+                auto isClosed = compileOptions.generateEntryPoint &&
+                                (compileOptions.isJit || (compileOptions.isExecutable && !compileOptions.importCycle));
+                pm.addPass(mlir::typescript::createTextMarksPass(isClosed));
             }
 
             pm.nest<mlir::typescript::FuncOp>().addPass(mlir::typescript::createStringAppendBuilderPass(compileOptions.tracksOwnership()));
