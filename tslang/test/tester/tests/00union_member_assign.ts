@@ -75,9 +75,17 @@ function main() {
     const num: number = x;
     assert(num == 1, "a narrowed union");
 
-    // an explicit cast is not checked
-    const notN = <N | null>(<any>sNull);
-    assert(notN != null, "a cast");
+    // an explicit cast of an any is checked, as one to N is: a string is no N
+    let refused = "";
+    try {
+        const notN = <N | null>(<any>sNull);
+        refused = "no";
+    } catch (e) {
+        refused = "yes";
+    }
+    assert(refused == "yes", "a cast");
+    const isNull: any = null;
+    assert(<N | null>isNull == null, "a cast of null");
 
     print("done.");
 }

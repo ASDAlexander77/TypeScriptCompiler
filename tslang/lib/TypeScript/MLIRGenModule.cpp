@@ -3042,6 +3042,12 @@ namespace mlirgen
             declText += DEFAULT_EXPORT_MARKER + defaultExport->second + "\n";
         }
 
+        if (auto exportEquals = exportEqualsByFile.find(canonicalFilePath(mainSourceFileName));
+            exportEquals != exportEqualsByFile.end())
+        {
+            declText += EXPORT_EQUALS_MARKER + exportEquals->second + "\n";
+        }
+
         declText += declExports.str();
 
         LLVM_DEBUG(llvm::dbgs() << "\n!! export declaration: \n" << declText << "\n";);
@@ -4344,6 +4350,12 @@ namespace mlirgen
                     follow(name);
                 }
 
+                // ...and what it says `export =` of: `import x = require(...)` does
+                if (auto name = exportEqualsOf(libraryModule.declarations); !name.empty())
+                {
+                    follow(name);
+                }
+
                 for (auto isGeneric : {true, false})
                 {
                     auto declSymbol = std::string(SHARED_LIB_DECLARATIONS_2UNDERSCORE) + (isGeneric ? "_generic_" : "_")
@@ -5578,6 +5590,11 @@ namespace mlirgen
                 if (auto name = defaultExportOf(libraryModule.declarations); !name.empty())
                 {
                     defaultExportByFile.try_emplace(module, name);
+                }
+
+                if (auto name = exportEqualsOf(libraryModule.declarations); !name.empty())
+                {
+                    exportEqualsByFile.try_emplace(module, name);
                 }
 
                 auto add = [&](std::string declSymbol, StringRef text, bool isGenericClassDecl) {

@@ -701,6 +701,7 @@ namespace mlirgen
                 exactReturnType
                 && (stripParentheses(body.as<Expression>()) != SyntaxKind::ObjectLiteralExpression
                     || hasMethods(stripParentheses(body.as<Expression>()))
+                    || isUnionOfShapes(exactReturnType)
                     || (compileOptions.memoryModel != MemoryModelOwn
                         && isa<mlir_ts::InterfaceType>(mth.stripOptionalType(exactReturnType)))))
             {
@@ -709,12 +710,15 @@ namespace mlirgen
             }
             // (made while the function's result is found out: the type it declares, as the return statement's below)
             else if (!exactReturnType && genContext.dryRunReturnTypeOf && genContext.funcOp
-                     && hasMethods(stripParentheses(body.as<Expression>()))
+                     && (hasMethods(stripParentheses(body.as<Expression>()))
+                         || stripParentheses(body.as<Expression>()) == SyntaxKind::ObjectLiteralExpression)
                      && genContext.dryRunReturnTypeOf == mlir_ts::FuncOp(genContext.funcOp).getOperation())
             {
                 auto declaredType = getType(genContext.dryRunReturnType, genContext);
                 if (declaredType && !mth.isGenericType(declaredType)
-                    && isa<mlir_ts::ObjectType, mlir_ts::InterfaceType, mlir_ts::TupleType>(declaredType))
+                    && ((hasMethods(stripParentheses(body.as<Expression>()))
+                         && isa<mlir_ts::ObjectType, mlir_ts::InterfaceType, mlir_ts::TupleType>(declaredType))
+                        || isUnionOfShapes(declaredType)))
                 {
                     receiverTypeGenContext.clearReceiverTypes();
                     receiverTypeGenContext.receiverType = declaredType;

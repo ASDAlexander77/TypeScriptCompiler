@@ -72,6 +72,10 @@ Write the type and all of them give Node's result: `let s: number = 0`, `{ n: nu
 
 ## Objects and classes
 
+- **An object given to an object type laid out differently is copied**, with the warning "Cloned object is used": `const o = { a: 1.5,
+  b: 2.5 }; const p: { b: number } = o; p.b = 5` leaves `o.b` as it was. An `interface` with the same fields shares the object.
+- A class held in a field without a written type (`const m = { sq: Square }`) cannot be given as a constructor type (`new (n: number)
+  => Shape`): error 20341. Write the type, `const m: { sq: new (n: number) => Shape } = { sq: Square }`.
 - **There are no prototypes.** `Object.getPrototypeOf`, `Object.create(proto)`, and adding methods to
   `Array.prototype` are compile errors.
 - **An object has the keys of its type.** A new key on `{ a: 1 }` held as `any` throws a `TypeError`. For keys

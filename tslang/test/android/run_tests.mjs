@@ -26,7 +26,7 @@
 //   filter                     a regular expression the test's file name has to match
 //
 // A test passes as ../suites.mjs says. Skipped, and listed as such: the tests in android_skips.txt
-// and the default library's tests marked "// gc only" (but under gc) or (under own) "// not own".
+// and the default library's tests marked "// gc only" (but under gc), "// websocket server" or (under own) "// not own".
 // Under -mm=own, a test that does not compile for Android and does not compile for the host either is
 // listed apart (NATIVE), not counted as a failure - what -mm=own cannot prove yet.
 //

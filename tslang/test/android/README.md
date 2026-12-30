@@ -19,7 +19,7 @@ passes, is shared with the wasm tests: [../suites.mjs](../suites.mjs).
 - With neither flag it does both.
 
 The tests in [android_skips.txt](android_skips.txt) are skipped, each with its reason. So are the
-default library's tests marked `// gc only` (except under gc) or `// not own` (under own). Under
+default library's tests marked `// gc only` (except under gc), `// websocket server` or `// not own` (under own). Under
 `-mm=own`, a test that does not compile for the host either is listed as NATIVE, as in the wasm
 runner.
 

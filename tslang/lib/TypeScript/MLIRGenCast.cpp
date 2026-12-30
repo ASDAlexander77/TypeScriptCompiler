@@ -3473,6 +3473,15 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 return mlirGenConstructorFactory(location, mlir::cast<mlir_ts::ClassType>(classRefOp.getType()), constructType,
                                                  genContext);
             }
+
+            // no value of one (`<T>undefined`, what a dictionary leaves in a place it frees): no function
+            if (isa<mlir_ts::UndefinedType, mlir_ts::NullType>(valueType))
+            {
+                auto funcType = getFunctionType(constructType.getInputs(), constructType.getResults(), constructType.isVarArg());
+                auto noFunction = cast(location, funcType, value, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(noFunction)
+                return V(builder.create<mlir_ts::CastOp>(location, constructType, V(noFunction)));
+            }
         }
 
         // any other value of a constructor type (`new (...args: any[]) => A`) has no run-time value: a class given to
@@ -6654,6 +6663,20 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 auto isThere = mlirGenBinaryValues(location, SyntaxKind::ExclamationEqualsEqualsToken, typeOfValue, undefinedText, genContext);
                 EXIT_IF_FAILED_OR_NO_VALUE(isThere)
                 CAST_A(condValue, location, getBooleanType(), V(isThere), genContext);
+                // ...and one holding null (`const u: User | undefined = JSON.parse("null")`), which T has no place for: no value,
+                // as `u == null` and `u?.name` say in JavaScript. It was cast to T: "Can't cast from any type", a text of
+                // "null", a number's 0
+                auto elementUnion = dyn_cast<mlir_ts::UnionType>(optType.getElementType());
+                if (!isa<mlir_ts::NullType>(optType.getElementType())
+                    && !(elementUnion && llvm::any_of(elementUnion.getTypes(), llvm::IsaPred<mlir_ts::NullType, mlir_ts::AnyType, mlir_ts::UnknownType>)))
+                {
+                    auto isNull = anyHoldsNull(location, value);
+                    condValue = builder.create<mlir_ts::LogicalBinaryOp>(location, getBooleanType(),
+                        builder.getI32IntegerAttr((int)SyntaxKind::AmpersandAmpersandToken), condValue,
+                        builder.create<mlir_ts::ArithmeticUnaryOp>(location, getBooleanType(),
+                            builder.getI32IntegerAttr((int)SyntaxKind::ExclamationToken), isNull));
+                }
+
                 return optionalValueOrUndefined(
                     location,
                     condValue,
@@ -7217,6 +7240,21 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                         }
                     }
 
+                    // a boolean, a number or a string given to a union that has only literals of it (`["btn", on && "on"]` of an
+                    // `on: boolean`, elements of a `false | string`): one of those, as the type says
+                    if (isa<mlir_ts::BooleanType, mlir_ts::NumberType, mlir_ts::StringType, mlir::IntegerType, mlir::FloatType>(valueType))
+                    {
+                        auto literal = llvm::find_if(types, [&](mlir::Type member) {
+                            auto literalType = dyn_cast<mlir_ts::LiteralType>(member);
+                            return literalType && literalType.getElementType() == valueType;
+                        });
+                        if (literal != types.end())
+                        {
+                            auto literalValue = builder.create<mlir_ts::CastOp>(location, *literal, value);
+                            return V(builder.create<mlir_ts::CastOp>(location, type, literalValue));
+                        }
+                    }
+
                     // find which type we can cast to (an object type as its tuple, when the value is a tuple: the cast to
                     // the member makes the object)
                     for (auto subType : tried)
@@ -7306,7 +7344,9 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
 
                     // one member and null (`{ k: number } | null`): what is not null is that member -
                     // an object literal `{ k: 5 }`, whose field is an s32, is converted to it
+                    // (not an `any`, which may hold null: castAnyToNullable. A null given so to a `number | null` was the number 0)
                     if (!isa<mlir_ts::NullType>(valueType) && types.size() == 2
+                        && (!isa<mlir_ts::AnyType>(valueType) || genContext.allowPartialResolve)
                         && llvm::any_of(types, [](mlir::Type subType) { return isa<mlir_ts::NullType>(subType); }))
                     {
                         auto memberType = isa<mlir_ts::NullType>(types[0]) ? types[1] : types[0];
@@ -7955,10 +7995,26 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                             castingAnyHoldingBoxes = true;
                             return cast(location, type, value, genContext);
                         };
-                        return isa<mlir_ts::ArrayType, mlir_ts::UnionType, mlir_ts::OptionalType>(arrayType.getElementType())
+                        // (objects of another layout, `const us: { n: number }[] = a` of `[{ n: 5 }]`, whose `n` is an s32, and
+                        // the objects of an interface: read as they lay, their fields were garbage)
+                        return isa<mlir_ts::ArrayType, mlir_ts::UnionType, mlir_ts::OptionalType, mlir_ts::ObjectType, mlir_ts::InterfaceType>(
+                                   arrayType.getElementType())
                                 && !isInHelperSource(location, genContext)
                             ? castAnyToArrayByElements(location, arrayType, value, asItIs, genContext) : asItIs();
                     });
+            }
+
+            // -mm=own reads no `any` by its elements, so an array of objects of another layout is refused, not made of them:
+            // read as it lay, a string field was garbage and freed twice. (An empty one is an array of any type)
+            if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(type); arrayType && !genContext.allowPartialResolve && !castingAnyOfArrayChecked
+                && compileOptions.memoryModel == MemoryModelOwn && !isInHelperSource(location, genContext) && !isLocationInDefaultLib(location)
+                && isa<mlir_ts::ObjectType, mlir_ts::InterfaceType>(arrayType.getElementType()))
+            {
+                auto isOfType = builder.create<mlir_ts::IsTupleOfLayoutOp>(location, getBooleanType(), value, mlir::TypeAttr::get(arrayType));
+                if (mlir::failed(mlirGenRefuseOtherLayout(location, value, isOfType, genContext)))
+                {
+                    return mlir::failure();
+                }
             }
 
             // an array whose elements are laid out as another type's (#2199)
@@ -8081,6 +8137,11 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 }
 
                 if (auto result = castAnyToUnionOfPrimitives(location, unionType, value, genContext))
+                {
+                    return *result;
+                }
+
+                if (auto result = castAnyToNullable(location, unionType, value, genContext))
                 {
                     return *result;
                 }
@@ -10182,6 +10243,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             .Case<mlir_ts::BoundFunctionType>([&](auto _) { typeOfs["function"] = true; })
             .Case<mlir_ts::HybridFunctionType>([&](auto _) { typeOfs["function"] = true; })
             .Case<mlir_ts::ExtensionFunctionType>([&](auto _) { typeOfs["function"] = true; })
+            .Case<mlir_ts::ConstructFunctionType>([&](auto _) { typeOfs["function"] = true; })
             .Case<mlir_ts::ClassType>([&](auto classType_) { typeOfs["class"] = true; classInstances.push_back(classType_); })
             .Case<mlir_ts::InterfaceType>([&](auto _) { typeOfs["interface"] = true; })
             // A handle's tag names it "object" (TypeOfOpHelper), and there is no `instanceof` for a
@@ -11101,6 +11163,20 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         };
 
         return castOf(0);
+    }
+
+    // -mm=own: a TypeError where `mayBeRead` is false, but for null and an empty array, which is one of any type. (A helper only borrows
+    // the value: cast here to ask its length, it had a second reference)
+    mlir::LogicalResult MLIRGenImpl::mlirGenRefuseOtherLayout(mlir::Location location, mlir::Value value, mlir::Value mayBeRead,
+                                                              const GenContext &genContext)
+    {
+        auto refused = callInspectHelper(location, "refuse_other_layout",
+            "function __refuse_other_layout(__held: any, __mayBeRead: boolean, __isArray: boolean, __isNull: boolean): boolean {\n"
+            "    if (!__mayBeRead && !__isNull && !(__isArray && (<string[]>__held).length == 0)) "
+            + throwTypeErrorSource("what the value of type any holds is not laid out as the type it is cast to") + "\n"
+            "    return true;\n"
+            "}\n", {value, mayBeRead, holdsArray(location, value), anyHoldsNull(location, value)}, genContext);
+        return refused.failed_or_no_value() ? mlir::failure() : mlir::success();
     }
 
     // `any` to an array of tuples, arrays or unions, laid out by their own types: the array the box holds where it is of the
@@ -12361,6 +12437,103 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         return castOf(0);
     }
 
+    mlir::Value MLIRGenImpl::anyHoldsNull(mlir::Location location, mlir::Value value)
+    {
+        auto typeOfValue = builder.create<mlir_ts::TypeOfAnyOp>(location, getStringType(), value);
+        auto nullText = builder.create<mlir_ts::ConstantOp>(location, getStringType(), builder.getStringAttr("null"));
+        return builder.create<mlir_ts::StringCompareOp>(location, getBooleanType(), typeOfValue, nullText,
+                                                        builder.getI32IntegerAttr((int)SyntaxKind::EqualsEqualsToken));
+    }
+
+    // `any` to a `T | null` (`{ v: any } | null`, `I | null`, `number | null`): null, or the box read as a T is. A plain cast took what the box holds for a T, unchecked: a shape of another layout, an interface and a
+    // function were read out of garbage, and null was a number that is not null. No value (std::nullopt) for another union
+    std::optional<ValueOrLogicalResult> MLIRGenImpl::castAnyToNullable(mlir::Location location, mlir_ts::UnionType unionType,
+                                                                       mlir::Value value, const GenContext &genContext)
+    {
+        if (llvm::none_of(unionType.getTypes(), llvm::IsaPred<mlir_ts::NullType>))
+        {
+            return std::nullopt;
+        }
+
+        // (with a tag of its own, `number | null`, `[number, string] | null`: the one other member)
+        mlir::Type storedType;
+        if (mth.isUnionTypeNeedsTag(location, unionType, storedType))
+        {
+            if (unionType.getTypes().size() != 2)
+            {
+                return std::nullopt;
+            }
+
+            storedType = *llvm::find_if_not(unionType.getTypes(), llvm::IsaPred<mlir_ts::NullType>);
+        }
+        // (-mm=own: a value moved out of the box in one branch has a second reference to it. A null box is read as the null
+        // pointer such a type holds; what a class or an object type is given is asked first, by a helper that borrows it)
+        else if (compileOptions.memoryModel == MemoryModelOwn)
+        {
+            auto heldType = mth.stripOptionalType(storedType);
+            if (genContext.allowPartialResolve || isInHelperSource(location, genContext) || !isa<mlir_ts::ClassType, mlir_ts::ObjectType, mlir_ts::ArrayType>(heldType))
+            {
+                return std::nullopt;
+            }
+
+            // (an object or an array laid out in another way cannot be made one of the type in a branch, as it is where no
+            // null is: refused, it was read as it lay)
+            if (!isa<mlir_ts::ClassType>(heldType))
+            {
+                mlir::Value isOfType = builder.create<mlir_ts::IsTupleOfLayoutOp>(location, getBooleanType(), value, mlir::TypeAttr::get(heldType));
+                if (mlir::failed(mlirGenRefuseOtherLayout(location, value, isOfType, genContext)))
+                {
+                    return ValueOrLogicalResult(mlir::failure());
+                }
+
+                return std::nullopt;
+            }
+
+            GenContext helperGenContext(genContext);
+            helperGenContext.receiverType = mlir::Type();
+            helperGenContext.inspectArguments = false;
+            auto funcRef = ensureSourceHelper(location, "check_held",
+                "function __check_held<THeld>(__box: any, __isNull: boolean): boolean {\n"
+                "    if (__isNull) return true;\n"
+                "    const __held = <THeld>__box;\n"
+                "    return __held != null;\n"
+                "}\n", helperGenContext);
+            if (!funcRef)
+            {
+                return ValueOrLogicalResult(mlir::failure());
+            }
+
+            helperGenContext.typeAliasMap.insert_or_assign(".HELD_T", heldType);
+            NodeFactory nf(NodeFactoryFlags::None);
+            SmallVector<mlir::Value, 4> operands{value, anyHoldsNull(location, value)};
+            auto checked = mlirGenCallExpression(location, funcRef,
+                {nf.createTypeReferenceNode(nf.createIdentifier(S(".HELD_T")).as<Node>())}, operands, helperGenContext);
+            if (checked.failed_or_no_value())
+            {
+                return ValueOrLogicalResult(mlir::failure());
+            }
+
+            return std::nullopt;
+        }
+
+        auto elementType = mth.stripOptionalType(storedType);
+        if (isa<mlir_ts::AnyType, mlir_ts::UnknownType, mlir_ts::UnionType, mlir_ts::NullType, mlir_ts::UndefinedType>(elementType))
+        {
+            return std::nullopt;
+        }
+
+        return conditionalValue(location, anyHoldsNull(location, value),
+            [&]() -> ValueOrLogicalResult {
+                mlir::Value nullValue = builder.create<mlir_ts::NullOp>(location, getNullType());
+                return cast(location, unionType, nullValue, genContext);
+            },
+            [&](mlir::Type) -> ValueOrLogicalResult {
+                auto element = cast(location, elementType, value, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(element)
+                return cast(location, unionType, V(element), genContext);
+            });
+    }
+
     // whether `any` is cast to the union (castFromAny): the casts there, asked before anything is generated
     bool MLIRGenImpl::canCastAnyToUnion(mlir::Location location, mlir_ts::UnionType unionType)
     {
@@ -13064,6 +13237,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                         .Case<mlir_ts::BoundFunctionType>([&](auto _) { typeOfs["function"] = true; })
                         .Case<mlir_ts::HybridFunctionType>([&](auto _) { typeOfs["function"] = true; })
                         .Case<mlir_ts::ExtensionFunctionType>([&](auto _) { typeOfs["function"] = true; })
+                        .Case<mlir_ts::ConstructFunctionType>([&](auto _) { typeOfs["function"] = true; })
                         .Case<mlir_ts::ClassType>([&](auto classType_) {
                             typeOfs["class"] = true;
                             classInstances.push_back(classType_);

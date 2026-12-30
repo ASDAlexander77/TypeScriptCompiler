@@ -7,6 +7,8 @@
 # - appeared (#2631): a file that would be what an import names, had it been there: once it is, it is.
 # - deferred (#2627): under own, from an empty cache, a file whose import waits for one of its own to be compiled waits
 #   for it, and knows which fields a function of it overwrites.
+# - export-equals (#2822): what a module says `export =` of, an importer compiled again beside the cached module knows; and
+#   a program importing a JSON file is not compiled again by every run.
 
 cmake_minimum_required(VERSION 3.17.3)
 
@@ -29,7 +31,36 @@ function(run label expected)
     endif()
 endfunction()
 
-if(CASE STREQUAL "direct")
+if(CASE STREQUAL "export-equals")
+    file(WRITE "${WORK_DIR}/object.ts" "export = { name: \"x\", n: 3 };\n")
+    file(WRITE "${WORK_DIR}/named.ts" "const v = { name: \"y\" };\nexport = v;\n")
+    file(WRITE "${WORK_DIR}/function.ts" "function f(x: number) { return x + 1; }\nexport = f;\n")
+    file(WRITE "${WORK_DIR}/class.ts" "class C { n = 4; }\nexport = C;\n")
+    file(WRITE "${WORK_DIR}/data.json" "{ \"name\": \"j\", \"list\": [1, 2] }\n")
+    string(CONCAT program
+        "import o = require(\"./object\");\nimport * as p from \"./object\";\nimport v = require(\"./named\");\n"
+        "import f = require(\"./function\");\nimport C = require(\"./class\");\n"
+        "import j = require(\"./data.json\");\nimport * as k from \"./data.json\";\nimport l from \"./data.json\";\n"
+        "function main() { print(o.name, p.n, v.name, f(2), new C().n, j.name, k.list[1], l.name); }\n")
+    foreach(model none rc own)
+        file(REMOVE_RECURSE "${WORK_DIR}/cache")
+        file(WRITE "${WORK_DIR}/m.ts" "${program}")
+        run("${model}, first" "x 3 y 3 4 j 2 j|" -mm=${model} m.ts)
+        file(GLOB object "${WORK_DIR}/cache/m.ts.*.obj" "${WORK_DIR}/cache/m.ts.*.o")
+        if(NOT object)
+            message(FATAL_ERROR "${CASE}, ${model}: no object of m.ts in the cache")
+        endif()
+        file(TIMESTAMP "${object}" compiled "%s")
+        execute_process(COMMAND "${CMAKE_COMMAND}" -E sleep 1.1)
+        run("${model}, cached" "x 3 y 3 4 j 2 j|" -mm=${model} m.ts)
+        file(TIMESTAMP "${object}" now "%s")
+        if(NOT compiled STREQUAL now)
+            message(FATAL_ERROR "${CASE}, ${model}: compiled again with nothing changed")
+        endif()
+        file(APPEND "${WORK_DIR}/m.ts" "// changed\n")
+        run("${model}, changed" "x 3 y 3 4 j 2 j|" -mm=${model} m.ts)
+    endforeach()
+elseif(CASE STREQUAL "direct")
     file(WRITE "${WORK_DIR}/c.ts" "print(\"c runs\");\nexport const z = 1;\n")
     file(WRITE "${WORK_DIR}/b.ts" "import \"./c\";\nexport function f(): number { return 1; }\n")
     file(WRITE "${WORK_DIR}/m.ts" "import { f } from \"./b\";\nfunction main() { print(f()); }\n")
