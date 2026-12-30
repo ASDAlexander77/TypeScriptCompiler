@@ -1,5 +1,9 @@
 # What's new
 
+- **A generic method can be called with `?.`** (#2733) on an object that is never undefined or may be null, `p?.id("a")`: it failed
+  in lowering.
+- **An object literal with a function can be given to a generic method whose type argument is written** (#2728):
+  `p.once<string>({ f: (s) => s + 1 }, "a")` was refused, "generic function should be used in 'const' variable declaration".
 - **A generic method can be called again with an arrow function** (#2716). The second `p.fold<string>((s) => s + 1, "a")` was
   refused, "can't assign '() => void'", as was `reduce<string>(...)` of a typed array.
 - **A function of numbers is taken where the elements are `f64` or `f32`** (#2717): `new Float64Array(3).map(sq)`, `filter`,

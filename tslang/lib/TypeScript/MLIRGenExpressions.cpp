@@ -9107,12 +9107,36 @@ namespace mlirgen
         // `f<number>(() => undefined)`: with every type argument given, specialise first, so that an
         // argument meets the parameter types it is passed as (`() => number`), not `() => T` - an
         // arrow takes its return type from the parameter it is given to
-        if (mth.isGenericType(funcType) && callExpression->typeArguments.size() > 0)
+        // (a method too: `p.once<string>({ f: g }, "a")` made the literal with no types and was refused, #2728)
+        // (every type of it is looked at: isGenericType ends at one met before, as a method of `Box<number>` has with a
+        // `number` in front of its V)
+        auto hasTypeParameters = false;
+        if (callExpression->typeArguments.size() > 0)
         {
-            if (auto symbolOp = funcResult.getDefiningOp<mlir_ts::SymbolRefOp>();
-                symbolOp && symbolOp->hasAttrOfType<mlir::BoolAttr>(GENERIC_ATTR_NAME))
+            mth.forEachTypesAll(funcType, [&](mlir::Type type) {
+                hasTypeParameters |= type && isa<mlir_ts::NamedGenericType>(type);
+                return !hasTypeParameters;
+            });
+        }
+
+        if (hasTypeParameters)
+        {
+            StringRef genericName;
+            if (auto genericOp = funcResult.getDefiningOp(); genericOp && genericOp->hasAttrOfType<mlir::BoolAttr>(GENERIC_ATTR_NAME))
             {
-                auto functionGenericTypeInfo = getGenericFunctionInfoByFullName(symbolOp.getIdentifierAttr().getValue());
+                if (auto symbolOp = dyn_cast<mlir_ts::SymbolRefOp>(genericOp))
+                {
+                    genericName = symbolOp.getIdentifier();
+                }
+                else if (auto thisSymbolOp = dyn_cast<mlir_ts::ThisSymbolRefOp>(genericOp))
+                {
+                    genericName = thisSymbolOp.getIdentifier();
+                }
+            }
+
+            if (!genericName.empty())
+            {
+                auto functionGenericTypeInfo = getGenericFunctionInfoByFullName(genericName);
                 // a type argument that is itself not known yet (`__is<V, T>(...)` in a generic body
                 // being discovered) leaves it to the call, as before
                 auto allTypeArgumentsKnown = llvm::all_of(callExpression->typeArguments, [&](TypeNode typeArgument) {
@@ -11517,7 +11541,42 @@ namespace mlirgen
             optionalChainPresent.erase(key);
         });
 
-        if (!MLIRTypeCore::isNullableOrOptionalType(objectValue.getType()))
+        // (the link the object is read by: found going down the chain, a parsed node's parent not being set)
+        Node link = undefined;
+        for (Node node = chainAST; node && !link;)
+        {
+            Node object = node == SyntaxKind::CallExpression ? node.as<CallExpression>()->expression.as<Node>()
+                          : node == SyntaxKind::PropertyAccessExpression ? node.as<PropertyAccessExpression>()->expression.as<Node>()
+                          : node == SyntaxKind::ElementAccessExpression ? node.as<ElementAccessExpression>()->expression.as<Node>()
+                          : node == SyntaxKind::NonNullExpression ? node.as<NonNullExpression>()->expression.as<Node>()
+                                                                   : Node();
+            if (object && object == questionDotObject.as<Node>())
+            {
+                link = node;
+            }
+
+            node = object;
+        }
+
+        // a generic method called (`p?.id("o")`): it is made for the call, and one read as an optional of it never was (#2733)
+        std::function<bool(mlir::Type)> readsGenericMethod = [&](mlir::Type type) {
+            auto classType = dyn_cast_or_null<mlir_ts::ClassType>(type);
+            auto classInfo = classType && link && link == SyntaxKind::PropertyAccessExpression
+                ? getClassInfoByFullName(classType.getName().getValue()) : ClassInfo::TypePtr();
+            return classInfo
+                && (classInfo->getGenericMethodIndex(MLIRHelper::getName(link.as<PropertyAccessExpression>()->name)) >= 0
+                    || llvm::any_of(classInfo->baseClasses, [&](auto &baseClass) { return readsGenericMethod(baseClass->classType); }));
+        };
+        auto genericMethodOfClass = readsGenericMethod(objectValue.getType());
+
+        // (a class by its name is there, and has no value to test)
+        if (genericMethodOfClass && objectValue.getDefiningOp<mlir_ts::ClassRefOp>())
+        {
+            optionalChainPresent.insert(key);
+            return mlirGen(chainAST, genContext);
+        }
+
+        if (!genericMethodOfClass && !MLIRTypeCore::isNullableOrOptionalType(objectValue.getType()))
         {
             return mlirGen(chainAST, genContext);
         }
@@ -11575,6 +11634,10 @@ namespace mlirgen
             optionalChainObjects[key] = builder.create<mlir_ts::ValueOp>(location, optionalType.getElementType(), objectValue);
             optionalChainPresent.insert(key);
         }
+        else if (genericMethodOfClass)
+        {
+            optionalChainPresent.insert(key);
+        }
         // ...and so is a union of one type and null (`m?.join()` of a `string[] | null`: the method was taken as an
         // optional of it, a library function not made for the array's element type, #1788)
         else if (auto unionType = dyn_cast<mlir_ts::UnionType>(objectValue.getType()))
@@ -11587,23 +11650,6 @@ namespace mlirgen
                 && mlir::cast<mlir_ts::ClassType>(presentType).getName().getValue() == "RegExpMatchArray";
             // (a tuple whose array method is called, `found?.join(",")` of a `[number, number] | null`: the array of its
             // elements, as `found.join(",")` reads it, #1808)
-            // (the link the object is read by: found going down the chain, a parsed node's parent not being set)
-            Node link = undefined;
-            for (Node node = chainAST; node && !link;)
-            {
-                Node object = node == SyntaxKind::CallExpression ? node.as<CallExpression>()->expression.as<Node>()
-                              : node == SyntaxKind::PropertyAccessExpression ? node.as<PropertyAccessExpression>()->expression.as<Node>()
-                              : node == SyntaxKind::ElementAccessExpression ? node.as<ElementAccessExpression>()->expression.as<Node>()
-                              : node == SyntaxKind::NonNullExpression ? node.as<NonNullExpression>()->expression.as<Node>()
-                                                                       : Node();
-                if (object && object == questionDotObject.as<Node>())
-                {
-                    link = node;
-                }
-
-                node = object;
-            }
-
             auto tupleAsArray = isa_and_nonnull<mlir_ts::TupleType>(presentType) && link
                 && link == SyntaxKind::PropertyAccessExpression
                 && isArrayReadMember(MLIRHelper::getName(link.as<PropertyAccessExpression>()->name))
@@ -11612,7 +11658,7 @@ namespace mlirgen
                 // (or a number, whose methods are the library's functions too, #2292)
                 && (isa<mlir_ts::ArrayType, mlir_ts::StringType, mlir_ts::NumberType, mlir_ts::BigIntType, mlir_ts::BooleanType,
                         mlir::IntegerType>(presentType)
-                    || matchArray || tupleAsArray)
+                    || matchArray || tupleAsArray || readsGenericMethod(presentType))
                 && !mth.isGenericType(presentType))
             {
                 // (a tuple read out of the union as it is: a cast tests the union's tag again)
