@@ -2901,7 +2901,7 @@ class OwnedReturnConsumptionPass
                 }
 
                 auto *made = given.getDefiningOp();
-                if (!made || depth > 4)
+                if (!made || depth > 16)
                 {
                     return false;
                 }
@@ -2985,7 +2985,7 @@ class OwnedReturnConsumptionPass
                             if (mlir::isa<mlir_ts::ResultOp>(user) && user != anchor)
                             {
                                 auto *branches = user->getParentOp();
-                                if (use.getOperandNumber() < branches->getNumResults() && depth < 8)
+                                if (use.getOperandNumber() < branches->getNumResults() && depth < 20)
                                 {
                                     usesOf(branches->getResult(use.getOperandNumber()), depth + 1);
                                 }
@@ -3273,7 +3273,7 @@ class OwnedReturnConsumptionPass
             {
                 std::function<bool(mlir::Value, int)> mayFree;
                 // read through what a branch gave, `o.a?.[0].t`: freed with that (#2763)
-                auto mayFreeBranch = [&](mlir::Value value, int depth) {
+                std::function<bool(mlir::Value, int)> mayFreeBranch = [&](mlir::Value value, int depth) {
                     for (auto step = 0; step < 32 && value; step++)
                     {
                         auto *def = value.getDefiningOp();
@@ -3285,7 +3285,7 @@ class OwnedReturnConsumptionPass
                         }
 
                         auto ifOp = mlir::dyn_cast_or_null<mlir_ts::IfOp>(def);
-                        if (!ifOp || depth > 3)
+                        if (!ifOp || depth > 16)
                         {
                             return false;
                         }
@@ -3309,7 +3309,9 @@ class OwnedReturnConsumptionPass
                                 given = made->getOperand(0);
                             }
 
-                            return given.getDefiningOp<mlir_ts::LoadOp>() ? mayFree(given, depth + 1) : false;
+                            // (...or what a branch in the branch gave: `(c ? o.a?.[0] : null)?.t`, #2808)
+                            return given.getDefiningOp<mlir_ts::LoadOp>() ? mayFree(given, depth + 1)
+                                                                         : given.getDefiningOp<mlir_ts::IfOp>() && mayFreeBranch(given, depth + 1);
                         });
                     }
 

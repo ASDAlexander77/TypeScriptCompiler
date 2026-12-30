@@ -31,9 +31,19 @@ function leaving() {
     }
 }
 
+// (what a branch in a branch gives, #2808)
+function nested() {
+    const c = got != "?";
+    const a = new O(); put((c ? a.a?.[0] : undefined)?.t + a.ch());
+    const b = new O(); put((!c ? undefined : c ? b.a[1] : undefined)?.t + b.ch());
+    const d = new O(); put(((c ? (d.n ?? undefined) : undefined)?.t ?? "z") + d.ch());
+    const e = new O(); put(`${(c ? e.a?.[1] : undefined)?.t}${e.ch()}`);
+    const f = new O(); put((c ? c ? c ? c ? c ? f.a?.[0] : undefined : undefined : undefined : undefined : undefined)?.t + f.ch());
+}
+
 chains();
 put(inTuple(new O())); put(ofFile());
 const both = new O(); put(cases(both)); put(cases(both));
-leaving();
-assert(got == "t3;t121;t111;t131;t3;t41;t41;one;none;one;after;eleven;eleven;", got);
+leaving(); nested();
+assert(got == "t3;t121;t111;t131;t3;t41;t41;one;none;one;after;eleven;eleven;t21;t31;t11;t31;t21;", got);
 print("done.");
