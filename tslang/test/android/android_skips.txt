@@ -7,6 +7,8 @@
 fetch.ts                        # (default library) fetch(): Android's default library has no HTTP (no libcurl in the NDK), so the request throws
 fetch_handles.ts                # (default library) counts the handles of a Windows process
 fetch_session.ts                # (default library) fetch(), as above; it also needs the library's test server
+fetch_bytes.ts                  # (default library) fetch(): as fetch_session.ts
+fetch_timeout.ts                # (default library) fetch(): as fetch_session.ts
 websocket.ts                    # (default library) WebSocket: a client of Windows and Linux (libcurl), as above
 json.ts none                    # (default library) builds a 100000-character string a character at a time: -mm=none frees none of the ~5 GB
 
