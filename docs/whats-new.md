@@ -12,6 +12,8 @@
 - **`Record<string, unknown>` from `JSON.parse`** (#2810) threw.
 - **An object literal pushed into an array of a union told apart by a field, returned by a short arrow function or written as a
   parameter's default** (#2811) is of the member its field names; it did not compile where a field needed converting.
+- **The JIT cache and `export =`** (#2822): a program importing a module that says `export = X` (`import x = require("./m")`,
+  `import * as x from "./m"`) did not compile once it was changed and run again, and one importing a JSON file did not on its second run.
 - **Classes in a dictionary, a `Record` or a `Map` of a constructor type** (#2820): `const kinds: { [k: string]: new (n: number) => Shape }
   = { sq: Square }; new kinds[k](2)`. A key that is not there throws.
 - **Compile now**: `x![0]` and `f!(1)` of a `T | null | undefined` (#2815), `["btn", active && "active"].filter(Boolean).join(" ")`
