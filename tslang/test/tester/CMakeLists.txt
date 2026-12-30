@@ -11298,6 +11298,7 @@ set(own_error_cases
     "own_err_callback_result_captured|:19:45: error: '[^']*' borrows a field and cannot be stored, returned or captured"
     "own_err_callback_result_argument|:13:9: error: a value that borrows a call's result cannot be stored, returned or captured"
     "own_err_callback_forwarded_keeps|:32:18: error: this function expression keeps '#0' for good, but -mm=own cannot make every caller make it immortal: the function is called through a value"
+    "own_err_unknown_keeps_parameter|:7:24: error: 'x' is a parameter, kept here, but -mm=own cannot make the callers of 'hold' give it up"
     "own_err_optional_record_field_kept|:15:12: error: a value that borrows a field cannot be stored, returned or captured"
     "own_err_generator_take_used_after|:14:9: error: '[^']*' borrows a field and cannot be stored, returned or captured"
     "own_err_captured_string_drops|:20:5: error: 'name' borrows 'h[.]name' but is used here after it may be released or overwritten"
@@ -13219,17 +13220,20 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
                          -P "${CMAKE_CURRENT_SOURCE_DIR}/sanitize-address.cmake")
         set_tests_properties(test-compile-rc-sanitize-address-${sanitize_name} PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
     endforeach()
-    # ...and an object given as a type of fewer fields under own too (#2764)
-    add_test(NAME test-compile-own-sanitize-address-object_seen_as_narrower
-             COMMAND ${CMAKE_COMMAND}
-                     "-DTSLANG=$<TARGET_FILE:tslang>"
-                     "-DSOURCE=${PROJECT_SOURCE_DIR}/test/tester/tests/00object_seen_as_narrower.ts"
-                     "-DMODEL=own"
-                     "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/sanitize-address-own-object_seen_as_narrower"
-                     "-DGC_LIB=${TEST_GC_LIBDIR}"
-                     "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
-                     -P "${CMAKE_CURRENT_SOURCE_DIR}/sanitize-address.cmake")
-    set_tests_properties(test-compile-own-sanitize-address-object_seen_as_narrower PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    # ...and under own too: an object given as a type of fewer fields (#2764), a const shared (#2790), an interface seen as
+    # another (#2789), an object asserted through an `unknown` (#2793)
+    foreach(sanitize_name 00object_seen_as_narrower 00const_object_as_interface 00interface_as_wider 00unknown_holds_object)
+        add_test(NAME test-compile-own-sanitize-address-${sanitize_name}
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DSOURCE=${PROJECT_SOURCE_DIR}/test/tester/tests/${sanitize_name}.ts"
+                         "-DMODEL=own"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/sanitize-address-own-${sanitize_name}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/sanitize-address.cmake")
+        set_tests_properties(test-compile-own-sanitize-address-${sanitize_name} PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    endforeach()
     # what LeakSanitizer found given back by nothing (a bigint made a string, an array builtin's receiver made from a
     # constant array, a tag's strings, an array given to a union parameter): each given back now
     foreach(sanitize_model rc own)

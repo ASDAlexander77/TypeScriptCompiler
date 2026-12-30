@@ -1,5 +1,10 @@
 # What's new
 
+- **Functions that call each other many levels deep compile again** (#2792): with `--opt` every function was copied into its
+  callers without a limit. Ten levels of functions, each calling the one before twice, did not finish compiling in 25 s and
+  take 0.2 s. A function too long to copy stays a call, and LLVM's inliner decides.
+- **An object asserted through `unknown` is not freed twice under `-mm=own`** (#2793): `x as unknown as T` of a parameter.
+  `const u: unknown = x` takes the object, as an `any` does, and is an error where it cannot.
 - **A file's own `const` object given as an interface is shared under `-mm=own`** (#2790): `g(o)`, where `g` takes an
   interface, gave the function a copy of the top-level `const o`, and what it wrote was lost. A `let`, an exported `const`
   and an element of a literal are copied as before, with the "Cloned object is used" warning.

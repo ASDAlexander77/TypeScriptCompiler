@@ -125,7 +125,7 @@ namespace own_signature
 
             // `any` seen as `unknown` is the same box (the cast lowers to nothing): `let u: unknown = 7.5`
             if (auto castOp = mlir::dyn_cast<mlir_ts::CastOp>(user);
-                castOp && mlir::isa<mlir_ts::AnyType>(castOp.getIn().getType()) &&
+                castOp && mlir::isa<mlir_ts::AnyType, mlir_ts::UnknownType>(castOp.getIn().getType()) &&
                 mlir::isa<mlir_ts::UnknownType>(castOp.getType()))
             {
                 return movesIntoResult(castOp.getResult());

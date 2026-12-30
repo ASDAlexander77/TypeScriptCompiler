@@ -2056,7 +2056,7 @@ inline bool isCopyableString(mlir::Type type)
 // change in place, so the copy cannot be told from the original.
 inline bool isCopyableValue(mlir::Type type)
 {
-    return isCopyableString(type) || mlir::isa<mlir_ts::AnyType>(type);
+    return isCopyableString(type) || mlir::isa<mlir_ts::AnyType, mlir_ts::UnknownType>(type);
 }
 
 // An array whose elements own nothing (`number[]`): a copy is a new header over a copy of the data
@@ -3173,7 +3173,7 @@ inline int borrowedParam(mlir::Value value, int depth = 0)
     // back out of an `any` box: the same block
     if (auto castOp = mlir::dyn_cast_or_null<mlir_ts::CastOp>(def);
         castOp && (mlir::isa<mlir_ts::OpaqueType, mlir_ts::InterfaceType>(castOp.getIn().getType()) ||
-                   (mlir::isa<mlir_ts::AnyType>(castOp.getIn().getType()) &&
+                   (mlir::isa<mlir_ts::AnyType, mlir_ts::UnknownType>(castOp.getIn().getType()) &&
                     mlir::isa<mlir_ts::InterfaceType>(castOp.getType()))))
     {
         return borrowedParam(castOp.getIn(), depth + 1);
@@ -3322,7 +3322,7 @@ inline bool borrowedPlaces(mlir::Value value, int param, llvm::SmallVectorImpl<s
     auto *def = value.getDefiningOp();
     if (auto castOp = mlir::dyn_cast_or_null<mlir_ts::CastOp>(def);
         castOp && (mlir::isa<mlir_ts::OpaqueType, mlir_ts::InterfaceType>(castOp.getIn().getType()) ||
-                   (mlir::isa<mlir_ts::AnyType>(castOp.getIn().getType()) &&
+                   (mlir::isa<mlir_ts::AnyType, mlir_ts::UnknownType>(castOp.getIn().getType()) &&
                     mlir::isa<mlir_ts::InterfaceType>(castOp.getType()))))
     {
         return borrowedPlaces(castOp.getIn(), param, places, depth + 1);

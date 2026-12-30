@@ -4113,6 +4113,18 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
 
         if (isa<mlir_ts::UnknownType>(valueType) && !isa<mlir_ts::AnyType>(type))
         {
+            // `x as unknown as T` under -mm=own: the box itself is cast back, as `x as any as T` casts it, and only
+            // borrows what it holds (classifyBorrowingBoxes, #2793)
+            if (auto viewOp = value.getDefiningOp<mlir_ts::CastOp>();
+                viewOp && compileOptions.memoryModel == MemoryModelOwn && viewOp->use_empty()
+                && isa<mlir_ts::AnyType>(viewOp.getIn().getType()) && viewOp->hasAttr(OWNED_RESULT_ATTR_NAME))
+            {
+                auto box = viewOp.getIn();
+                box.getDefiningOp()->removeAttr(OWNED_RESULT_CONSUMED_ATTR_NAME);
+                viewOp->erase();
+                return cast(location, type, box, genContext, disableStrictNullCheck);
+            }
+
             auto boxed = builder.create<mlir_ts::CastOp>(location, getAnyType(), value);
             return cast(location, type, boxed, genContext, disableStrictNullCheck);
         }

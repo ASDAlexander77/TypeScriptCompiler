@@ -774,12 +774,19 @@ namespace own_inference
             // local - only to be cast back and read borrows the value: rc's reference for the box's
             // payload goes, and the box's releases free the box without what it holds. A box stored,
             // returned or kept follows the `any` rules (a copy, or a stop for an object).
-            if (!mlir::isa<mlir_ts::AnyType>(castOp.getType()))
+            if (!mlir::isa<mlir_ts::AnyType, mlir_ts::UnknownType>(castOp.getType()))
             {
                 return;
             }
 
+            // (a box seen as `unknown`, or back, is that box: followed from where it is made)
+            auto isBox = [](mlir::Type type) { return mlir::isa<mlir_ts::AnyType, mlir_ts::UnknownType>(type); };
             auto in = castOp.getIn();
+            if (isBox(in.getType()))
+            {
+                return;
+            }
+
             auto root = rootOf(in);
             if (!ownsHeap(in) || isHandle(in) || isCopyableString(in.getType()) || isConstantData(root))
             {
@@ -812,7 +819,42 @@ namespace own_inference
                 return local;
             };
 
-            auto box = castOp.getResult();
+            llvm::SmallVector<mlir::Operation *> releases;
+            mlir::Value box = castOp.getResult();
+            // `const u: unknown = x`: the box is used through its one view only
+            auto onlyView = [&](mlir::Value value) {
+                mlir::Value view;
+                for (auto *user : value.getUsers())
+                {
+                    if (mlir::isa<mlir_ts::RetainOp, mlir_ts::ReleaseOp, mlir_ts::DebugVariableOp>(user))
+                    {
+                        continue;
+                    }
+
+                    auto viewOp = mlir::dyn_cast<mlir_ts::CastOp>(user);
+                    if (view || !viewOp || !isBox(viewOp.getType()))
+                    {
+                        return mlir::Value();
+                    }
+
+                    view = viewOp.getResult();
+                }
+
+                return view;
+            };
+            while (auto view = onlyView(box))
+            {
+                for (auto *user : box.getUsers())
+                {
+                    if (mlir::isa<mlir_ts::ReleaseOp>(user))
+                    {
+                        releases.push_back(user);
+                    }
+                }
+
+                box = view;
+            }
+
             auto boxOk = true;
             auto slot = localOf(box, boxOk);
             if (!boxOk)
@@ -820,7 +862,6 @@ namespace own_inference
                 return;
             }
 
-            llvm::SmallVector<mlir::Operation *> releases;
             llvm::SmallVector<mlir::Value> reads;
             if (slot)
             {
@@ -849,11 +890,20 @@ namespace own_inference
             // nothing of it, or released
             llvm::SmallVector<mlir::Value> unboxes;
             llvm::SmallVector<mlir::Operation *> uses;
-            for (auto read : reads)
+            for (size_t readIndex = 0; readIndex < reads.size(); readIndex++)
             {
+                auto read = reads[readIndex];
                 for (auto &use : read.getUses())
                 {
                     auto *user = use.getOwner();
+                    // (seen as the other of `any` and `unknown`: read there)
+                    if (auto viewOp = mlir::dyn_cast<mlir_ts::CastOp>(user); viewOp && isBox(viewOp.getType()))
+                    {
+                        uses.push_back(user);
+                        reads.push_back(viewOp.getResult());
+                        continue;
+                    }
+
                     // (the box's own counting reads nothing of what it holds: its shallow release frees
                     // the box only, wherever it is)
                     if (mlir::isa<mlir_ts::ReleaseOp>(user))
@@ -881,7 +931,7 @@ namespace own_inference
                         continue;
                     }
 
-                    if (auto unboxOp = mlir::dyn_cast<mlir_ts::CastOp>(user); unboxOp && !mlir::isa<mlir_ts::AnyType>(unboxOp.getType()))
+                    if (auto unboxOp = mlir::dyn_cast<mlir_ts::CastOp>(user); unboxOp && !mlir::isa<mlir_ts::AnyType, mlir_ts::UnknownType>(unboxOp.getType()))
                     {
                         unboxes.push_back(unboxOp.getResult());
                         continue;

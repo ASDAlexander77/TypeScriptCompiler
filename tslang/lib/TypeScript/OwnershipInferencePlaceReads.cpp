@@ -411,7 +411,7 @@ namespace own_inference
 
         if (auto castOp = mlir::dyn_cast<mlir_ts::CastOp>(user))
         {
-            return mlir::isa<mlir_ts::AnyType>(castOp.getType()) && retainedRightBefore(user, user->getOperands(), value);
+            return mlir::isa<mlir_ts::AnyType, mlir_ts::UnknownType>(castOp.getType()) && retainedRightBefore(user, user->getOperands(), value);
         }
 
         // `ts.ReturnVal` is the return before the affine lowering, which makes it a store into
@@ -433,7 +433,7 @@ namespace own_inference
         }
 
         auto castOp = mlir::dyn_cast<mlir_ts::CastOp>(user);
-        return castOp && castOp.getIn() == value && mlir::isa<mlir_ts::AnyType>(castOp.getType());
+        return castOp && castOp.getIn() == value && mlir::isa<mlir_ts::AnyType, mlir_ts::UnknownType>(castOp.getType());
     }
 
     bool OwnershipInferencePass::isCountedHandOff(mlir::Operation *user, mlir::Value value)
@@ -3244,7 +3244,7 @@ namespace own_inference
         auto loadOp = mlir::dyn_cast<mlir_ts::LoadOp>(read);
         auto place = loadOp ? loadOp.getReference() : mlir::Value();
         if (!place || !mlir::isa_and_nonnull<mlir_ts::PropertyRefOp, mlir_ts::ElementRefOp>(place.getDefiningOp()) ||
-            (isCopyableValueAt(read, loadOp.getType()) && !mlir::isa<mlir_ts::AnyType>(loadOp.getType())) ||
+            (isCopyableValueAt(read, loadOp.getType()) && !mlir::isa<mlir_ts::AnyType, mlir_ts::UnknownType>(loadOp.getType())) ||
             isHandle(loadOp.getResult()))
         {
             return false;
