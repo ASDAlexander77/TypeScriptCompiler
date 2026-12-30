@@ -13938,10 +13938,10 @@ foreach(mm gc rc none)
 endforeach()
 # `n % 0` (#2698), a character past the end of a string (#2699), a `with` at the top level (#2701), functions no `return`
 # is missing from (#2700), a switch on a number (#2704), a generic method called again with an arrow (#2716), functions of
-# numbers given for floats (#2717), and an object literal given to a generic method (#2728)
+# numbers given for floats (#2717), an object literal given to a generic method (#2728), and one called with `?.` (#2733)
 foreach(everyday_test 00remainder_by_zero 00string_read_past_end 00with_top_level 00with_top_level_more 00missing_return_none
         00switch_number 00generic_method_called_again 00number_function_of_floats
-        00generic_method_object_argument)
+        00generic_method_object_argument 00generic_method_optional_chain)
 foreach(mm gc rc none own)
     tslang_add_test(NAME test-jit-${everyday_test}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${everyday_test}.ts")
     tslang_add_test(NAME test-compile-${everyday_test}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${everyday_test}.ts")
