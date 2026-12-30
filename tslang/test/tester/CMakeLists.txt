@@ -13177,7 +13177,7 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
     endforeach()
     # an array made where a value is chosen (#2755), the box of an object literal on the stack (#2756), an
     # array the index of its element replaces (#2757), and the functions and arrays read out of an `any` as others
-    foreach(sanitize_test sanitize/leaks_any_arrays sanitize/leaks_object_literal_boxes tests/00index_replaces_array tests/00any_array_as_tuples tests/00function_shape_as_any
+    foreach(sanitize_test sanitize/leaks_any_arrays sanitize/leaks_object_literal_boxes sanitize/leaks_block_text_captured tests/00value_held_over_call tests/00index_replaces_array tests/00any_array_as_tuples tests/00function_shape_as_any
             tests/00rest_tuple_as_rest_array tests/00block_captured_two_deep tests/00union_member_of_two_kinds tests/00block_shadows_file_variable
             tests/00class_reads_const_text)
         get_filename_component(sanitize_name ${sanitize_test} NAME)
@@ -14042,7 +14042,7 @@ foreach(mm gc rc none own)
     tslang_add_test(NAME test-compile-${given_test}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${given_test}.ts")
 endforeach()
 endforeach()
-foreach(given_test 00function_shape_as_any 00rest_tuple_as_rest_array 00any_without_optional_field 00any_array_as_tuples 00index_replaces_array)
+foreach(given_test 00function_shape_as_any 00rest_tuple_as_rest_array 00any_without_optional_field 00any_array_as_tuples 00index_replaces_array 00value_held_over_call)
 foreach(mm gc rc none)
     tslang_add_test(NAME test-jit-${given_test}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${given_test}.ts")
     tslang_add_test(NAME test-compile-${given_test}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${given_test}.ts")

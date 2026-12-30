@@ -2866,6 +2866,20 @@ class MLIRGenImpl
     {
         if (auto *definingOp = value ? value.getDefiningOp() : nullptr)
         {
+            // (a function in a function looked at for what it captures reads the outer one's value as it is, `() => k`: its
+            // `return` takes nothing of it, #2762)
+            auto *around = builder.getInsertionBlock() ? builder.getInsertionBlock()->getParentOp() : nullptr;
+            auto funcOp = dyn_cast_or_null<mlir_ts::FuncOp>(around);
+            if (around && !funcOp)
+            {
+                funcOp = around->getParentOfType<mlir_ts::FuncOp>();
+            }
+
+            if (funcOp && !funcOp->isAncestor(definingOp))
+            {
+                return;
+            }
+
             definingOp->setAttr(OWNED_RESULT_CONSUMED_ATTR_NAME, builder.getUnitAttr());
         }
     }

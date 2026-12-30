@@ -1,5 +1,9 @@
 # What's new
 
+- `-mm=rc`: a text or an object made in a block at a file's top level and captured there by a closure or a class was never given
+  back: each turn of a loop leaked it (#2762).
+- `-mm=rc`: a value read before a call that gives its place another one is kept to its last use in `o.a?.[f()]`, `o.tup[1].t + f()`
+  and `switch (o.t) { case f(): }` too (#2763: they read freed memory).
 - `-mm=own`: a class in a function can read a `const` text of it, `const k = "s"; class C { f = k; }` (#2761).
 - **A function reads the file's variable where a block has one of the same name** (#2760): with `const h = 1; { const h = "s"; }`,
   `function r() { return h; }` crashed. The same with a `for` or `catch` variable, and with functions of the name.
