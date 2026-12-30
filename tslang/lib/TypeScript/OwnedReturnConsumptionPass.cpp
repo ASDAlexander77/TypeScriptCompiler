@@ -3189,7 +3189,9 @@ class OwnedReturnConsumptionPass
                     mth.ownsHeapMemory(storeOp.getLoc(), storeOp.getValue().getType()))
                 {
                     holdReadsBefore(storeOp, [&](mlir::Value value) {
-                        return mayBeSamePlace(storeOp.getReference(),
+                        // (`q.child = p.child`: the place written keeps the value read, by a count of its own)
+                        return storeOp.getValue() != value &&
+                               mayBeSamePlace(storeOp.getReference(),
                                               stripCasts(value).getDefiningOp<mlir_ts::LoadOp>().getReference());
                     });
                 }
