@@ -18,3 +18,5 @@ json.ts none                    # (default library) builds a 100000-character st
 00weak_field.ts rc              # '@weak' is not supported under -mm=rc (own spec 93): ctest runs it under gc, none and own
 00let_without_initializer_owns.ts own # copies an `any` holding an object, which -mm=own refuses at run time: ctest runs it under gc, rc and none
 00generator_yield_in_finally_values.ts own # a string or an object returned through a finally that yields, and a yield* of a Generator<T>, are errors under -mm=own yet (TSLANG 153): ctest runs it under gc and rc
+00dllimport_named_libm.ts # loads glibc's libm.so.6 by name when the program starts: Android's is libm.so
+00dllimport_named_winapi.ts # loads Windows' libraries when the program starts
