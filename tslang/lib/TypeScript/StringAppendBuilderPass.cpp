@@ -1386,8 +1386,8 @@ class StringAppendBuilderPass
         {
             llvm::SmallPtrSet<mlir::Operation *, 8> appends;
             llvm::SmallPtrSet<mlir::Operation *, 32> taken;
-            // the reads of a marked variable whose append comes after a call: the builder gives the mark back before
-            // them, and they take it away from the call
+            // the reads whose append comes after a call: the builder gives a mark back before them, and they take it away
+            // from the call; and it shrinks its buffer before them, for that moves the text
             llvm::SmallPtrSet<mlir::Operation *, 4> held;
             auto mark = markOf(function, key);
             for (auto &found : all)
@@ -1405,7 +1405,7 @@ class StringAppendBuilderPass
                     taken.insert(companion);
                 }
 
-                if (mark && found.checked)
+                if (found.checked)
                 {
                     held.insert(found.site.load);
                 }

@@ -55,7 +55,7 @@ Value *baseOf(Value *address, const LoopInfo &loops, bool &isStepped)
 
 } // namespace
 
-PreservedAnalyses typescript::HeldBasesPass::run(Function &F, FunctionAnalysisManager &AM)
+PreservedAnalyses ts::HeldBasesPass::run(Function &F, FunctionAnalysisManager &AM)
 {
     auto &loops = AM.getResult<LoopAnalysis>(F);
     if (loops.empty())

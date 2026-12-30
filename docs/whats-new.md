@@ -52,6 +52,7 @@
   60,000 appends: 1026, 985 and 758 ms, now under 1.5. A class or a variable another module of the program reads still copies, and a field an interface or `any` reads.
 - **`a.push(f())` where `f` gives `a` another array puts the item into the array read before the call**, as JavaScript does (#2731): it went into the new one. So do `unshift` and
   `splice`, of a variable, a field and a captured variable. Not under `-mm=own`, where the old array is gone by then.
+- **`-mm=rc`: `this.out += f()` after a loop that built a long text in `this.out`** (#2738) read the text after it was freed. So did a variable.
 - **An array whose last use is a loop that reads it at `a[i % n]` is not freed while the loop runs** (#2735): under `-mm=gc` with `--opt` such a loop could read freed memory and crash.
 - **`-mm=rc`: a value read out of a variable that a later part of the expression replaces** (#2730): `log += f()` where `f` writes `log`, `s + (s = g())`, `[s, f()]`. The value read was freed.
 - **The length of an array or a text is 64 bits wide in arithmetic on wasm32** (#2725): `a.length * 1000000000` and `a.length + i` wrapped at 32 bits there.

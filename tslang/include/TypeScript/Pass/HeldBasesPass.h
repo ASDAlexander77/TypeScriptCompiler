@@ -3,7 +3,7 @@
 
 #include "llvm/IR/PassManager.h"
 
-namespace typescript
+namespace ts
 {
     // Under -mm=gc, last: the pointer an indexed access in a loop starts from stays alive to the loop's end (#2735).
     //
