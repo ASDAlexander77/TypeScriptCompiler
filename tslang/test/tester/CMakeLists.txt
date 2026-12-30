@@ -6367,7 +6367,8 @@ add_test(NAME test-held-messages
 
 # the scan of a program's imports (tslang/importscan.h), and that, with a thread of the pool free, it waits for its own
 # reads only
-add_executable(import-scan-host import-scan-host.cpp "${PROJECT_SOURCE_DIR}/tslang/importscan.cpp")
+add_executable(import-scan-host import-scan-host.cpp "${PROJECT_SOURCE_DIR}/tslang/importscan.cpp"
+               "${PROJECT_SOURCE_DIR}/tslang/heldmessages.cpp")
 target_include_directories(import-scan-host PRIVATE "${PROJECT_SOURCE_DIR}/tslang")
 target_link_libraries(import-scan-host PRIVATE MLIRIR LLVMSupport)
 add_test(NAME test-import-scan COMMAND import-scan-host)
