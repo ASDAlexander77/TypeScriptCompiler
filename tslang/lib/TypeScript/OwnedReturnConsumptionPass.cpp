@@ -4336,6 +4336,180 @@ class OwnedReturnConsumptionPass
         }
     }
 
+    // -mm=rc: `(a as number[]).length`, `(a as number[])[i]` of an `any`. A conditional gives the array `a` holds, or a new
+    // one made of its elements where they are of another kind (two conditionals or more, one in the other's else). The new
+    // one has to be given back, and consumeConditionalResults has each branch give a counted array for that, so the array
+    // held was counted up and down at each read (#2766). Where the result is only read, before anything that could free the
+    // array held, a second result gives the array made, or null, and only that one is given back, after the last read.
+    void giveBackOnlyArraysMade(MLIRTypeHelper &mth, mlir::ModuleOp module)
+    {
+        if (!compileOptions.isRefCounted())
+        {
+            return;
+        }
+
+        // the last read of the result, or null when something else is done with it, or between the reads
+        auto lastPlainRead = [&](mlir_ts::IfOp ifOp) -> mlir::Operation * {
+            llvm::SmallPtrSet<mlir::Operation *, 8> reads;
+            for (auto *user : ifOp.getResult(0).getUsers())
+            {
+                auto elementRefOp = mlir::dyn_cast<mlir_ts::ElementRefOp>(user);
+                if (user->getBlock() != ifOp->getBlock() || !(mlir::isa<mlir_ts::LengthOfOp>(user) || elementRefOp))
+                {
+                    return nullptr;
+                }
+
+                reads.insert(user);
+                if (!elementRefOp)
+                {
+                    continue;
+                }
+
+                for (auto *elementUser : elementRefOp->getResult(0).getUsers())
+                {
+                    if (elementUser->getBlock() != ifOp->getBlock() || !mlir::isa<mlir_ts::LoadOp>(elementUser))
+                    {
+                        return nullptr;
+                    }
+
+                    reads.insert(elementUser);
+                }
+            }
+
+            auto left = reads.size();
+            for (auto *op = ifOp->getNextNode(); op && left; op = op->getNextNode())
+            {
+                if (reads.contains(op))
+                {
+                    if (--left == 0)
+                    {
+                        return op;
+                    }
+
+                    continue;
+                }
+
+                // (a cast of a value that owns something may run code of the program, or free what it was made of)
+                auto castOp = mlir::dyn_cast<mlir_ts::CastOp>(op);
+                if (!mlir::isa<mlir_ts::ConstantOp, mlir_ts::LoadOp, mlir_ts::LengthOfOp, mlir_ts::ElementRefOp>(op) &&
+                    !(castOp && !mth.ownsHeapMemory(op->getLoc(), castOp.getIn().getType()) &&
+                      !mth.ownsHeapMemory(op->getLoc(), castOp.getType())))
+                {
+                    return nullptr;
+                }
+            }
+
+            return nullptr;
+        };
+
+        // whether each branch gives a new array it made, the array an `any` read from a name holds, or such a conditional
+        std::function<bool(mlir_ts::IfOp, bool &)> givesMadeOrHeld = [&](mlir_ts::IfOp ifOp, bool &makes) {
+            if (ifOp.getNumResults() != 1 || ifOp->hasAttr(OWNED_RESULT_ATTR_NAME))
+            {
+                return false;
+            }
+
+            return llvm::all_of(ifOp->getRegions(), [&](mlir::Region &region) {
+                auto resultOp = region.empty() ? mlir_ts::ResultOp()
+                                               : mlir::dyn_cast_or_null<mlir_ts::ResultOp>(region.back().getTerminator());
+                auto *definingOp = resultOp && resultOp->getNumOperands() == 1 ? resultOp->getOperand(0).getDefiningOp() : nullptr;
+                if (!definingOp || definingOp->getParentRegion() != &region)
+                {
+                    return false;
+                }
+
+                if (isNewArray(definingOp))
+                {
+                    makes = true;
+                    return true;
+                }
+
+                if (auto innerIfOp = mlir::dyn_cast<mlir_ts::IfOp>(definingOp))
+                {
+                    return innerIfOp.getResult(0).hasOneUse() && givesMadeOrHeld(innerIfOp, makes);
+                }
+
+                auto castOp = mlir::dyn_cast<mlir_ts::CastOp>(definingOp);
+                auto loadOp = castOp && mlir::isa<mlir_ts::AnyType>(castOp.getIn().getType())
+                                  ? castOp.getIn().getDefiningOp<mlir_ts::LoadOp>()
+                                  : mlir_ts::LoadOp();
+                return loadOp && mlir::isa_and_nonnull<mlir_ts::ParamOp, mlir_ts::VariableOp>(loadOp.getReference().getDefiningOp());
+            });
+        };
+
+        // the same conditional with the second result
+        std::function<mlir_ts::IfOp(mlir_ts::IfOp)> withArrayMade = [&](mlir_ts::IfOp ifOp) {
+            auto type = ifOp.getResult(0).getType();
+            for (auto &region : ifOp->getRegions())
+            {
+                auto resultOp = mlir::cast<mlir_ts::ResultOp>(region.back().getTerminator());
+                auto *definingOp = resultOp->getOperand(0).getDefiningOp();
+                mlir::Value made;
+                if (auto innerIfOp = mlir::dyn_cast<mlir_ts::IfOp>(definingOp))
+                {
+                    made = withArrayMade(innerIfOp).getResult(1);
+                }
+                else
+                {
+                    mlir::OpBuilder builder(resultOp);
+                    if (isNewArray(definingOp))
+                    {
+                        made = resultOp->getOperand(0);
+                        builder.create<mlir_ts::RetainOp>(resultOp->getLoc(), made);
+                    }
+                    else
+                    {
+                        auto null = builder.create<mlir_ts::NullOp>(resultOp->getLoc(), mlir_ts::NullType::get(&getContext()));
+                        made = builder.create<mlir_ts::CastOp>(resultOp->getLoc(), type, null);
+                    }
+                }
+
+                resultOp->insertOperands(1, made);
+            }
+
+            mlir::OpBuilder builder(ifOp);
+            mlir::OperationState state(ifOp->getLoc(), ifOp->getName());
+            state.addOperands(ifOp->getOperands());
+            state.addTypes({type, type});
+            state.addAttributes(ifOp->getAttrs());
+            for (auto &region : ifOp->getRegions())
+            {
+                state.addRegion()->takeBody(region);
+            }
+
+            auto newIfOp = mlir::cast<mlir_ts::IfOp>(builder.create(state));
+            ifOp.getResult(0).replaceAllUsesWith(newIfOp.getResult(0));
+            ifOp->erase();
+            return newIfOp;
+        };
+
+        llvm::SmallVector<std::pair<mlir_ts::IfOp, mlir::Operation *>> found;
+        module.walk<mlir::WalkOrder::PreOrder>([&](mlir_ts::IfOp ifOp) {
+            auto arrayType = ifOp.getNumResults() == 1 ? mlir::dyn_cast<mlir_ts::ArrayType>(ifOp.getResult(0).getType())
+                                                       : mlir_ts::ArrayType();
+            // (an element that owns something may be kept by who reads it, after the array is given back)
+            if (!arrayType || mth.ownsHeapMemory(ifOp->getLoc(), arrayType.getElementType()))
+            {
+                return;
+            }
+
+            auto makes = false;
+            auto *lastRead = lastPlainRead(ifOp);
+            if (lastRead && givesMadeOrHeld(ifOp, makes) && makes)
+            {
+                found.push_back({ifOp, lastRead});
+            }
+        });
+
+        for (auto [ifOp, lastRead] : found)
+        {
+            auto newIfOp = withArrayMade(ifOp);
+            mlir::OpBuilder builder(&getContext());
+            builder.setInsertionPointAfter(lastRead);
+            builder.create<mlir_ts::ReleaseOp>(lastRead->getLoc(), newIfOp.getResult(1));
+        }
+    }
+
     // A conditional expression whose branches disagree about ownership.
     //
     // `cond ? a : f()` builds a `ts.If` with a result, and the two branches hand back references
@@ -4360,6 +4534,8 @@ class OwnedReturnConsumptionPass
     // released, because the receiver's retain has not happened yet.
     void consumeConditionalResults(MLIRTypeHelper &mth, mlir::ModuleOp module)
     {
+        giveBackOnlyArraysMade(mth, module);
+
         llvm::SmallVector<mlir::Operation *> toErase;
 
         module.walk([&](mlir_ts::IfOp ifOp) {

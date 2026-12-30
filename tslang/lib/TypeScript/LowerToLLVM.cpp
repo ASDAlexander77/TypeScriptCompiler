@@ -6161,7 +6161,18 @@ struct NewOpLowering : public TsLlvmPattern<mlir_ts::NewOp>
         }
         else
         {
-            value = ch.MemoryAlloc(storageType, MemoryAllocSet::Zero);
+            // an object that owns something says how to give back all of it, for a release that sees it as a type of
+            // fewer fields (#2764); its header's first half is 0 otherwise, as the block is zeroed
+            OwnershipRoutineLogic orl(newOp, rewriter, getTypeConverter(), tsLlvmContext->compileOptions);
+            if (isa<mlir_ts::ValueRefType>(newOp.getInstance().getType()) && orl.hasRest(storageType))
+            {
+                value = ch.MemoryAlloc(orl.emitSizeWithRest(storageType, tch.convertType(th.getIndexType())), MemoryAllocSet::Zero);
+                orl.emitStoreRest(storageType, value, borrowedFieldsOf(newOp));
+            }
+            else
+            {
+                value = ch.MemoryAlloc(storageType, MemoryAllocSet::Zero);
+            }
 
             // `new C()` of a class defined here (MLIRGen's NewClassInstanceAsMethodCallOp): the
             // block is handed over owned, as `C..new`'s retained return hands it, so under rc it
@@ -6176,6 +6187,25 @@ struct NewOpLowering : public TsLlvmPattern<mlir_ts::NewOp>
 
         rewriter.replaceOp(newOp, ValueRange{value});
         return success();
+    }
+
+    // -mm=own: the fields a borrowing record's box borrows, on the box or on the cast that sees it as its object type
+    static llvm::ArrayRef<int32_t> borrowedFieldsOf(mlir_ts::NewOp newOp)
+    {
+        if (auto attr = newOp->getAttrOfType<mlir::DenseI32ArrayAttr>(OWN_RECORD_BORROWED_FIELDS_ATTR_NAME))
+        {
+            return attr.asArrayRef();
+        }
+
+        for (auto *user : newOp->getUsers())
+        {
+            if (auto attr = user->getAttrOfType<mlir::DenseI32ArrayAttr>(OWN_RECORD_BORROWED_FIELDS_ATTR_NAME))
+            {
+                return attr.asArrayRef();
+            }
+        }
+
+        return {};
     }
 };
 
