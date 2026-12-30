@@ -51,7 +51,22 @@ function many(k: number) { for (let i = 0; i < k; i++) { log += i; if (i % 7 == 
 function* gen() { for (let i = 0; i < 3; i++) { made += "g" + i; yield made; } }
 function check(tag: string) { let s = 0; for (const c of seen) { s += c.length; } say(`${tag}` + " " + `${log.length}` + " " + `${other.length}` + " " + `${seen.length}` + " " + `${s}` + " " + `${seen.length > 0 ? seen[seen.length - 1].length : -1}`); }
 function sum(t: string): number { let h = 0; for (const c of t) h = (h * 31 + (c == "a" ? 1 : c == "b" ? 2 : c == "<" ? 3 : c == "k" ? 4 : c == "1" ? 5 : c == "n" ? 6 : 7)) % 1000003; return h; }
+// a call that keeps the text, then starts an append that throws: the text was seen
+let story = "";
+let seenStory = "";
+function tell(x: string) { story += x; }
+function fails(): string { throw 1; }
+function tellFailing() { story += fails(); }
+function readsThenFails(): string { seenStory = story; try { tellFailing(); } catch (e) { } return "z"; }
+function tellReading() { story += readsThenFails(); }
+function throwsInCall() {
+    for (let i = 0; i < 40; i++) tell("ab");
+    tellReading();
+    assert(seenStory.length == 80, "the text read is left alone");
+    assert(story.length == 81, "and appended to");
+}
 function main() {
+    throwsInCall();
     for (let i = 0; i < 300; i++) add("ab");
     say(`${sum(log)}` + " " + `${log.length}`);
     const a = log; add("c"); const b = get(); add("d"); const c = get(); add("e");

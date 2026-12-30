@@ -1119,6 +1119,8 @@ class StringAppendBuilderPass
             mlir::Value capacitySlot;
             // a field: where the buffer is, set at each append
             mlir::Value slotSlot;
+            // the place whose address is the mark while a call of an append runs
+            mlir::Value turn;
         };
         llvm::SmallVector<Builder> builders;
 
@@ -1244,6 +1246,12 @@ class StringAppendBuilderPass
             lengthSlot->setAttr("__string_append_length", builder.getUnitAttr());
             auto capacitySlot = builder.create<mlir_ts::VariableOp>(loc, refIndexType, zero, builder.getBoolAttr(false), builder.getIndexAttr(0));
             capacitySlot->setAttr("__string_append_capacity", builder.getUnitAttr());
+            if (markOf(function, key) &&
+                llvm::any_of(all, [&](const SlotSite &found) { return found.checked && found.key == key; }))
+            {
+                made.turn = builder.create<mlir_ts::VariableOp>(loc, refIndexType, zero, builder.getBoolAttr(false), builder.getIndexAttr(0));
+            }
+
             made.lengthSlot = lengthSlot;
             made.capacitySlot = capacitySlot;
             if (!key.isGlobal())
@@ -1307,15 +1315,17 @@ class StringAppendBuilderPass
                 auto siteLoc = site.concat->getLoc();
                 auto *before = site.concat->getBlock();
                 auto ptrType = mlir::LLVM::LLVMPointerType::get(context);
-                // The mark, while the call runs, is its own address: the call cannot append into what was read, and a
-                // read of the call that keeps the text, or an append of its own, leaves another one.
+                // The mark, while the call runs, is the address of a place of this very activation: the call cannot append
+                // into what was read, and a read of the call that keeps the text, or an append of its own, leaves another
+                // one - also one that throws.
                 mlir::Value wasMarked;
                 if (mark)
                 {
                     builder.setInsertionPointAfter(site.load);
                     auto address = markAddress(builder, siteLoc, mark);
                     mlir::Value was = builder.create<mlir::LLVM::AtomicRMWOp>(siteLoc, mlir::LLVM::AtomicBinOp::xchg, address,
-                                                                              address, mlir::LLVM::AtomicOrdering::acq_rel);
+                                                                              pointerOf(builder, siteLoc, made.turn),
+                                                                              mlir::LLVM::AtomicOrdering::acq_rel);
                     wasMarked = builder.create<mlir::LLVM::ICmpOp>(siteLoc, mlir::LLVM::ICmpPredicate::eq, was,
                                                                    pointerOf(builder, siteLoc, site.load.getResult()));
                 }
@@ -1359,7 +1369,8 @@ class StringAppendBuilderPass
                 {
                     auto address = markAddress(builder, siteLoc, mark);
                     mlir::Value isNow = builder.create<mlir::LLVM::LoadOp>(siteLoc, ptrType, address);
-                    mlir::Value isLeft = builder.create<mlir::LLVM::ICmpOp>(siteLoc, mlir::LLVM::ICmpPredicate::eq, isNow, address);
+                    mlir::Value isLeft = builder.create<mlir::LLVM::ICmpOp>(siteLoc, mlir::LLVM::ICmpPredicate::eq, isNow,
+                                                                              pointerOf(builder, siteLoc, made.turn));
                     mlir::Value isMarked = builder.create<mlir::LLVM::AndOp>(siteLoc, isLeft, wasMarked);
                     mlir::Value no = builder.create<mlir::LLVM::ZeroOp>(siteLoc, ptrType);
                     builder.create<mlir::LLVM::StoreOp>(
