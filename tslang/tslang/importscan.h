@@ -23,8 +23,8 @@ struct ImportScan
     bool cycle = false;
 };
 
-// What reading a file says goes to compileOptions.messageStream(), from whichever thread reads it: a stream given there
-// is written from several at once.
+// What reading a file says goes to compileOptions.messageStream() once the file is read, whole, one file at a time: the
+// scan's own threads write there from under one lock, so nothing else may write there meanwhile.
 // The files are read on the pool, in a task group of their own: it waits for its own reads only. It needs a free thread
 // of the pool: with other work running on every thread, or queued before its reads, it waits for that work too. Call it
 // from outside the pool: from a thread of it, waiting runs whatever is queued.

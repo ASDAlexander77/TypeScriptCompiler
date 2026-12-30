@@ -6367,7 +6367,8 @@ add_test(NAME test-held-messages
 
 # the scan of a program's imports (tslang/importscan.h), and that, with a thread of the pool free, it waits for its own
 # reads only
-add_executable(import-scan-host import-scan-host.cpp "${PROJECT_SOURCE_DIR}/tslang/importscan.cpp")
+add_executable(import-scan-host import-scan-host.cpp "${PROJECT_SOURCE_DIR}/tslang/importscan.cpp"
+               "${PROJECT_SOURCE_DIR}/tslang/heldmessages.cpp")
 target_include_directories(import-scan-host PRIVATE "${PROJECT_SOURCE_DIR}/tslang")
 target_link_libraries(import-scan-host PRIVATE MLIRIR LLVMSupport)
 add_test(NAME test-import-scan COMMAND import-scan-host)
@@ -11923,6 +11924,12 @@ add_test(NAME test-jit-cache-error-once
                  "-DTSLANG=$<TARGET_FILE:tslang>"
                  "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/jit-cache-error-once"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/jit-cache-error-once.cmake")
+# Each message is printed whole, of files compiled at the same time (#2785: jit-cache-messages-whole.cmake).
+add_test(NAME test-jit-cache-messages-whole
+         COMMAND ${CMAKE_COMMAND}
+                 "-DTSLANG=$<TARGET_FILE:tslang>"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/jit-cache-messages-whole"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/jit-cache-messages-whole.cmake")
 # Under own, the warnings of a file that imports a module not in the cache yet are said (#2657: jit-cache-warnings.cmake).
 add_test(NAME test-jit-cache-warnings
          COMMAND ${CMAKE_COMMAND}

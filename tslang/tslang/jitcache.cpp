@@ -28,6 +28,7 @@
 #include "mlir/Target/LLVMIR/Export.h"
 #include "mlir/Support/Timing.h"
 
+#include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringMap.h"
@@ -56,6 +57,7 @@
 #include "TypeScript/MLIRGen.h"
 #include "TypeScript/ProgramClassFacts.h"
 
+#include "heldmessages.h"
 #include "importscan.h"
 #include "jitcache.h"
 #include "llvmdiagnostics.h"
@@ -692,7 +694,8 @@ class JitUnitBuilder
                 if (result)
                 {
                     failedCount++;
-                    llvm::errs() << "JIT cache declarations check: " << path << " does not compile against them\n";
+                    auto message = "JIT cache declarations check: " + path + " does not compile against them\n";
+                    say(message);
                     failedPaths.push_back(path);
                 }
             });
@@ -1023,12 +1026,16 @@ class JitUnitBuilder
             }
             catch (const std::exception &e)
             {
-                llvm::WithColor::error(llvm::errs(), "tslang") << "failed to compile '" << path << "', error: " << e.what() << "\n";
+                HeldMessages messages;
+                llvm::WithColor::error(messages, "tslang") << "failed to compile '" << path << "', error: " << e.what() << "\n";
+                say(messages);
                 result = -1;
             }
             catch (...)
             {
-                llvm::WithColor::error(llvm::errs(), "tslang") << "failed to compile '" << path << "'\n";
+                HeldMessages messages;
+                llvm::WithColor::error(messages, "tslang") << "failed to compile '" << path << "'\n";
+                say(messages);
                 result = -1;
             }
 #else
@@ -1058,8 +1065,7 @@ class JitUnitBuilder
                 }
 
                 // compiled, and not tried again: the warnings held are said now (#2657)
-                llvm::errs() << node.heldDiagnostics;
-                node.heldDiagnostics.clear();
+                say(node.heldDiagnostics);
 
                 next = node.imports;
                 nodes[path] = std::move(node);
@@ -1100,7 +1106,9 @@ class JitUnitBuilder
             if (!tmOrError)
             {
                 auto err = tmOrError.takeError();
-                llvm::WithColor::error(llvm::errs(), "tslang") << "failed to create a TargetMachine for the host, error: " << err << "\n";
+                HeldMessages messages;
+                llvm::WithColor::error(messages, "tslang") << "failed to create a TargetMachine for the host, error: " << err << "\n";
+                say(messages);
                 llvm::consumeError(std::move(err));
                 return -1;
             }
@@ -1311,6 +1319,21 @@ class JitUnitBuilder
         return true;
     }
 
+    // Prints what is held, whole, and holds nothing afterwards: files are compiled at the same time, and one's message is
+    // not printed in the middle of another's (#2785)
+    void say(HeldMessages &messages)
+    {
+        std::lock_guard<std::mutex> lock(sayMutex);
+        messages.printTo(llvm::errs());
+    }
+
+    void say(std::string &held)
+    {
+        std::lock_guard<std::mutex> lock(sayMutex);
+        llvm::errs() << held;
+        held.clear();
+    }
+
     int compile(llvm::TargetMachine &tm, llvm::StringRef path, bool isMain, Manifest &manifest, JitUnit &unit,
                 std::string *declarationsOut = nullptr,
                 const std::map<std::string, CompileOptions::ModuleDeclarations> *moduleDeclarations = nullptr,
@@ -1318,10 +1341,15 @@ class JitUnitBuilder
     {
         LLVM_DEBUG(llvm::dbgs() << "JIT cache: compiling " << path << "\n";);
 
+        // What it says is printed after each stage, whole: other files are compiled at the same time (#2785)
+        HeldMessages messages;
+        auto sayTheRest = llvm::make_scope_exit([&]() { say(messages); });
+
         // An imported module is compiled as `--emit=obj` compiles a module linked beside the
         // program: no entry point, its top level run from its global constructors, and what it
         // imports declared only - those have objects of their own.
         auto options = compileOptions;
+        options.messages = &messages;
         if (!isMain)
         {
             options.isJit = false;
@@ -1368,7 +1396,9 @@ class JitUnitBuilder
             }
             sourceMgr = std::make_unique<llvm::SourceMgr>();
             auto generationTiming = compileTiming().nest("MLIR generation");
-            return compileTypeScriptFileIntoMLIR(*context, path, *sourceMgr, module, options);
+            auto error = compileTypeScriptFileIntoMLIR(*context, path, *sourceMgr, module, options);
+            say(messages);
+            return error;
         };
 
         // compiled again with these: its warnings are said already
@@ -1435,6 +1465,8 @@ class JitUnitBuilder
         {
             return error;
         }
+
+        say(messages);
 
         manifest.compiler = compilerId;
         // (one a library declares is not loaded)
@@ -1512,13 +1544,13 @@ class JitUnitBuilder
 
         auto hasBackendError = false;
         llvm::LLVMContext llvmContext;
-        llvmContext.setDiagnosticHandler(std::make_unique<LLCDiagnosticHandler>(&hasBackendError, llvm::errs()));
+        llvmContext.setDiagnosticHandler(std::make_unique<LLCDiagnosticHandler>(&hasBackendError, messages));
         auto translationTiming = compileTiming().nest("Translation to LLVM IR");
         auto llvmModule = mlir::translateModuleToLLVMIR(*module, llvmContext);
         translationTiming.stop();
         if (!llvmModule)
         {
-            llvm::WithColor::error(llvm::errs(), "tslang") << "failed to emit LLVM IR\n";
+            llvm::WithColor::error(messages, "tslang") << "failed to emit LLVM IR\n";
             return -1;
         }
 
@@ -1559,7 +1591,7 @@ class JitUnitBuilder
         optimizationTiming.stop();
         if (auto err = std::move(optimizationError))
         {
-            llvm::WithColor::error(llvm::errs(), "tslang") << "failed to optimize LLVM IR, error: " << err << "\n";
+            llvm::WithColor::error(messages, "tslang") << "failed to optimize LLVM IR, error: " << err << "\n";
             llvm::consumeError(std::move(err));
             return -1;
         }
@@ -1571,7 +1603,7 @@ class JitUnitBuilder
             // after the optimizer, so it cannot inline an entry with debug info into a thunk without any
             if (auto err = addEntryThunk(*llvmModule, mainFuncName.getValue()))
             {
-                llvm::WithColor::error(llvm::errs(), "tslang") << err << "\n";
+                llvm::WithColor::error(messages, "tslang") << err << "\n";
                 llvm::consumeError(std::move(err));
                 return -1;
             }
@@ -1586,7 +1618,7 @@ class JitUnitBuilder
         if (!objectOrErr)
         {
             auto err = objectOrErr.takeError();
-            llvm::WithColor::error(llvm::errs(), "tslang") << "failed to compile '" << path << "', error: " << err << "\n";
+            llvm::WithColor::error(messages, "tslang") << "failed to compile '" << path << "', error: " << err << "\n";
             llvm::consumeError(std::move(err));
             return -1;
         }
@@ -1598,8 +1630,8 @@ class JitUnitBuilder
             // would say the error twice
             if (heldDiagnostics)
             {
-                llvm::errs() << *heldDiagnostics;
-                heldDiagnostics->clear();
+                say(messages);
+                say(*heldDiagnostics);
             }
 
             return -1;
@@ -1619,6 +1651,8 @@ class JitUnitBuilder
 
     llvm::ThreadPoolInterface *pool = nullptr;
     std::mutex mutex;
+    // held while messages are printed (say), taken with `mutex` held or not, and nothing else taken with it
+    std::mutex sayMutex;
     std::string mainPath;
     // the modules the cache had when the run started, by canonical path (cachedDeclarations)
     std::map<std::string, CompileOptions::ModuleDeclarations> cachedModules;

@@ -43,6 +43,8 @@
   refused, "can't assign '() => void'", as was `reduce<string>(...)` of a typed array.
 - **A function of numbers is taken where the elements are `f64` or `f32`** (#2717): `new Float64Array(3).map(sq)`, `filter`,
   `reduce`, `sort`, and `new Float32Array(3).map(sq)`.
+- `--emit=jit` with its cache prints **the errors of files compiled at the same time one after another** (#2785): they were mixed,
+  one's place and text apart, where several files of a program had errors.
 - **A `switch` compares as `===` does** (#2704). A number, an `any`, an `unknown` or an optional was made the integer a case is:
   `2.5` went to `case 2`, and `NaN`, `Infinity` and `undefined` to `case 0`. Whole cases of a number are still a jump table.
 - **A function that can end without a `return` is an error** (20900) when its written type does not include `undefined`, as in
