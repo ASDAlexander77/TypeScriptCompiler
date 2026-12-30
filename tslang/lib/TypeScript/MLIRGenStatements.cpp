@@ -5628,6 +5628,11 @@ namespace mlirgen
             {
                 auto fieldNameAttr = TupleFieldName(name, switchGenContext);
                 auto members = membersOf(typeOfObject);
+                // (a member of two kinds, `{ k: "add" | "mul"; l: number }`: each is a case, #2748)
+                auto isEachHandled = [&](mlir::Type type) {
+                    auto kinds = membersOf(type);
+                    return !kinds.empty() && llvm::all_of(kinds, isHandledByCase);
+                };
                 defaultHandlesNothing = !members.empty() && llvm::all_of(members, [&](mlir::Type member) {
                     // `source?.type` of an undefined `source` is undefined
                     if (isa<mlir_ts::UndefinedType, mlir_ts::NullType>(member))
@@ -5635,20 +5640,8 @@ namespace mlirgen
                         return isHandledByCase(member);
                     }
 
-                    if (auto tupleType = dyn_cast<mlir_ts::TupleType>(objectTypesAsTuples(member)))
-                    {
-                        auto fieldIndex = fieldIndexByName(tupleType, name, fieldNameAttr);
-                        return fieldIndex >= 0 && isHandledByCase(tupleType.getType(fieldIndex));
-                    }
-
-                    if (auto interfaceType = dyn_cast<mlir_ts::InterfaceType>(member))
-                    {
-                        auto interfaceInfo = getInterfaceInfoByFullName(interfaceType.getName().getValue());
-                        auto fieldInfo = interfaceInfo ? interfaceInfo->findField(fieldNameAttr) : nullptr;
-                        return fieldInfo && isHandledByCase(fieldInfo->type);
-                    }
-
-                    return false;
+                    auto fieldType = fieldTypeOfUnionMember(member, name, fieldNameAttr);
+                    return fieldType && isEachHandled(fieldType);
                 });
             }
 

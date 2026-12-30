@@ -49,6 +49,13 @@ namespace mlirgen
             currentType = isEmptyObject(existType) ? currentType : existType;
             results[name] = currentType;
         }
+        else if (auto functionType = existType && existType != currentType ? mth.functionTypeOfBoth(existType, currentType) : mlir::Type())
+        {
+            // T was a union of the two function types, and the array given was read as one of such unions: `indexOf` did not find
+            // the function (#2744)
+            currentType = functionType;
+            results[name] = currentType;
+        }
         else if (existType)
         {
             auto merged = false;

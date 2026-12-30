@@ -1,5 +1,20 @@
 # What's new
 
+- **A function of an object shape can be given as one of `any`** (#2741): `listeners.push((p: { n: string }) => ...)` of
+  `((p: any) => void)[]` was refused. So can one be whose rest parameter is a tuple, or an array of other elements, as
+  `(...a: any[]) => any` (#2745, #2751), and a module's `const` be written with other parameter types than its function
+  (#2743). A function that took a string from an `any` inside a generic function did not link (#2747).
+- **A callback's empty array is of the type asked for** (#2742): `const g: Edge[][] = xs.map(() => [])` was refused.
+- `all.indexOf(f)` of a function of another type than the elements' (#2744).
+- **A function inside a function reads the variables of a block at a file's top level** (#2746): `for (let i = ...) { a.map(x =>
+  b.filter(y => y > i)); }` was refused, "value defined outside the region". So does a generator declared there.
+- **Members of a union told apart by a field of two values**, `{ k: "add" | "mul"; l: number }`: a `switch` over them all needs
+  no `return` after it (#2748), and `=== "num"` narrows, an object literal finds its member, and `any` is read as it (#2749).
+- **Classes are told apart by a literal field** (#2750): `kind: "a" = "a"`, `readonly kind = "a"`, `kind = "a" as const`.
+- **`const got: number | undefined = yield x` is `undefined` where `next()` is given nothing** (#2752): it was `0`.
+- **An array held as `any` is read as tuples, arrays and unions** (#2754): `const a: any = ["k", 1]; a as [string, number]` threw,
+  `[["k", 1]] as [string, number][]` gave `0`, `[[1, 2]]` as `number[][]` gave `NaN`, and as a union's array it crashed.
+- An object held as `any` that has no `l` is taken where `{ v: number; l?: any }` is wanted (#2753).
 - **A generic method can be called with `?.`** (#2733) on an object that is never undefined or may be null, `p?.id("a")`: it failed
   in lowering.
 - **An object literal with a function can be given to a generic method whose type argument is written** (#2728):

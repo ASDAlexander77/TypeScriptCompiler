@@ -144,7 +144,8 @@ namespace mlirgen
     {
         SymbolTableScopeT varScope(symbolTable);
 
-        auto srcVarDecl = std::make_shared<VariableDeclarationDOM>(".rest_src", arrayType, location);
+        // (its elements may be of another type, which the loop below converts, #2751)
+        auto srcVarDecl = std::make_shared<VariableDeclarationDOM>(".rest_src", source.getType(), location);
         DECLARE(srcVarDecl, source);
 
         NodeFactory nf(NodeFactoryFlags::None);

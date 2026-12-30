@@ -4402,6 +4402,27 @@ namespace mlirgen
             newClassPtr->hasInitializers = true;
         }
 
+        if (!isAccessor && !propertyDeclaration->type && propertyDeclaration->initializer)
+        {
+            Node value = propertyDeclaration->initializer;
+            auto isConst = value == SyntaxKind::AsExpression && value.as<AsExpression>()->type == SyntaxKind::TypeReference
+                && MLIRHelper::getName(value.as<AsExpression>()->type.as<TypeReferenceNode>()->typeName) == "const";
+            if (isConst)
+            {
+                value = value.as<AsExpression>()->expression;
+            }
+
+            if ((isConst || hasModifier(propertyDeclaration, SyntaxKind::ReadonlyKeyword))
+                && (value == SyntaxKind::StringLiteral || value == SyntaxKind::NumericLiteral || value == SyntaxKind::TrueKeyword
+                    || value == SyntaxKind::FalseKeyword))
+            {
+                if (auto literalType = dyn_cast_or_null<mlir_ts::LiteralType>(evaluate(value.as<Expression>(), genContext)))
+                {
+                    newClassPtr->literalFields[MLIRHelper::getName(propertyDeclaration->name)] = literalType;
+                }
+            }
+        }
+
         if (fromIntegerLiteral && !isAccessor)
         {
             newClassPtr->fieldsFromIntegerLiterals.insert(MLIRHelper::getName(propertyDeclaration->name));
@@ -6256,6 +6277,7 @@ genContext);
                                                      mlir_ts::FunctionType calleeType, mlir_ts::FunctionType thunkType,
                                                      const GenContext &genContext)
     {
+        GenContext adapterGenContext(genContext);
         auto thunkName = (calleeName + ".slot" + std::to_string(thunkType.getNumInputs())).str();
         if (!lookupModuleSymbol(thunkName))
         {
@@ -6265,6 +6287,7 @@ genContext);
             // place, never the scope of the function `location` is in
             mlir::Location noLocation = mlir::UnknownLoc::get(builder.getContext());
             auto funcOp = mlir_ts::FuncOp::create(noLocation, thunkName, thunkType);
+            adapterGenContext.funcOp = funcOp;
             funcOp.setPrivate();
             funcOp->setAttr("internal_linkage", builder.getUnitAttr());
 
@@ -6316,7 +6339,7 @@ genContext);
                     SmallVector<mlir::Value> leading;
                     if (calleeFixed > fixedCount)
                     {
-                        if (mlir::failed(expandRestArguments(noLocation, genContext, arguments, rest, restType, fixedCount,
+                        if (mlir::failed(expandRestArguments(noLocation, adapterGenContext, arguments, rest, restType, fixedCount,
                                                              calleeType.getInputs().drop_back(), expanded)))
                         {
                             eraseGeneratedFunction(funcOp);
@@ -6330,7 +6353,7 @@ genContext);
                     }
 
                     auto made = restArrayOnto(noLocation, calleeRest, leading, rest,
-                                              calleeFixed > fixedCount ? calleeFixed - fixedCount : 0, genContext);
+                                              calleeFixed > fixedCount ? calleeFixed - fixedCount : 0, adapterGenContext);
                     if (!made)
                     {
                         eraseGeneratedFunction(funcOp);
@@ -6346,7 +6369,7 @@ genContext);
                         || (tupleType && calleeType.getNumInputs() - fixedCount <= tupleType.size())))
                 {
                     SmallVector<mlir::Value> expanded;
-                    if (mlir::failed(expandRestArguments(noLocation, genContext, arguments, arguments.back(), restType, fixedCount,
+                    if (mlir::failed(expandRestArguments(noLocation, adapterGenContext, arguments, arguments.back(), restType, fixedCount,
                                                          calleeType.getInputs(), expanded)))
                     {
                         eraseGeneratedFunction(funcOp);
@@ -6370,7 +6393,7 @@ genContext);
                     {
                         if (argument.getType() != restType.getElementType())
                         {
-                            auto castResult = cast(noLocation, restType.getElementType(), argument, genContext);
+                            auto castResult = cast(noLocation, restType.getElementType(), argument, adapterGenContext);
                             if (castResult.failed_or_no_value())
                             {
                                 eraseGeneratedFunction(funcOp);
@@ -6391,7 +6414,7 @@ genContext);
                     mlir::Value argument = arguments[index];
                     if (argument.getType() != paramType)
                     {
-                        auto castResult = cast(noLocation, paramType, argument, genContext);
+                        auto castResult = cast(noLocation, paramType, argument, adapterGenContext);
                         if (castResult.failed_or_no_value())
                         {
                             eraseGeneratedFunction(funcOp);
