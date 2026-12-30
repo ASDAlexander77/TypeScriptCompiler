@@ -7635,8 +7635,13 @@ class MLIRGenImpl
 
         // check if function already discovered (not one only entered by its declared type before its body was
         // discovered, preRegisteredFunctions: its type is worked out again, as the types it names may have changed)
+        // (nor one of a block of the module's code entered by the pass over the module's declarations: what it captures was not
+        // known, so neither was the type of an object it returns whose methods capture. Taken from there, the type had no
+        // field for the captures, and under rc nothing gave their box back: `{ const k = 2; function* g() { yield k; } }`)
         auto funcIt = getFunctionMap().find(name);
-        if (funcIt != getFunctionMap().end() && !preRegisteredFunctions.contains(name))
+        auto ofModuleDiscovery = functionsOfModuleDiscovery.contains(funcProto->getName())
+            && !(genContext.dummyRun && (!genContext.funcOp || genContext.inModuleDiscoveryExpression));
+        if (funcIt != getFunctionMap().end() && !preRegisteredFunctions.contains(name) && !ofModuleDiscovery)
         {
             auto cachedFuncType = funcIt->second.funcType;
             if (cachedFuncType.getNumResults() > 0)
@@ -36845,6 +36850,8 @@ class MLIRGenImpl
     // functions of the module's top level entered in the function map by their declared type before their body was
     // discovered (mlirGenFunctionPrototype): registerFunctionOp puts in the entry of the function it makes
     llvm::StringSet<> preRegisteredFunctions;
+    // full names of functions of blocks of the module's code entered by the pass over its declarations, captures not known
+    llvm::StringSet<> functionsOfModuleDiscovery;
     // the global constructors of the static blocks of the class being made, added after its static constructor's
     SmallVector<std::pair<mlir::Location, std::string>> staticBlockConstructors;
     // an any cast to a T[] whose box was found to hold no any[] (castFromAny): cast as it was

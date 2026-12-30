@@ -4480,6 +4480,19 @@ class OwnedReturnConsumptionPass
             // settles a literal's fields itself.
             std::function<bool(mlir::Value, mlir::Region *)> isLiteralOfBranchTemporary = [&](mlir::Value value,
                                                                                                mlir::Region *region) {
+                // (a tuple made of its values: the branch of `a as [string, number][]` that reads an element of an `any` array
+                // as a tuple holds the text it made of the first)
+                if (auto createTupleOp = producerOf(value).getDefiningOp<mlir_ts::CreateTupleOp>())
+                {
+                    return createTupleOp->getParentRegion() == region &&
+                           llvm::any_of(createTupleOp->getOperands(), [&](mlir::Value item) {
+                               auto stored = producerOf(item);
+                               return (stored.getDefiningOp() && ::typescript::mayTakeOverReference(stored) &&
+                                       stored.getDefiningOp()->getParentRegion() == region) ||
+                                      isLiteralOfBranchTemporary(item, region);
+                           });
+                }
+
                 auto loadOp = producerOf(value).getDefiningOp<mlir_ts::LoadOp>();
                 auto varOp = loadOp ? loadOp.getReference().getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
                 if (!varOp || varOp->getParentRegion() != region)

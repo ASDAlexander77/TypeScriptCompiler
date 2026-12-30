@@ -1647,7 +1647,10 @@ namespace mlirgen
         auto isObjectLiteralMember = (functionLikeDeclarationBaseAST == SyntaxKind::MethodDeclaration
                                       || functionLikeDeclarationBaseAST == SyntaxKind::GetAccessor
                                       || functionLikeDeclarationBaseAST == SyntaxKind::SetAccessor)
-            && memberParentKind == SyntaxKind::ObjectLiteralExpression;
+            && (memberParentKind == SyntaxKind::ObjectLiteralExpression
+                // (a generator's `next`, whose object the wrapper was given: no parent links there. Registered without its
+                // captures, the wrapper's result had no field for them, and nothing gave their box back under rc)
+                || (functionLikeDeclarationBaseAST->internalFlags & InternalFlags::GeneratorNext) == InternalFlags::GeneratorNext);
         // ...and an arrow or a function expression met where an expression is only evaluated for its type (a
         // parameter's default value, `bar(f = () => this)`): what it captures there is not what it captures where it
         // is generated
@@ -3712,6 +3715,16 @@ namespace mlirgen
                 || functionLikeDeclarationBaseAST == SyntaxKind::FunctionExpression);
         if (!evaluatedDefault)
         {
+            // (entered by the pass over the module's declarations, which knows none of the block's variables: found again)
+            if (genContext.dummyRun && isInModuleDiscoveryExpression(functionLikeDeclarationBaseAST, genContext))
+            {
+                functionsOfModuleDiscovery.insert(funcProto->getName());
+            }
+            else
+            {
+                functionsOfModuleDiscovery.erase(funcProto->getName());
+            }
+
             registerFunctionOp(funcProto, funcOp);
         }
 
