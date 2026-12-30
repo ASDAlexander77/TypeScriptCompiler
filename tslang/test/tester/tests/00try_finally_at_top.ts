@@ -11,8 +11,8 @@ for (let i = 0; i < 3; i++) {
 
 assert(order == "a0f;b4tb4c1d0.md1..", order);
 
-const read = (e: string) => { add(e); };
-read("r");
+const addText = (e: string) => { add(e); };
+addText("r");
 try { const kept = "k" + order.length; const show = () => { add(kept); }; show(); throw "x"; } catch (e) { const again = () => { add(e as string); }; again(); } finally { add("z"); }
 assert(order == "a0f;b4tb4c1d0.md1..rk20xz", order);
 
