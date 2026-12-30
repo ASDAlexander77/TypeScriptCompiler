@@ -187,6 +187,24 @@ mlir::Value LogicOp(Operation *binOp, SyntaxKind op, mlir::Value left, mlir::Typ
         return builder.create<StdIOpTy>(loc, v1, pointerWord, zero).getResult();
     };
 
+    // a value of a literal type (`false` out of a `false | undefined`, "s" out of a `"s" | undefined`) is compared as what it
+    // is a literal of: no case below is a literal's, and the comparison was constant false
+    auto withoutLiteral = [&](mlir::Value &value, mlir::Type &type) {
+        auto literalType = dyn_cast<mlir_ts::LiteralType>(type);
+        if (!literalType)
+        {
+            return;
+        }
+
+        type = literalType.getElementType();
+        if (isa<mlir_ts::LiteralType>(value.getType()))
+        {
+            value = builder.create<mlir_ts::DialectCastOp>(loc, type, value);
+        }
+    };
+    withoutLiteral(left, leftType);
+    withoutLiteral(right, rightType);
+
     if (isa<mlir_ts::OptionalType>(leftType) || isa<mlir_ts::OptionalType>(rightType))
     {
         return OptionalTypeLogicalOp<StdIOpTy, V1, v1, StdFOpTy, V2, v2>(binOp, op, builder, typeConverter, compileOptions);

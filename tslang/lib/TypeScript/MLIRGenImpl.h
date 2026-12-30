@@ -8398,6 +8398,7 @@ class MLIRGenImpl
     void setFunctionOfUnionReceiver(Node function, GenContext &genContext);
 
     mlir::Type functionTypeOfUnion(mlir::Type type);
+    mlir::Type functionTypeOfGivenArguments(Node function, NodeArray<Expression> arguments, const GenContext &genContext);
 
     ValueOrLogicalResult mlirGen(FunctionExpression functionExpressionAST, const GenContext &genContext);
 
@@ -8773,6 +8774,14 @@ class MLIRGenImpl
         return V(optionalValueOrDefaultOp);
     } 
 
+    // a union with a shape in it (`{ t: "a"; v: string } | { t: "b"; n: number }`): a literal given to one is made with it, as the
+    // member its literal fields name. Made on its own it has no tag, and a field of it that may be undefined (`v: s!`) fits none
+    bool isUnionOfShapes(mlir::Type type)
+    {
+        auto unionType = type ? dyn_cast_or_null<mlir_ts::UnionType>(objectTypesAsTuples(mth.stripOptionalType(type))) : mlir_ts::UnionType();
+        return unionType && llvm::any_of(unionType.getTypes(), llvm::IsaPred<mlir_ts::TupleType, mlir_ts::InterfaceType>);
+    }
+
     ValueOrLogicalResult processOptionalParam(mlir::Location location, int index, mlir::Type dataType, mlir::Value value, Expression defaultExpr, const GenContext &genContext)
     {
         // -mm=rc: a default value that owns heap memory (a closure, `f = () => a`, `f = () => this`) is a temporary of
@@ -8810,7 +8819,8 @@ class MLIRGenImpl
         {
             // `m: Map<string, number> = new Map()`: a Map of what the parameter's type says (#2365)
             GenContext defaultGenContext(genContext);
-            if (stripParentheses(defaultExpr) == SyntaxKind::NewExpression)
+            if (stripParentheses(defaultExpr) == SyntaxKind::NewExpression
+                || (stripParentheses(defaultExpr) == SyntaxKind::ObjectLiteralExpression && isUnionOfShapes(dataType)))
             {
                 defaultGenContext.clearReceiverTypes();
                 defaultGenContext.receiverType = dataType;
@@ -11263,7 +11273,9 @@ class MLIRGenImpl
 
         // (of members whose value says at run time what their type says; an object may say "tuple")
         TypeOfOpHelper toh(builder);
-        return llvm::all_of(members, [&](mlir::Type member) {
+        // (a literal as its type: `["a", on && "b"].join()` of a `false | string | undefined` made the branch for a class)
+        return llvm::all_of(members, [&](mlir::Type unionMember) {
+            auto member = mth.stripLiteralType(unionMember);
             if (isa<mlir_ts::ObjectType>(member))
             {
                 return kind == "array" || kind == "class";
@@ -27873,6 +27885,10 @@ class MLIRGenImpl
         // number })`): typed `number` there, so the variable is that object, not a copy (#1316, USER RULING 2026-12-13
         // "type from first use"; collectFieldsNumberAtUse)
         llvm::StringSet<> widenFields;
+        // ...and a field made `null` or `undefined` there (`const node = { v, next: null }; this.head = node` of a `head: { v:
+        // string; next: any } | null`): of the type expected. Of the type `null` it could hold nothing else, so the variable
+        // was copied into the type, and what was written to either was lost to the other
+        llvm::StringMap<mlir::Type> emptyFields;
         // the accessors' fields, made before the members in order: `this` has them for a method written before one
         // (`{ show() { return this.f; }, get f() { ... } }`, #1931) until the member's own turn adds it
         SmallVector<mlir_ts::FieldInfo> aheadFields;
@@ -28182,6 +28198,12 @@ class MLIRGenImpl
         if (auto name = dyn_cast_or_null<mlir::StringAttr>(fieldId); !widenField && name)
         {
             widenField = oli.widenFields.contains(name.getValue());
+        }
+
+        if (auto name = dyn_cast_or_null<mlir::StringAttr>(fieldId);
+            name && !receiverElementType && isa<mlir_ts::NullType, mlir_ts::UndefinedType>(type))
+        {
+            receiverElementType = oli.emptyFields.lookup(name.getValue());
         }
 
         if (!receiverElementType && widenField && isa<mlir::IntegerType>(type) && type.getIntOrFloatBitWidth() > 1)
@@ -32990,7 +33012,9 @@ class MLIRGenImpl
     std::optional<ValueOrLogicalResult> mlirGenObjectLiteralAsDictionary(mlir::Location location,
         ObjectLiteralExpression objectLiteral, const GenContext &genContext);
     // (`numberArray`: for an array literal, the `number[]` it is given to)
-    void collectFieldsNumberAtUse(Expression literal, llvm::StringSet<> &fields, const GenContext &genContext, mlir::Type *numberArray = nullptr);
+    void collectFieldsNumberAtUse(Expression literal, llvm::StringSet<> &fields, const GenContext &genContext, mlir::Type *numberArray = nullptr,
+                                  llvm::StringMap<mlir::Type> *emptyFields = nullptr);
+    bool takesEmptyField(mlir::Type fieldType, bool isNull);
 
     mlir::Type unionMemberNamedByLiteral(mlir_ts::UnionType unionType, ObjectLiteralExpression objectLiteral,
         const GenContext &genContext);
@@ -33569,6 +33593,9 @@ class MLIRGenImpl
     std::optional<ValueOrLogicalResult> castAnyToRecursiveUnion(mlir::Location location, mlir_ts::UnionType unionType,
                                                                 mlir::Value value, const GenContext &genContext);
     bool canCastAnyToUnion(mlir::Location location, mlir_ts::UnionType unionType);
+    mlir::Value anyHoldsNull(mlir::Location location, mlir::Value value);
+    std::optional<ValueOrLogicalResult> castAnyToNullable(mlir::Location location, mlir_ts::UnionType unionType, mlir::Value value,
+                                                          const GenContext &genContext);
     std::optional<ValueOrLogicalResult> castAnyToUnionOfPrimitives(mlir::Location location, mlir_ts::UnionType unionType, mlir::Value value,
                                                     const GenContext &genContext);
     ValueOrLogicalResult castAnyToTuple(mlir::Location location, mlir::Type type, mlir::Value value,

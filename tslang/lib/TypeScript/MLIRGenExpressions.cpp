@@ -308,6 +308,64 @@ namespace mlirgen
         }
     }
 
+    // a field of the type may be made null (or undefined)
+    bool MLIRGenImpl::takesEmptyField(mlir::Type fieldType, bool isNull)
+    {
+        if (!fieldType || mth.isGenericType(fieldType))
+        {
+            return false;
+        }
+
+        if (isa<mlir_ts::AnyType, mlir_ts::UnknownType, mlir_ts::OptionalType>(fieldType))
+        {
+            // (a null in a `T | null | undefined`, not in a `T | undefined`)
+            auto optionalType = dyn_cast<mlir_ts::OptionalType>(fieldType);
+            return !optionalType || !isNull || takesEmptyField(optionalType.getElementType(), true);
+        }
+
+        if (auto unionType = dyn_cast<mlir_ts::UnionType>(fieldType))
+        {
+            return llvm::any_of(unionType.getTypes(), [&](mlir::Type member) {
+                return isNull ? isa<mlir_ts::NullType>(member) : isa<mlir_ts::UndefinedType>(member); });
+        }
+
+        // (`T | null` is T itself where null is a pointer it holds)
+        return isNull && isa<mlir_ts::StringType, mlir_ts::ClassType, mlir_ts::InterfaceType, mlir_ts::ObjectType, mlir_ts::ArrayType,
+                             mlir_ts::FunctionType, mlir_ts::HybridFunctionType>(fieldType);
+    }
+
+    // `(([first, ...rest]) => ...)(xs)`: a function called where it is made that takes an untyped parameter apart has its
+    // parameters' types from what it is given, as TypeScript has them. The pattern alone says neither how long `xs` is nor what
+    // `rest` holds ("can't resolve type for binding pattern", "invalid cast from s32[] to [any, any]"). Null for another
+    mlir::Type MLIRGenImpl::functionTypeOfGivenArguments(Node function, NodeArray<Expression> arguments, const GenContext &genContext)
+    {
+        auto parameters = function.as<FunctionLikeDeclarationBase>()->parameters;
+        auto takesApart = [](ParameterDeclaration parameter) {
+            return !parameter->type && !parameter->initializer
+                   && (parameter->name == SyntaxKind::ArrayBindingPattern || parameter->name == SyntaxKind::ObjectBindingPattern);
+        };
+        if (llvm::none_of(parameters, takesApart) || arguments.size() < parameters.size()
+            || llvm::any_of(parameters, [](ParameterDeclaration parameter) { return !!parameter->dotDotDotToken; })
+            || llvm::any_of(arguments, [](Expression argument) { return argument == SyntaxKind::SpreadElement; }))
+        {
+            return mlir::Type();
+        }
+
+        SmallVector<mlir::Type> types;
+        for (auto index = 0u; index < parameters.size(); index++)
+        {
+            auto type = evaluate(arguments[index], genContext);
+            if (!type || mth.isNoneType(type) || mth.isGenericType(type))
+            {
+                return mlir::Type();
+            }
+
+            types.push_back(mth.wideStorageType(mth.stripLiteralType(type)));
+        }
+
+        return getFunctionType(types, {}, false);
+    }
+
     // the one function type of a union, null where it has none or several
     mlir::Type MLIRGenImpl::functionTypeOfUnion(mlir::Type type)
     {
@@ -9173,6 +9231,11 @@ namespace mlirgen
         if (immediateCallee == SyntaxKind::FunctionExpression || immediateCallee == SyntaxKind::ArrowFunction)
         {
             calleeGenContext.clearReceiverTypes();
+            if (auto givenType = functionTypeOfGivenArguments(immediateCallee, callExpression->arguments, genContext))
+            {
+                calleeGenContext.receiverFuncType = givenType;
+                calleeGenContext.receiverType = givenType;
+            }
         }
 
         // ...nor is it print's, called (`p.then(v => print("a", v))`): the callback's type the arrow's body was made
@@ -9494,9 +9557,13 @@ namespace mlirgen
             // `t.done ??= false` writes later (#1799), and its fields of the interface's types
             auto elementIsInterface = arrayType
                 && isa<mlir_ts::InterfaceType>(mth.stripOptionalType(arrayType.getElementType()));
-            if (calleeName && arrayType && (mth.isAnyFunctionType(arrayType.getElementType()) || elementIsTuple || elementIsInterface)
+            // ...and one pushed into an array of a union of shapes (`out.push({ t: "a", v: s! })` of a `({ t: "a"; v: string } | ...)[]`):
+            // the member its literal fields name ("can't be stored in")
+            auto elementIsShapes = arrayType && isUnionOfShapes(arrayType.getElementType());
+            if (calleeName && arrayType
+                && (mth.isAnyFunctionType(arrayType.getElementType()) || elementIsTuple || elementIsInterface || elementIsShapes)
                 && (calleeName.getValue() == "__array_push" || calleeName.getValue() == "__array_unshift" ||
-                    ((elementIsTuple || elementIsInterface) && calleeName.getValue() == "__array_splice")))
+                    ((elementIsTuple || elementIsInterface || elementIsShapes) && calleeName.getValue() == "__array_splice")))
             {
                 // (`splice(start, deleteCount, ...items)`: the items after its two numbers)
                 auto skip = calleeName.getValue() == "__array_splice" ? 2 : 0;
@@ -9514,7 +9581,7 @@ namespace mlirgen
                     // `i`, and its method went on reading and writing an s32 in the element's number (TSLANG 268)
                     auto takesElementType = elementIsInterface
                         ? stripParentheses(argument) == SyntaxKind::ObjectLiteralExpression
-                        : elementIsTuple
+                        : elementIsTuple || elementIsShapes
                         ? stripParentheses(argument) == SyntaxKind::ArrayLiteralExpression ||
                               stripParentheses(argument) == SyntaxKind::ObjectLiteralExpression
                         : argument == SyntaxKind::ArrowFunction || argument == SyntaxKind::FunctionExpression;
@@ -11621,6 +11688,36 @@ namespace mlirgen
         EXIT_IF_FAILED_OR_NO_VALUE(result)
         auto value = V(result);
 
+        // `x!` of a `T | null | undefined`: a `T | undefined`, as `x!` of one is, with no value for a null. The union in it was
+        // left, which has no element (`x![1]`) and is no function to call
+        if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(value.getType()))
+        {
+            auto unionType = dyn_cast<mlir_ts::UnionType>(optionalType.getElementType());
+            if (unionType && unionType.getTypes().size() == 2 && llvm::any_of(unionType.getTypes(), llvm::IsaPred<mlir_ts::NullType>))
+            {
+                auto location = loc(nonNullExpression);
+                auto memberType = *llvm::find_if_not(unionType.getTypes(), llvm::IsaPred<mlir_ts::NullType>);
+                mlir::Type storedType;
+                auto needsTag = mth.isUnionTypeNeedsTag(location, unionType, storedType);
+                if (needsTag || storedType == memberType)
+                {
+                    auto isThere = mlirGenBinaryValues(location, SyntaxKind::ExclamationEqualsToken, value,
+                                                       builder.create<mlir_ts::NullOp>(location, getNullType()), genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(isThere)
+                    auto present = optionalValueOrUndefined(
+                        location, V(isThere),
+                        [&](auto genContext) -> ValueOrLogicalResult {
+                            mlir::Value held = builder.create<mlir_ts::ValueOp>(location, unionType, value);
+                            return needsTag ? V(builder.create<mlir_ts::GetValueFromUnionOp>(location, memberType, held))
+                                            : V(builder.create<mlir_ts::CastOp>(location, memberType, held));
+                        },
+                        genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(present)
+                    value = V(present);
+                }
+            }
+        }
+
         if (callee)
         {
             auto optionalType = dyn_cast<mlir_ts::OptionalType>(value.getType());
@@ -12842,8 +12939,10 @@ namespace mlirgen
     // returns, through the file's calls of that function and the variables declared from them
     // An array literal too: `const xs = [1, 2]; add(xs)` of `add(a: number[])` gave `add` a copy, and what it pushed was
     // lost (#2306)
+    // A field an untyped literal makes `null` or `undefined` is of the type expected too (`emptyFields`)
     void MLIRGenImpl::collectFieldsNumberAtUse(Expression objectLiteral, llvm::StringSet<> &fields,
-                                               const GenContext &genContext, mlir::Type *numberArray)
+                                               const GenContext &genContext, mlir::Type *numberArray,
+                                               llvm::StringMap<mlir::Type> *emptyFields)
     {
         // the names the literal is reached by, and the function a returned literal comes out of
         llvm::StringSet<> names;
@@ -13017,6 +13116,8 @@ namespace mlirgen
 
         // the literal's own fields given an integer: only they may change
         llvm::StringSet<> integerFields;
+        // (and those given null, true, or undefined)
+        llvm::StringMap<bool> emptyGiven;
         if (numberArray)
         {
             integerFields.insert("[]");
@@ -13030,6 +13131,12 @@ namespace mlirgen
                 if (assignment->name == SyntaxKind::Identifier || assignment->name == SyntaxKind::StringLiteral)
                 {
                     integerFields.insert(MLIRHelper::getName(assignment->name));
+                    auto isUndefined = assignment->initializer == SyntaxKind::Identifier
+                                       && MLIRHelper::getName(assignment->initializer.as<Identifier>()) == UNDEFINED_NAME;
+                    if (emptyFields && (isUndefined || assignment->initializer == SyntaxKind::NullKeyword))
+                    {
+                        emptyGiven[MLIRHelper::getName(assignment->name)] = !isUndefined;
+                    }
                 }
             }
             else if (property == SyntaxKind::ShorthandPropertyAssignment)
@@ -13133,10 +13240,40 @@ namespace mlirgen
                 return;
             }
 
+            // (put in an `any`: what is written there later may be anything)
+            if (isa_and_nonnull<mlir_ts::AnyType, mlir_ts::UnknownType>(type))
+            {
+                for (auto &field : emptyGiven)
+                {
+                    emptyFields->try_emplace(field.getKey(), getAnyType());
+                }
+            }
+
             if (!type || !isa<mlir_ts::InterfaceType, mlir_ts::ObjectType, mlir_ts::TupleType, mlir_ts::ConstTupleType,
                               mlir_ts::ClassType>(type))
             {
                 return;
+            }
+
+            for (auto &field : emptyGiven)
+            {
+                auto fieldId = MLIRHelper::TupleFieldName(field.getKey().str(), builder.getContext());
+                auto fieldType = mth.getFieldTypeByFieldName(type, fieldId);
+                // (`next?: N` of an interface is of N, marked as one that may be missing)
+                if (auto interfaceType = dyn_cast<mlir_ts::InterfaceType>(type); interfaceType && fieldType)
+                {
+                    auto interfaceInfo = getInterfaceInfoByFullName(interfaceType.getName().getValue());
+                    auto *interfaceField = interfaceInfo ? interfaceInfo->findField(fieldId) : nullptr;
+                    if (interfaceField && interfaceField->isConditional && !mth.isGenericType(fieldType))
+                    {
+                        fieldType = MLIRTypeHelper::storageTypeOfOptionalMember(fieldType);
+                    }
+                }
+
+                if (takesEmptyField(fieldType, field.getValue()))
+                {
+                    emptyFields->try_emplace(field.getKey(), fieldType);
+                }
             }
 
             for (auto &field : integerFields)
@@ -13449,6 +13586,25 @@ namespace mlirgen
                                 expectsOf(argument, arrayType.getElementType());
                                 continue;
                             }
+                        }
+                    }
+
+                    // (a function called where it is made that takes this one apart, `(([a, ...r]) => ...)(xs)`: typed by what it
+                    // is given, functionTypeOfGivenArguments. Asked here, it was made with no type for it, and kept)
+                    auto immediate = stripParentheses(callee.as<Expression>());
+                    if (immediate == SyntaxKind::ArrowFunction || immediate == SyntaxKind::FunctionExpression)
+                    {
+                        auto parameters = immediate.as<FunctionLikeDeclarationBase>()->parameters;
+                        if (llvm::any_of(parameters, [](ParameterDeclaration parameter) {
+                                return !parameter->type && (parameter->name == SyntaxKind::ArrayBindingPattern
+                                                            || parameter->name == SyntaxKind::ObjectBindingPattern); }))
+                        {
+                            if (index < parameters.size() && parameters[index]->type)
+                            {
+                                expectsOf(argument, getType(parameters[index]->type, evalGenContext));
+                            }
+
+                            continue;
                         }
                     }
 
@@ -14243,7 +14399,7 @@ namespace mlirgen
         // `k.keep(u); u.name` is a use after a move, where the copy it was before let own accept it)
         if (!oli.widenIntegers && !genContext.receiverType)
         {
-            collectFieldsNumberAtUse(objectLiteral, oli.widenFields, genContext);
+            collectFieldsNumberAtUse(objectLiteral, oli.widenFields, genContext, nullptr, &oli.emptyFields);
         }
 
         // (one put in an `any` too: `(xs[0] as { d: number }).d = 8` of an `any[]`)

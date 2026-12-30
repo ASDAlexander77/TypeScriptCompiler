@@ -14004,7 +14004,8 @@ function __gpu_sort_T(__a: T[]) {
         {
             auto elementType = optType.getElementType();
             auto elementUnion = dyn_cast<mlir_ts::UnionType>(elementType);
-            if (isa<mlir_ts::ClassValueType>(elementType)
+            // (or a constructor type, what a dictionary of them gives, `new m[k](2)`)
+            if (isa<mlir_ts::ClassValueType, mlir_ts::ConstructFunctionType>(elementType)
                 || (elementUnion && llvm::all_of(elementUnion.getTypes(), [](auto type) { return isa<mlir_ts::ClassValueType>(type); })))
             {
                 if (mlir::failed(mlirGenClassValuePresent(location, value, genContext)))
@@ -14403,6 +14404,13 @@ function __gpu_sort_T(__a: T[]) {
         if (isa<mlir_ts::NeverType>(valueType))
         {
             return mlir::Type();
+        }
+
+        // (`Record<string, unknown>` is the `Record<string, any>` JSON.parse and an object given as one make: held alike, but of
+        // another class, and the cast threw "Can't cast from any type")
+        if (isa<mlir_ts::UnknownType>(valueType))
+        {
+            valueType = getAnyType();
         }
 
         SmallVector<mlir::Type> typeArguments{valueType};

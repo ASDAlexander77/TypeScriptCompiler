@@ -1,5 +1,21 @@
 # What's new
 
+- **A field made `null` or `undefined` in an object literal is of the type the object is given to** (#2818): `const node = { v, next:
+  null }; this.head = node` made a copy, so a list built that way lost its elements, and `const st = { user: null }; login(st)`
+  left `st.user` null.
+- **`f(x) === false` of a function that returns `void | false`** (#2819) was always false, as was `=== "s"` of a `"s" | undefined`: a
+  callback that stops a loop by returning `false` did not.
+- **An `any` given to a `T | null` or a `T | undefined` is checked and converted as one given to a `T` is** (#2813): a null was 0 in a
+  `number | null`, and an object, an array or a function was garbage or a crash. `<T | null>value` of something else throws, as `<T>value` does.
+- **An `any` holding an array of objects can be given to an array of another object type or an interface** (#2814), each element
+  converted; under `-mm=own` it is a `TypeError`, not a crash.
+- **`Record<string, unknown>` from `JSON.parse`** (#2810) threw.
+- **An object literal pushed into an array of a union told apart by a field, returned by a short arrow function or written as a
+  parameter's default** (#2811) is of the member its field names; it did not compile where a field needed converting.
+- **Classes in a dictionary, a `Record` or a `Map` of a constructor type** (#2820): `const kinds: { [k: string]: new (n: number) => Shape }
+  = { sq: Square }; new kinds[k](2)`. A key that is not there throws.
+- **Compile now**: `x![0]` and `f!(1)` of a `T | null | undefined` (#2815), `["btn", active && "active"].filter(Boolean).join(" ")`
+  (#2816), and `(([a, ...r]) => ...)(xs)` (#2817).
 - **With `--check-reads`, `a[i] ?? d`, `a[i]?.x` and `rows[y]?.[x]` outside the array give `d` or `undefined`** (#2806), as in
   JavaScript, where they threw a `RangeError`. Without the option an array read stays unchecked. `a[i] ??= v` of a `number[]` is checked too (#2807).
 - **A value out of a branch in a branch is held over the call after it under `-mm=rc`** (#2808): `(c ? o.a?.[0] : undefined)?.t +

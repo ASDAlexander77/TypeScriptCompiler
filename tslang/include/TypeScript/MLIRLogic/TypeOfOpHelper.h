@@ -327,7 +327,7 @@ class TypeOfOpHelper
             return "array";
         }
 
-        if (isa<mlir_ts::FunctionType>(type))
+        if (isa<mlir_ts::FunctionType, mlir_ts::ConstructFunctionType>(type))
         {
             return "function";
         }
