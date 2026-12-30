@@ -10337,6 +10337,9 @@ class MLIRGenImpl
     void markTested(Expression expr, TestedAs as = TestedAs::Any);
     bool runsCode(Node node);
     void markTestedCondition(Expression condition);
+    void markElementAsked(Expression expr);
+    ValueOrLogicalResult mlirGenElementRead(ElementAccessExpression elementAccessExpression, mlir::Value object, mlir::Value index,
+                                            const GenContext &genContext);
     bool isLiteralOrNullish(Expression expr);
     bool readsAsDeclared(Node place, StringRef fieldTested, bool fieldIsAsked, mlir::Type declaredType, const NarrowedPlaceType &narrowed,
                          const GenContext &genContext);
@@ -13964,6 +13967,12 @@ class MLIRGenImpl
         mlir::Value condValue;
         if (opCode == SyntaxKind::QuestionQuestionToken)
         {
+            if (auto elementRefOp = leftLoad.getReference().getDefiningOp<mlir_ts::ElementRefOp>();
+                elementRefOp && elementRefOp->hasAttr(ARRAY_CHECK_READ_ATTR_NAME))
+            {
+                elementRefOp->setAttr(ARRAY_ALWAYS_READ_ATTR_NAME, builder.getUnitAttr());
+            }
+
             condValue = mlirGenIsNullish(location, leftExpressionValue, genContext);
             if (!condValue)
             {
@@ -14037,6 +14046,7 @@ class MLIRGenImpl
         if (!saveResult)
         {
             markTested(leftExpression, TestedAs::Nullish);
+            markElementAsked(leftExpression);
         }
 
         // condition (the left side evaluated already, by mlirGenLogicalAssignment)
@@ -36938,6 +36948,9 @@ class MLIRGenImpl
     llvm::DenseMap<const void *, std::pair<Node, TestedAs>> testedPlaces;
     // the field a test reads of the place read now (`o.s.kind === "a"`)
     StringRef testedField;
+
+    // --check-reads: the array elements a `??` or a `?.` asks about (markElementAsked)
+    llvm::DenseMap<const void *, Node> elementsAsked;
     // ...whether a test asks for it, and whether the place is read for a member of it
     bool testedFieldIsAsked = false;
     bool readForMember = false;

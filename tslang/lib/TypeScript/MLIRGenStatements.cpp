@@ -3069,6 +3069,19 @@ namespace mlirgen
         }
     }
 
+    // --check-reads: `a[i] ?? d`, `a[i]?.x`, `a[i]?.()` ask whether the element is there, so one outside the array is undefined, as
+    // in JavaScript; read otherwise it is a RangeError (USER RULING 2026-12-30: with the option only)
+    void MLIRGenImpl::markElementAsked(Expression expr)
+    {
+        expr = stripParentheses(expr);
+        if (compileOptions.checkReads && expr == SyntaxKind::ElementAccessExpression)
+        {
+            // (the node is kept: its address is the key)
+            auto node = Node(expr);
+            elementsAsked.try_emplace(static_cast<const void *>(node.operator->()), node);
+        }
+    }
+
     // the condition of an `if`, a loop, `?:` or `!`: the places it asks for their truth
     void MLIRGenImpl::markTestedCondition(Expression condition)
     {

@@ -547,6 +547,8 @@
 // ARRAY_READ_CHECK_FUNC_NAME in front of it, a function MLIRGen makes in each module that reads an element (true), or
 // an assert where there is no RangeError to throw (false)
 #define ARRAY_CHECK_READ_ATTR_NAME "__check_read"
+// ...and one `a[i] ??= v` reads: checked also where its type is never nullish, so that nothing uses what was read (#2807)
+#define ARRAY_ALWAYS_READ_ATTR_NAME "__always_read"
 // an element read of a string by an index of the program: NUL past the end (ElementRefOpLowering)
 #define STRING_READ_ATTR_NAME "__string_read"
 #define ARRAY_READ_CHECK_FUNC_NAME ".array_read_check"

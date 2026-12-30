@@ -152,6 +152,11 @@ class ArrayReadCheckPass : public mlir::PassWrapper<ArrayReadCheckPass, mlir::Op
             return false;
         }
 
+        if (elementRefOp->hasAttr(ARRAY_ALWAYS_READ_ATTR_NAME))
+        {
+            return true;
+        }
+
         return llvm::any_of(elementRefOp->getUsers(), [](mlir::Operation *user) {
             return !mlir::isa<mlir_ts::LoadOp>(user) || !user->use_empty();
         });

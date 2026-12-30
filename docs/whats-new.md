@@ -1,5 +1,7 @@
 # What's new
 
+- **With `--check-reads`, `a[i] ?? d`, `a[i]?.x` and `rows[y]?.[x]` outside the array give `d` or `undefined`** (#2806), as in
+  JavaScript, where they threw a `RangeError`. Without the option an array read stays unchecked. `a[i] ??= v` of a `number[]` is checked too (#2807).
 - **`xs.sort((a: number, b: number) => a - b)` sorts `const xs = [3, 1, 2]`** (#2802): an array of integers was copied into one of
   numbers for a function of numbers, the copy was sorted, and `xs` stayed as it was, with no error. An array in an object
   literal (`f({ k: [3, 1, 2] })`, `const o = { k: [3, 1, 2] }; f(o)`), one given as a `Record`, and the one `forEach` gives its
