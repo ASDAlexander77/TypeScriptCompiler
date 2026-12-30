@@ -148,7 +148,7 @@ The entries above hold for every model. In addition:
 | Model | Limits |
 | --- | --- |
 | `-mm=rc` | Objects that refer to each other in a cycle are never freed ([why, and what to do](memory-models.md#reference-cycles-are-not-collected)). `WeakMap`, `WeakSet` and `WeakRef` need `-mm=gc`. |
-| `-mm=own` | Refuses programs whose ownership it cannot prove, so much ordinary TypeScript needs changes ([readiness](own-readiness.md), [rules](own-rules.md)). No reading of an `any` by key, no calling an `any`, no `setTimeout`, no `WeakMap` or `WeakSet`. |
+| `-mm=own` | Refuses programs whose ownership it cannot prove, so much ordinary TypeScript needs changes ([readiness](own-readiness.md), [rules](own-rules.md)). No reading of an `any` by key, no calling an `any`, no `setTimeout`, no `WeakMap` or `WeakSet`. `a.push(f())` where `f` gives `a` another array pushes into the new one: the old one is freed there. |
 | `-mm=none` | Nothing is ever freed. |
 
 WebAssembly has no `-mm=gc`; see [WebAssembly](wasm.md).
