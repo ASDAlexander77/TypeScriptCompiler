@@ -54,8 +54,7 @@ These four calls shape everything below. Each one is a proposal and can be overr
   or `docs/`).
 - **No limits documentation.** The docs describe features. There is no supported-subset page and no
   differences-from-`tsc` page. The roadmap in `docs/whats-new.md` is three completed items.
-- **The scheduled test run is weekly** (Monday 18:30 UTC). The push-to-`main` trigger is commented
-  out in both test workflows.
+- `main` is tested once a day (03:30 UTC) by both test workflows, and by every pull request.
 
 **Gaps [notes], to re-verify**
 - The Debug-built compiler had 38 known suite failures on 2026-10-01, including a JIT `--opt` abort

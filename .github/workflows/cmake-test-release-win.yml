@@ -1,17 +1,11 @@
 name: Test - Release - Windows
 
 on:
-  # A merge to main runs the build job only (the test jobs skip a push): it leaves main's sccache
-  # cache, the one every pull request's build starts from - GitHub shares main's caches with pull
-  # requests, but not one pull request's with another.
-  push:
-    branches: [ main ]
-    paths-ignore:
-      - '**/*.md'
-      - 'docs/**'
-      - 'tslang/docs/**'
-      - 'LICENSE'
-      - '.github/**'
+  # main once a day, every job: the badge in README.md, and main's sccache cache, the one every pull
+  # request's build starts from (see cmake-test-release-linux.yml). Not for every merge: the pull
+  # request was tested.
+  schedule:
+    - cron:  '30 3 * * *'
   pull_request:
     branches: [ main ]
     # A pull request that changes only documents or the .github folder (workflows included) builds
@@ -31,10 +25,6 @@ on:
         description: JSON list of the kinds of test program to run (release, debug)
         type: string
         default: '["release", "debug"]'
-  schedule:
-    # 8:30 and 18:30 UTC:
-#    - cron:  '30 8,18 * * *'
-    - cron:  '30 18 * * 1'
 env:
   # Customize the CMake build type here (Release, Debug, RelWithDebInfo, etc.)
   BUILD_TYPE: Release
@@ -60,7 +50,7 @@ env:
   SCCACHE_CACHE_SIZE: 4G
 
 # A new push to a pull request cancels the run of its previous commit, which would hold the self-hosted runner
-# (or GitHub's) for a commit nobody waits for. Every other run - a push to main, a release's call, a dispatch -
+# (or GitHub's) for a commit nobody waits for. Every other run - main's daily one, a release's call, a dispatch -
 # is a group of its own: nothing cancels it or waits for it.
 concurrency:
   # (named here, not by github.workflow: see cmake-test-release-linux.yml)
@@ -102,10 +92,10 @@ jobs:
     # and when it finds the runner free every other step is skipped: the self-hosted job builds the
     # compiler itself, so it starts seconds after this check instead of waiting out a hosted build it
     # does not use, and two pull requests can no longer both find the runner free minutes apart.
-    # Not on a merge to main, which runs no test legs.
+    # Not for main's daily run: it saves the sccache cache pull requests start from, which this job's build makes.
     - name: Is the self-hosted runner free?
       id: pick
-      if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+      if: ${{ github.event_name != 'schedule' }}
       shell: bash
       env:
         GH_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
@@ -322,7 +312,7 @@ jobs:
     # One tar, not the tree itself: an artifact of thousands of small files uploads slowly. The
     # object files and the linker's incremental files are left out; nothing the tests run reads them.
     - name: Pack the build for the test jobs
-      if: ${{ steps.pick.outputs.self_hosted != 'true' && (!(github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
+      if: ${{ steps.pick.outputs.self_hosted != 'true' }}
       # IMAGE_VERSION: test-runner has the MSVC and Windows SDK library paths of this runner's image
       # written in; a test job on another image (during a rollout) warns about it - see there.
       # Git's GNU tar (GNU_TAR), not Windows' own bsdtar: bsdtar crashes (0xC0000005) on a file name
@@ -344,7 +334,7 @@ jobs:
       shell: pwsh
 
     - name: Upload the build
-      if: ${{ steps.pick.outputs.self_hosted != 'true' && (!(github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
+      if: ${{ steps.pick.outputs.self_hosted != 'true' }}
       uses: actions/upload-artifact@v4
       with:
         name: ${{ env.BUILD_ARTIFACT }}
@@ -359,9 +349,8 @@ jobs:
     # ctest: the JIT tests are the ones named test-jit-*; every other test is the exe leg's.
     name: Test (Windows, ${{ matrix.programs }} programs, ${{ matrix.kind }})
     needs: build
-    # a merge to main only builds (see `on: push`); a release's tag push (create-release.yml) tests.
     # Not when the self-hosted runner takes these legs (test_self_hosted).
-    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') && needs.build.outputs.self_hosted != 'true' }}
+    if: ${{ needs.build.outputs.self_hosted != 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -507,7 +496,7 @@ jobs:
     # After the build job, whose first step found the runner free (that job's outputs exist only once
     # it ends); it does not use the build.
     needs: build
-    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') && needs.build.outputs.self_hosted == 'true' }}
+    if: ${{ needs.build.outputs.self_hosted == 'true' }}
     runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 120
     env:
@@ -667,7 +656,7 @@ jobs:
     # Not for a pull request: wasm is the Linux workflow's to test there (its wasm64 and Emscripten
     # legs, both kinds of program) - the same wasm from either host, and these three steps were 15 of
     # this job's 24 minutes. A release runs them here (its call of this workflow, and its own wasm job
-    # against the Windows package), as do the weekly run and a workflow_dispatch.
+    # against the Windows package), as does a workflow_dispatch.
     - name: Set up Node
       if: ${{ !cancelled() && github.event_name != 'pull_request' }}
       uses: actions/setup-node@v4
@@ -822,7 +811,7 @@ jobs:
     needs: build
     # Not when the self-hosted runner takes these legs (test_self_hosted), and not for a pull request
     # (see there: the Linux workflow tests wasm for it)
-    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') && github.event_name != 'pull_request' && needs.build.outputs.self_hosted != 'true' }}
+    if: ${{ github.event_name != 'pull_request' && needs.build.outputs.self_hosted != 'true' }}
     strategy:
       fail-fast: false
       matrix:
