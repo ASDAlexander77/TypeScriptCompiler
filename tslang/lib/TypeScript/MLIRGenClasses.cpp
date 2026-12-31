@@ -1338,6 +1338,17 @@ namespace mlirgen
             return {mlir::success(), newClassPtr->classType.getName().getValue()};
         }
 
+        // A class declared in a function whose body is generated again: the first try failed further on, where it reads what is
+        // declared below (`Later.count`). The class's members are the module's functions and are there; generated again, they were
+        // a "redefinition of symbol" (#2839). Only the locals it holds are the new body's.
+        if (!isGenericClass && !genContext.allowPartialResolve && genContext.funcOp && genContext.funcOp != genContext.rootStatementsFuncOp
+            && newClassPtr->processing >= ProcessingStages::Processed && newClassPtr->processingModule == theModule.getOperation()
+            && newClassPtr->processingDeclaration == classDeclarationAST)
+        {
+            findClassCaptures(classDeclarationAST, newClassPtr, genContext);
+            return {mlir::success(), newClassPtr->classType.getName().getValue()};
+        }
+
         if (!genContext.allowPartialResolve)
         {
             newClassPtr->processingModule = theModule.getOperation();
