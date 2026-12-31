@@ -1127,6 +1127,10 @@ class OwnershipSignaturePass : public mlir::PassWrapper<OwnershipSignaturePass, 
     // and anything else on another is nothing a caller can be told.
     ResultBorrows localResultBorrows(mlir_ts::FuncOp funcOp);
 
+    // is `value` a text read out of a place such as this function gives a new value before it returns the text
+    // (`const t = a[i]; a[i] = "x"; return t`)? It is a copy then, no borrow of what holds the place (#2846)
+    bool isTextReplacedBeforeReturn(mlir::Value value);
+
     // The parameter a function returns as it is on some paths, where every other value it returns
     // that holds a block is one it owns (spec 33): `return v.x > 2 ? acc : V.plus(acc, v)`. Such a
     // parameter is kept: the callers move the argument in, the path that returns it moves it out,

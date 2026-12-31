@@ -6825,8 +6825,19 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
 
             // every field the value has is the member's, of a type it can be given; every other is optional
             // (a field that is an object type takes a literal's tuple: the cast makes the object)
+            // (...and a choice of literals each of which is one, `{ b: n > 0 ? "p" : "z" }` for `{ b: string }`, #2848)
+            auto literalsFit = [&](mlir::Type from, mlir::Type to) {
+                auto fromUnion = dyn_cast<mlir_ts::UnionType>(from);
+                auto toUnion = dyn_cast<mlir_ts::UnionType>(to);
+                auto isOf = [&](mlir::Type member) {
+                    auto base = mth.stripLiteralType(member);
+                    return toUnion ? llvm::is_contained(toUnion.getTypes(), member) || llvm::is_contained(toUnion.getTypes(), base)
+                                   : base == to || (mth.isNumericType(base) && mth.isNumericType(to));
+                };
+                return fromUnion && llvm::all_of(fromUnion.getTypes(), isOf);
+            };
             auto fieldFits = [&](mlir::Type from, mlir::Type to) {
-                return mth.canCastFromTo(location, from, to)
+                return mth.canCastFromTo(location, from, to) || literalsFit(from, to)
                     || (isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(from) && mth.canCastFromTo(location, from, objectTypesAsTuples(to)));
             };
             auto fits = llvm::all_of(valueFields, [&](const mlir_ts::FieldInfo &field) {

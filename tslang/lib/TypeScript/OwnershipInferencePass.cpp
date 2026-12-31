@@ -943,6 +943,7 @@ namespace own_inference
             dryRun = false;
             fn.failureSignalled = false;
             fn.foldedReadsLeft.clear();
+            copyTextReadsFrom(letsBefore);
             // A `let` used after a call that may free what it borrows that only this run sees: one read through a copy of
             // it the dry run took for a move (`p = p.next!; let inner = p; cut(head); inner.value` - the dry run decides no
             // borrowing copies, localBorrowingLets). It takes a reference of its own as one the dry run saw does (#1292:
@@ -981,6 +982,7 @@ namespace own_inference
             // ...and a `let` used after a call that may free what it borrows that only this run sees (read through a copy
             // the dry run took for a move, #1292): a reference of its own, as plain own's probe gives it - and, as there, not
             // where an overwrite was refused, which countRefusedValues counts (a count here too: two owners)
+            copyTextReadsFrom(letsBefore);
             auto letsCounted = false;
             auto sawOverwrite = fn.sawOverwriteRefusal;
             fn.sawOverwriteRefusal = false;
@@ -2526,6 +2528,74 @@ namespace own_inference
             copyForRetain(retain);
         }
 
+        // a text chosen from what others own, given to an object literal's field (`{ b: t ?? "none" }` of a parameter `t`):
+        // rc retains nothing for the merge, the literal's retain is all there is - the field takes a copy (#2849)
+        llvm::SmallVector<mlir_ts::StoreOp> chosenFields;
+        getFunction()->walk([&](mlir_ts::StoreOp storeOp) {
+            auto value = storeOp.getValue();
+            auto propertyRefOp = storeOp.getReference().getDefiningOp<mlir_ts::PropertyRefOp>();
+            auto record = propertyRefOp ? propertyRefOp->getOperand(0).getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
+            auto argument = mlir::dyn_cast<mlir::BlockArgument>(value);
+            if (record && argument && !argument.getOwner()->isEntryBlock() &&
+                mlir::isa<mlir_ts::StringType, mlir_ts::UnionType, mlir_ts::OptionalType>(value.getType()) &&
+                recordRetainOf(record) && !ownedFieldValue(value) &&
+                llvm::none_of(value.getUsers(), [](mlir::Operation *user) { return mlir::isa<mlir_ts::RetainOp, mlir_ts::ReleaseOp>(user); }))
+            {
+                chosenFields.push_back(storeOp);
+            }
+        });
+
+        for (auto storeOp : chosenFields)
+        {
+            mlir::OpBuilder builder(storeOp);
+            auto value = storeOp.getValue();
+            if (!mlir::isa<mlir_ts::StringType>(value.getType()))
+            {
+                // (a text or null: copied where a branch brings it, when every other brings null or a number)
+                llvm::SmallVector<mlir::Operation *> wraps;
+                auto *block = value.getParentBlock();
+                auto known = value.hasOneUse();
+                for (auto predecessor = block->pred_begin(); known && predecessor != block->pred_end(); ++predecessor)
+                {
+                    auto branchOp = mlir::dyn_cast<mlir::BranchOpInterface>((*predecessor)->getTerminator());
+                    auto incoming = branchOp ? branchOp.getSuccessorOperands(predecessor.getSuccessorIndex())
+                                                   [mlir::cast<mlir::BlockArgument>(value).getArgNumber()]
+                                             : mlir::Value();
+                    auto *wrap = incoming ? incoming.getDefiningOp() : nullptr;
+                    if (mlir::isa_and_nonnull<mlir_ts::NullOp, mlir_ts::UndefOp, mlir_ts::OptionalUndefOp>(wrap))
+                    {
+                        continue;
+                    }
+
+                    known = mlir::isa_and_nonnull<mlir_ts::CastOp, mlir_ts::OptionalValueOp, mlir_ts::CreateUnionInstanceOp>(wrap) &&
+                            wrap->hasOneUse();
+                    if (known && mlir::isa<mlir_ts::StringType>(wrap->getOperand(0).getType()))
+                    {
+                        wraps.push_back(wrap);
+                    }
+                    else if (known)
+                    {
+                        known = mlir::isa_and_nonnull<mlir_ts::NullOp, mlir_ts::UndefOp>(wrap->getOperand(0).getDefiningOp()) ||
+                                holdsNoBlock(wrap->getResult(0));
+                    }
+                }
+
+                for (auto *wrap : known ? wraps : llvm::SmallVector<mlir::Operation *>())
+                {
+                    auto text = wrap->getOperand(0);
+                    if (!isFresh(rootOf(text)))
+                    {
+                        builder.setInsertionPoint(wrap);
+                        wrap->setOperand(0, builder.create<mlir_ts::StringCopyOp>(wrap->getLoc(), text.getType(), text));
+                    }
+                }
+
+                continue;
+            }
+
+            storeOp.getValueMutable().assign(builder.create<mlir_ts::StringCopyOp>(storeOp->getLoc(), value.getType(), value));
+        }
+
         // --own-fallback=count: a counted `let` lent to a call and given a new value before the call takes it - rc's
         // retain of the value read, right after the read, and its release after the call (unless the callee keeps it)
         // (per read: a call may be given the `let` twice, `f(n, n, (n = ...))`, each read its own; a read given to a kept
@@ -3611,6 +3681,27 @@ namespace own_inference
         }
 
         return fn.letsUsedAfterCalls.size() > from;
+    }
+
+    // `const t = a[i]; a[i] = a[j]; a[j] = t`: the dry run refuses the store of `t` and makes it a copy; that `a[i]` is
+    // overwritten while `t` is still read is seen only by the run after it. `t` is a copy of the text from its read on (#2846)
+    void OwnershipInferencePass::copyTextReadsFrom(size_t from)
+    {
+        llvm::SmallVector<mlir::Operation *> reads;
+        for (auto index = from; index < fn.letsUsedAfterCalls.size(); ++index)
+        {
+            auto *candidate = fn.letsUsedAfterCalls[index];
+            if (!mlir::isa<mlir_ts::VariableOp>(candidate) && isCopyableString(candidate->getResult(0).getType()))
+            {
+                reads.push_back(candidate);
+            }
+        }
+
+        for (auto *read : reads)
+        {
+            fn.letsUsedAfterCalls.remove(read);
+            countFoldedConstRead(read);
+        }
     }
 
     void OwnershipInferencePass::countLetsUsedAfterCalls(llvm::SetVector<mlir::Operation *> &erased, size_t from)

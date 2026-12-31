@@ -1751,6 +1751,55 @@ namespace mlirgen
                 resultType = receiverUnion;
             }
 
+            // (`n > 0 ? { ok: true, v } : { ok: false, e }` given to a union of those object types, or null: each branch makes
+            // the object. Merged as records, a second choice made the objects of them, and -mm=own saw no owner, #2847)
+            if (auto receiverUnion = dyn_cast_if_present<mlir_ts::UnionType>(
+                    genContext.receiverType ? mth.stripOptionalType(genContext.receiverType) : mlir::Type());
+                receiverUnion && resultType != genContext.receiverType)
+            {
+                auto fieldNames = [&](mlir::Type type) {
+                    llvm::SmallVector<mlir_ts::FieldInfo> fields;
+                    llvm::SmallVector<mlir::Attribute> names;
+                    if (mlir::succeeded(mth.getFields(type, fields, true)))
+                    {
+                        llvm::transform(fields, std::back_inserter(names), [](auto &field) { return field.id; });
+                    }
+
+                    return names;
+                };
+                auto hasTuple = false;
+                auto hasNumber = false;
+                auto isMember = [&](mlir::Type type) {
+                    if (type == genContext.receiverType || type == receiverUnion || llvm::is_contained(receiverUnion.getTypes(), type)
+                        || (isa<mlir_ts::UndefinedType>(type) && isa<mlir_ts::OptionalType>(genContext.receiverType)))
+                    {
+                        return true;
+                    }
+
+                    if (!isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(type))
+                    {
+                        // (`k ? t : 5` for a `string | number`: merged as `string | 5`, a call made it the target's)
+                        auto base = mth.stripLiteralType(type);
+                        hasNumber = hasNumber || mth.isNumericType(base);
+                        return isa<mlir_ts::LiteralType>(type) && llvm::is_contained(receiverUnion.getTypes(), base)
+                               || mth.isNumericType(base) && llvm::is_contained(receiverUnion.getTypes(), mlir_ts::NumberType::get(builder.getContext()));
+                    }
+
+                    hasTuple = true;
+                    auto names = fieldNames(type);
+                    return !names.empty() && llvm::any_of(receiverUnion.getTypes(), [&](mlir::Type member) {
+                        auto objectType = dyn_cast<mlir_ts::ObjectType>(member);
+                        return objectType && isa<mlir_ts::TupleType>(objectType.getStorageType()) && fieldNames(objectType.getStorageType()) == names;
+                    });
+                };
+                auto trueIsMember = isMember(trueType);
+                auto falseIsMember = isMember(falseType);
+                if (trueIsMember && falseIsMember && (hasTuple || (hasNumber && isa<mlir_ts::UnionType>(resultType))))
+                {
+                    resultType = genContext.receiverType;
+                }
+            }
+
             ifOp.getResult(0).setType(resultType);
 
             // The array a branch makes of its literal is a new block, and the branch hands it out

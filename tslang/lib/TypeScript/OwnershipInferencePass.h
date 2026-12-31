@@ -377,6 +377,8 @@ class OwnershipInferencePass
     bool keepBorrowingLetsFrom(size_t from);
     mlir::Operation *copyJoinedBranchRead(mlir::Operation *read);
     void countFoldedConstRead(mlir::Operation *read);
+    // ...and of a text read whose store became a copy: seen by the run after the copies
+    void copyTextReadsFrom(size_t from);
     // --own-fallback=count, where countFoldedConstRead can't say where the read's count goes back (a use in
     // another region, a return before its last use, a holder that keeps it): the read is given a count and held in a
     // hidden local until the read runs again (a loop) or the function's exits, which give it back - the object lives
