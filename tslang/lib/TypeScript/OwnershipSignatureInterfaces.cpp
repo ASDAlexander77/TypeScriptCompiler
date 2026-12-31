@@ -865,6 +865,19 @@ namespace own_signature
                         vtable.fields[position] = field;
                     }
 
+                    // (an optional field's place carries a mark that says it is one)
+                    auto place = value;
+                    while (auto castOp = place ? place.getDefiningOp<mlir_ts::CastOp>() : mlir_ts::CastOp())
+                    {
+                        place = castOp.getIn();
+                    }
+
+                    auto markOp = place ? place.getDefiningOp<mlir_ts::ArithmeticBinaryOp>() : mlir_ts::ArithmeticBinaryOp();
+                    if (slotField(markOp ? markOp.getOperand1() : value).first)
+                    {
+                        vtable.places.insert(position);
+                    }
+
                     // `ts.Cast(-1)`: a member the object literal has not
                     auto missing = value;
                     while (auto castOp = missing ? missing.getDefiningOp<mlir_ts::CastOp>() : mlir_ts::CastOp())
@@ -1097,6 +1110,15 @@ namespace own_signature
             {
                 auto in = castOp.getIn().getType();
                 auto out = castOp.getType();
+                // the slot of an optional field in an interface's own table: where the field is and that it may be missing, a
+                // number seen as a place. No interface value is made (`type T = { l?: T }` was taken for one another module sees)
+                auto globalOp = op->getParentOfType<mlir_ts::GlobalOp>();
+                if (mlir::isa<mlir::IntegerType>(in) && mlir::isa<mlir_ts::RefType>(out) && globalOp &&
+                    globalOp.getSymName().ends_with("..vtbl"))
+                {
+                    return;
+                }
+
                 if (isOpaque(out))
                 {
                     valueInterfaces(in, scan.boxed);
@@ -1312,11 +1334,26 @@ namespace own_signature
         };
 
         // the families
+        interfaceFieldsEveryObjectHas.clear();
         for (auto &[name, made] : scan.madeWith)
         {
             // a class vtable's slot holding a vtable this pass did not read (another module's)
             auto allRead = llvm::all_of(made, [&](llvm::StringRef vtableName) { return scan.vtables.count(vtableName); });
             auto closed = !isOpen(name) && allRead;
+
+            // the fields every object seen as this interface has (`l?: T` where each object was made with it)
+            if (closed && !made.empty() &&
+                llvm::none_of(made, [&](llvm::StringRef vtableName) { return scan.vtables[vtableName].written; }))
+            {
+                for (auto position : scan.vtables[made.front()].places)
+                {
+                    if (llvm::all_of(made, [&](llvm::StringRef vtableName) { return scan.vtables[vtableName].places.contains(position); }))
+                    {
+                        interfaceFieldsEveryObjectHas.insert({name.str(), position});
+                    }
+                }
+            }
+
             for (auto vtableName : made)
             {
                 if (!scan.vtables.count(vtableName))

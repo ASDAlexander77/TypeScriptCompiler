@@ -2674,7 +2674,11 @@ namespace own_inference
                     auto [known, inserted] = fn.overwriteChecks.try_emplace(drop, false);
                     if (inserted)
                     {
-                        known->second = countableOverwrite(drop);
+                        // (not of a value this function returns as a borrow of its argument: its caller would never give the
+                        // count back, #2873)
+                        known->second = countableOverwrite(drop) && llvm::none_of(uses, [&](const BorrowUse &each) {
+                                            return isResultUse(each.op) && heldAt(each, drop) && reachableAfter(drop, each.op, each.kills);
+                                        });
                     }
 
                     OverwriteReportScope overwriteReport(*this, known->second);
@@ -3320,11 +3324,21 @@ namespace own_inference
             return false;
         }
 
-        // From the read to the taker, in order: rc's retain, then the place's release right before a
-        // store into it - the refill - and nothing but reads, counts and stores of locals besides
-        // (no call, which might read the place or drop the object).
+        // From the read to the taker: rc's retain, and the place's release right before a store into it - the
+        // refill, before the retain where a `const` names what was read (`const t = h.next; h.next = null; this.head = t`,
+        // #2872) - and nothing but reads, counts and stores of locals besides (no call, which might read the place or
+        // drop the object).
         auto *refillRelease = static_cast<mlir::Operation *>(nullptr);
         auto retained = false;
+        // (the field reached again: another read of the object, `h` in `h.next` twice, narrowed to its class for each)
+        auto samePlace = [&](mlir::Value slot) {
+            auto field = place.getDefiningOp<mlir_ts::PropertyRefOp>();
+            auto other = slot.getDefiningOp<mlir_ts::PropertyRefOp>();
+            return slot == place ||
+                   (field && other && other.getPosition() == field.getPosition() && other.getType() == field.getType() &&
+                    other.getObjectRef().getType() == field.getObjectRef().getType() &&
+                    sameObject(rootOf(other.getObjectRef()), rootOf(field.getObjectRef())));
+        };
         for (auto *op = read->getNextNode(); op && op != taker; op = op->getNextNode())
         {
             if (op == retainOp.getOperation())
@@ -3333,10 +3347,10 @@ namespace own_inference
                 continue;
             }
 
-            if (auto releaseSlotOp = mlir::dyn_cast<mlir_ts::ReleaseSlotOp>(op); releaseSlotOp && releaseSlotOp.getSlot() == place)
+            if (auto releaseSlotOp = mlir::dyn_cast<mlir_ts::ReleaseSlotOp>(op); releaseSlotOp && samePlace(releaseSlotOp.getSlot()) && (releaseSlotOp.getSlot() == place || op->getNextNode() != taker))
             {
                 auto refillStore = mlir::dyn_cast_or_null<mlir_ts::StoreOp>(op->getNextNode());
-                if (refillRelease || !retained || !refillStore || refillStore.getReference() != place)
+                if (refillRelease || !refillStore || !samePlace(refillStore.getReference()))
                 {
                     return false;
                 }
@@ -3369,7 +3383,7 @@ namespace own_inference
             if (auto innerStore = mlir::dyn_cast<mlir_ts::StoreOp>(op))
             {
                 auto local = innerStore.getReference().getDefiningOp<mlir_ts::VariableOp>();
-                if (innerStore.getReference() != place && !local)
+                if (!samePlace(innerStore.getReference()) && !local)
                 {
                     return false;
                 }
@@ -3377,7 +3391,10 @@ namespace own_inference
                 continue;
             }
 
-            if (mlir::isa<mlir_ts::LoadOp, mlir_ts::RetainOp, mlir_ts::PropertyRefOp, mlir_ts::ConstantOp>(op) || isView(op))
+            // (`null` or `undefined`, cast to the place's union: the refill's value)
+            if (mlir::isa<mlir_ts::LoadOp, mlir_ts::RetainOp, mlir_ts::PropertyRefOp, mlir_ts::ConstantOp, mlir_ts::NullOp,
+                          mlir_ts::UndefOp, mlir_ts::OptionalUndefOp>(op) ||
+                isView(op) || (mlir::isa<mlir_ts::CastOp>(op) && holdsNoBlock(op->getResult(0))))
             {
                 continue;
             }
@@ -3662,7 +3679,7 @@ namespace own_inference
 
         auto throws = llvm::any_of(*condBrOp.getTrueDest(), [](mlir::Operation &each) {
             auto callee = each.getAttrOfType<mlir::FlatSymbolRefAttr>("callee");
-            return callee && callee.getValue() == ".optional_field.no_place";
+            return callee && callee.getValue() == OPTIONAL_FIELD_NO_PLACE_NAME;
         });
         auto *goesOn = condBrOp.getFalseDest();
         return throws && goesOn != condBrOp.getTrueDest() ? &goesOn->front() : nullptr;

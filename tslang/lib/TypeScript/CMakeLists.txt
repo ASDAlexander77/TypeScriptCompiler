@@ -57,6 +57,7 @@ add_mlir_dialect_library(MLIRTypeScript
     OwnershipSignatureGlobals.cpp
     OwnershipSignatureInterfaces.cpp
     OwnershipSignatureKeepers.cpp
+    OwnershipSignatureFieldTakes.cpp
     OwnershipSignatureRecords.cpp
     OwnershipSignatureResolve.cpp
     LostTupleWritePass.cpp

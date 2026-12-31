@@ -1,5 +1,4 @@
-// -mm=own rejects: the returned literal borrows the value of a local (spec 32), which the function
-// frees as it returns; only what a parameter or `this` holds may be lent to the caller.
+// -mm=own: the returned literal takes what the `let` `d` owns (#2871). It was refused.
 class V {
     constructor(public x: number) {}
 }
@@ -22,5 +21,6 @@ function mk(): Ray {
 function main() {
     const r = mk();
     churn();
-    print(r.start.x);
+    assert(r.start.x == 1 && r.dir.x == 2);
+    print("done.");
 }

@@ -2746,6 +2746,14 @@ namespace mlirgen
             MLIRValueGuard<bool> declarationModeGuard(declarationMode);
             declarationMode = false;
 
+            // `Box` of `class Box<T = u8>` in the prototype of `function serve<T>(f: () => Box)` is a Box<u8>, not of serve's
+            // T: made there as a `Box<T>`, it was called for a constructor nobody made (#2870)
+            MLIRValueGuard<bool> namingClassesGuard(namingClassesOnly);
+            if (hasAnyNamedGenericType != IsGeneric::True && !genericClassInfo->declaredInFunction)
+            {
+                namingClassesOnly = leavePrototypeOfGeneric(genericTypeGenContext) || namingClassesOnly;
+            }
+
             if (auto deferredType = deferClassSpecialization(location, genericClassInfo, genericTypeGenContext))
             {
                 return {mlir::success(), deferredType};
@@ -3531,20 +3539,7 @@ namespace mlirgen
 
             if (hasAnyNamedGenericType != IsGeneric::True && !inFunction)
             {
-                SmallVector<std::string> ofPrototype;
-                for (auto &alias : genericTypeGenContext.typeAliasMap)
-                {
-                    if (isa_and_nonnull<mlir_ts::NamedGenericType>(alias.getValue()))
-                    {
-                        ofPrototype.push_back(alias.getKey().str());
-                    }
-                }
-
-                for (auto &name : ofPrototype)
-                {
-                    genericTypeGenContext.typeAliasMap.erase(name);
-                    namingClassesOnly = true;
-                }
+                namingClassesOnly = leavePrototypeOfGeneric(genericTypeGenContext) || namingClassesOnly;
             }
 
             if (auto deferredType = deferInterfaceSpecialization(location, genericInterfaceInfo, genericTypeGenContext))

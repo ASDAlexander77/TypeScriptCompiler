@@ -812,7 +812,10 @@ def TypeScript_TakeOutOfFieldOp : TypeScript_Op<"TakeOutOfField"> {
     `object` may be an array and `field` its element, `b[i] = { v, next: b[i] }`: the array is not
     released, the element is given another value next, and it is emptied whatever owns the array.
 
-    Only OwnershipInferencePass makes it; under the other models it is never there.
+    With `__own_field_keeps_value` the field keeps the value whatever owns `object`: whoever read it gets
+    an extra owner of it (`const h = this.h; if (b) this.h = null; return h`).
+
+    Only OwnershipInferencePass and OwnershipSignaturePass make it; under the other models it is never there.
   }];
 
   let arguments = (ins AnyType:$object, TypeScript_Ref:$field);

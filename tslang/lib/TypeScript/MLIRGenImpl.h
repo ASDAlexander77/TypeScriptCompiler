@@ -34080,6 +34080,27 @@ class MLIRGenImpl
         }
     }
 
+    // What the prototype of a generic function names its own parameters (each an alias of itself, looked up first) is not
+    // for the body of another generic it names with types known in full. True where there were any.
+    bool leavePrototypeOfGeneric(GenContext &genContext)
+    {
+        SmallVector<std::string> ofPrototype;
+        for (auto &alias : genContext.typeAliasMap)
+        {
+            if (isa_and_nonnull<mlir_ts::NamedGenericType>(alias.getValue()))
+            {
+                ofPrototype.push_back(alias.getKey().str());
+            }
+        }
+
+        for (auto &name : ofPrototype)
+        {
+            genContext.typeAliasMap.erase(name);
+        }
+
+        return !ofPrototype.empty();
+    }
+
     std::tuple<mlir::LogicalResult, IsGeneric> zipTypeParameterWithArgument(
         mlir::Location location, llvm::StringMap<std::pair<TypeParameterDOM::TypePtr, mlir::Type>> &pairs,
         const ts::TypeParameterDOM::TypePtr &typeParam, mlir::Type type, bool noExtendTest,

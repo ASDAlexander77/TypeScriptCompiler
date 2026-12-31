@@ -1,5 +1,19 @@
 # What's new
 
+- The JavaScript host of a wasm program has the default library's `crypto`: hashes, HMAC, random bytes (#2874).
+- `-mm=own`: an object taken out of a field and returned, `const h = this.h; this.h = null; return h`, leaked: the caller was told it
+  still belongs to the field. It is the caller's now, also through `this.h!`, a `let`, after `if (!h) return null;`, and with `this.h = h.next`.
+  A list can be taken the same way, `const l = this.items; this.items = []; return l`, which was refused. Where the field may keep the
+  object (`if (b) this.h = null; return h`) it is counted, with a warning. A borrow another method returned (`const h = this.top();
+  this.h = null; return h`) is an error: it leaked too (#2873).
+- `-mm=own`: `t.l = insert(t.l, v)` compiles for an optional field, `type T = { v: number; l?: T }`, where every object of the program
+  seen as a `T` has the field (#2867).
+- `-mm=own`: the head of a list can be taken off it: `const h = this.h; this.h = h.next; h.next = null; return h` (#2872).
+- `-mm=own`: a `let` given to a field of an object literal that is returned, pushed or stored compiles, `let l = mk(); return { v: 1, l };`,
+  also a union value that goes into its own replacement, `left = { kind: "bin", left, right }` (#2871).
+- A generic function with a `T` of its own that names a generic class with a default, `function serve<T = u8>(h: (url: string) => Box)`
+  of a `class Box<T = u8>`, made the class for the function's `T`, and its methods could not be found (#2870).
+- `-mm=own`: a local returned on one way, not on a second, and on one of two after that was released twice (#2836).
 - **A number given for a `string` in a field or an element is an error**, as an assignment of it is (#2833): `const p: { name: string }
   = { name: 5 }`, `const t: [string, number] = [1, 2]`, and a text for a number or a boolean. It was converted. A rest argument still is.
 - **An object literal given to a generic function is made for its parameter's type** (#2832): `run(1, { mode: "b" })` of `run<T>(v: T,

@@ -520,7 +520,9 @@ namespace own_signature
                     auto initLoad = init ? init.getDefiningOp<mlir_ts::LoadOp>() : mlir_ts::LoadOp();
                     auto initField =
                         initLoad ? initLoad.getReference().getDefiningOp<mlir_ts::PropertyRefOp>() : mlir_ts::PropertyRefOp();
-                    if (!initField || !sameField(initField, field) || initLoad->getBlock() != op->getBlock() ||
+                    // (nor a read that took the value out: the field is empty after it, takeReturnedFields)
+                    if (!initField || initLoad->hasAttr(OWN_FRESH_RESULT_ATTR_NAME) || !sameField(initField, field) ||
+                        initLoad->getBlock() != op->getBlock() ||
                         !initLoad->isBeforeInBlock(op))
                     {
                         return false;
@@ -1040,8 +1042,8 @@ namespace own_signature
                 if (auto loadOp = root.getDefiningOp<mlir_ts::LoadOp>())
                 {
                     field = loadOp.getReference().getDefiningOp<mlir_ts::PropertyRefOp>();
-                    if (!field || field->getParentRegion() != body || loadOp->getParentRegion() != body || !objectReadable(field) ||
-                        !unwrittenSince(body, loadOp, storeOp, field))
+                    if (!field || loadOp->hasAttr(OWN_FRESH_RESULT_ATTR_NAME) || field->getParentRegion() != body ||
+                        loadOp->getParentRegion() != body || !objectReadable(field) || !unwrittenSince(body, loadOp, storeOp, field))
                     {
                         field = {};
                     }
