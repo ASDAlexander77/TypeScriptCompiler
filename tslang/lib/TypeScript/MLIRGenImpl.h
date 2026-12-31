@@ -15101,6 +15101,15 @@ class MLIRGenImpl
             askInterface);
     }
 
+    // A class whose `..rtti` this pass has not made yet: a generic class's instance is made where it is first used, which can be
+    // above a class its body names (`x instanceof Store`). The rtti is the class's name and `.instanceOf` compares texts
+    // (mlirGenCustomRTTI), so it is asked by the name. Failed there, the instance stayed made by half (#2834, #2837)
+    bool isRTTIOfLaterClass(ClassInfo::TypePtr classInfo)
+    {
+        return classInfo && !classInfo->isDynamicImport && !classInfo->isValue && !classInfo->isStatic && !classInfo->isCppVTable
+            && classInfo->getStaticFieldIndex(MLIRHelper::TupleFieldName(RTTI_NAME, builder.getContext())) < 0;
+    }
+
     // Asks `thisPtrValue` whether it is a `classRefVal` through slot `instanceOfSlot` of `vtablePtr`:
     // the class's `.instanceOf` for a class vtable (CLASS_VTABLE_INSTANCEOF_SLOT), and the implementer's
     // for an interface vtable (INTERFACE_VTABLE_INSTANCEOF_SLOT).
@@ -15146,6 +15155,12 @@ class MLIRGenImpl
         {
             auto genericName = builder.create<mlir_ts::ConstantOp>(location, getStringType(), getStringAttr(nameOfGeneric.str()));
             return mlirGenCallInstanceOf(location, instanceOfPtr, thisPtrValue, genericName, genContext);
+        }
+
+        if (isRTTIOfLaterClass(classInfo))
+        {
+            auto className = builder.create<mlir_ts::ConstantOp>(location, getStringType(), getStringAttr(classInfo->fullName.str()));
+            return mlirGenCallInstanceOf(location, instanceOfPtr, thisPtrValue, className, genContext);
         }
 
         auto resultRtti = mlirGenPropertyAccessExpression(location, classRefVal, RTTI_NAME, genContext);
@@ -15650,8 +15665,9 @@ class MLIRGenImpl
                 // A generic class (`s instanceof Set`) is no class of its own - its `.rtti`, shared by
                 // all its instances since generic statics are, named none of them, and the answer was
                 // false. Every instance answers its generic's name too (mlirGenClassInstanceOfMethod).
-                if (!getClassInfoByFullName(classType.getName().getValue())
-                    && getGenericClassInfoByFullName(classType.getName().getValue()))
+                auto askedClass = getClassInfoByFullName(classType.getName().getValue());
+                if (isRTTIOfLaterClass(askedClass)
+                    || (!askedClass && getGenericClassInfoByFullName(classType.getName().getValue())))
                 {
                     argumentsArray.push_back(nf.createStringLiteral(convertUTF8toWide(classType.getName().getValue().str())));
                 }
@@ -30802,6 +30818,36 @@ class MLIRGenImpl
         }
     }
 
+    template <typename F> void forEachMember(ClassLikeDeclaration classDeclarationAST, ClassInfo::TypePtr newClassPtr, F action)
+    {
+        for (auto members : {&newClassPtr->extraMembers, &classDeclarationAST->members, &newClassPtr->extraMembersPost})
+        {
+            for (auto &classMember : *members)
+            {
+                action(classMember);
+            }
+        }
+    }
+
+    // see ClassInfo::membersMadeBeforeError
+    void noteMembersMadeBeforeError(ClassLikeDeclaration classDeclarationAST, ClassInfo::TypePtr newClassPtr, bool all)
+    {
+        newClassPtr->membersMadeBeforeError.clear();
+        forEachMember(classDeclarationAST, newClassPtr, [&](ClassElement &classMember) {
+            if (all || classMember->processed)
+            {
+                newClassPtr->membersMadeBeforeError.insert(classMember.operator->());
+            }
+        });
+    }
+
+    void markMembersMadeBeforeError(ClassLikeDeclaration classDeclarationAST, ClassInfo::TypePtr newClassPtr)
+    {
+        forEachMember(classDeclarationAST, newClassPtr, [&](ClassElement &classMember) {
+            classMember->processed = newClassPtr->membersMadeBeforeError.contains(classMember.operator->());
+        });
+    }
+
     void saveMembersProcessStates(ClassLikeDeclaration classDeclarationAST, ClassInfo::TypePtr newClassPtr, 
             llvm::SmallVector<bool> &membersProcessStates) {
         // we need only members from class AST (not extraMembers and not extraMembersPost)
@@ -38073,6 +38119,11 @@ class MLIRGenImpl
     };
 
     llvm::StringMap<DeferredClassSpecialization> deferredClassSpecializations;
+    // the instances whose generation failed so far (noteUnfinishedClassSpecialization)
+    llvm::StringMap<DeferredClassSpecialization> unfinishedClassSpecializations;
+    mlir::Type noteUnfinishedClassSpecialization(mlir::Location location, GenericClassInfo::TypePtr genericClassInfo,
+                                                 const GenContext &genericTypeGenContext);
+    int finishClassSpecializations(const GenContext &genContext);
     // the generic classes being instantiated, outermost first
     SmallVector<GenericClassInfo *> classInstantiationsInProgress;
     // the deferred specialization being made in full: not deferred again

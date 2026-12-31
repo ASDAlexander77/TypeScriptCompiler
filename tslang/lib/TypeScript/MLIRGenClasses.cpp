@@ -1452,7 +1452,29 @@ namespace mlirgen
 
             // before processing generic class for example array<int> array<string> we need to drop all states of processed members
             clearMembersProcessStates(classDeclarationAST, newClassPtr);
+            if (!genContext.allowPartialResolve && newClassPtr->failedInModule == theModule.getOperation())
+            {
+                markMembersMadeBeforeError(classDeclarationAST, newClassPtr);
+            }
         }
+
+        // (all of them, once they are: mlirGenClassMembers clears their marks then)
+        auto allMembersMade = false;
+        auto keepMembersOfFailed = llvm::make_scope_exit([&]() {
+            if (!isGenericClass)
+            {
+                return;
+            }
+
+            if (!genContext.allowPartialResolve)
+            {
+                newClassPtr->failedInModule = theModule.getOperation();
+                noteMembersMadeBeforeError(classDeclarationAST, newClassPtr, allMembersMade);
+            }
+
+            builder.restoreInsertionPoint(savePoint);
+            restoreMembersProcessStates(classDeclarationAST, newClassPtr, membersProcessStates);
+        });
 
         setProcessingState(newClassPtr, ProcessingStages::ProcessingBody, genContext);
 
@@ -1510,6 +1532,8 @@ namespace mlirgen
             return {mlir::failure(), ""};
         }
 
+        allMembersMade = true;
+
         if (mlir::failed(mlirGenClassRetypeFields(newClassPtr, classGenContext, true)))
         {
             setProcessingState(newClassPtr, ProcessingStages::ErrorInMembers, genContext);
@@ -1560,6 +1584,8 @@ namespace mlirgen
 
         // here we need to process New method;
 
+        keepMembersOfFailed.release();
+        newClassPtr->failedInModule = nullptr;
         if (isGenericClass)
         {
             builder.restoreInsertionPoint(savePoint);
@@ -3116,6 +3142,18 @@ namespace mlirgen
             }
         }
 
+        // A member that fails can leave the builder before an op it made and then erased, as a statement can (processStatements): the
+        // next one, or its next try, inserted through that dangling position (#2837)
+        auto insertionPointBefore = builder.saveInsertionPoint();
+        auto isMade = [&](mlir::LogicalResult result) {
+            if (mlir::failed(result))
+            {
+                builder.restoreInsertionPoint(insertionPointBefore);
+            }
+
+            return mlir::succeeded(result);
+        };
+
         // add methods when we have classType
         auto notResolved = 0;
         do
@@ -3129,7 +3167,7 @@ namespace mlirgen
             for (auto &classMember : newClassPtr->extraMembers)
             {
                 orderWeight++;
-                if (mlir::failed(mlirGenClassMethodMember(classDeclarationAST, newClassPtr, classMember, orderWeight, genContext)))
+                if (!isMade(mlirGenClassMethodMember(classDeclarationAST, newClassPtr, classMember, orderWeight, genContext)))
                 {
                     notResolved++;
                 }
@@ -3151,13 +3189,13 @@ namespace mlirgen
                 llvm::dbgs() << "\n****** \tprocessing: " << newClassPtr->fullName << "." << classMethodMemberInfo.methodName;);
 
                 // static fields
-                if (mlir::failed(mlirGenClassFieldMember(newClassPtr, classMember, fieldInfos, true, genContext)))
+                if (!isMade(mlirGenClassFieldMember(newClassPtr, classMember, fieldInfos, true, genContext)))
                 {
                     LLVM_DEBUG(llvm::dbgs() << "\n\tNOT RESOLVED FIELD.");
                     notResolved++;
                 }
 
-                if (mlir::failed(mlirGenClassMethodMember(classDeclarationAST, newClassPtr, classMember, orderWeight, genContext)))
+                if (!isMade(mlirGenClassMethodMember(classDeclarationAST, newClassPtr, classMember, orderWeight, genContext)))
                 {
                     LLVM_DEBUG(ClassMethodMemberInfo classMethodMemberInfo(newClassPtr, classMember);\
                         auto funcLikeDeclaration = classMember.as<FunctionLikeDeclarationBase>();\
@@ -3188,7 +3226,7 @@ namespace mlirgen
             {
                 orderWeight++;
 
-                if (mlir::failed(mlirGenClassMethodMember(classDeclarationAST, newClassPtr, classMember, orderWeight, genContext)))
+                if (!isMade(mlirGenClassMethodMember(classDeclarationAST, newClassPtr, classMember, orderWeight, genContext)))
                 {
                     notResolved++;
                 }
