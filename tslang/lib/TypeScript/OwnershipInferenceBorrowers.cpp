@@ -1965,6 +1965,14 @@ namespace own_inference
                 }
 
                 uses.push_back({user, pending.kills, isCall(user) && isCalleeOperand(use)});
+                // a read that takes the value out of its place (takeFieldsIntoLiterals, a generator's `yield`): what it gives
+                // is no borrow
+                if (auto takingLoad = mlir::dyn_cast<mlir_ts::LoadOp>(user);
+                    takingLoad && takingLoad->hasAttr(OWN_FRESH_RESULT_ATTR_NAME))
+                {
+                    continue;
+                }
+
                 // a merge's share of the borrow (OWN_MERGE_SHARE_ATTR_NAME): rc's retain of it, used while it is borrowed,
                 // and the branch that hands the share on, after which the merge holds a reference of its own
                 if (isMergeShareUse(user, pending.value))

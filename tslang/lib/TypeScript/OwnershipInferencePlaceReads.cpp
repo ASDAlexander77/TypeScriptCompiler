@@ -3498,13 +3498,22 @@ namespace own_inference
         return mlir::isa<mlir_ts::RetainOp, mlir_ts::ReleaseOp>(op) && mlir::isa<mlir_ts::StringType>(op->getOperand(0).getType());
     }
 
+    static bool sameReadInBlock(mlir::Value value, mlir::Value other, int depth = 0);
+
     mlir::Operation *OwnershipInferencePass::literalRefillOf(mlir_ts::LoadOp loadOp)
     {
-        // a field that holds an object or null, read once, for a field of a literal being made
+        // a field, or an array's element (`b[i] = { v, next: b[i] }`, #2860), that holds an object or null, read once, for a
+        // field of a literal being made
         auto field = objectFieldOf(loadOp.getReference());
+        auto element = loadOp.getReference().getDefiningOp<mlir_ts::ElementRefOp>();
+        if (element && !mlir::isa<mlir_ts::ArrayType>(element.getArray().getType()))
+        {
+            return nullptr;
+        }
+
         auto literalStore = loadOp->hasOneUse() ? mlir::dyn_cast<mlir_ts::StoreOp>(*loadOp->user_begin()) : mlir_ts::StoreOp();
         auto literalField = literalStore ? literalStore.getReference().getDefiningOp<mlir_ts::PropertyRefOp>() : mlir_ts::PropertyRefOp();
-        if (!field || !holdsObjectOrNull(loadOp.getType()) || isHandle(loadOp.getResult()) || !literalField ||
+        if ((!field && !element) || !holdsObjectOrNull(loadOp.getType()) || isHandle(loadOp.getResult()) || !literalField ||
             literalStore.getValue() != loadOp.getResult() || literalStore->getBlock() != loadOp->getBlock() ||
             !literalField.getObjectRef().getDefiningOp<mlir_ts::VariableOp>())
         {
@@ -3519,6 +3528,14 @@ namespace own_inference
             {
                 auto place = objectFieldOf(releaseSlotOp.getSlot());
                 auto storeOp = mlir::dyn_cast_or_null<mlir_ts::StoreOp>(op->getNextNode());
+                if (element)
+                {
+                    return storeOp && storeOp.getReference() == releaseSlotOp.getSlot() &&
+                                   sameReadInBlock(releaseSlotOp.getSlot(), loadOp.getReference())
+                               ? op
+                               : nullptr;
+                }
+
                 auto refills = place && storeOp && storeOp.getReference() == releaseSlotOp.getSlot() && place.sameFieldAs(field) &&
                                releaseSlotOp.getSlot().getType() == loadOp.getReference().getType() &&
                                sameObjectInBlock(rootOf(place.object), rootOf(field.object));
@@ -3536,7 +3553,7 @@ namespace own_inference
             if (!intoLiteral && !isView(op) && !isNumberOrTextMade(op) && !isCountOfText(op) &&
                 !mlir::isa<mlir_ts::LoadOp, mlir_ts::PropertyRefOp, mlir_ts::InterfaceSymbolRefOp, mlir_ts::ConstantOp, mlir_ts::NullOp,
                            mlir_ts::VariableOp, mlir_ts::NewOp, mlir_ts::NewInterfaceOp, mlir_ts::AddressOfOp, mlir_ts::RetainOp,
-                           mlir_ts::CastOp, mlir_ts::CreateArrayOp, mlir_ts::DebugVariableOp>(op))
+                           mlir_ts::CastOp, mlir_ts::CreateArrayOp, mlir_ts::DebugVariableOp, mlir_ts::ElementRefOp>(op))
             {
                 return nullptr;
             }
@@ -3577,7 +3594,9 @@ namespace own_inference
 
     void OwnershipInferencePass::takeOutOfField(mlir::OpBuilder &builder, mlir::Location location, mlir::Value field)
     {
-        auto object = objectFieldOf(field).object;
+        // (an element: of the array, whose block is not released)
+        auto elementRefOp = field.getDefiningOp<mlir_ts::ElementRefOp>();
+        auto object = elementRefOp ? elementRefOp.getArray() : objectFieldOf(field).object;
         if (mlir::isa<mlir_ts::InterfaceType>(object.getType()))
         {
             object = builder.create<mlir_ts::ExtractInterfaceThisOp>(location, mlir_ts::OpaqueType::get(builder.getContext()), object);
@@ -3700,6 +3719,15 @@ namespace own_inference
 
         for (auto *op = first; op != second; op = op->getNextNode())
         {
+            // an element's store before its right side: the index looked at, which writes nothing, and the array of another
+            // place grown, which is no write of a local
+            auto callOp = mlir::dyn_cast<mlir_ts::SymbolCallInternalOp>(op);
+            if ((callOp && callOp.getCallee() == ".array_index_check") ||
+                (growsOnly(op) && local.getDefiningOp<mlir_ts::VariableOp>() && op->getOperand(0) != local))
+            {
+                continue;
+            }
+
             if (op->getNumRegions() > 0 || isCall(op) ||
                 mlir::isa<mlir_ts::ReleaseOp, mlir_ts::ReleaseSlotOp, mlir_ts::SwapOp, mlir_ts::DeleteOp>(op))
             {
@@ -3734,7 +3762,7 @@ namespace own_inference
 
     // Is `value` what `other` is, read or made again in the same block out of the same places (`this.slots[b]` twice in
     // `this.slots[b].h = { v, next: this.slots[b].h }`)?
-    static bool sameReadInBlock(mlir::Value value, mlir::Value other, int depth = 0)
+    static bool sameReadInBlock(mlir::Value value, mlir::Value other, int depth)
     {
         if (value == other)
         {
@@ -3757,9 +3785,9 @@ namespace own_inference
                    onlyLiteralsWrittenBetween(op, otherOp, place);
         }
 
-        // (a place, a constant or a number of the same parts)
+        // (a place, a constant or a number of the same parts: `g[i % 2]` of a global)
         if (!mlir::isa<mlir_ts::PropertyRefOp, mlir_ts::InterfaceSymbolRefOp, mlir_ts::ElementRefOp, mlir_ts::ConstantOp,
-                       mlir_ts::CastOp>(op) ||
+                       mlir_ts::CastOp, mlir_ts::AddressOfOp, mlir_ts::ArithmeticBinaryOp>(op) ||
             op->getAttrDictionary() != otherOp->getAttrDictionary() || op->getNumOperands() != otherOp->getNumOperands())
         {
             return false;

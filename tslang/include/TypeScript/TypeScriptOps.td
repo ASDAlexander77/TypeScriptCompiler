@@ -809,6 +809,8 @@ def TypeScript_TakeOutOfFieldOp : TypeScript_Op<"TakeOutOfField"> {
     is not freed: it keeps its field, and the value, which two places hold from then on, is made
     immortal too. An `object` with extra owners (--own-fallback=count) is not freed either: the
     release takes one of them, `object` keeps its field, and the value gains an extra owner.
+    `object` may be an array and `field` its element, `b[i] = { v, next: b[i] }`: the array is not
+    released, the element is given another value next, and it is emptied whatever owns the array.
 
     Only OwnershipInferencePass makes it; under the other models it is never there.
   }];
