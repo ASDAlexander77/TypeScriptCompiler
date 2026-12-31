@@ -3872,6 +3872,11 @@ add_test(NAME test-string-equal-lengths-ir
                  "-DMODELS=gc,rc,none,own"
                  "-DSHAPES=same|must|load i128,same|must|load i256,same|must|load i64"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
+# a string keeps room for its hash; a literal's is found by the compiler (#2564)
+foreach(string_hash_mm gc rc none own)
+    tslang_add_test(NAME test-jit-00string_hash_slot-${string_hash_mm} COMMAND test-runner -jit -mm=${string_hash_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_hash_slot.ts")
+    tslang_add_test(NAME test-compile-00string_hash_slot-${string_hash_mm} COMMAND test-runner -mm=${string_hash_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_hash_slot.ts")
+endforeach()
 # a const of a negative number with a fraction keeps its minus (#2579)
 foreach(negative_const_mm gc rc none own)
     tslang_add_test(NAME test-jit-00negative_fraction_const-${negative_const_mm} COMMAND test-runner -jit -mm=${negative_const_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00negative_fraction_const.ts")
@@ -9532,7 +9537,7 @@ set_tests_properties(test-rc-interface-call-owned-result-marked
 
 # -mm=own, phase 0 (docs/superpowers/plans/2026-09-28-own-phase-0.md). Positive programs run
 # under JIT and ahead of time; each owns every block once.
-foreach(own_test own_swap_of_getters own_same_text_twice own_names_of_blocks own_using_of_call own_interface_table_generic own_getter_narrowed_once own_any_cast_to_function own_any_function_of_another_type own_field_list_of_numbers own_field_list_kept_integers own_list_assigned_unwritten_result own_object_of_integers_replaced own_number_storage_chosen own_integer_parameter_given own_chosen_function_members own_chosen_literals own_param_default_read_by_calls own_fresh_string own_record_literal_let_field own_record_returned_local own_counted_list_pop_used_after own_fresh_array own_return_new own_try_local own_print_number own_literals
+foreach(own_test own_swap_of_getters own_same_text_twice own_names_of_blocks own_using_of_call own_interface_table_generic own_getter_narrowed_once own_any_cast_to_function own_any_function_of_another_type own_field_list_of_numbers own_field_list_kept_integers own_list_assigned_unwritten_result own_object_of_integers_replaced own_number_storage_chosen own_integer_parameter_given own_chosen_function_members own_chosen_literals own_param_default_read_by_calls own_fresh_string own_record_literal_let_field own_record_returned_local own_counted_list_pop_used_after own_fresh_array own_return_new own_try_local own_print_number own_literal)
                  own_move_const_branch own_move_let own_move_field own_move_return own_move_loop_body
                  own_move_reassign
                  own_literal_reuse own_move_control_flow
