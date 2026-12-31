@@ -9,9 +9,9 @@ export function orZero(a: number[]): number {
     return s;
 }
 
-// (an int by its first value: the same sum)
+// (an int: the same sum)
 export function intSum(a: number[]): number {
-    let s = 0;
+    let s: int = 0;
     for (let i = 0; i < a.length; i++) s += a[i];
     return s;
 }

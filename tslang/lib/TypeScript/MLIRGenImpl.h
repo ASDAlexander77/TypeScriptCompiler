@@ -5394,6 +5394,20 @@ class MLIRGenImpl
                 break;
             }
 
+            // (of a type a `typeof cfg` gave)
+            for (auto &ofType : typeQueriedPlaces.lookup(place.getType()))
+            {
+                if (ofType.place == inPlace)
+                {
+                    found.push_back({ofType.key, ofType.placeOfKey});
+                }
+            }
+
+            if (!found.empty())
+            {
+                break;
+            }
+
             if (auto loadOp = mlir::dyn_cast<mlir_ts::LoadOp>(definingOp))
             {
                 place = loadOp.getReference();
@@ -5521,7 +5535,8 @@ class MLIRGenImpl
 
         if (uses.isModule || convertWideToUTF8(sourceFile->fileName) != wholeNumberFile)
         {
-            if (declaration != SyntaxKind::VariableDeclaration || !isInBlock(declaration))
+            if (!uses.elementsInBlock.contains(declaration.operator->())
+                && (declaration != SyntaxKind::VariableDeclaration || !isInBlock(declaration)))
             {
                 return {};
             }
@@ -7559,6 +7574,8 @@ class MLIRGenImpl
         bool exportsNames = false;
         // its variables, parameters and class fields: a declaration of a helper's source, generated while this file is, is none
         llvm::DenseSet<const void *> declarations;
+        // the names of patterns declared in a block (`let { x } = o`)
+        llvm::DenseSet<const void *> elementsInBlock;
         // has it an `export` of any kind?
         bool isModule = false;
         // the function a `return` is of
@@ -7612,7 +7629,10 @@ class MLIRGenImpl
     static void addWrite(Node target, Node value, SyntaxKind operatorToken, std::string place, SourceFileUses &uses);
     // the functions with a parameter whose type its default gave, a whole number (`function f(a = 1)`): how many parameters,
     // and which are such
-    llvm::StringMap<std::pair<size_t, SmallVector<size_t, 1>>> wholeNumberParameters;
+    // (how many parameters it has, and of each such one its index and wholeNumberKey)
+    llvm::StringMap<std::pair<size_t, SmallVector<std::pair<size_t, std::string>, 1>>> wholeNumberParameters;
+    // the places of whole numbers of the variables a `typeof v` names, by its type: `(c: typeof cfg) => { c.rate = 0.5; }`
+    llvm::DenseMap<mlir::Type, std::vector<VariableDeclarationDOM::IntegerPlace>> typeQueriedPlaces;
     mlir::LogicalResult checkGivenToWholeNumbers(mlir::Location location, mlir::Value callee, ArrayRef<mlir::Type> inputs,
                                                  ArrayRef<mlir::Value> operands);
     // (the declarations writtenNumberPlaces is being asked about)

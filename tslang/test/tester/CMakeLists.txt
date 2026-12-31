@@ -15714,7 +15714,7 @@ add_test(NAME test-jit-rc-interface-self-bound-weak-loop
                  --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
                  "${PROJECT_SOURCE_DIR}/test/tester/tests/rc_interface_self_bound_weak_loop.ts")
 set_tests_properties(test-jit-rc-interface-self-bound-weak-loop
-                     PROPERTIES PASS_REGULAR_EXPRESSION "1216652192"
+                     PROPERTIES PASS_REGULAR_EXPRESSION "100000900000"
                                 FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 # -mm=own --own-fallback=count: a held borrow a `finally` the exception leaves through lends to a call (#1302: no move),
 # given back there by UnwindReleasePass with rc's release of the held call's result; looped

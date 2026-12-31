@@ -1112,23 +1112,25 @@ namespace mlirgen
         // `function f(a = 1)`, whose `a` is an integer: a call that gives it a fraction is an error (checkGivenToWholeNumbers)
         if (!isGeneratingDefaultLib())
         {
-            SmallVector<size_t, 1> ofWholeNumbers;
+            SmallVector<std::pair<size_t, std::string>, 1> ofWholeNumbers;
             for (auto [index, param] : llvm::enumerate(funcProto->getParams()))
             {
                 Node written = param->getInitValue();
-                auto value = written;
-                if (value && value == SyntaxKind::PrefixUnaryExpression)
+                auto paramType = written && param->getType() ? mth.stripLiteralType(mth.stripOptionalType(param->getType())) : mlir::Type();
+                if (!paramType || (!paramType.isSignedInteger(32) && !paramType.isSignedInteger(64) && !isa<mlir::IndexType>(paramType)))
                 {
-                    value = value.as<PrefixUnaryExpression>()->operand;
+                    continue;
                 }
 
-                if (value && value == SyntaxKind::NumericLiteral && param->getType() && mth.stripOptionalType(param->getType()).isSignedInteger(32)
-                    && llvm::any_of(functionLikeDeclarationBaseAST->parameters, [&](auto parameter) {
-                           return !parameter->type && parameter->initializer
-                               && Node(parameter->initializer).operator->() == written.operator->();
-                       }))
+                for (auto parameter : functionLikeDeclarationBaseAST->parameters)
                 {
-                    ofWholeNumbers.push_back(index);
+                    if (!parameter->type && parameter->initializer && Node(parameter->initializer).operator->() == written.operator->())
+                    {
+                        // (a `number` the body stores in it: checkStoredInWholeNumber)
+                        auto key = wholeNumberKey(parameter);
+                        param->integerPlaces = {{std::string(), key, std::string()}};
+                        ofWholeNumbers.push_back({index, key});
+                    }
                 }
             }
 

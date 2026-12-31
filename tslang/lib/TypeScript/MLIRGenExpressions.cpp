@@ -14404,12 +14404,17 @@ namespace mlirgen
             return mlir::success();
         }
 
-        for (auto index : found->second.second)
+        for (auto &[index, key] : found->second.second)
         {
             auto at = inputs.size() - found->second.first + index;
-            if (at < operands.size() && mth.stripOptionalType(inputs[at]).isSignedInteger(32)
+            if (at < operands.size() && isa<mlir::IntegerType, mlir::IndexType>(mth.stripOptionalType(inputs[at]))
                 && isa<mlir_ts::NumberType, mlir::FloatType>(mth.stripLiteralType(operands[at].getType())) && !isWholeNumber(operands[at]))
             {
+                if (!key.empty() && wholeNumberPlaces && !wholeNumberPlacesAreFinal && wholeNumberPlaces->insert({key, std::string()}).second)
+                {
+                    continue;
+                }
+
                 emitError(location) << TSLANG_CODE(20905) << "a '" << to_print(mth.stripLiteralType(operands[at].getType()))
                                     << "' can't be given for a parameter whose type came from a whole number, its default. "
                                     << "Declare it 'number' (e.g. `scale: number = 1`), or give a whole number";
@@ -14797,7 +14802,9 @@ namespace mlirgen
                 return;
             }
 
-            if (signature->typeParameters.size() > 0 || signature->asteriskToken || hasModifier(function, SyntaxKind::AsyncKeyword))
+            // (an interface's method and a function's type have no body to read)
+            auto hasBody = function != SyntaxKind::MethodSignature && function != SyntaxKind::FunctionType;
+            if (signature->typeParameters.size() > 0 || (hasBody && signature->asteriskToken) || hasModifier(function, SyntaxKind::AsyncKeyword))
             {
                 return;
             }
@@ -14809,7 +14816,7 @@ namespace mlirgen
                 return;
             }
 
-            if (!signature->body)
+            if (!hasBody || !signature->body)
             {
                 return;
             }
@@ -15435,6 +15442,15 @@ namespace mlirgen
                 blocks.pop_back();
             }
 
+            if (node == SyntaxKind::BindingElement)
+            {
+                uses.declarations.insert(node.operator->());
+                if (blocks.back().first > 0)
+                {
+                    uses.elementsInBlock.insert(node.operator->());
+                }
+            }
+
             auto binds = [&](Node name) {
                 if (name && name == SyntaxKind::Identifier)
                 {
@@ -15928,6 +15944,23 @@ namespace mlirgen
 
     ValueOrLogicalResult MLIRGenImpl::mlirGen(ts::ObjectLiteralExpression objectLiteral, const GenContext &genContext)
     {
+        // `const other: typeof cfg = { rate: 0.5 }` of a `const cfg = { rate: 1 }` (checkStoredInWholeNumber)
+        if (genContext.receiverType && !typeQueriedPlaces.empty() && wholeNumberPlaces && !wholeNumberPlacesAreFinal)
+        {
+            if (auto places = typeQueriedPlaces.lookup(mth.stripOptionalType(genContext.receiverType)); !places.empty())
+            {
+                std::set<std::string> paths;
+                numberPaths(objectLiteral, genContext, paths, 0);
+                for (auto &place : places)
+                {
+                    if (paths.count(place.place) && !place.key.empty())
+                    {
+                        wholeNumberPlaces->insert({place.key, place.placeOfKey});
+                    }
+                }
+            }
+        }
+
         llvm::SaveAndRestore<bool> literalElements(castsLiteralElements, true);
         auto location = loc(objectLiteral);
 

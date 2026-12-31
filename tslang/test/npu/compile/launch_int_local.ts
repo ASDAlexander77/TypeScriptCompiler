@@ -2,7 +2,7 @@
 
 @kernel
 function k(i: int, x: f16[], out: f16[], lo: number) {
- let p = 0; p = p + x[i]; out[i] = p;
+ let p: int = 0; p = p + x[i]; out[i] = p;
 }
 function main() {
  const x: f16[] = [1, 2.5, 3];

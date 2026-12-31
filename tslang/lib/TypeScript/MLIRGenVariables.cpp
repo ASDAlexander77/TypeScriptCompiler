@@ -2418,6 +2418,31 @@ namespace mlirgen
             // name
             auto nameStr = MLIRHelper::getName(name);
 
+            // `let { x } = { x: 1 }; x = 0.5;` (checkStoredInWholeNumber)
+            Node element = name->parent;
+            std::string elementKey;
+            if (element && element == SyntaxKind::BindingElement)
+            {
+                elementKey = wholeNumberKey(element);
+            }
+
+            MLIRValueGuard<std::pair<std::string, std::string>> placesKeyGuard(
+                declaredPlacesKey, elementKey.empty() ? declaredPlacesKey : std::make_pair(std::string(nameStr), elementKey));
+            auto valueOf = func;
+            if (!elementKey.empty() && wholeNumberPlaces->count({elementKey, std::string()}))
+            {
+                func = [&](mlir::Location location, const GenContext &genContext) {
+                    auto [type, value, typeProvided] = valueOf(location, genContext);
+                    if (value && isa<mlir::IntegerType, mlir::IndexType>(mth.stripLiteralType(value.getType())))
+                    {
+                        value = V(cast(location, getNumberType(), value, genContext));
+                        type = getNumberType();
+                    }
+
+                    return std::make_tuple(type, value, typeProvided);
+                };
+            }
+
             // register
             auto varType = registerVariable(location, nameStr, false, varClass, func, genContext, showWarnings);
             if (!varType)
