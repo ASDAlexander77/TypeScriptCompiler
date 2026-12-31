@@ -1,5 +1,8 @@
 # What's new
 
+- An object of whole numbers replaced by one with fractions keeps them: `let o = { n: 1 }; o = { n: 0.5 }` gave 0, as did `best = e` in a loop over a
+  list, `c[0] = { n: 0.5 }`, and a class field `pos = { x: 0, y: 0 }` replaced, or changed by a function it is given to. Its fields are
+  `number`s there, as in TypeScript; an object no `number` is found for stays one of 32-bit integers (#2909).
 - A test that narrows a getter, `if (typeof g.u === "string")` or `if (g.b !== null)`, calls it once: it was called once more. `-mm=own` reads a getter
   of a union through an interface where its value stays there (#2899).
 - A class field that is a list of whole numbers, `cells = [3, 1, 2]`, is a `number[]`, as in TypeScript, where it is given to something, is given a
