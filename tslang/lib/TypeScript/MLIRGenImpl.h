@@ -1022,54 +1022,6 @@ class MLIRGenImpl
         return false;
     }
 
-    // Whether every top-level `using` this block declares initializes directly from
-    // `new SomeClass(...)`.
-    //
-    // Disposing a class instance through the synthesized TryOp is verified working; disposing
-    // an object literal (`{ [Symbol.dispose]() {...} }`) is not - dropping this check alone
-    // and compiling `using r = loggy(); throw 1;` fails the build, so the gap is in disposing
-    // that shape rather than in the wrapping. What actually needs disposing is a semantic fact
-    // (the initializer's resolved type), not available before generation - see
-    // blockDeclaresUsing for why the check has to run before that. `new X(...)` is the
-    // syntactic proxy, and it costs nothing to check.
-    bool blockUsingInitializersAreAllNewExpr(ts::Block blockAST, int skipStatements = 0)
-    {
-        return blockUsingInitializersAreAllNewExpr(blockAST->statements, skipStatements);
-    }
-
-    bool blockUsingInitializersAreAllNewExpr(const NodeArray<Statement> &statements, int skipStatements = 0)
-    {
-        auto index = 0;
-        for (auto statement : statements)
-        {
-            if (index++ < skipStatements)
-            {
-                continue;
-            }
-
-            if ((SyntaxKind)statement != SyntaxKind::VariableStatement)
-            {
-                continue;
-            }
-
-            auto variableStatementAST = statement.as<VariableStatement>();
-            if ((variableStatementAST->declarationList->flags & NodeFlags::Using) != NodeFlags::Using)
-            {
-                continue;
-            }
-
-            for (auto &declaration : variableStatementAST->declarationList->declarations)
-            {
-                if (!declaration->initializer || (SyntaxKind)declaration->initializer != SyntaxKind::NewExpression)
-                {
-                    return false;
-                }
-            }
-        }
-
-        return true;
-    }
-
     // Whether any `catch` clause nested anywhere inside this block names a type.
     //
     // On the Itanium path a typed catch cannot be dispatched by the personality routine alone:
@@ -1878,9 +1830,17 @@ class MLIRGenImpl
     {
         NamespaceInfo::TypePtr nameSpace;
         llvm::StringMap<mlir::Value> outer;
+        // how many of shadowedInDiscovery were there where the block began: the ones after are of blocks in it
+        size_t shadowedBefore = 0;
     };
 
     SmallVector<BlockFunctionNames> blockFunctions;
+
+    // a variable of a block the pass over the module's declarations is in now
+    bool isShadowedInDiscovery(StringRef name)
+    {
+        return llvm::any_of(shadowedInDiscovery, [&](auto &shadowed) { return shadowed.name == name && shadowed.globals == &getGlobalsMap(); });
+    }
 
     std::optional<mlir::Value> functionOfBlock(mlir::Location location, StringRef name, const GenContext &genContext);
 
@@ -2012,6 +1972,7 @@ class MLIRGenImpl
 
         BlockFunctionNames blockFunctionNames;
         blockFunctionNames.nameSpace = currentNamespace;
+        blockFunctionNames.shadowedBefore = shadowedInDiscovery.size();
         for (auto statement : blockAST->statements)
         {
             if (statement == SyntaxKind::FunctionDeclaration && statement.as<FunctionDeclaration>()->body)
@@ -3832,12 +3793,39 @@ class MLIRGenImpl
         MLIRLocationGuard anchorGuard(generatedNodesAnchor);
         generatedNodesAnchor = stripMetadata(varDecl->getLoc());
 
+        // `using r = find();` of an `R | null`: nothing to dispose where it is null or undefined, as in JavaScript
+        auto dispose = [&]() -> mlir::LogicalResult {
+            auto refType = dyn_cast<mlir_ts::RefType>(varValue.getType());
+            auto valueType = refType ? refType.getElementType() : varValue.getType();
+            auto disposedType = getNonNullishType(valueType);
+            if (disposedType == valueType)
+            {
+                auto callResult = mlirGenCallThisMethod(location, varValue, SYMBOL_DISPOSE, undefined, {}, genContext);
+                EXIT_IF_FAILED(callResult);
+                return mlir::success();
+            }
+
+            mlir::Value value = refType ? V(builder.create<mlir_ts::LoadOp>(location, valueType, varValue)) : varValue;
+            auto isNullish = mlirGenIsNullish(location, value, genContext);
+            if (!isNullish)
+            {
+                return mlir::failure();
+            }
+
+            auto ifOp = builder.create<mlir_ts::IfOp>(location, isNullish, /*withElseRegion=*/true);
+            mlir::OpBuilder::InsertionGuard insertGuard(builder);
+            builder.setInsertionPointToStart(&ifOp.getElseRegion().front());
+            auto disposed = cast(location, disposedType, value, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(disposed);
+            auto callResult = mlirGenCallThisMethod(location, V(disposed), SYMBOL_DISPOSE, undefined, {}, genContext);
+            EXIT_IF_FAILED(callResult);
+            return mlir::success();
+        };
+
         auto disposeGuard = varDecl->getDisposeGuard();
         if (!disposeGuard)
         {
-            auto callResult = mlirGenCallThisMethod(location, varValue, SYMBOL_DISPOSE, undefined, {}, genContext);
-            EXIT_IF_FAILED(callResult);
-            return mlir::success();
+            return dispose();
         }
 
         auto isLive = builder.create<mlir_ts::LoadOp>(location, getBooleanType(), disposeGuard);
@@ -3849,10 +3837,7 @@ class MLIRGenImpl
         auto notLive = builder.create<mlir_ts::ConstantOp>(location, getBooleanType(), builder.getBoolAttr(false));
         builder.create<mlir_ts::StoreOp>(location, notLive, disposeGuard);
 
-        auto callResult = mlirGenCallThisMethod(location, varValue, SYMBOL_DISPOSE, undefined, {}, genContext);
-        EXIT_IF_FAILED(callResult);
-
-        return mlir::success();
+        return dispose();
     }
 
     mlir::LogicalResult mlirGenDisposable(mlir::Location location, DisposeDepth disposeDepth, std::string loopLabel, const GenContext* genContext)
@@ -6127,17 +6112,6 @@ class MLIRGenImpl
             // {
             //     storeOp->setAttr(INVARIANT_ATTR_NAME, builder.getBoolAttr(true));
             // }
-
-            // Armed after the store, never before it: everything between the guard's own
-            // declaration and this point is the initializer, and an exception thrown there -
-            // out of the constructor, most of all - has to reach a cleanup that disposes
-            // nothing.
-            if (variableDeclarationInfo.disposeGuard)
-            {
-                auto live =
-                    builder.create<mlir_ts::ConstantOp>(location, getBooleanType(), builder.getBoolAttr(true));
-                builder.create<mlir_ts::StoreOp>(location, live, variableDeclarationInfo.disposeGuard);
-            }
         }
 
         return mlir::success();
@@ -24478,7 +24452,8 @@ class MLIRGenImpl
         }
 
         auto name = MLIRHelper::getName(expression.as<Identifier>());
-        if (name.empty() || symbolTable.lookup(name).first)
+        if (name.empty() || symbolTable.lookup(name).first
+            || llvm::any_of(shadowedInDiscovery, [&](auto &shadowed) { return shadowed.name == name; }))
         {
             return undefined;
         }
@@ -39114,6 +39089,8 @@ class MLIRGenImpl
     // a generic class's shared static field -> its declaration, past the scope of fullNameGlobalsMap it was put in
     // (a dry run's): mlirGenClassStaticFieldMember finds its global in the module and names it again
     llvm::StringMap<VariableDeclarationDOM::TypePtr> sharedGenericStaticDeclarations;
+    // ...and an object literal's table of an interface (mlirGenCreateInterfaceVTableForObject)
+    llvm::StringMap<VariableDeclarationDOM::TypePtr> objectVTableDeclarations;
 
     llvm::ScopedHashTable<StringRef, mlir::LLVM::DIScopeAttr> debugScope;
 
