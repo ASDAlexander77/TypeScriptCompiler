@@ -7381,6 +7381,13 @@ class MLIRGenImpl
         // the names of fields whose value is used other than by its elements (`f(this.cells)`, `o.cells = xs`, `cells.push(1)`), or
         // whose elements are (`f(this.rows[1])`) (addListsGiven)
         llvm::StringSet<> listsGiven, innerListsGiven;
+        // the same of fields that are objects, used other than by their own fields: `this.pos = p`, `move(this.pos)`
+        llvm::StringSet<> objectsGiven;
+        llvm::DenseSet<const void *> onlyMembers;
+        // the list a loop's variable or a callback's parameter is an element of
+        llvm::DenseMap<const void *, Node> elementOf;
+        // the class field an initializer is of
+        llvm::DenseMap<const void *, Node> fieldOf;
         // the names of a written `number` or `number[]`, the variables the file declares, and the assignments to an element of a
         // field's list (mayBeFraction)
         llvm::StringSet<> numberNames;
@@ -7394,6 +7401,13 @@ class MLIRGenImpl
         llvm::DenseMap<const void *, std::pair<Node, Node>> propertyOf;
         // the variables, functions and classes of a name, in the order of the file
         llvm::StringMap<SmallVector<Node, 1>> declared;
+        // the variables, parameters and functions of a name, and the block each is seen in
+        struct Binding
+        {
+            Node declaration;
+            number begin, end;
+        };
+        llvm::StringMap<SmallVector<Binding, 1>> bindings;
         // the fields and methods of classes (and methods of literals) of a name
         llvm::StringMap<SmallVector<Node, 1>> membersOf;
         // the calls, declarations and assignments a value may be given in, in the order of the file, and which of them name
@@ -7412,7 +7426,7 @@ class MLIRGenImpl
     static bool isLiteralOfNumbers(ts::ArrayLiteralExpression arrayLiteral);
     mlir::Type fieldListType(mlir::Type type, PropertyDeclaration field);
     void numberPathsOfType(mlir::Type type, const std::string &path, std::set<std::string> &paths, unsigned depth);
-    void numberPaths(Node value, Node scope, const GenContext &genContext, std::set<std::string> &paths, unsigned depth);
+    void numberPaths(Node value, const GenContext &genContext, std::set<std::string> &paths, unsigned depth);
     static void addNumberName(Node name, Node type, SourceFileUses &uses);
     static bool mayBeFraction(Node value, const SourceFileUses &uses);
     static void addListsGiven(Node node, llvm::DenseSet<const void *> &onlyElements, SourceFileUses &uses);
