@@ -5090,7 +5090,9 @@ namespace own_inference
 
             return mlir::isa<mlir_ts::InterfaceType>(type);
         };
-        if (!copied &&
+        // (an object type's object is counted as a class's is, #2851)
+        auto isObjectTypes = mlir::isa<mlir_ts::ObjectType>(type) && !mayHoldDescriptorField(type);
+        if (!copied && !isObjectTypes &&
             !mlir::isa<mlir_ts::ClassType, mlir_ts::ArrayType, mlir_ts::BoundFunctionType, mlir_ts::HybridFunctionType>(type) &&
             !(fn.globalMethodReads.contains(read) && objectOrMissing(type)))
         {

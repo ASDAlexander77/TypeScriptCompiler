@@ -37779,6 +37779,8 @@ class MLIRGenImpl
     // ...ever, in this module: a class refused so stands for one of `any`s, whose every use -mm=own refuses again
     // (20382, #2078); those errors are not reported, as they point away from the fix
     bool anySharedElementsRefused = false;
+    // ...the first such error: a function tried again may have lost it, and what is printed then only follows from it (#2852)
+    std::optional<std::pair<mlir::Location, std::string>> sharedElementsRefusal;
     // the program's call of a generic library function being made (`Map.groupBy(...)`, #2025): a type argument
     // checkSharedElements refuses inside the library is reported there, once, rather than at the library's line
     std::optional<mlir::Location> libraryCallLocation;

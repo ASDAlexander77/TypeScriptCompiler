@@ -5023,9 +5023,10 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 }
 
                 // a Set or a Map given where an iterator is wanted (`Iterable<T>`: an object with `next`, as the default
-                // library declares it): iterated by a generator over it, as an array is (#1632)
+                // library declares it): iterated by a generator over it, as an array is (#1632; under -mm=own too, one that
+                // borrows it, #2854)
                 if (auto classInfo = getClassInfoByFullName(classType.getName().getValue());
-                    classInfo && compileOptions.memoryModel != MemoryModelOwn && !value.getDefiningOp<mlir_ts::ClassRefOp>()
+                    classInfo && !value.getDefiningOp<mlir_ts::ClassRefOp>()
                     && classInfo->getImplementIndex(interfaceType.getName().getValue()) < 0 && iteratorElementType(interfaceType)
                     && withScopeHasProperty(classType, SYMBOL_ITERATOR))
                 {
