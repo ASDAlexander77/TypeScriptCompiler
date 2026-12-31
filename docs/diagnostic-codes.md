@@ -842,7 +842,7 @@ In the text, `…` stands for the parts of the message made at compile time (nam
 | 20832 | error | 'delete' is not supported by -mm=own yet | OwnershipInferencePass.cpp |
 | 20833 | warning | -mm=own counts this object here (--own-fallback=count): it is lent by the call that returns it, and is still used after what lends it may be released or overwritten; a cycle through it is never freed | OwnershipInferencePass.cpp |
 | 20834 | warning | -mm=own counts this object here and holds it until it is read again or the function returns (--own-fallback=count): it is read out of a place that may be released or overwritten while it is still used; a cycle through it is never freed | OwnershipInferencePass.cpp |
-| 20835 | warning | -mm=own counts this object here…; a cycle through it is never freed | OwnershipInferencePass.cpp |
+| 20835 | warning | -mm=own counts this object here…; a cycle through it is never freed | OwnershipInferencePass.cpp, OwnershipSignatureFieldTakes.cpp |
 | 20836 | error | a value that borrows what it holds and owns nothing (a tuple that holds a borrow) meets a value that owns a block here; -mm=own cannot release them alike | OwnershipInferenceRecords.cpp |
 | 20837 | error | the initializer of global '…' takes a second reference; -mm=own cannot prove a move or a borrow here yet | OwnershipSignatureGlobals.cpp |
 | 20838 | warning | -mm=own counts this object here (--own-fallback=count); a cycle through it is never freed | OwnershipSignatureGlobals.cpp |

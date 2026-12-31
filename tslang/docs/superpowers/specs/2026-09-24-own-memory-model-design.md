@@ -1633,7 +1633,7 @@ place, so all four places that report it get the same names. Each message has a 
 | a global's value, stored, returned or boxed | `'x' borrows the global 'g' and cannot be stored, returned or captured` | `own_err_global_returned` |
 | a global's value read into a local | `'x' borrows the global 'g', but -mm=own cannot prove the global keeps its value while 'x' is used: a call or an assignment may overwrite it` | `own_counted_global_let_call` (counted since TSLANG 225, where the repair can count the local) |
 | a captured variable's value, through its cell | `'x' borrows a captured variable and cannot be stored, returned or captured` | `own_err_captured_returned` |
-| an object literal holding a value it does not own outright: one holding a borrowed field when it is not seen as an interface (§32; since §27, before which any literal given anywhere but an owning local or the result was one). A literal nested by value moves in whole, and a `let` moves into a literal that reaches the result (§88) | `an object literal that holds a value it owns is moved only into a local or returned as it is; -mm=own cannot move it here yet` | `own_err_record_literal_let_field` (a `let`'s value, not an interface, kept in an array: a borrowing tuple, §36); the interface-typed shapes are borrowing records (§32): `own_err_borrowing_record_*`, `own_literal_moves`, `own_borrowing_record_arg`; `own_err_record_literal_let` (§27) is gone; `own_err_record_literal_nested` and `own_err_value_record_returned` are accepted since §88 |
+| an object literal holding a value it does not own outright: one holding a borrowed field when it is not seen as an interface (§32; since §27, before which any literal given anywhere but an owning local or the result was one). A literal nested by value moves in whole, and a `let` moves into a literal that reaches the result (§88) | `an object literal that holds a value it owns is moved only into a local or returned as it is; -mm=own cannot move it here yet` | (a `let`'s value in a literal kept in an array moves in since #2871: `own_record_literal_let_field`); the interface-typed shapes are borrowing records (§32): `own_err_borrowing_record_*`, `own_literal_moves`, `own_borrowing_record_arg`; `own_err_record_literal_let` (§27) is gone; `own_err_record_literal_nested` and `own_err_value_record_returned` are accepted since §88 |
 
 The mixed-return message is the largest bucket (17 files). Most are two synthesized helpers:
 - `___unbox<string>` (`<string>` of an `any`) returns the box's own string when it holds one, and a
@@ -5833,7 +5833,7 @@ retain, the place's release and the store in one block with only reads between, 
 the same field of the same object as the store's place, both owning class fields that hold an object
 or null. That the place still holds the object there is the borrow check of the object's own read;
 the store is no use of that borrow (`splicedTakers`, filled where a function's state is reset), and a
-use of the object after it is refused (`own_err_list_pop_used_after`): read what is needed first.
+use of the object after it counts the object (`own_counted_list_pop_used_after`, #2872), with a warning.
 
 The object may be one an append-only global keeps too (spec 25, the keepers), which the release does
 not free. Emptying its field would then show: gc keeps `KEEP[0].next`. So the field is given up by a

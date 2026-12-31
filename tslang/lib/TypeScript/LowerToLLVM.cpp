@@ -1510,7 +1510,14 @@ class TakeOutOfFieldOpLowering : public TsLlvmPattern<mlir_ts::TakeOutOfFieldOp>
                 rewriter.setInsertionPoint(rewriter.create<LLVM::BrOp>(loc, ValueRange{}, continuationBlock));
             }
 
-            orl.emitTakeOutOfField(transformed.getObject(), transformed.getField(), fieldType);
+            if (op->hasAttr(OWN_FIELD_KEEPS_VALUE_ATTR_NAME))
+            {
+                orl.emitCountedRetainSlot(fieldType, transformed.getField());
+            }
+            else
+            {
+                orl.emitTakeOutOfField(transformed.getObject(), transformed.getField(), fieldType);
+            }
         }
 
         rewriter.eraseOp(op);

@@ -27,11 +27,18 @@
 #include "llvm/ADT/StringSet.h"
 
 #include <map>
+#include <set>
 
 namespace mlir_ts = mlir::typescript;
 
 namespace own_signature
 {
+
+// Is the value a way to its function's result (OwnershipSignatureRecords.cpp)?
+bool reachesResult(mlir::Value value, int depth = 0);
+
+// The objects functions take out of a field and return leave it at the read (OwnershipSignatureFieldTakes.cpp, #2873)
+void takeReturnedFields(mlir::ModuleOp module);
 
 using namespace own_facts;
 
@@ -340,6 +347,9 @@ class OwnershipSignaturePass : public mlir::PassWrapper<OwnershipSignaturePass, 
 
     std::map<std::pair<std::string, int64_t>, InterfaceFieldFamily> interfaceFieldFamilies;
 
+    // (interface name, vtable position) of the fields every object seen as a closed interface has, optional or not
+    std::set<std::pair<std::string, int64_t>> interfaceFieldsEveryObjectHas;
+
     // interface name -> the tuple types of the vtables its values are made with, when every one of
     // them is read here (holdsFunction: what a value of the interface carries)
     llvm::StringMap<llvm::SmallVector<mlir_ts::TupleType, 2>> interfaceVTableTypes;
@@ -419,6 +429,8 @@ class OwnershipSignaturePass : public mlir::PassWrapper<OwnershipSignaturePass, 
         // the slots of optional members the object has not (an offset of -1): nothing is called through them, a call of
         // one is the TypeError of a missing function (#2023)
         llvm::DenseSet<int64_t> missing;
+        // the positions of the fields the object has, optional ones too
+        llvm::DenseSet<int64_t> places;
         bool written = false;
     };
 

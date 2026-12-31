@@ -155,6 +155,8 @@ namespace own_signature
     {
         auto module = getOperation();
         stubCannotShare(module);
+        // (first: a `let` of a field is read as the field itself where it can be, readFieldsForLocals)
+        takeReturnedFields(module);
         borrowParametersInLocals(module);
         readFieldsForLocals(module);
         module.walk([&](mlir_ts::FuncOp funcOp) { functions[funcOp.getSymName()] = funcOp; });
@@ -2924,6 +2926,40 @@ namespace own_signature
             }
         }
 
+        // The throw before a write of an interface's optional field, for an object without it, where every object seen as the
+        // interface has it: never run (#2867). The call is in a block of its own, entered by the test of the field's place.
+        auto neverRun = [&](Call *call) {
+            auto callee = call->op->getAttrOfType<mlir::FlatSymbolRefAttr>("callee");
+            auto *block = call->op->getBlock();
+            if (!callee || callee.getValue() != OPTIONAL_FIELD_NO_PLACE_NAME || !block->getSinglePredecessor())
+            {
+                return false;
+            }
+
+            auto condBrOp = mlir::dyn_cast<mlir::cf::CondBranchOp>(block->getSinglePredecessor()->getTerminator());
+            auto condition = condBrOp && condBrOp.getTrueDest() == block && condBrOp.getFalseDest() != block
+                                 ? condBrOp.getCondition()
+                                 : mlir::Value();
+            if (auto castOp = condition ? condition.getDefiningOp<mlir_ts::DialectCastOp>() : mlir_ts::DialectCastOp())
+            {
+                condition = castOp.getIn();
+            }
+
+            auto testOp = condition ? condition.getDefiningOp<mlir_ts::LogicalBinaryOp>() : mlir_ts::LogicalBinaryOp();
+            auto place = testOp ? testOp.getOperand1() : mlir::Value();
+            while (auto castOp = place ? place.getDefiningOp<mlir_ts::CastOp>() : mlir_ts::CastOp())
+            {
+                place = castOp.getIn();
+            }
+
+            auto fieldOp = place ? place.getDefiningOp<mlir_ts::InterfaceSymbolRefOp>() : mlir_ts::InterfaceSymbolRefOp();
+            auto interfaceType = fieldOp ? mlir::dyn_cast<mlir_ts::InterfaceType>(fieldOp.getInterfaceVal().getType())
+                                         : mlir_ts::InterfaceType();
+            return interfaceType &&
+                   interfaceFieldsEveryObjectHas.count({interfaceType.getName().getValue().str(),
+                                                        static_cast<int64_t>(fieldOp.getIndex()) + INTERFACE_VTABLE_HEADER_SLOTS}) > 0;
+        };
+
         // ...then the calls they make: to functions of this module, every one of which never throws
         auto callNeverThrows = [&](const Callees &callees) {
             return callees.known && !callees.imported && !callees.instanceOf && !callees.funcs.empty() &&
@@ -2936,7 +2972,7 @@ namespace own_signature
             {
                 auto funcOp = entry.second;
                 if (noThrow.contains(funcOp) &&
-                    llvm::any_of(callsIn[funcOp], [&](Call *call) { return !callNeverThrows(call->callees); }))
+                    llvm::any_of(callsIn[funcOp], [&](Call *call) { return !callNeverThrows(call->callees) && !neverRun(call); }))
                 {
                     noThrow.erase(funcOp);
                     changed = true;

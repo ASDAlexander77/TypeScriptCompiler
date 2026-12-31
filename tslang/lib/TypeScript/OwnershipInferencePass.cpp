@@ -1622,7 +1622,18 @@ namespace own_inference
                                                              fresh(store.getValue(), depth + 1));
             });
         };
-        if (!fresh(storeOp.getValue(), 0))
+        // ...or it was taken out of the old value first: `const h = this.head; this.head = h.next;` empties `h.next` before the
+        // store, or gives what it holds an owner where `h` is held (ts.TakeOutOfField), and `const t = h.next; h.next = null;
+        // this.head = t;` hands it over (#2872)
+        auto takenOut = [&]() {
+            auto loadOp = rootOf(storeOp.getValue()).getDefiningOp<mlir_ts::LoadOp>();
+            FieldTake splice;
+            FieldTake refilled;
+            mlir::Operation *refill = nullptr;
+            return loadOp && ((splicedFieldTakeOf(loadOp, splice) && splice.taker == storeOp) ||
+                              (refilledFieldTakeOf(loadOp, storeOp, refilled, refill) && refill->isBeforeInBlock(end)));
+        };
+        if (!fresh(storeOp.getValue(), 0) && !takenOut())
         {
             return false;
         }

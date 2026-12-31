@@ -665,10 +665,21 @@ namespace own_inference
             return false;
         }
 
+        // the other releases of the value: a way past one (`if (b) { return ""; }` before the last return) holds nothing
+        // any more, and a release on its edge would be the second (#2836)
+        llvm::SmallVector<mlir::Operation *> releasedBefore;
+        forEachUse(value, [&](mlir::Operation *user, mlir::Value) {
+            if (user != release && mlir::isa<mlir_ts::ReleaseOp>(user) && user->getParentRegion() == &body)
+            {
+                releasedBefore.push_back(user);
+            }
+        });
+
         // the edges into it from where the value is held and not moved
         auto handler = handlerBlocks();
         llvm::SmallVector<EdgeRelease> placed;
         auto placedBefore = false;
+        auto releasedOnTheWay = false;
         for (auto &block : body)
         {
             if (after.contains(&block) || !dominance->dominates(definition, block.getTerminator()))
@@ -684,6 +695,18 @@ namespace own_inference
                 }
 
                 auto *terminator = block.getTerminator();
+                if (llvm::any_of(releasedBefore, [&](mlir::Operation *other) { return dominance->properlyDominates(other, terminator); }))
+                {
+                    releasedOnTheWay = true;
+                    continue;
+                }
+
+                // (released on some of the ways to here only: no one answer)
+                if (llvm::any_of(releasedBefore, [&](mlir::Operation *other) { return reachableAfter(other, terminator, definition); }))
+                {
+                    return false;
+                }
+
                 if (!mlir::isa<mlir::cf::BranchOp, mlir::cf::CondBranchOp>(terminator) || handler.contains(&block))
                 {
                     return false;
@@ -705,7 +728,7 @@ namespace own_inference
         // (the moves of one value are each asked: the first placed them)
         if (placed.empty())
         {
-            return placedBefore && moves.size() > 1;
+            return (placedBefore && moves.size() > 1) || releasedOnTheWay;
         }
 
         run.edgeReleases.append(placed.begin(), placed.end());

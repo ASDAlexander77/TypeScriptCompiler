@@ -11,7 +11,7 @@ namespace own_signature
 
     // Is the value a way to its function's result: the return, a store into the slot only returned,
     // or the value an owning local starts with or is given, read again only into those?
-    static bool reachesResult(mlir::Value value, int depth = 0)
+    bool reachesResult(mlir::Value value, int depth)
     {
         auto isResultUse = [](mlir::Operation *user, mlir::Value used) {
             if (mlir::isa<mlir_ts::ReturnInternalOp>(user))
@@ -495,8 +495,9 @@ namespace own_signature
         return true;
     }
 
-    // Does an object reach a return of its function, through views and locals it is declared into?
-    static bool objectLeavesFunction(mlir::Value object)
+    // Does an object reach a return of its function or a field, through views and locals it is declared into? With
+    // `anyPlace` also an array it is pushed into, and through the union it is made a member of.
+    static bool objectLeavesFunction(mlir::Value object, bool anyPlace = false)
     {
         llvm::SmallVector<mlir::Value> work{object};
         llvm::SmallPtrSet<mlir::Value, 8> seen;
@@ -527,7 +528,13 @@ namespace own_signature
                     return true;
                 }
 
+                if (auto pushOp = mlir::dyn_cast<mlir_ts::ArrayPushOp>(user); anyPlace && pushOp && llvm::is_contained(pushOp.getItems(), value))
+                {
+                    return true;
+                }
+
                 if (mlir::isa<mlir_ts::CastOp, mlir_ts::VariableOp>(user) ||
+                    (anyPlace && mlir::isa<mlir_ts::CreateUnionInstanceOp, mlir_ts::OptionalValueOp>(user)) ||
                     (mlir::isa<mlir_ts::LoadOp>(user) && mlir::isa<mlir_ts::VariableOp>(value.getDefiningOp())))
                 {
                     for (auto result : user->getResults())
@@ -539,6 +546,14 @@ namespace own_signature
         }
 
         return false;
+    }
+
+    // Is the value read out of a local variable that owns what it holds (not a captured cell, a generator's argument)?
+    static bool isOwningLocalRead(mlir::Value value)
+    {
+        auto load = slotLoadOf(value);
+        auto varOp = load ? load.getReference().getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
+        return varOp && isOwningVariable(varOp) && !varOp.getCaptured().value_or(false);
     }
 
     // `h = { v: i, next: h }`: a local's value given to a field of the record the local is then given, nothing else read
@@ -572,8 +587,9 @@ namespace own_signature
                 {
                     stored = newInterfaceOp.getThisVal();
                 }
-                else if (def && mlir::isa<mlir_ts::CastOp, mlir_ts::OptionalValueOp>(def))
+                else if (def && mlir::isa<mlir_ts::CastOp, mlir_ts::OptionalValueOp, mlir_ts::CreateUnionInstanceOp>(def))
                 {
+                    // (the member of a union it is: `l = { kind: "bin", left: l, right }`, #2871)
                     stored = def->getOperand(0);
                 }
                 else
@@ -782,7 +798,12 @@ namespace own_signature
                     borrows = true;
                     continue;
                 case RecordFieldSource::Slot:
-                    if (slotMovedIntoItsRecord(value, newOp))
+                    // ...or one that leaves the function, or goes into a place: it could not borrow the local (`let l = mk();
+                    // return { v: 1, l };`, #2871), so it takes what the local owns, and the check of that move decides
+                    if (slotMovedIntoItsRecord(value, newOp) ||
+                        (isOwningLocalRead(value) && llvm::any_of(interfaces, [](mlir::Operation *seen) {
+                             return objectLeavesFunction(seen->getResult(0), true);
+                         })))
                     {
                         owns = true;
                         continue;

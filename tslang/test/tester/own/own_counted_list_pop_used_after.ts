@@ -1,5 +1,5 @@
-// `this.head = h.next` frees the node `h` names and gives the list its `next`: `h` may not be used
-// after it. Read what is needed of the node first (`const v = h.v`).
+// -mm=own: `this.head = h.next` lets go of the node `h` names, which is read after it: the node is counted here (#2872).
+// It was refused.
 class Node {
     next: Node | null = null;
     constructor(public v: number) {}
@@ -15,4 +15,4 @@ class List {
     }
 }
 
-function main() { const l = new List(); l.head = new Node(1); print(l.f()); }
+function main() { const l = new List(); l.head = new Node(1); assert(l.f() == 1 && l.f() == -1); print("done."); }
