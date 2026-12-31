@@ -13163,7 +13163,13 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 auto toObject = isa<mlir_ts::InterfaceType, mlir_ts::ObjectType, mlir_ts::TupleType>(mth.stripOptionalType(type));
                 // (-mm=own: where a field is of another type, `k: 1` for a number, the object is copied, and the two would each
                 // free what it holds: the locals its functions read)
-                if (toObject && compileOptions.memoryModel == MemoryModelOwn && llvm::any_of(unionType.getTypes(), [&](mlir::Type member) {
+                auto castByMember = [&](mlir::Type member) {
+                    auto objectType = dyn_cast<mlir_ts::ObjectType>(member);
+                    return isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(member)
+                        || (toObject && objectType && isa<mlir_ts::TupleType>(objectType.getStorageType()));
+                };
+                if (toObject && compileOptions.memoryModel == MemoryModelOwn && unionType.getTypes().size() > 1
+                    && llvm::all_of(unionType.getTypes(), castByMember) && llvm::any_of(unionType.getTypes(), [&](mlir::Type member) {
                         auto objectType = dyn_cast<mlir_ts::ObjectType>(member);
                         auto tupleType = objectType ? dyn_cast<mlir_ts::TupleType>(objectType.getStorageType()) : mlir_ts::TupleType();
                         return tupleType && llvm::any_of(tupleType.getFields(), [&](auto &field) {
@@ -13176,10 +13182,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 }
 
                 mlir::Type unionBaseType;
-                if (llvm::all_of(unionType.getTypes(), [&](mlir::Type member) {
-                        auto objectType = dyn_cast<mlir_ts::ObjectType>(member);
-                        return isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(member)
-                               || (toObject && objectType && isa<mlir_ts::TupleType>(objectType.getStorageType())); })
+                if (llvm::all_of(unionType.getTypes(), castByMember)
                     && unionType.getTypes().size() > 1 && mth.isUnionTypeNeedsTag(location, unionType, unionBaseType)
                     && !MLIRTypeHelper::isFirstFieldDiscriminatedUnion(unionType))
                 {
@@ -13855,6 +13858,73 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         return castObjectToInterface(location, in, objType, interfaceInfo, genContext);
     }
 
+    // whether the field that holds what an object's functions captured is at another place in a clone of the object, whose fields
+    // before it have other types (`k: 1`, 4 bytes, as a number's 8)
+    static bool capturedFieldMoves(mlir::ArrayRef<mlir_ts::FieldInfo> fields, mlir::ArrayRef<mlir_ts::FieldInfo> cloneFields,
+                                   uint64_t pointerSize)
+    {
+        // the bytes a field takes, each at a multiple of them; 0 where it is not known here
+        auto sizeOf = [](mlir::Type type) -> uint64_t {
+            if (isa<mlir_ts::NumberType>(type))
+            {
+                return 8;
+            }
+
+            if (isa<mlir_ts::BooleanType>(type))
+            {
+                return 1;
+            }
+
+            return isa<mlir::IntegerType, mlir::FloatType>(type) ? llvm::divideCeil(type.getIntOrFloatBitWidth(), 8) : 0;
+        };
+        auto holdsCaptured = [](const mlir_ts::FieldInfo &field) {
+            auto name = dyn_cast_or_null<mlir::StringAttr>(field.id);
+            return name && name.getValue().starts_with(CAPTURED_NAME);
+        };
+        auto hasCaptured = llvm::any_of(fields, holdsCaptured);
+        uint64_t place = 0, clonePlace = 0;
+        for (auto [index, field] : llvm::enumerate(fields))
+        {
+            auto isCaptured = holdsCaptured(field);
+            if (index >= cloneFields.size() || cloneFields[index].id != field.id)
+            {
+                return hasCaptured;
+            }
+
+            auto cloneType = cloneFields[index].type;
+            auto bothPointers = isa<mlir_ts::FunctionType>(field.type) && isa<mlir_ts::FunctionType>(cloneType);
+            auto size = bothPointers || isCaptured ? pointerSize : sizeOf(field.type);
+            auto cloneSize = bothPointers || isCaptured ? pointerSize : sizeOf(cloneType);
+            if (size && cloneSize)
+            {
+                place = llvm::alignTo(place, size);
+                clonePlace = llvm::alignTo(clonePlace, cloneSize);
+            }
+            // (of a size not known here: what comes after it is at one place only where it is itself, and it is of one type)
+            else if (field.type != cloneType || llvm::alignTo(place, pointerSize) != llvm::alignTo(clonePlace, pointerSize))
+            {
+                return hasCaptured;
+            }
+            else
+            {
+                place = clonePlace = 0;
+            }
+
+            if (isCaptured)
+            {
+                return place != clonePlace;
+            }
+
+            if (size && cloneSize)
+            {
+                place += size;
+                clonePlace += cloneSize;
+            }
+        }
+
+        return false;
+    }
+
     ValueOrLogicalResult MLIRGenImpl::castObjectToInterface(mlir::Location location, mlir::Value in, mlir_ts::ObjectType objType,
                                     InterfaceInfo::TypePtr interfaceInfo, const GenContext &genContext,
                                     bool freshBlock)
@@ -13901,13 +13971,15 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                     auto name = dyn_cast<mlir::StringAttr>(id);
                     return !recorded || !name || thisFields->second.contains(name.getValue()) || thisFields->second.contains("");
                 };
+                // (what a member captured is read through its `this` as well, from where the object as it is has it)
+                auto capturesMove = capturedFieldMoves(storageTuple.getFields(), fields, compileOptions.sizeBits() / 8);
                 if (recorded || llvm::any_of(storageTuple.getFields(), [&](auto &field) { return isMethod(field.type); }))
                 {
                     for (auto &field : storageTuple.getFields())
                     {
                         auto found = llvm::find_if(fields, [&](auto &cloneField) { return cloneField.id == field.id; });
                         if (found == fields.end() || found->type == field.type || isMethod(field.type) ||
-                            !namedThroughThis(field.id))
+                            (!capturesMove && !namedThroughThis(field.id)))
                         {
                             continue;
                         }

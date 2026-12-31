@@ -4138,6 +4138,18 @@ namespace mlirgen
             {
                 item->initializer->parent = item;
             }
+            // (each of two one of which it is, too: `const q = c ? { k: 1 } : { k: 2 }`)
+            else if (!item->type && item->initializer)
+            {
+                yieldsExpression(item->initializer, [&](Expression yielded) {
+                    if (yielded == SyntaxKind::ObjectLiteralExpression)
+                    {
+                        yielded->parent = item;
+                    }
+
+                    return false;
+                });
+            }
 
             if ((variableDeclarationListAST->flags & NodeFlags::Const) == NodeFlags::Const || genContext.rootStatementWasConst)
             {

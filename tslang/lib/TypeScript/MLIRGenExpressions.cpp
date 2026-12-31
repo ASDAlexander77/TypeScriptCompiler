@@ -13286,7 +13286,8 @@ namespace mlirgen
         if (parent && parent == SyntaxKind::VariableDeclaration)
         {
             auto declaration = parent.as<VariableDeclaration>();
-            if (declaration->type || declaration->initializer != givenArgument || declaration->name != SyntaxKind::Identifier)
+            auto isGiven = [&](Expression yielded) { return yielded == givenArgument; };
+            if (declaration->type || !yieldsExpression(declaration->initializer, isGiven) || declaration->name != SyntaxKind::Identifier)
             {
                 return;
             }
@@ -13311,9 +13312,11 @@ namespace mlirgen
                 bodyValue = bodyValue.as<ParenthesizedExpression>()->expression;
             }
 
-            auto returned = bodyValue == objectLiteral;
+            auto isGiven = [&](Expression yielded) { return yielded == objectLiteral; };
+            auto returned = bodyValue != SyntaxKind::Block && yieldsExpression(bodyValue.as<Expression>(), isGiven);
             visitAll(genContext.functionBody, [&](Node node) {
-                if (node == SyntaxKind::ReturnStatement && node.as<ReturnStatement>()->expression == objectLiteral)
+                if (node == SyntaxKind::ReturnStatement && node.as<ReturnStatement>()->expression
+                    && yieldsExpression(node.as<ReturnStatement>()->expression, isGiven))
                 {
                     returned = true;
                 }
@@ -14903,6 +14906,21 @@ namespace mlirgen
         auto objectStorageType = getObjectStorageType(objectNameSymbol);
         oli.objThis = getObjectType(objectStorageType);
         markClosureMembers(oli, genContext);
+        // (an arrow that is a method reads what it captured through its `this`: laid out as the literal is, too)
+        for (auto [index, property] : llvm::enumerate(objectLiteral->properties))
+        {
+            if (property != SyntaxKind::PropertyAssignment || isClosureMember(oli, index)
+                || property.as<PropertyAssignment>()->initializer != SyntaxKind::ArrowFunction)
+            {
+                continue;
+            }
+
+            FilterVisitorAST<Node> localVisitor(SyntaxKind::Identifier, [&](auto identifier) {
+                oli.widenIntegers |= symbolTable.count(MLIRHelper::getName(identifier.template as<Identifier>())) > 0;
+            });
+            localVisitor.visit(property.as<PropertyAssignment>()->initializer);
+        }
+
 
         // add all fields
         if (auto earlyResult = mlirGenObjectLiteralFields(location, oli, genContext))

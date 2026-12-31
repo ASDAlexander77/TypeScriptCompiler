@@ -30,6 +30,7 @@ atomics_wait.ts emscripten      # (default library) waits for a thread: a standa
 fs.ts emscripten                # (default library) a standalone Emscripten program has no file system (stdio only)
 fs_open.ts emscripten           # (default library) fs.openSync: the same
 process.ts emscripten           # (default library) process.chdir and the rest call the file system, which a standalone program has none of
+parse_args.ts emscripten,emscripten-pthread # (default library) process.argv there has no program name, as for process.ts
 path.ts emscripten              # (default library) path.resolve asks for the current directory, which a standalone program has none of
 path_cases.ts emscripten        # (default library) as path.ts
 fs.ts emscripten-pthread        # (default library) fails linked by em++ with or without -pthread (-sNODERAWFS): an exception escapes, not a thread matter

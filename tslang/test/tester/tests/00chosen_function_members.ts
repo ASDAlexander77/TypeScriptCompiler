@@ -180,6 +180,95 @@ interface P58 { x: number }
 interface O58 { run?(a: P58[]): number }
 function t58(): string { let out = ""; const y = (n: number): boolean => n > 1; function g(n: number) { const o: O58 = { run: y(n) ? (l) => l[1].x + n : undefined }; out += `${o.run?.([{ x: 3 }, { x: 4 }]) ?? "no"};`; } g(2); g(1); return out; }
 
+type A59 = { kind: "a"; s: string };
+type B59 = { kind: "b"; t: string[] };
+type U59 = A59 | B59;
+function t59(): string { let out = ""; function g(u: U59) { const a = u as A59; out += `${a.s};`; } g({ kind: "a", s: "x" + 1 }); return out; }
+
+type A60 = { kind: "a"; s: string };
+type B60 = { kind: "b"; t: string[] };
+type U60 = A60 | B60;
+function t60(): string { let out = ""; function g(u: U60) { out += `${(u as A60).s};`; out += `${(u as A60).kind};`; } g({ kind: "a", s: "x" + 1 }); return out; }
+
+type A61 = { s: string };
+type B61 = { t: number; n: string };
+type U61 = A61 | B61;
+function t61(): string { let out = ""; function g(u: U61) { out += `${(u as A61).s};`; } g({ s: "x" + 1 }); return out; }
+
+interface H62 { s: string }
+type A62 = { s: string; n: number };
+type B62 = { s: string; t: string };
+type U62 = A62 | B62;
+function t62(): string { let out = ""; function g(u: U62) { const h: H62 = u; out += `${h.s};`; } g({ s: "x" + 1, n: 2 }); return out; }
+
+type A63 = { kind: "a"; s: string };
+type B63 = { kind: "b"; t: string[] };
+type U63 = A63 | B63;
+function t63(): string { let out = ""; function mk(i: number): U63 { return i > 1 ? { kind: "a", s: "q" + i } : { kind: "b", t: ["w" + i] }; } function g(u: U63): string { if (u.kind === "a") return u.s; return u.t[0]; } out += `${g(mk(1))} ${g(mk(2))};`; return out; }
+
+interface H64 { s: string }
+type A64 = { kind: "a"; s: string };
+type B64 = { kind: "b"; s: string; t: string };
+type U64 = A64 | B64;
+function t64(): string { let out = ""; function mk(i: number): U64 { return i > 1 ? { kind: "a", s: "q" + i } : { kind: "b", s: "e", t: "w" + i }; } function g(h: H64) { out += `${h.s};`; } const u = mk(2); g(u); g(mk(1)); return out; }
+
+type U65 = { s: string } | { n: number };
+function t65(): string { let out = ""; function mk(i: number): U65 { return i > 1 ? { s: "q" + i } : { n: i }; } const u = mk(2); if ("s" in u) out += `${u.s};`; out += `${(mk(1) as { n: number }).n};`; return out; }
+
+interface T66 { run: (a: number) => number; k: number; j: number }
+function t66(): string { let out = ""; function f(t: T66) { out += `${t.k} ${t.j} ${t.run(4)};`; } function g(i: number) { const q = { k: 1, j: 2, run: (a: number) => a + i }; f(q); } g(7); return out; }
+
+interface T67 { run: (a: number) => number; k: number; j: number }
+function t67(): string { let out = ""; function f(t: T67) { out += `${t.k} ${t.j} ${t.run(4)};`; } function g(i: number) { const q = i % 2 ? { k: 1, j: 2, run: (a: number) => a + i } : { k: 3, j: 4, run: (a: number) => a - i }; f(q); } g(7); g(2); return out; }
+
+type T68 = { run: (a: number) => number; k: number; j: number };
+function t68(): string { let out = ""; function f(t: T68) { out += `${t.k} ${t.j} ${t.run(4)};`; } function g(i: number) { const q = i % 2 ? { k: 1, j: 2, run: (a: number) => a + i } : { k: 3, j: 4, run: (a: number) => a - i }; f(q); } g(7); g(2); return out; }
+
+type T69 = { run: (a: number) => number; k: number; j: number };
+function t69(): string { let out = ""; function f(t: T69) { out += `${t.k} ${t.j} ${t.run(4)};`; } function g(i: number) { const q = { k: 1, j: 2, run: (a: number) => a + i }; f(q); } g(7); return out; }
+
+interface T70 { run(a: number): number; k: number; j: number }
+function t70(): string { let out = ""; function f(t: T70) { out += `${t.k} ${t.j} ${t.run(4)};`; } function g(i: number) { const q = i % 2 ? { k: 1, j: 2, run(a: number) { return a + this.k; } } : { k: 3, j: 4, run(a: number) { return a - this.j; } }; f(q); } g(7); g(2); return out; }
+
+interface T71 { run: (a: number) => number; k: number; j: number }
+function t71(): string { let out = ""; function mk(i: number) { return { k: 1, j: 2, run: (a: number) => a + i }; } function f(t: T71) { out += `${t.k} ${t.j} ${t.run(4)};`; } f(mk(7)); return out; }
+
+interface T72 { run: (a: number) => number; k: number; j: number }
+function t72(): string { let out = ""; function mk(i: number) { return { k: 1, j: 2, run: (a: number) => a + i }; } const l: T72[] = [mk(1), mk(2)]; out += `${l[1].run(3)} ${l[0].j};`; return out; }
+
+interface T73 { run: (a: number) => number; k: number; j: number }
+function t73(): string { let out = ""; function mk(i: number) { return { k: 1, j: 2, run: (a: number) => a + i }; } const q = mk(3); const t: T73 = q; out += `${t.run(3)} ${t.j};`; return out; }
+
+interface T74 { run: (a: number) => number; k: number; j: number }
+function t74(): string { let out = ""; function id<U74>(u: U74): U74 { return u; } function f(t: T74) { out += `${t.k} ${t.j} ${t.run(4)};`; } function g(i: number) { f(id({ k: 1, j: 2, run: (a: number) => a + i })); } g(7); return out; }
+
+interface T75 { run: (a: number) => number; k: number; j: number }
+function t75(): string { let out = ""; function id<U75>(u: U75): U75 { return u; } function f(t: T75) { out += `${t.k} ${t.j} ${t.run(4)};`; } function g(i: number) { const q = id(i % 2 ? { k: 1, j: 2, run: (a: number) => a + i } : { k: 3, j: 4, run: (a: number) => a - i }); f(q); } g(7); g(2); return out; }
+
+interface T76 { run: (a: number) => number; k: number; j: number }
+function t76(): string { let out = ""; function mk(i: number) { return i % 2 ? { k: 1, j: 2, run: (a: number) => a + i } : { k: 3, j: 4, run: (a: number) => a - i }; } function f(t: T76) { out += `${t.k} ${t.j} ${t.run(4)};`; } f(mk(7)); f(mk(2)); return out; }
+
+interface T77 { run: (a: number) => number; k: number; j: number }
+function t77(): string { let out = ""; function g(i: number) { const l = [{ k: 1, j: 2, run: (a: number) => a + i }]; const t: T77 = l[0]; out += `${t.k} ${t.j} ${t.run(4)};`; } g(7); return out; }
+
+interface T78 { run: (a: number) => number; k: number; j: number }
+function t78(): string { let out = ""; function g(i: number) { const h = { o: { k: 1, j: 2, run: (a: number) => a + i } }; const t: T78 = h.o; out += `${t.k} ${t.j} ${t.run(4)};`; } g(7); return out; }
+
+interface T79 { run: (a: number) => number; k: number }
+function t79(): string { let out = ""; function g(i: number) { const h = { o: { k: 1, run: (a: number) => a + i } }; const t: T79 = h.o; out += `${t.k} ${t.run(4)};`; } g(7); return out; }
+
+interface T80 { run: (a: number) => number; k: number }
+function t80(): string { let out = ""; function g(i: number) { const l = [{ k: 1, run: (a: number) => a + i }]; for (const o of l) { const t: T80 = o; out += `${t.k} ${t.run(4)};`; } } g(7); return out; }
+
+interface T81 { run: (a: number) => number; s: string; k: number }
+function t81(): string { let out = ""; function g(i: number) { const h = { o: { k: 1, s: "q" + i, run: (a: number) => a + i } }; const t: T81 = h.o; out += `${t.k} ${t.s} ${t.run(4)};`; } g(7); return out; }
+
+
+function t82(): string { let out = ""; function f(t: { k: number }) { out += `${t.k / 2};`; } function g(i: number) { const q = i % 2 ? { k: 1 } : { k: 3 }; f(q); out += `${q.k};`; } g(1); g(2); return out; }
+
+
+function t83(): string { let out = ""; function g(i: number) { const q = i % 2 ? { k: 1 } : { k: 3 }; q.k = 2; out += `${q.k};`; const r = i > 1 ? { k: 1, z: "a" } : { k: 2, z: "b" }; out += `${r.z} ${r.k};`; } g(1); g(2); return out; }
+
 function check(name: string, got: string, wanted: string) {
     assert(got == wanted, name);
 }
@@ -243,5 +332,30 @@ function main() {
     check("t56", t56(), "xy;xyz;");
     check("t57", t57(), "5;15;");
     check("t58", t58(), "6;no;");
+    check("t59", t59(), "x1;");
+    check("t60", t60(), "x1;a;");
+    check("t61", t61(), "x1;");
+    check("t62", t62(), "x1;");
+    check("t63", t63(), "w1 q2;");
+    check("t64", t64(), "q2;e;");
+    check("t65", t65(), "q2;1;");
+    check("t66", t66(), "1 2 11;");
+    check("t67", t67(), "1 2 11;3 4 2;");
+    check("t68", t68(), "1 2 11;3 4 2;");
+    check("t69", t69(), "1 2 11;");
+    check("t70", t70(), "1 2 5;3 4 0;");
+    check("t71", t71(), "1 2 11;");
+    check("t72", t72(), "5 2;");
+    check("t73", t73(), "6 2;");
+    check("t74", t74(), "1 2 11;");
+    check("t75", t75(), "1 2 11;3 4 2;");
+    check("t76", t76(), "1 2 11;3 4 2;");
+    check("t77", t77(), "1 2 11;");
+    check("t78", t78(), "1 2 11;");
+    check("t79", t79(), "1 11;");
+    check("t80", t80(), "1 11;");
+    check("t81", t81(), "1 q7 11;");
+    check("t82", t82(), "0.5;1;1.5;3;");
+    check("t83", t83(), "2;b 2;2;a 1;");
     print("done.");
 }

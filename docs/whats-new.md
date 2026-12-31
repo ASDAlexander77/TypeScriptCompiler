@@ -1,5 +1,7 @@
 # What's new
 
+- An arrow that captures a local, in an object copied for an interface, `const h = { o: { k: 1, j: 2, run: (a) => a + i } }; const t: T = h.o`, reads
+  the local: it read garbage where the interface's fields are numbers. The integer fields of such a literal are numbers, as in one with methods (#2903).
 - `{ run: c ? (a) => a + 1 : undefined }` and `{ run: f }` of a `f?: (a: number) => number`, given for an interface's `run?: (a: number) => number`,
   call that function: the first read its arguments one off, the second was refused (#2902).
 - `list.push(c ? { a: 1, b: 2 } : { b: 2 })`, `unshift` and `splice` of a chosen literal store the right object: it was read as another one, or
