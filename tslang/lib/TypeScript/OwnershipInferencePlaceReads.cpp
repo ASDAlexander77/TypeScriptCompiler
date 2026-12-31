@@ -3391,9 +3391,9 @@ namespace own_inference
                 continue;
             }
 
-            // (`null` or `undefined`, cast to the place's union: the refill's value)
+            // (`null` or `undefined`, cast to the place's union: the refill's value; under --di the record of a `const`)
             if (mlir::isa<mlir_ts::LoadOp, mlir_ts::RetainOp, mlir_ts::PropertyRefOp, mlir_ts::ConstantOp, mlir_ts::NullOp,
-                          mlir_ts::UndefOp, mlir_ts::OptionalUndefOp>(op) ||
+                          mlir_ts::UndefOp, mlir_ts::OptionalUndefOp, mlir_ts::DebugVariableOp>(op) ||
                 isView(op) || (mlir::isa<mlir_ts::CastOp>(op) && holdsNoBlock(op->getResult(0))))
             {
                 continue;
@@ -3442,7 +3442,7 @@ namespace own_inference
                 // ...and that value, `null` cast to the field's union
                 auto castsNothing = mlir::isa<mlir_ts::CastOp>(op) && holdsNoBlock(op->getResult(0));
                 if (!mlir::isa<mlir_ts::LoadOp, mlir_ts::PropertyRefOp, mlir_ts::ConstantOp, mlir_ts::NullOp,
-                               mlir_ts::UndefOp, mlir_ts::OptionalUndefOp>(op) &&
+                               mlir_ts::UndefOp, mlir_ts::OptionalUndefOp, mlir_ts::DebugVariableOp>(op) &&
                     !isView(op) && !retainsNothing && !castsNothing)
                 {
                     break;
