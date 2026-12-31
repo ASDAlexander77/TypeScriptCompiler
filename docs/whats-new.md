@@ -5,7 +5,7 @@
 - A class field that is a list of whole numbers, `cells = [3, 1, 2]`, is a `number[]`, as in TypeScript, where it is given to something, is given a
   `number`, or the class is exported, has a base class or an interface. It was one of 32-bit integers, copied where a `number[]` is expected: what a
   function wrote there was lost, and the class did not implement an interface's `cells: number[]` (#2885). One read and written by whole
-  numbers only stays one of integers, which is faster. So is a variable's list returned as a `number[]`, or assigned one, a `number[]` (#2904).
+  numbers only stays one of integers, which is faster. So is a variable's list returned as a `number[]`, or assigned one, a `number[]` (#2904), by a function with no written result type too (#2905).
 - `-mm=own`: an `any` cast to a function type is checked, as in the other models: a TypeError where it holds no function (#2898), or one of
   another type (#2906). It was called as it is.
 - An arrow that captures a local, in an object copied for an interface, `const h = { o: { k: 1, j: 2, run: (a) => a + i } }; const t: T = h.o`, reads

@@ -7394,6 +7394,8 @@ class MLIRGenImpl
         llvm::DenseMap<const void *, std::pair<Node, Node>> propertyOf;
         // the variables, functions and classes of a name, in the order of the file
         llvm::StringMap<SmallVector<Node, 1>> declared;
+        // the fields and methods of classes (and methods of literals) of a name
+        llvm::StringMap<SmallVector<Node, 1>> membersOf;
         // the calls, declarations and assignments a value may be given in, in the order of the file, and which of them name
         // a variable or a called function there
         std::vector<Node> uses;
@@ -7409,6 +7411,8 @@ class MLIRGenImpl
     static void addAsyncNames(Node node, SourceFileUses &uses);
     static bool isLiteralOfNumbers(ts::ArrayLiteralExpression arrayLiteral);
     mlir::Type fieldListType(mlir::Type type, PropertyDeclaration field);
+    void numberPathsOfType(mlir::Type type, const std::string &path, std::set<std::string> &paths, unsigned depth);
+    void numberPaths(Node value, Node scope, const GenContext &genContext, std::set<std::string> &paths, unsigned depth);
     static void addNumberName(Node name, Node type, SourceFileUses &uses);
     static bool mayBeFraction(Node value, const SourceFileUses &uses);
     static void addListsGiven(Node node, llvm::DenseSet<const void *> &onlyElements, SourceFileUses &uses);

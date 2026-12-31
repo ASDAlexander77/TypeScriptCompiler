@@ -1,0 +1,111 @@
+// A list of whole numbers assigned what a function with no written result type returns is a `number[]` where that is one (#2905),
+// and stays the same list as the one assigned where it is of whole numbers
+let out = "";
+
+function log(text: string) {
+    out += text;
+}
+
+function check(name: string, wanted: string) {
+    assert(out == wanted, name);
+    out = "";
+}
+
+let c_1 = [3, 1, 2]; function g_1() { return [0.5, 1]; } c_1 = g_1(); log(`${c_1[0]};`);
+check("1", "0.5;");
+let c_2 = [3, 1, 2]; const g_2 = () => [0.5, 1]; c_2 = g_2(); log(`${c_2[0]};`);
+check("2", "0.5;");
+const g_3 = () => [0.5, 1]; let c_3 = [3, 1, 2]; c_3 = g_3(); log(`${c_3[0]};`);
+check("3", "0.5;");
+class A_4 { gInh14() { return [0.5, 1]; } } let c_4 = [3, 1, 2]; const a_4 = new A_4(); c_4 = a_4.gInh14(); log(`${c_4[0]};`);
+check("4", "0.5;");
+let c_5 = [3, 1, 2]; class A_5 { gInh15() { return [0.5, 1]; } } const a_5 = new A_5(); c_5 = a_5.gInh15(); log(`${c_5[0]};`);
+check("5", "0.5;");
+class A_6 { static gInh16() { return [0.5, 1]; } } let c_6 = [3, 1, 2]; c_6 = A_6.gInh16(); log(`${c_6[0]};`);
+check("6", "0.5;");
+let c_7 = [3, 1, 2]; function g_7(n: number) { const r = [0]; for (let i = 0; i < 3; i++) r.push(i * n); return r; } c_7 = g_7(0.5); log(`${c_7[1]} ${c_7.length};`);
+check("7", "0 4;");
+let c_8 = [3, 1, 2]; function g_8(n: number) { const r: number[] = []; for (let i = 0; i < 3; i++) r.push(i * n); return r; } c_8 = g_8(0.5); log(`${c_8[1]} ${c_8.length};`);
+check("8", "0.5 3;");
+let c_9 = [3, 1, 2]; function g_9() { return [5, 1]; } c_9 = g_9(); log(`${c_9[0]} ${c_9[1]};`);
+check("9", "5 1;");
+function main_10() { let c = [3, 1, 2]; c = g_10(); log(`${c[0]};`); } function g_10() { return [0.5, 1]; } main_10();
+check("10", "0.5;");
+let c_11 = [[3, 1], [2, 2]]; function g_11() { return [[0.5, 1]]; } c_11 = g_11(); log(`${c_11[0][0]};`);
+check("11", "0.5;");
+let c_12 = [[3, 1], [2, 2]]; function g_12() { return [0.5, 1]; } c_12[1] = g_12(); log(`${c_12[1][0]} ${c_12[0][0]};`);
+check("12", "0.5 3;");
+class A_13 { cInh113 = [3, 1, 2]; fInh113() { this.cInh113 = g_13(); return this.cInh113[0]; } } function g_13() { return [0.5, 1]; } log(`${new A_13().fInh113()};`);
+check("13", "0.5;");
+class A_14 { cInh114 = [3, 1, 2]; gInh114() { return [0.5, 1]; } f() { this.cInh114 = this.gInh114(); return this.cInh114[0]; } } log(`${new A_14().f()};`);
+check("14", "0.5;");
+let c_15 = [3, 1, 2]; function g_15() { return h_15(); } function h_15() { return [0.5, 1]; } c_15 = g_15(); log(`${c_15[0]};`);
+check("15", "0.5;");
+let c_16 = [3, 1, 2]; function g_16(k: number) { if (k > 0) return [1, 2]; return [0.5, 1]; } c_16 = g_16(1); log(`${c_16[0] / 2};`); c_16 = g_16(0); log(`${c_16[0]};`);
+check("16", "0.5;0.5;");
+let c_17 = [3, 1, 2]; function step_17(a: number[]) { return [a[0] / 2, a[1]]; } c_17 = step_17(c_17); log(`${c_17[0]};`); c_17 = step_17(c_17); log(`${c_17[0]};`);
+check("17", "1.5;0.75;");
+let o_18 = { k: [3, 1] }; function g_18() { return [0.5, 1]; } o_18.k = g_18(); log(`${o_18.k[0]};`);
+check("18", "0.5;");
+let c_19 = [3, 1, 2]; const d_19 = c_19; function g_19() { return [0.5, 1]; } c_19 = g_19(); log(`${c_19[0]} ${d_19[0]};`);
+check("19", "0.5 3;");
+let c_20 = [3, 1, 2]; function g_20() { return { l: [0.5, 1] }; } c_20 = g_20().l; log(`${c_20[0]};`);
+check("20", "0.5;");
+let c_21 = [3, 1, 2]; const x_21 = [0.5, 1]; c_21 = x_21; log(`${c_21[0]};`);
+check("21", "0.5;");
+let c_22 = [3, 1, 2]; c_22 = [0.5, 1]; log(`${c_22[0]};`);
+check("22", "0.5;");
+let c_23 = [3, 1, 2]; let b_23 = true; c_23 = b_23 ? g_23() : [1]; function g_23() { return [0.5, 1]; } log(`${c_23[0]};`);
+check("23", "0.5;");
+let c_24 = [3, 1, 2]; const x_24 = g_24(); c_24 = x_24; function g_24() { return [0.5, 1]; } log(`${c_24[0]};`);
+check("24", "0.5;");
+let c_25 = [3, 1, 2]; function g_25<T>(v: T) { return [v]; } c_25 = g_25(0.5); log(`${c_25[0]};`);
+check("25", "0.5;");
+let c_26 = [1, 2]; let e_26 = [0.5]; let t_26 = c_26; c_26 = e_26; log(`${c_26[0]} ${t_26[0]};`);
+check("26", "0.5 1;");
+const rows_27 = [[1, 2], [3, 4]]; let c_27 = [0, 0]; function pick_27(i: number) { return rows_27[i]; } c_27 = pick_27(1); c_27[0] = 7; log(`${rows_27[1][0]} ${c_27[0]};`);
+check("27", "7 7;");
+let c_28 = [0, 0]; const rows_28 = [[1, 2], [3, 4]]; function pick_28(i: number) { return rows_28[i]; } c_28 = pick_28(1); c_28[0] = 7; log(`${rows_28[1][0]} ${c_28[0]};`);
+check("28", "7 7;");
+let c_29 = [0, 0]; const d_29 = [5, 6]; const pick_29 = () => d_29; c_29 = pick_29(); c_29[0] = 7; log(`${d_29[0]};`);
+check("29", "7;");
+let c_30 = [0, 0]; const d_30 = [5, 6]; const pick_30 = () => d_30; c_30 = pick_30(); d_30[0] = 7; log(`${c_30[0]};`);
+check("30", "7;");
+class T_31 { rowsInh35 = [[1, 2], [3, 4]]; pickInh35(i: number) { return this.rowsInh35[i]; } } let c_31 = [0, 0]; const t_31 = new T_31(); c_31 = t_31.pickInh35(1); c_31[0] = 7; log(`${t_31.rowsInh35[1][0]};`);
+check("31", "7;");
+let c_32 = [0, 0]; class T_32 { rowsInh36 = [[1, 2], [3, 4]]; pickInh36(i: number) { return this.rowsInh36[i]; } } const t_32 = new T_32(); c_32 = t_32.pickInh36(1); c_32[0] = 7; log(`${t_32.rowsInh36[1][0]};`);
+check("32", "7;");
+function main_33() { const rows = [[1, 2], [3, 4]]; let c = [0, 0]; const pick = (i: number) => rows[i]; c = pick(1); c[0] = 7; log(`${rows[1][0]};`); } main_33();
+check("33", "7;");
+function pick_34(a: number) { return rows_34[a]; } let c_34 = [0, 0]; const rows_34 = [[1, 2], [3, 4]]; c_34 = pick_34(1); c_34[0]++; log(`${rows_34[1][0]};`);
+check("34", "4;");
+let c_35 = [0, 0]; let d_35 = [1, 2]; c_35 = d_35; d_35[0] = 9; log(`${c_35[0]};`);
+check("35", "9;");
+let c_36 = [0, 0]; let d_36 = [1, 2]; let b_36 = true; c_36 = b_36 ? d_36 : c_36; d_36[0] = 9; log(`${c_36[0]};`);
+check("36", "9;");
+let c_37 = [[0, 0]]; const d_37 = [5, 6]; function pick_37() { return d_37; } c_37[0] = pick_37(); d_37[0] = 7; log(`${c_37[0][0]};`);
+check("37", "7;");
+let o_38 = { n: 1 }; const p_38 = { n: 5 }; o_38 = p_38; p_38.n = 7; log(`${o_38.n};`);
+check("38", "7;");
+const p_39 = { n: 5 }; let o_39 = { n: 1 }; o_39 = p_39; p_39.n = 7; log(`${o_39.n};`);
+check("39", "7;");
+let o_40 = { n: 1 }; const t_40 = [{ n: 5 }, { n: 6 }]; function pick_40(i: number) { return t_40[i]; } o_40 = pick_40(1); o_40.n = 7; log(`${t_40[1].n};`);
+check("40", "7;");
+const t_41 = [{ n: 5 }, { n: 6 }]; let o_41 = t_41[0]; for (const e of t_41) if (e.n > o_41.n) o_41 = e; o_41.n = 9; log(`${t_41[1].n};`);
+check("41", "9;");
+const t_42 = [{ n: 5 }, { n: 6 }]; let o_42 = { n: 0 }; for (const e of t_42) if (e.n > o_42.n) o_42 = e; o_42.n = 9; log(`${t_42[1].n};`);
+check("42", "9;");
+class A_43 { oInh318 = { n: 1 }; } const a_43 = new A_43(); const p_43 = { n: 3 }; a_43.oInh318 = p_43; p_43.n = 8; log(`${a_43.oInh318.n};`);
+check("43", "8;");
+class A_44 { oInh319 = { n: 1 }; } const a_44 = new A_44(); const b_44 = new A_44(); a_44.oInh319 = b_44.oInh319; b_44.oInh319.n = 8; log(`${a_44.oInh319.n};`);
+check("44", "8;");
+class A_45 { oInh320 = { n: 1 }; get() { return this.oInh320; } } const a_45 = new A_45(); let p_45 = { n: 3 }; p_45 = a_45.get(); p_45.n = 8; log(`${a_45.oInh320.n};`);
+check("45", "8;");
+const s_46 = { a: { n: 1 }, b: { n: 2 } }; s_46.a = s_46.b; s_46.b.n = 5; log(`${s_46.a.n};`);
+check("46", "5;");
+let c_47 = [0, 0]; const t_47 = [[1, 2], [3, 4]]; function first_47<T>(xs: T[][]) { return xs[1]; } c_47 = first_47(t_47); c_47[0] = 7; log(`${t_47[1][0]};`);
+check("47", "7;");
+let c_48 = [0, 0]; const t_48: number[][] = [[1, 2], [3, 4]]; function first_48<T>(xs: T[][]) { return xs[1]; } c_48 = first_48(t_48); c_48[0] = 7.5; log(`${t_48[1][0]};`);
+check("48", "7.5;");
+
+print("done.");
