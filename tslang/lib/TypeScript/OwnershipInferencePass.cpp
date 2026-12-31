@@ -1168,7 +1168,14 @@ namespace own_inference
                 last = user;
             }
 
-            if (mlir::isa<mlir_ts::LengthOfOp, mlir_ts::PrintOp>(user))
+            // (the type a union holds is named by a constant, not by the value)
+            if (mlir::isa<mlir_ts::LengthOfOp, mlir_ts::StringLengthOp, mlir_ts::PrintOp, mlir_ts::GetTypeInfoFromUnionOp>(user))
+            {
+                continue;
+            }
+
+            // what the union holds, tested to be of that type
+            if (mlir::isa<mlir_ts::GetValueFromUnionOp, mlir_ts::SafeCastOp>(user) && follow(user->getResult(0)))
             {
                 continue;
             }
@@ -1262,12 +1269,6 @@ namespace own_inference
 
         for (auto loadOp : reads)
         {
-            if (loadOp->use_empty() && loadOp->hasAttr(GETTER_PLACE_ATTR))
-            {
-                loadOp->erase();
-                continue;
-            }
-
             mlir::OpBuilder builder(loadOp->getContext());
             auto release = [&](mlir::Operation *at) {
                 auto releaseOp = builder.create<mlir_ts::ReleaseOp>(loadOp.getLoc(), loadOp.getResult());

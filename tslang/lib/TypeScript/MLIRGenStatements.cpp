@@ -3584,14 +3584,20 @@ namespace mlirgen
             return mlir::success();
         }
 
-        auto funcName = ".narrowed_check";
+        return mlirGenCheckHolds(location, V(holds), "narrowed_check", "a value tested before a call is of another type after it", genContext);
+    }
+
+    // `__<name>(holds)`: a TypeError of `message` unless it does
+    mlir::LogicalResult MLIRGenImpl::mlirGenCheckHolds(mlir::Location location, mlir::Value holds, StringRef name, StringRef message,
+                                                       const GenContext &genContext)
+    {
+        auto funcName = StringRef("." + name.str()).copy(stringAllocator);
         if (!lookupModuleSymbol(funcName))
         {
             MLIRLocationGuard vgLoc(overwriteLoc);
             overwriteLoc = location;
             if (mlir::failed(parsePartialStatements(stows(
-                    "function __narrowed_check(holds: boolean) {\nif (!holds) "
-                    + throwTypeErrorSource("a value tested before a call is of another type after it") + "\n}\n"))))
+                    "function __" + name.str() + "(holds: boolean) {\nif (!holds) " + throwTypeErrorSource(message.str()) + "\n}\n"))))
             {
                 return mlir::failure();
             }
@@ -3613,7 +3619,7 @@ namespace mlirgen
             return mlir::failure();
         }
 
-        SmallVector<mlir::Value, 4> operands{V(holds)};
+        SmallVector<mlir::Value, 4> operands{holds};
         auto result = mlirGenCallExpression(location, funcResult, {}, operands, genContext);
         EXIT_IF_FAILED(result)
         return mlir::success();

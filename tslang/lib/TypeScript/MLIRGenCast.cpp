@@ -7951,8 +7951,44 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
 
             // a function (user ruling 11-18): what is not one is a TypeError, not a call of garbage. One of another type is
             // called through its adapter (castAnyToFunction). Checked apart from the cast:
-            // `typeof` narrows to an Opaque, and a closure read out as one lost what it captured. Not under
-            // -mm=own, where the check's argument is a second reference to the box
+            // `typeof` narrows to an Opaque, and a closure read out as one lost what it captured. Under -mm=own the check is
+            // given what `typeof` says, not a second reference to the box (#2898)
+            if (isa<mlir_ts::FunctionType, mlir_ts::HybridFunctionType, mlir_ts::BoundFunctionType>(type)
+                && !genContext.allowPartialResolve && compileOptions.memoryModel == MemoryModelOwn && !isInHelperSource(location, genContext))
+            {
+                auto typeOfValue = builder.create<mlir_ts::TypeOfAnyOp>(location, getStringType(), value);
+                auto functionName = builder.create<mlir_ts::ConstantOp>(location, getStringType(), getStringAttr("function"));
+                auto isFunction = builder.create<mlir_ts::LogicalBinaryOp>(location, getBooleanType(),
+                    builder.getI32IntegerAttr((int)SyntaxKind::EqualsEqualsToken), typeOfValue, functionName);
+                if (mlir::failed(mlirGenCheckHolds(location, isFunction, "any_function_check", "the value of type any is not a function", genContext)))
+                {
+                    return mlir::failure();
+                }
+
+                // ...of the type asked for, where its result is read: with no adapters here, () => 8 called as a () => number gave
+                // what was left in another register (#2906)
+                // (an interface is held the same way whatever its name, and a union may be written as another: not looked at, as in
+                // castAnyToFunction)
+                auto results = mth.getReturnsFromFuncRef(type);
+                auto isPlain = [](mlir::Type part) {
+                    while (auto arrayType = dyn_cast_or_null<mlir_ts::ArrayType>(part))
+                    {
+                        part = arrayType.getElementType();
+                    }
+
+                    return isa_and_nonnull<mlir_ts::NumberType, mlir_ts::StringType, mlir_ts::BooleanType, mlir_ts::ClassType>(part);
+                };
+                if (!results.empty() && isPlain(results.front()) && llvm::all_of(mth.getParamsFromFuncRef(type), isPlain))
+                {
+                    auto isOfType = builder.create<mlir_ts::IsTupleOfLayoutOp>(location, getBooleanType(), value, mlir::TypeAttr::get(type));
+                    if (mlir::failed(mlirGenCheckHolds(location, isOfType, "any_function_type_check",
+                                                       "the function in the value of type any is of another type", genContext)))
+                    {
+                        return mlir::failure();
+                    }
+                }
+            }
+
             if (isa<mlir_ts::FunctionType, mlir_ts::HybridFunctionType, mlir_ts::BoundFunctionType>(type)
                 && !genContext.allowPartialResolve && compileOptions.memoryModel != MemoryModelOwn)
             {

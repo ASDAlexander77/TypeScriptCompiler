@@ -4082,6 +4082,49 @@ namespace mlirgen
         }
     }
 
+    // `cells = [3, 1, 2]` is a `number[]`, as TypeScript has it: one of integers was copied wherever a `number[]` is expected, and
+    // what was written there was lost (#2885). It stays one of integers where the file shows that only its elements are
+    // used (addListsGiven): a table of indexes is read twice as fast
+    mlir::Type MLIRGenImpl::fieldListType(mlir::Type type, PropertyDeclaration field)
+    {
+        auto initializer = field->initializer;
+        if (initializer != SyntaxKind::ArrayLiteralExpression || !isLiteralOfNumbers(initializer.as<ts::ArrayLiteralExpression>()))
+        {
+            return type;
+        }
+
+        auto innermost = type;
+        size_t depth = 0;
+        while (auto arrayType = dyn_cast_or_null<mlir_ts::ArrayType>(innermost))
+        {
+            innermost = arrayType.getElementType();
+            depth++;
+        }
+
+        if (!depth || !innermost || !innermost.isSignedInteger(32))
+        {
+            return type;
+        }
+
+        if (depth <= 2 && sourceFile && field->name == SyntaxKind::Identifier)
+        {
+            auto name = MLIRHelper::getName(field->name);
+            auto &uses = usesOfSourceFile();
+            if ((!uses.exportsNames || hasModifier(field, SyntaxKind::PrivateKeyword)) && !uses.listsGiven.contains(name) && (depth == 1 || !uses.innerListsGiven.contains(name)))
+            {
+                return type;
+            }
+        }
+
+        mlir::Type listType = getNumberType();
+        for (; depth; depth--)
+        {
+            listType = getArrayType(listType);
+        }
+
+        return listType;
+    }
+
     std::pair<mlir::Type, bool> MLIRGenImpl::mlirGenClassDataFieldType(mlir::Location location, PropertyDeclaration propertyDeclaration,
                                                                      const GenContext &genContext, bool *fromIntegerLiteral)
     {
@@ -4103,6 +4146,8 @@ namespace mlirgen
         if (init && !typeProvided)
         {
             type = mth.characterAsString(mth.wideStorageType(type));
+
+            type = fieldListType(type, propertyDeclaration);
         }
 
         // a field's type inferred from `fn = () => 0` is `() => number`, which a capturing closure
@@ -5189,6 +5234,24 @@ namespace mlirgen
                 {
                     emitWarning(location) << TSLANG_CODE(20419) << "type for field '" << fieldId << "' is any";
                     return std::make_tuple(mlir::Type(getAnyType()), mlir::Value(), TypeProvided::No);
+                }
+
+                // (written into the declaration: its initializer is typed by it)
+                if (!propertyDeclaration->type && propertyDeclaration->initializer == SyntaxKind::ArrayLiteralExpression)
+                {
+                    auto literalType = evaluate(propertyDeclaration->initializer, genContext);
+                    literalType = literalType ? mth.wideStorageType(literalType) : literalType;
+                    if (auto listType = fieldListType(literalType, propertyDeclaration); listType != literalType)
+                    {
+                        NodeFactory nf(NodeFactoryFlags::None);
+                        TypeNode typeNode = nf.createToken(SyntaxKind::NumberKeyword);
+                        for (auto type = listType; isa<mlir_ts::ArrayType>(type); type = mlir::cast<mlir_ts::ArrayType>(type).getElementType())
+                        {
+                            typeNode = nf.createArrayTypeNode(typeNode);
+                        }
+
+                        propertyDeclaration->type = typeNode;
+                    }
                 }
 
                 auto isConst = false;
