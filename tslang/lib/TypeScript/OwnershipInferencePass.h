@@ -377,6 +377,8 @@ class OwnershipInferencePass
     bool keepBorrowingLetsFrom(size_t from);
     mlir::Operation *copyJoinedBranchRead(mlir::Operation *read);
     void countFoldedConstRead(mlir::Operation *read);
+    // ...and of a text read whose store became a copy: seen by the run after the copies
+    void copyTextReadsFrom(size_t from);
     // --own-fallback=count, where countFoldedConstRead can't say where the read's count goes back (a use in
     // another region, a return before its last use, a holder that keeps it): the read is given a count and held in a
     // hidden local until the read runs again (a loop) or the function's exits, which give it back - the object lives
@@ -1426,6 +1428,8 @@ class OwnershipInferencePass
     // nothing the callee does through another way to the object sees the value twice, and the refill's
     // release frees what the field holds then. `take.release` is that release.
     bool calledFieldTakeOf(mlir::Operation *read, mlir::Operation *kept, FieldTake &take);
+    // Empties `field`, of an object or of the one an interface sees, before what it holds goes to another owner
+    static void takeOutOfField(mlir::OpBuilder &builder, mlir::Location location, mlir::Value field);
     // Are `object` and `other` the same object: sameObject, or two reads of one local in a block
     // with no assignment of it and nothing that runs other code between them?
     static bool sameObjectInBlock(mlir::Value object, mlir::Value other);

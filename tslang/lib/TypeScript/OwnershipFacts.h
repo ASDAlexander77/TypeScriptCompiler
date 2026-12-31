@@ -748,6 +748,7 @@ inline bool takenOutOfBorrowedRest(mlir::Operation *def)
 }
 
 inline bool isFresh(mlir::Value value);
+inline bool holdsNoBlock(mlir::Value value);
 inline bool isCall(mlir::Operation *op);
 
 // A value merged from branches (TSLANG 54): `const p = loaded ? device.create() : null`. It is the
@@ -805,6 +806,18 @@ inline bool isFreshMerge(mlir::BlockArgument argument, unsigned depth = 0, bool 
             continue;
         }
 
+        // a constant text, which nothing frees (`n > 0 ? "p" + n : "z"`, #2849), or a number beside a text (`... : 5`)
+        if (mlir::isa<mlir_ts::StringType, mlir_ts::UnionType>(incoming.getType()) && holdsNoBlock(incoming))
+        {
+            continue;
+        }
+
+        // (rc's reference for the merge, beside the branch, is no other use of a new text or array)
+        auto isMergeRetain = [&](mlir::Operation *user) {
+            return mlir::isa<mlir_ts::RetainOp>(user) && user->getBlock() == *predecessor &&
+                   mlir::isa<mlir_ts::StringType, mlir_ts::ArrayType>(user->getOperand(0).getType());
+        };
+
         if (auto nested = mlir::dyn_cast<mlir::BlockArgument>(incoming))
         {
             if (!nested.hasOneUse() || !isFreshMerge(nested, depth + 1, anyCall))
@@ -849,7 +862,9 @@ inline bool isFreshMerge(mlir::BlockArgument argument, unsigned depth = 0, bool 
 
         for (auto value = incoming;;)
         {
-            auto uses = llvm::count_if(value.getUsers(), [&](mlir::Operation *user) { return !constructs(value, user); });
+            auto uses = llvm::count_if(value.getUsers(), [&](mlir::Operation *user) {
+                return !constructs(value, user) && !isMergeRetain(user);
+            });
             if (uses != 1)
             {
                 return false;

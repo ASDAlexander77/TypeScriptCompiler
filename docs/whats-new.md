@@ -12,6 +12,15 @@
 - A function that declares a class, a function or an object with methods of its own can read a static field of a class
   declared further down in the file, or ask `instanceof` of one: it was an error, "redefinition of symbol", or crashed the
   compiler (#2839).
+- `-mm=own`: `t.left = insert(t.left, v)` compiles for an object type that names itself, and `list.head = add(list.head, 1)` for a class too (#2850); an object of an object type can be used after the field it was read from is replaced (#2851).
+- `-mm=own`: a `Set` or a `Map`'s keys can be given to an `Iterable<T>` parameter (#2854).
+- `-mm=own`: a `Map` or a `Set` of arrays or objects is refused with the reason first; in some functions only errors that follow from it were printed (#2852).
+- A method called on the result of a call with a wrong argument, `make(new A()).run("x")`, in an arrow, a generator or an `async` function crashed the compiler (#2853).
+- `-mm=own`: a default library that is not built for it, or not with `--di`, is said before the compile, not after errors inside `lib.generics.ts` (#2845).
+- `-mm=own`: two texts can be swapped, or one replaced and returned (`const t = a[i]; a[i] = a[j]; a[j] = t`) (#2846).
+- `-mm=own`: `n > 0 ? { ok: true, v } : { ok: false, e }` can be given to a union of object types; in every memory model each branch now makes the object directly (#2847).
+- An object literal with a field chosen from two texts, `{ b: n > 0 ? "p" : "z" }`, can be given to a union of object types (#2848).
+- `-mm=own`: an object literal's field can be a chosen text or array: `{ b: t ?? "none" }`, `{ b: n > 0 ? "p" + n : "z" }` (#2849).
 - `-mm=own`: the result of `c ? "s" : 1` can be printed, joined to a text and given to a `string | number`, and a `string | boolean` can be printed (#2842).
 - `-mm=own`: a parameter's text can be read through `c ? x : x + 1`, or a `string | number` parameter printed, before the parameter is returned or kept (#2843).
 - `-mm=own`: an `any` can be narrowed twice, `if (d instanceof A && d instanceof B) d.m` (#2841).

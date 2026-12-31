@@ -80,7 +80,7 @@ namespace Dump
 
 CompileOptions prepareOptions();
 void readBorrowFacts(CompileOptions &);
-void readOwnFacts(CompileOptions &);
+bool readOwnFacts(CompileOptions &);
 void readLibraryKeysAdapters(CompileOptions &);
 void addOwnFactsOfObject(std::string &facts, std::vector<std::string> &files, const std::string &objectFile);
 std::string getDefaultOutputFileName(enum Action);
@@ -1251,7 +1251,10 @@ int main(int argc, char **argv)
 
     readBorrowFacts(compileOptions);
     readLibraryKeysAdapters(compileOptions);
-    readOwnFacts(compileOptions);
+    if (!readOwnFacts(compileOptions))
+    {
+        return 1;
+    }
 
     // what --jit-native links is the objects the cache keeps
     if (emitAction == Action::RunJIT && jitNative && !compileOptions.jitCache)

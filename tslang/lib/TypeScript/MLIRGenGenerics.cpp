@@ -2642,10 +2642,16 @@ namespace mlirgen
                 continue;
             }
 
-            emitError(location) << TSLANG_CODE(20541) << "-mm=own: '" << genericClassInfo->name << "' cannot hold '" << to_print(type)
-                                << "' (its '" << typeParam->getName()
-                                << "'): an element has to be a value, a string, an any or a Shared<T> handle; use 'Shared<"
-                                << to_print(type) << ">'";
+            std::string refusal;
+            llvm::raw_string_ostream(refusal) << TSLANG_CODE(20541) << "-mm=own: '" << genericClassInfo->name << "' cannot hold '"
+                                              << to_print(type) << "' (its '" << typeParam->getName()
+                                              << "'): an element has to be a value, a string, an any or a Shared<T> handle; use 'Shared<"
+                                              << to_print(type) << ">'";
+            emitError(location) << refusal;
+            if (!sharedElementsRefusal && !isLocationInDefaultLib(location))
+            {
+                sharedElementsRefusal.emplace(location, refusal);
+            }
 
             // the program's own class refused (not one the library's code made, refused for a reason of its own)
             anySharedElementsRefused = anySharedElementsRefused || !isLocationInDefaultLib(location);

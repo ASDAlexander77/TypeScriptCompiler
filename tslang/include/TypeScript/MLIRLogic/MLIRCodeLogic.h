@@ -364,7 +364,8 @@ class MLIRCodeLogicHelper
         // turned the failure into bad IR further on - "'ts.If' op expects a non-empty block", or
         // code that silently took the other branch - whenever the caller carried on.
         auto abandon = [&]() {
-            builder.setInsertionPoint(ifOp);
+            // (after it, not at it: a position at an op that is then erased is a dangling iterator, #2853)
+            builder.setInsertionPointAfter(ifOp);
             ifOp.erase();
             return mlir::failure();
         };

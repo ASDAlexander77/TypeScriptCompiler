@@ -5023,9 +5023,10 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 }
 
                 // a Set or a Map given where an iterator is wanted (`Iterable<T>`: an object with `next`, as the default
-                // library declares it): iterated by a generator over it, as an array is (#1632)
+                // library declares it): iterated by a generator over it, as an array is (#1632; under -mm=own too, one that
+                // borrows it, #2854)
                 if (auto classInfo = getClassInfoByFullName(classType.getName().getValue());
-                    classInfo && compileOptions.memoryModel != MemoryModelOwn && !value.getDefiningOp<mlir_ts::ClassRefOp>()
+                    classInfo && !value.getDefiningOp<mlir_ts::ClassRefOp>()
                     && classInfo->getImplementIndex(interfaceType.getName().getValue()) < 0 && iteratorElementType(interfaceType)
                     && withScopeHasProperty(classType, SYMBOL_ITERATOR))
                 {
@@ -6825,8 +6826,19 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
 
             // every field the value has is the member's, of a type it can be given; every other is optional
             // (a field that is an object type takes a literal's tuple: the cast makes the object)
+            // (...and a choice of literals each of which is one, `{ b: n > 0 ? "p" : "z" }` for `{ b: string }`, #2848)
+            auto literalsFit = [&](mlir::Type from, mlir::Type to) {
+                auto fromUnion = dyn_cast<mlir_ts::UnionType>(from);
+                auto toUnion = dyn_cast<mlir_ts::UnionType>(to);
+                auto isOf = [&](mlir::Type member) {
+                    auto base = mth.stripLiteralType(member);
+                    return toUnion ? llvm::is_contained(toUnion.getTypes(), member) || llvm::is_contained(toUnion.getTypes(), base)
+                                   : base == to || (mth.isNumericType(base) && mth.isNumericType(to));
+                };
+                return fromUnion && llvm::all_of(fromUnion.getTypes(), isOf);
+            };
             auto fieldFits = [&](mlir::Type from, mlir::Type to) {
-                return mth.canCastFromTo(location, from, to)
+                return mth.canCastFromTo(location, from, to) || literalsFit(from, to)
                     || (isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(from) && mth.canCastFromTo(location, from, objectTypesAsTuples(to)));
             };
             auto fits = llvm::all_of(valueFields, [&](const mlir_ts::FieldInfo &field) {

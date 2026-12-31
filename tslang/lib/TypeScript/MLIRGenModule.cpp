@@ -3938,6 +3938,16 @@ namespace mlirgen
         }
         else if (notResolved)
         {
+            // (the reason first, when a function tried again lost it: sharedElementsRefusal)
+            if (sharedElementsRefusal && llvm::none_of(postponedMessages, [&](auto &diag) {
+                    return StringRef(diag->str()).contains(sharedElementsRefusal->second);
+                }))
+            {
+                auto reason = std::make_unique<mlir::Diagnostic>(sharedElementsRefusal->first, mlir::DiagnosticSeverity::Error);
+                *reason << sharedElementsRefusal->second;
+                postponedMessages.insert(postponedMessages.begin(), std::move(reason));
+            }
+
             printDiagnostics(sourceMgrHandler, postponedMessages, compileOptions.disableWarnings);
         }
 

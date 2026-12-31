@@ -1765,6 +1765,68 @@ namespace own_signature
         return values;
     }
 
+    bool OwnershipSignaturePass::isTextReplacedBeforeReturn(mlir::Value value)
+    {
+        auto loadOp = rootOf(value).getDefiningOp<mlir_ts::LoadOp>();
+        auto place = loadOp ? placeBase(loadOp.getReference()) : PlaceBase();
+        if (!isCopyableString(value.getType()) || (place.kind != PlaceKind::Field && place.kind != PlaceKind::Element))
+        {
+            return false;
+        }
+
+        auto samePlace = [&](mlir::Value ref) {
+            auto other = placeBase(ref);
+            auto field = loadOp.getReference().getDefiningOp<mlir_ts::PropertyRefOp>();
+            auto otherField = ref.getDefiningOp<mlir_ts::PropertyRefOp>();
+            return other.kind == place.kind && other.base.getType() == place.base.getType() &&
+                   (!field || (otherField && field.getPosition() == otherField.getPosition()));
+        };
+        // does `to` run after `from`, and before the text is read again?
+        auto runsAfter = [&](mlir::Operation *from, mlir::Operation *to) {
+            if (from->getBlock() == to->getBlock() && from->isBeforeInBlock(to))
+            {
+                return true;
+            }
+
+            llvm::SetVector<mlir::Block *> reached;
+            auto successors = from->getBlock()->getSuccessors();
+            reached.insert(successors.begin(), successors.end());
+            for (size_t index = 0; index < reached.size(); ++index)
+            {
+                auto *block = reached[index];
+                if (block == loadOp->getBlock())
+                {
+                    continue;
+                }
+
+                if (block == to->getBlock())
+                {
+                    return true;
+                }
+
+                auto next = block->getSuccessors();
+                reached.insert(next.begin(), next.end());
+            }
+
+            return false;
+        };
+        auto returnedAfter = [&](mlir::Operation *replaced) {
+            return llvm::any_of(value.getUsers(), [&](mlir::Operation *user) {
+                auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
+                auto slot = storeOp && storeOp.getValue() == value ? storeOp.getReference().getDefiningOp<mlir_ts::VariableOp>()
+                                                                   : mlir_ts::VariableOp();
+                return ((slot && !slot.getInitializer() && !isOwningVariable(slot)) || mlir::isa<mlir_ts::ReturnInternalOp>(user)) &&
+                       runsAfter(replaced, user);
+            });
+        };
+        auto result = loadOp->getParentOfType<mlir_ts::FuncOp>()->walk([&](mlir_ts::ReleaseSlotOp releaseSlotOp) {
+            return samePlace(releaseSlotOp.getSlot()) && runsAfter(loadOp, releaseSlotOp) && returnedAfter(releaseSlotOp)
+                       ? mlir::WalkResult::interrupt()
+                       : mlir::WalkResult::advance();
+        });
+        return result.wasInterrupted();
+    }
+
     OwnershipSignaturePass::ResultBorrows OwnershipSignaturePass::localResultBorrows(mlir_ts::FuncOp funcOp)
     {
         auto found = -1;
@@ -1778,8 +1840,8 @@ namespace own_signature
                 continue;
             }
 
-            // a handle returned is a counted copy, never a borrow (spec 23.2)
-            if (isHandle(value))
+            // a handle returned is a counted copy, never a borrow (spec 23.2); nor is a text whose place got another
+            if (isHandle(value) || isTextReplacedBeforeReturn(value))
             {
                 return {};
             }
