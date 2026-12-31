@@ -2,6 +2,7 @@
 // object literal is made into, and the parameters a record result borrows.
 
 #include "OwnershipSignaturePass.h"
+#include "OwnershipInferencePass.h"
 
 #define DEBUG_TYPE "own"
 
@@ -646,6 +647,14 @@ namespace own_signature
                     continue;
                 case RecordFieldSource::Param:
                 case RecordFieldSource::Place:
+                    // (`this.head = { v, next: this.head }`: moved out of the field, takeFieldsIntoLiterals)
+                    if (auto loadOp = value.getDefiningOp<mlir_ts::LoadOp>();
+                        loadOp && own_inference::OwnershipInferencePass::literalRefillOf(loadOp))
+                    {
+                        owns = true;
+                        continue;
+                    }
+
                     if (auto param = borrowedParam(value); param >= 0)
                     {
                         info.params.push_back(param);

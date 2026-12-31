@@ -165,6 +165,10 @@ class OwnershipInferencePass
 
     void runOnOperation() override;
 
+    // The release of a field right before it is refilled, where `loadOp` reads that same field for a literal, with nothing
+    // between that could see the field empty (`this.head = { v, next: this.head }`); null for any other read
+    static mlir::Operation *literalRefillOf(mlir_ts::LoadOp loadOp);
+
     mlir::FunctionOpInterface getFunction();
 
     // false: run it again, with overwriteCounts (its first dry run refused a borrow of that shape)
@@ -1428,6 +1432,10 @@ class OwnershipInferencePass
     // nothing the callee does through another way to the object sees the value twice, and the refill's
     // release frees what the field holds then. `take.release` is that release.
     bool calledFieldTakeOf(mlir::Operation *read, mlir::Operation *kept, FieldTake &take);
+    // `this.head = { v, next: this.head }`: the read of a field for a literal that refills it takes the value out of the
+    // field, as a call's result is the caller's. Before the dry run, which then decides the literal as one made of a
+    // call's result.
+    void takeFieldsIntoLiterals();
     // Empties `field`, of an object or of the one an interface sees, before what it holds goes to another owner
     static void takeOutOfField(mlir::OpBuilder &builder, mlir::Location location, mlir::Value field);
     // Are `object` and `other` the same object: sameObject, or two reads of one local in a block

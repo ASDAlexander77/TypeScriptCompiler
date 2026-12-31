@@ -12,6 +12,8 @@
 - A function that declares a class, a function or an object with methods of its own can read a static field of a class
   declared further down in the file, or ask `instanceof` of one: it was an error, "redefinition of symbol", or crashed the
   compiler (#2839).
+- `-mm=own`: `list.head = { v, next: list.head }` compiles, also for a field of an array's element, `slots[b].h = { v, next: slots[b].h }`; `list.head = add(list.head, v + 1)`, with a computed argument, too (#2855).
+- `-mm=own`: `this.b = add(this.b, this.b.s)`, a text of the same object given beside it, used the text after it was freed (#2857).
 - `-mm=own`: `t.left = insert(t.left, v)` compiles for an object type that names itself, and `list.head = add(list.head, 1)` for a class too (#2850); an object of an object type can be used after the field it was read from is replaced (#2851).
 - `-mm=own`: a `Set` or a `Map`'s keys can be given to an `Iterable<T>` parameter (#2854).
 - `-mm=own`: a `Map` or a `Set` of arrays or objects is refused with the reason first; in some functions only errors that follow from it were printed (#2852).

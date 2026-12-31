@@ -775,6 +775,12 @@ namespace own_inference
         // function today's analysis accepts is decided as it was
         fn = FunctionState();
 
+        // (a function that counts keeps rc's retain of the literal, which gives it an owner of its own)
+        if (!countingMode())
+        {
+            takeFieldsIntoLiterals();
+        }
+
         // --own-fallback=count: what the report sites emit is seen here first. In the dry run it is
         // recorded and swallowed; in the real run an error about a counted value becomes a note of
         // its warning, and any other stays an error. Only this thread's: the pass runs on the

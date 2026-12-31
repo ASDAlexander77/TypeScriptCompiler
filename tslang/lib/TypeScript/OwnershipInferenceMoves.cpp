@@ -796,7 +796,7 @@ namespace own_inference
             return true;
         }
 
-        if (mlir::isa<mlir_ts::PrintOp, mlir_ts::PropertyRefOp, mlir_ts::ElementRefOp, mlir_ts::LengthOfOp,
+        if (mlir::isa<mlir_ts::PrintOp, mlir_ts::PropertyRefOp, mlir_ts::TakeOutOfFieldOp, mlir_ts::ElementRefOp, mlir_ts::LengthOfOp,
                       mlir_ts::ThisSymbolRefOp, mlir_ts::VirtualSymbolRefOp, mlir_ts::ThisVirtualSymbolRefOp,
                       mlir_ts::InterfaceSymbolRefOp, mlir_ts::GetThisOp, mlir_ts::GetMethodOp,
                       mlir_ts::ArithmeticBinaryOp, mlir_ts::LogicalBinaryOp, mlir_ts::StringConcatOp,
@@ -988,7 +988,8 @@ namespace own_inference
 
         if (mlir::isa<mlir_ts::ExtractInterfaceThisOp>(user))
         {
-            return isBoundForCall(user);
+            // (or named for a field taken out of it: takeOutOfField)
+            return (!user->use_empty() && llvm::all_of(user->getUsers(), llvm::IsaPred<mlir_ts::TakeOutOfFieldOp>)) || isBoundForCall(user);
         }
 
         // what an `any` holds, read out of it, and a narrowed name's view of a value (`typeof a === "string"` of a
