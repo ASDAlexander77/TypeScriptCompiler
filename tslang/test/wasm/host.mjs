@@ -1059,6 +1059,8 @@ export function createHost(options = {})
     let result = "";
     let resultBytes = new Uint8Array(0);
     let stopDepth = 0;
+    const consoleTimers = new Map();
+    const consoleCounts = new Map();
     let entries = [];
     const setResult = (bytes) => { resultBytes = typeof bytes === "string" ? utf8Encoder.encode(bytes) : bytes; return resultBytes.length; };
     const fsFail = (e, op, path, dest) =>
@@ -1604,6 +1606,31 @@ export function createHost(options = {})
         tslang_stop_watched: () => 0,
         tslang_stop_requested: () => 0,
         tslang_stop_request: () => {},
+        // console.time and console.count (the library's wrappers/console.cpp). A thread has a host of its own here, so labels are
+        // each thread's own, not the program's
+        tslang_console_timer_start: (name, now) =>
+        {
+            const label = readStr(name);
+            if (consoleTimers.has(label)) return 0;
+            consoleTimers.set(label, now);
+            return 1;
+        },
+        tslang_console_timer: (name, end) =>
+        {
+            const label = readStr(name);
+            const start = consoleTimers.get(label);
+            if (start === undefined) return -1;
+            if (end) consoleTimers.delete(label);
+            return start;
+        },
+        tslang_console_count: (name) =>
+        {
+            const label = readStr(name);
+            const count = (consoleCounts.get(label) ?? 0) + 1;
+            consoleCounts.set(label, count);
+            return count;
+        },
+        tslang_console_count_reset: (name) => (consoleCounts.delete(readStr(name)) ? 1 : 0),
         tslang_process_exit: (code) => { throw new ExitSignal(code); },
         tslang_fs_read_file: (path) =>
         {
