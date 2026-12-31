@@ -551,6 +551,12 @@ inline bool isView(mlir::Operation *op)
         return mlir::isa<mlir_ts::StringType, mlir_ts::UnionType>(type) && isCopyableString(type);
     };
     isNullableView = isNullableView || (isOnePointerText(in) && isOnePointerText(out));
+    // ...or the text of a union whose member is a literal's type, read out of it (`"s" | number`, what `c ? "s" : 1` gives):
+    // the text the union holds, as a `string` member's is, seen as a string or a union of literals (#2842)
+    auto inLiteral = mlir::dyn_cast<mlir_ts::LiteralType>(in);
+    isNullableView = isNullableView || (inLiteral && mlir::isa<mlir_ts::StringType>(inLiteral.getElementType()) &&
+                                        isOnePointerText(out) &&
+                                        castOp.getIn().getDefiningOp<mlir_ts::GetValueFromUnionOp>());
     // a `@value` value seen as the tuple it is laid out as, or a tuple seen as the value: the same
     // tuple (the cast lowers to nothing)
     auto isValueStorage = [](mlir::Type value, mlir::Type tuple) {

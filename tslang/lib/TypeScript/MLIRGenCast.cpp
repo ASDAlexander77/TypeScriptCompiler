@@ -7715,14 +7715,20 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
 
     std::optional<ValueOrLogicalResult> MLIRGenImpl::castFromSourceSpecialCases(mlir::Location location, mlir::Type type, mlir::Value value, mlir::Type valueType, const GenContext &genContext)
     {
-        // the text of a union's literal member (`"s" | number`) read as a string: the member read as one. Read as the
-        // literal and cast, -mm=own took the text for another value than the union's (#2842)
+        // the text of a union's literal member (`"s" | number`) read as a string, or tested for truth: the member read as a
+        // string. Read as the literal and cast, -mm=own took the text for another value than the union's (#2842)
         if (auto literalType = dyn_cast<mlir_ts::LiteralType>(valueType);
-            literalType && isa<mlir_ts::StringType>(type) && literalType.getElementType() == type)
+            literalType && isa<mlir_ts::StringType>(literalType.getElementType()) && isa<mlir_ts::StringType, mlir_ts::BooleanType>(type))
         {
             if (auto memberOp = value.getDefiningOp<mlir_ts::GetValueFromUnionOp>())
             {
-                return V(builder.create<mlir_ts::GetValueFromUnionOp>(location, type, memberOp.getIn()));
+                auto text = V(builder.create<mlir_ts::GetValueFromUnionOp>(location, literalType.getElementType(), memberOp.getIn()));
+                if (type == literalType.getElementType())
+                {
+                    return text;
+                }
+
+                return cast(location, type, text, genContext);
             }
         }
 

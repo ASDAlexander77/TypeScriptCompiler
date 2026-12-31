@@ -495,6 +495,9 @@ class OwnershipInferencePass
 
     // a text retained for a merge that this function gives back (`const t = c ? x : x + 1`, only read): the merge's own (#2843)
     bool isForDroppedMerge(mlir::Operation *retain);
+
+    // ...or one of a kept parameter that is given away again after it (`const k = c ? x : "p" + x; xs.push(x); return k;`)
+    bool isForMergeBeforeGiven(mlir::Operation *retain);
     // May what this local holds be what the function returns - read and returned, or handed to
     // another local that may be?
     bool mayBeReturned(mlir_ts::VariableOp varOp);

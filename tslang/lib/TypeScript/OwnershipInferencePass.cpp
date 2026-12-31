@@ -2794,6 +2794,30 @@ namespace own_inference
         });
     }
 
+    bool OwnershipInferencePass::isForMergeBeforeGiven(mlir::Operation *retain)
+    {
+        auto retainOp = mlir::dyn_cast<mlir_ts::RetainOp>(retain);
+        if (!retainOp || !isCopyableString(retainOp.getReference().getType()))
+        {
+            return false;
+        }
+
+        auto value = retainOp.getReference();
+        auto load = keptParamLoadOf(value);
+        if (!load || mergedValuesOf(retain->getBlock()->getTerminator(), value).empty())
+        {
+            return false;
+        }
+
+        return llvm::any_of(load.getReference().getUsers(), [&](mlir::Operation *user) {
+            auto otherRead = mlir::dyn_cast<mlir_ts::LoadOp>(user);
+            return otherRead && otherRead != load && llvm::any_of(otherRead->getUsers(), [&](mlir::Operation *otherRetain) {
+                return mlir::isa<mlir_ts::RetainOp>(otherRetain) &&
+                       reachableAfter(retain, otherRetain, llvm::ArrayRef<mlir::Operation *>{});
+            });
+        });
+    }
+
     bool OwnershipInferencePass::copyForRetain(mlir::Operation *retain)
     {
         // `let x = v`: the local starts from a copy
@@ -2889,7 +2913,7 @@ namespace own_inference
         auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(taking->getOwner());
         auto intoPlace = storeOp && storeOp.getValue() == taking->get() &&
                          mlir::isa_and_nonnull<mlir_ts::ElementRefOp, mlir_ts::PropertyRefOp>(storeOp.getReference().getDefiningOp());
-        if (borrowsKnownParam(value) && !isForDroppedMerge(retain) &&
+        if (borrowsKnownParam(value) && !isForDroppedMerge(retain) && !isForMergeBeforeGiven(retain) &&
             !(intoPlace && borrowedParam(value) == run.returnsBorrowOf &&
               !llvm::is_contained(ownedParams(getFunction()), run.returnsBorrowOf)))
         {
