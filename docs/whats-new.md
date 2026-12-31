@@ -12,6 +12,7 @@
 - A function that declares a class, a function or an object with methods of its own can read a static field of a class
   declared further down in the file, or ask `instanceof` of one: it was an error, "redefinition of symbol", or crashed the
   compiler (#2839).
+- `-mm=own`: an `any` can be narrowed twice, `if (d instanceof A && d instanceof B) d.m` (#2841).
 - **An interface of the default library can name a class like `Uint8Array` in a member** (#2812): no program compiled.
 - **A function that names itself in its body names the closure that runs.** A nested function given to a call from its own body
   (`function tick() { ...; setTimeout(tick, 1); }`) did not compile without a written return type (#2827), and one called from an
