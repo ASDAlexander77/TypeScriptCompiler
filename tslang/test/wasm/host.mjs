@@ -158,6 +158,90 @@ const cMinMax = (x, y, max) => {
     return max ? Math.max(x, y) : Math.min(x, y);
 };
 
+// SHA-256 kept in 108 bytes: the 8 words of the hash, how many bytes it has had (a double), how many of them wait in
+// the block, and the block
+const sha256 = (() =>
+{
+    const K = new Uint32Array([
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2]);
+    const INITIAL = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+    const LENGTH = 32, USED = 40, BLOCK = 44;
+    const viewOf = (s) => new DataView(s.buffer, s.byteOffset, s.byteLength);
+    const rotate = (x, n) => (x >>> n) | (x << (32 - n));
+    const w = new Uint32Array(64);
+
+    const compress = (view) =>
+    {
+        for (let i = 0; i < 16; i++) w[i] = view.getUint32(BLOCK + i * 4);
+        for (let i = 16; i < 64; i++)
+        {
+            const x = w[i - 15], y = w[i - 2];
+            w[i] = w[i - 16] + (rotate(x, 7) ^ rotate(x, 18) ^ (x >>> 3)) + w[i - 7] + (rotate(y, 17) ^ rotate(y, 19) ^ (y >>> 10));
+        }
+
+        const h = INITIAL.map((_, i) => view.getUint32(i * 4));
+        let [a, b, c, d, e, f, g, k] = h;
+        for (let i = 0; i < 64; i++)
+        {
+            const t1 = (k + (rotate(e, 6) ^ rotate(e, 11) ^ rotate(e, 25)) + ((e & f) ^ (~e & g)) + K[i] + w[i]) | 0;
+            const t2 = ((rotate(a, 2) ^ rotate(a, 13) ^ rotate(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) | 0;
+            [k, g, f, e, d, c, b, a] = [g, f, e, (d + t1) | 0, c, b, a, (t1 + t2) | 0];
+        }
+
+        [a, b, c, d, e, f, g, k].forEach((v, i) => view.setUint32(i * 4, h[i] + v));
+        view.setUint32(USED, 0);
+    };
+
+    const start = (s) =>
+    {
+        s.fill(0);
+        INITIAL.forEach((v, i) => viewOf(s).setUint32(i * 4, v));
+    };
+
+    const add = (s, data) =>
+    {
+        const view = viewOf(s);
+        view.setFloat64(LENGTH, view.getFloat64(LENGTH) + data.length);
+        for (let at = 0; at < data.length;)
+        {
+            const used = view.getUint32(USED);
+            const taken = Math.min(64 - used, data.length - at);
+            s.set(data.subarray(at, at + taken), BLOCK + used);
+            view.setUint32(USED, used + taken);
+            at += taken;
+            if (used + taken === 64) compress(view);
+        }
+    };
+
+    // the 32 bytes
+    const finish = (s) =>
+    {
+        const view = viewOf(s);
+        const length = view.getFloat64(LENGTH);
+        const used = view.getUint32(USED);
+        s[BLOCK + used] = 0x80;
+        s.fill(0, BLOCK + used + 1, BLOCK + 64);
+        if (used >= 56)
+        {
+            compress(view);
+            s.fill(0, BLOCK, BLOCK + 64);
+        }
+
+        view.setBigUint64(BLOCK + 56, BigInt(length) * 8n);
+        compress(view);
+        return s.slice(0, 32);
+    };
+
+    return { start, add, finish };
+})();
+
 export function createHost(options = {})
 {
     const args = options.args ?? ["program.wasm"];
@@ -1632,6 +1716,67 @@ export function createHost(options = {})
         tslang_fs_rmdir: (path) => { needNode("fs"); try { node.fs.rmdirSync(readStr(path)); return 0; } catch (e) { return fsFail(e, "rmdir", readStr(path)); } },
         tslang_fs_rename: (from, to) => { needNode("fs"); try { node.fs.renameSync(readStr(from), readStr(to)); return 0; } catch (e) { return fsFail(e, "rename", readStr(from), readStr(to)); } },
         tslang_fs_copy_file: (from, to) => { needNode("fs"); try { node.fs.copyFileSync(readStr(from), readStr(to)); return 0; } catch (e) { return fsFail(e, "copyfile", readStr(from), readStr(to)); } },
+
+        // the library's wrappers/crypto.cpp: the state is the program's, an array of 240 bytes, so a hash never
+        // finished leaves nothing here. The data's hash at 0, an HMAC's outer one at 108, and at 216 whether it is one.
+        // `keyLength` is -1 for a plain hash
+        tslang_sha256_start: (state, key, keyLength) =>
+        {
+            state = N(state);
+            const block = new Uint8Array(64);
+            if (keyLength > 64)
+            {
+                const shorter = new Uint8Array(108);
+                sha256.start(shorter);
+                sha256.add(shorter, u8().subarray(N(key), N(key) + keyLength));
+                block.set(sha256.finish(shorter));
+            }
+            else if (keyLength > 0)
+            {
+                block.set(u8().subarray(N(key), N(key) + keyLength));
+            }
+
+            const all = u8().subarray(state, state + 240).fill(0);
+            sha256.start(all.subarray(0, 108));
+            if (keyLength >= 0)
+            {
+                sha256.add(all.subarray(0, 108), block.map((b) => b ^ 0x36));
+                sha256.start(all.subarray(108, 216));
+                sha256.add(all.subarray(108, 216), block.map((b) => b ^ 0x5c));
+                all[216] = 1;
+            }
+        },
+        tslang_sha256_update: (state, data, count) => sha256.add(u8().subarray(N(state), N(state) + 108), u8().subarray(N(data), N(data) + count)),
+        tslang_sha256_finish: (state, digest) =>
+        {
+            const all = u8().subarray(N(state), N(state) + 240);
+            let result = sha256.finish(all.subarray(0, 108));
+            if (all[216])
+            {
+                sha256.add(all.subarray(108, 216), result);
+                result = sha256.finish(all.subarray(108, 216));
+            }
+
+            u8().set(result, N(digest));
+            all.fill(0);
+        },
+        // (getRandomValues gives at most 65536 bytes a call, and takes no shared memory)
+        tslang_random_bytes: (buffer, count) =>
+        {
+            for (let at = 0; at < count; at += 65536)
+            {
+                u8().set(globalThis.crypto.getRandomValues(new Uint8Array(Math.min(65536, count - at))), N(buffer) + at);
+            }
+
+            return 0;
+        },
+        tslang_equal_bytes: (a, b, count) =>
+        {
+            const x = u8().subarray(N(a), N(a) + count), y = u8().subarray(N(b), N(b) + count);
+            let difference = 0;
+            for (let i = 0; i < count; i++) difference |= x[i] ^ y[i];
+            return difference === 0 ? 1 : 0;
+        },
     };
 
     // an import nobody wrote: a clear error when the program calls it, not a failed instantiation

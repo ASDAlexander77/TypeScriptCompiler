@@ -167,6 +167,27 @@ tslang
   `tslang` in the new folder runs the project and `tslang --emit=exe` builds it. A `--cmake`
   project gets none: CMake passes the options there.
 
+## Options in a file's comments
+
+A comment at the top of a file, before its first statement, sets an option for that file. It wins over the command line and
+the `tsconfig.json`:
+
+```typescript
+// @strict-null false
+// @check-reads true
+```
+
+| Comment | Option | What it covers |
+|---|---|---|
+| `// @strict-null true` or `false` | `--strict-null-checks` | the file and what is compiled with it; read only from the file being compiled, not from one it references |
+| `// @check-reads true` or `false` | [`--check-reads`](#checking-array-reads---check-reads) | the array reads written in this file |
+
+- `@check-reads` is each file's own: a program can check all its files but the one with its hot loops, or only one of them.
+  A file that says nothing is compiled as the option says, whatever the file importing it says. A generic function or class
+  is checked as the file it is written in says, not the one that uses it.
+- `// @check-reads` alone means `true`; a value other than `true` or `false` is an error.
+- The comment is for the whole file: one further down is not read, so a part of a file cannot be switched.
+
 ## Checking a file without building it
 
 `tslang --emit=check file.ts` reports the errors and warnings a build of the file would, and
@@ -335,6 +356,8 @@ function main() {
 - `a[i] += v`, `a[i]++` and `a[i] ??= v` read the element first and are checked. `a[i] = v` past the end grows the array, as before.
 - Checked is the code compiled with the option, the default library's generic functions compiled into the program
   among it; the library's already compiled code is not. A typed array's read is not changed: outside it is 0.
+- `// @check-reads true` or `// @check-reads false` at the top of a file switches it for that file's reads, whatever the option
+  is: see [Options in a file's comments](#options-in-a-files-comments).
 - With `--no-default-lib`, which has no `RangeError`, the check stops the program with a message.
 - A `@kernel` run on the GPU has the GPU's own check ([gpu.md](gpu.md)).
 

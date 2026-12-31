@@ -14,6 +14,9 @@
 - A generic function with a `T` of its own that names a generic class with a default, `function serve<T = u8>(h: (url: string) => Box)`
   of a `class Box<T = u8>`, made the class for the function's `T`, and its methods could not be found (#2870).
 - `-mm=own`: a local returned on one way, not on a second, and on one of two after that was released twice (#2836).
+- **`// @check-reads true` or `false` at the top of a file** switches `--check-reads` for the array reads of that file, as
+  `// @strict-null` does for strict null checks: see [running.md](running.md#options-in-a-files-comments).
+- A `/** @jsx h */` comment in a file made its `/// <reference path>` and `no-default-lib` comments ignored.
 - **A number given for a `string` in a field or an element is an error**, as an assignment of it is (#2833): `const p: { name: string }
   = { name: 5 }`, `const t: [string, number] = [1, 2]`, and a text for a number or a boolean. It was converted. A rest argument still is.
 - **An object literal given to a generic function is made for its parameter's type** (#2832): `run(1, { mode: "b" })` of `run<T>(v: T,

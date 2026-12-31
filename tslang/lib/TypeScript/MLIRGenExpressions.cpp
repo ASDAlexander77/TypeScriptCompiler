@@ -3495,7 +3495,7 @@ namespace mlirgen
     {
         auto location = loc(elementAccessExpression);
         // (`rows[i]?.[j]` is `T | undefined` anyway)
-        auto isAsked = compileOptions.checkReads
+        auto isAsked = checksReads()
             && (elementAccessExpression->questionDotToken
                 || elementsAsked.contains(static_cast<const void *>(Node(elementAccessExpression).operator->())));
         // (`number[] | undefined`: there, as mlirGenElementAccess takes it)
@@ -10396,7 +10396,7 @@ namespace mlirgen
 
                 MLIRNamespaceGuard ng(currentNamespace);
                 currentNamespace = functionGenericTypeInfo->elementNamespace;
-                SourceFileScope sourceFileScope(*this, functionGenericTypeInfo->sourceFile, functionGenericTypeInfo->fileName);
+                SourceFileScope sourceFileScope(*this, functionGenericTypeInfo->sourceFile, functionGenericTypeInfo->fileName, functionGenericTypeInfo->writtenIn);
                 auto type = getType(declarationParams[index]->type, typeGenContextOfParameter);
                 return type && !mth.isNoneType(type) ? type : mlir::Type();
             };
