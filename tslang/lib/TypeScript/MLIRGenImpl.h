@@ -2020,8 +2020,12 @@ class MLIRGenImpl
             // which will not be removed as it is partially process code
             // so it will not be removed and cause "dirt" in the code which wil cause compile issue
             auto messagesBeforeStatement = genContext.postponedMessages ? genContext.postponedMessages->size() : 0;
+            // (the builder can be left before an op the statement made and then erased, as in processStatements, #2839)
+            auto insertionPointBefore = builder.saveInsertionPoint();
             if (failed(mlirGen(statement, genContext)))
             {
+                builder.restoreInsertionPoint(insertionPointBefore);
+
                 // special case to show errors in case of discovery, generics & evaluates
                 if (genContext.isStopped())
                 {
@@ -15101,13 +15105,24 @@ class MLIRGenImpl
             askInterface);
     }
 
+    // A class of this module declared further down: the discovery found its members, and the pass that generates the code has not
+    // come to it, so its globals are still to be made.
+    bool isClassStillToBeMade(ClassInfo::TypePtr classInfo)
+    {
+        return classInfo && !classInfo->isDynamicImport && !classInfo->isDeclaration && !classInfo->isImport
+            && classInfo->typeParamsWithArgs.empty() && classInfo->processingDeclaration
+            && classInfo->processing == ProcessingStages::NotSet;
+    }
+
     // A class whose `..rtti` this pass has not made yet: a generic class's instance is made where it is first used, which can be
     // above a class its body names (`x instanceof Store`). The rtti is the class's name and `.instanceOf` compares texts
-    // (mlirGenCustomRTTI), so it is asked by the name. Failed there, the instance stayed made by half (#2834, #2837)
+    // (mlirGenCustomRTTI), so it is asked by the name. Failed there, the instance stayed made by half (#2834, #2837), and what a
+    // function declares was made a second time (#2839)
     bool isRTTIOfLaterClass(ClassInfo::TypePtr classInfo)
     {
         return classInfo && !classInfo->isDynamicImport && !classInfo->isValue && !classInfo->isStatic && !classInfo->isCppVTable
-            && classInfo->getStaticFieldIndex(MLIRHelper::TupleFieldName(RTTI_NAME, builder.getContext())) < 0;
+            && (isClassStillToBeMade(classInfo)
+                || classInfo->getStaticFieldIndex(MLIRHelper::TupleFieldName(RTTI_NAME, builder.getContext())) < 0);
     }
 
     // Asks `thisPtrValue` whether it is a `classRefVal` through slot `instanceOfSlot` of `vtablePtr`:
@@ -20937,6 +20952,31 @@ class MLIRGenImpl
         return deniedAccessAt && *deniedAccessAt == location;
     }
 
+    // A static field of a class declared further down, which this pass has still to make: the discovery found its type, and its
+    // global is made with the class. Read by the global's name, it needs no second try of the function that reads it - which made
+    // again what the function declares, a "redefinition of symbol" (#2839). (Not one of a decorator, `@atomic`: its loads say so;
+    // nor a literal, which is read as its value, nor a generic class's, which may not be made at all.)
+    bool isStaticOfLaterClass(ClassInfo::TypePtr classInfo, const StaticFieldInfo &fieldInfo, const GenContext &genContext)
+    {
+        if (genContext.allowPartialResolve || !isClassStillToBeMade(classInfo) || !fieldInfo.type
+            || isa<mlir_ts::LiteralType, mlir_ts::NeverType>(fieldInfo.type) || mth.isGenericType(fieldInfo.type))
+        {
+            return false;
+        }
+
+        auto fieldName = mlir::dyn_cast<mlir::StringAttr>(fieldInfo.id);
+        for (auto &member : classInfo->processingDeclaration->members)
+        {
+            if (fieldName && member == SyntaxKind::PropertyDeclaration && hasModifier(member, SyntaxKind::StaticKeyword)
+                && MLIRHelper::getName(member->name) == fieldName.getValue())
+            {
+                return !hasModifier(member, SyntaxKind::Decorator);
+            }
+        }
+
+        return false;
+    }
+
     mlir::Value ClassStaticFieldAccess(ClassInfo::TypePtr classInfo, 
             mlir::Location location, mlir::Value thisValue, int staticFieldIndex, mlir_ts::AccessLevel accessingFromLevel, const GenContext &genContext) {
 
@@ -20960,6 +21000,13 @@ class MLIRGenImpl
                 auto slot = builder.create<mlir_ts::VariableOp>(location, mlir_ts::RefType::get(fieldInfo.type), mlir::Value(),
                                                                 builder.getBoolAttr(false), builder.getIndexAttr(0));
                 return builder.create<mlir_ts::LoadOp>(location, fieldInfo.type, slot);
+            }
+
+            if (!value && isStaticOfLaterClass(classInfo, fieldInfo, genContext))
+            {
+                auto address = builder.create<mlir_ts::AddressOfOp>(location, mlir_ts::RefType::get(fieldInfo.type),
+                                                                    fieldInfo.globalVariableName, ::mlir::IntegerAttr());
+                return builder.create<mlir_ts::LoadOp>(location, fieldInfo.type, address);
             }
 
             if (!value)

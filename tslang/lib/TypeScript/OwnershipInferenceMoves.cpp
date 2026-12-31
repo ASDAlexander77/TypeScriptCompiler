@@ -946,6 +946,18 @@ namespace own_inference
             });
         }
 
+        // ...and a class seen as another class (`d instanceof A && d instanceof B` narrows what is narrowed already): the same
+        // object, borrowed while the other view of it is only read (#2841)
+        if (auto castOp = mlir::dyn_cast<mlir_ts::CastOp>(user);
+            castOp && castOp.getIn() == value && mlir::isa<mlir_ts::ClassType>(value.getType()) &&
+            mlir::isa<mlir_ts::ClassType>(castOp.getType()))
+        {
+            auto result = castOp.getResult();
+            return !result.use_empty() && llvm::all_of(result.getUses(), [&](mlir::OpOperand &use) {
+                return mlir::isa<mlir_ts::DebugVariableOp>(use.getOwner()) || isBorrow(use.getOwner(), use.get());
+            });
+        }
+
         // ...and so does a cast to `null` or `undefined`, which holds no block: `--di` records the
         // `r` that `if (r == null)` narrows as one
         // A cast of what owns nothing to what owns nothing (`~v` casts a union's number to an i32 first, #2001) reads it too.
