@@ -934,23 +934,47 @@ namespace mlirgen
             // block with a typed `catch`) - its storage goes in front of the TryOp, as an owned
             // local's does (allocateScopeOwnedVarsOutsideOfOperation), or the cleanup region
             // names a slot the body declares
-            mlir::OpBuilder::InsertionGuard insertGuard(builder);
             auto slotOwns = compileOptions.tracksOwnership() && mth.ownsHeapMemory(location, resultType);
-            if (slotOwns && genContext.generatorSwitchOperation)
+            auto inFront = false;
             {
-                // in a generator's next(), in front of its switch, as a hoisted local is (registerVariable): the
-                // scope's release of the slot is also on the way out of a turn resumed past the await (an async
-                // generator's `yield await f()` under rc and own: "operand #0 does not dominate this use")
-                builder.setInsertionPoint(genContext.generatorSwitchOperation);
-            }
-            else if (slotOwns && genContext.allocateScopeOwnedVarsOutsideOfOperation && genContext.currentOperation)
-            {
-                builder.setInsertionPoint(genContext.currentOperation);
+                mlir::OpBuilder::InsertionGuard insertGuard(builder);
+                if (slotOwns && genContext.generatorSwitchOperation)
+                {
+                    // in a generator's next(), in front of its switch, as a hoisted local is (registerVariable): the
+                    // scope's release of the slot is also on the way out of a turn resumed past the await (an async
+                    // generator's `yield await f()` under rc and own: "operand #0 does not dominate this use")
+                    builder.setInsertionPoint(genContext.generatorSwitchOperation);
+                    inFront = true;
+                }
+                else if (slotOwns && genContext.currentOperation &&
+                         (genContext.allocateScopeOwnedVarsOutsideOfOperation || genContext.allocateVarsOutsideOfOperation))
+                {
+                    // (a `switch` case's too: its scope ends after the switch)
+                    builder.setInsertionPoint(genContext.currentOperation);
+                    inFront = true;
+                }
+                else if (auto *around = slotOwns ? expressionInScope(builder.getInsertionBlock()) : nullptr)
+                {
+                    builder.setInsertionPoint(around);
+                    inFront = true;
+                }
+
+                resultSlot = builder.create<mlir_ts::VariableOp>(location, mlir_ts::RefType::get(resultType),
+                                                                 mlir::Value(), builder.getBoolAttr(false),
+                                                                 builder.getIndexAttr(0));
+                if (inFront)
+                {
+                    // the scope's end may come with nothing awaited (`c ? await f() : ""`): empty until then
+                    builder.create<mlir_ts::StoreOp>(location, builder.create<mlir_ts::DefaultOp>(location, resultType), resultSlot);
+                }
             }
 
-            resultSlot = builder.create<mlir_ts::VariableOp>(location, mlir_ts::RefType::get(resultType),
-                                                             mlir::Value(), builder.getBoolAttr(false),
-                                                             builder.getIndexAttr(0));
+            if (inFront)
+            {
+                // ...and what it was given the last time goes, awaited again before the scope ends (a loop's condition)
+                builder.create<mlir_ts::ReleaseSlotOp>(location, resultSlot);
+                builder.create<mlir_ts::StoreOp>(location, builder.create<mlir_ts::DefaultOp>(location, resultType), resultSlot);
+            }
         }
 
         // The task is outlined into a function of its own and run on the runtime's thread pool: an exception out of
@@ -1547,6 +1571,13 @@ namespace mlirgen
     ValueOrLogicalResult MLIRGenImpl::mlirGen(ConditionalExpression conditionalExpressionAST, const GenContext &genContext)
     {
         auto location = loc(conditionalExpressionAST);
+        auto typedOnly = std::exchange(typingConditionalBeside, false);
+        auto typeOfBeside = [&](Expression expr, std::function<void(const GenContext &)> narrow) {
+            typingConditionalBeside = stripParentheses(expr) == SyntaxKind::ConditionalExpression;
+            auto type = evaluateSkippedBranch(expr, narrow, genContext);
+            typingConditionalBeside = false;
+            return type;
+        };
 
         // condition
         auto condExpression = conditionalExpressionAST->condition;
@@ -1576,6 +1607,32 @@ namespace mlirgen
         builder.setInsertionPointToStart(&ifOp.getThenRegion().front());
         auto whenTrueExpression = conditionalExpressionAST->whenTrue;
 
+        // a literal of integers beside a `number[]` is one too (arrayTypeBesideLiteral)
+        GenContext whenTrueGenContext(genContext);
+        if (!typedOnly && !staticCondition.has_value())
+        {
+            auto narrowTrue = [&](const GenContext &evalGenContext) {
+                checkSafeCast(conditionalExpressionAST->condition, V(result), nullptr, evalGenContext);
+            };
+            auto narrowFalse = [&](const GenContext &evalGenContext) {
+                ElseSafeCases safeCases;
+                {
+                    // (what it narrows for the true branch is undone: the name and its type)
+                    SymbolTableScopeT varScope(symbolTable);
+                    SafeTypesMapScopeT safeTypesMapScope(safeTypesMap);
+                    checkSafeCast(conditionalExpressionAST->condition, V(result), &safeCases, evalGenContext);
+                }
+
+                addElseSafeCastStatements(safeCases, evalGenContext);
+            };
+            if (auto arrayType = arrayTypeBesideLiteral(
+                    whenTrueExpression, [&]() { return typeOfBeside(whenTrueExpression, narrowTrue); },
+                    [&]() { return typeOfBeside(conditionalExpressionAST->whenFalse, narrowFalse); }, genContext))
+            {
+                whenTrueGenContext.receiverType = arrayType;
+            }
+        }
+
         ElseSafeCases elseSafeCases;
         mlir::Value resultTrue;
         if (staticCondition.value_or(true))
@@ -1584,7 +1641,8 @@ namespace mlirgen
             SymbolTableScopeT varScope(symbolTable);
             SafeTypesMapScopeT safeTypesMapScope(safeTypesMap);
             checkSafeCast(conditionalExpressionAST->condition, V(result), &elseSafeCases, genContext);
-            auto result = mlirGen(whenTrueExpression, genContext);
+            typingConditionalBeside = typedOnly && stripParentheses(whenTrueExpression) == SyntaxKind::ConditionalExpression;
+            auto result = mlirGen(whenTrueExpression, whenTrueGenContext);
             // a branch of no value (`c ? f() : 0` with `f(): void`, `c ? super() : 0`) is undefined, as in JavaScript
             // (the `ts.If` was left without a result: "'ts.If' op expects a non-empty block")
             if (!result.failed() && !result.value)
@@ -1624,7 +1682,19 @@ namespace mlirgen
             SafeTypesMapScopeT safeTypesMapScope(safeTypesMap);
             addElseSafeCastStatements(elseSafeCases, genContext);
 
-            auto result2 = mlirGen(whenFalseExpression, genContext);
+            GenContext whenFalseGenContext(genContext);
+            if (!typedOnly && resultTrue)
+            {
+                if (auto arrayType = arrayTypeBesideLiteral(
+                        whenFalseExpression, [&]() { return typeOfBeside(whenFalseExpression, [](const GenContext &) {}); },
+                        [&]() { return resultTrue.getType(); }, genContext))
+                {
+                    whenFalseGenContext.receiverType = arrayType;
+                }
+            }
+
+            typingConditionalBeside = typedOnly && stripParentheses(whenFalseExpression) == SyntaxKind::ConditionalExpression;
+            auto result2 = mlirGen(whenFalseExpression, whenFalseGenContext);
             if (!result2.failed() && !result2.value)
             {
                 result2 = V(builder.create<mlir_ts::UndefOp>(location, getUndefinedType()));
@@ -2223,14 +2293,30 @@ namespace mlirgen
         // known now, and the run-time compare is a plain string compare, so fold it. The boolean
         // literal lets `if` skip a branch that can never run - in a generic specialised for an array,
         // such a branch can hold casts an array cannot take, which crash LLVM lowering.
+        // (a `typeof x` written in the comparison was made for it alone. One a `const` names is read again: freed after the
+        // first comparison, the next one crashed, #2887)
+        auto dropDescriptors = [&]() {
+            for (auto &[side, value] : {std::pair(leftExpression, leftExpressionValue), std::pair(rightExpression, rightExpressionValue)})
+            {
+                auto descriptorOp = stripParentheses(side) == SyntaxKind::TypeOfExpression ? value.getDefiningOp<mlir_ts::TypeDescriptorOp>()
+                                                                                         : mlir_ts::TypeDescriptorOp();
+                if (descriptorOp && descriptorOp->use_empty())
+                {
+                    descriptorOp->erase();
+                }
+            }
+        };
+
         if (auto compared = typeOfCompareByKind(location, opCode, leftExpression, leftExpressionValue, rightExpression,
                                                 rightExpressionValue, genContext))
         {
+            dropDescriptors();
             return *compared;
         }
 
         if (auto folded = foldStaticTypeOfCompare(location, opCode, leftExpressionValue, rightExpressionValue))
         {
+            dropDescriptors();
             return *folded;
         }
 
@@ -9677,6 +9763,23 @@ namespace mlirgen
             return mlir::failure();
         }
 
+        // `xs.fill(v)` changes xs: a number given to a list of integers is stored as one, as an assignment of an element
+        // does. T was the number, and what was filled a copy of the list, a `number[]`, given up after
+        if (auto extensionOp = funcResult.getDefiningOp<mlir_ts::CreateExtensionFunctionOp>();
+            extensionOp && operands.size() > 0 && callExpression->typeArguments.size() == 0
+            && callExpression->expression == SyntaxKind::PropertyAccessExpression
+            && MLIRHelper::getName(callExpression->expression.as<PropertyAccessExpression>()->name) == "fill")
+        {
+            auto arrayType = dyn_cast<mlir_ts::ArrayType>(extensionOp.getThisVal().getType());
+            auto &value = operands.front();
+            if (arrayType && isa<mlir::IntegerType>(arrayType.getElementType())
+                && isa<mlir_ts::NumberType>(mth.stripLiteralType(value.getType())))
+            {
+                warnIfIntegerLiteralVariableTruncates(location, extensionOp.getThisVal(), arrayType.getElementType(), value, "[]");
+                CAST(value, location, arrayType.getElementType(), value, genContext);
+            }
+        }
+
         LLVM_DEBUG(llvm::dbgs() << "\n!! function: [" << funcResult << "] ops: "; for (auto o
                                                                                        : operands) llvm::dbgs()
                                                                                   << "\n param type: " << o.getType();
@@ -13486,6 +13589,18 @@ namespace mlirgen
                 return;
             }
 
+            // (a list in it, `f(rows[1])` of a `const rows = [[0, 0], [0, 0]]`)
+            if (numberArray && given && given == SyntaxKind::ElementAccessExpression)
+            {
+                auto listType = type ? mth.stripOptionalType(type) : type;
+                if (isa_and_nonnull<mlir_ts::ArrayType>(listType))
+                {
+                    expectsOf(given.as<ElementAccessExpression>()->expression, getArrayType(listType));
+                }
+
+                return;
+            }
+
             type = type ? mth.stripOptionalType(type) : type;
             if (!type || !given)
             {
@@ -13525,6 +13640,16 @@ namespace mlirgen
                     expectsOf(element, arrayType.getElementType());
                 }
             }
+        };
+
+        // the variable, or a list in it
+        auto isOfTheVariable = [&](Expression given) {
+            while (numberArray && given && given == SyntaxKind::ElementAccessExpression)
+            {
+                given = given.as<ElementAccessExpression>()->expression;
+            }
+
+            return isTheVariable(given) || isTheMember(given);
         };
 
         auto isLiteralHolder = [](Expression given) {
@@ -13600,7 +13725,7 @@ namespace mlirgen
                 for (auto [index, argument] : llvm::enumerate(arguments))
                 {
                     auto isHeld = isLiteralHolder(argument);
-                    if (!isTheVariable(argument) && !isHeld && !isTheMember(argument))
+                    if (!isHeld && !isOfTheVariable(argument))
                     {
                         continue;
                     }
@@ -13695,6 +13820,26 @@ namespace mlirgen
                     if (node == SyntaxKind::CallExpression)
                     {
                         calleeType = evaluate(callee, evalGenContext);
+
+                        // (a method of an object made after the literal: `const s = new Store(); s.take(xs)`)
+                        if (!calleeType && numberArray && callee == SyntaxKind::PropertyAccessExpression)
+                        {
+                            auto access = callee.as<PropertyAccessExpression>();
+                            auto objectType = access->expression == SyntaxKind::Identifier ? typeOf(access->expression) : mlir::Type();
+                            auto classType = objectType ? dyn_cast<mlir_ts::ClassType>(mth.stripOptionalType(objectType)) : mlir_ts::ClassType();
+                            auto classInfo = classType ? getClassInfoByFullName(classType.getName().getValue()) : ClassInfo::TypePtr();
+                            if (auto *method = classInfo ? classInfo->findMethod(MLIRHelper::getName(access->name)) : nullptr;
+                                method && method->funcType && !method->isStatic)
+                            {
+                                auto inputs = method->funcType.getInputs();
+                                if (index + 1 < inputs.size() && !mth.isGenericType(inputs[index + 1]))
+                                {
+                                    expectsOf(argument, inputs[index + 1]);
+                                }
+
+                                continue;
+                            }
+                        }
                     }
 
                     if (calleeType && mth.isAnyFunctionType(calleeType))
@@ -13707,6 +13852,20 @@ namespace mlirgen
                             if (isa<mlir_ts::NamedGenericType>(mth.stripOptionalType(params[at])))
                             {
                                 expectsConstraint(callee, index);
+                            }
+                            // (`set(xs, 1.5)` of `set<T>(a: T[], v: T)`: T is what the other argument is)
+                            else if (auto listType = dyn_cast<mlir_ts::ArrayType>(mth.stripOptionalType(params[at]));
+                                     numberArray && listType && isa<mlir_ts::NamedGenericType>(listType.getElementType()))
+                            {
+                                auto first = at - index;
+                                for (size_t other = 0; other < arguments.size() && first + other < params.size(); other++)
+                                {
+                                    if (other != index && params[first + other] == listType.getElementType()
+                                        && isa_and_nonnull<mlir_ts::NumberType>(typeOf(arguments[other])))
+                                    {
+                                        expectsOf(argument, getArrayType(getNumberType()));
+                                    }
+                                }
                             }
                             else
                             {

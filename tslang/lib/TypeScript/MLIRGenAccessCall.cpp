@@ -3391,6 +3391,18 @@ namespace mlirgen
             }
         }
 
+        // a fraction put into a list of whole numbers (`const a = [1, 2]; a.push(2.5)`)
+        if (functionName == "__array_push" || functionName == "__array_unshift" || functionName == "__array_splice")
+        {
+            if (auto arrayType = operands.empty() ? mlir_ts::ArrayType() : dyn_cast<mlir_ts::ArrayType>(operands.front().getType()))
+            {
+                for (size_t index = functionName == "__array_splice" ? 3 : 1; index < operands.size(); index++)
+                {
+                    warnIfIntegerLiteralVariableTruncates(location, operands.front(), arrayType.getElementType(), operands[index], "[]");
+                }
+            }
+        }
+
         // `xs.splice(1, Infinity)`: to the end (#2343)
         if (functionName == "__array_splice")
         {

@@ -10811,6 +10811,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         // So is an object literal boxed as it is (`ap.inner = { v: 5 }` of an interface field, #1818): its fields
         // are read by name through its keys adapter.
         SmallVector<std::pair<std::string, mlir::Type>> dictionaryFields;
+        SmallVector<std::string> functionFields;
         auto fromFields = compileOptions.memoryModel != MemoryModelOwn;
         std::function<void(InterfaceInfo::TypePtr)> collectFields = [&](InterfaceInfo::TypePtr info) {
             if (!info || !info->methods.empty() || !info->accessors.empty() || !info->indexes.empty())
@@ -10822,8 +10823,18 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             for (auto &field : info->fields)
             {
                 auto id = dyn_cast_or_null<mlir::StringAttr>(field.id);
-                if (!id || !field.type || isa<mlir_ts::FunctionType, mlir_ts::HybridFunctionType, mlir_ts::BoundFunctionType>(field.type)
-                    || llvm::any_of(dictionaryFields, [&](auto &known) { return known.first == id.getValue(); }))
+                // a function of the object can't be made one of the interface's object: that has no place for what it captured. One
+                // that may be missing is left out, and the cast of an object that has it throws; one that must be there: no
+                // object of the interface is made, and the cast throws as for one with methods. (Left out too, the object did not
+                // fit the interface: the cast did not compile, nor the function that reads the interface's keys, #2892)
+                if (id && field.type && mth.isAnyFunctionType(mth.stripOptionalType(field.type)))
+                {
+                    fromFields &= field.isConditional;
+                    functionFields.push_back(id.getValue().str());
+                    continue;
+                }
+
+                if (!id || !field.type || llvm::any_of(dictionaryFields, [&](auto &known) { return known.first == id.getValue(); }))
                 {
                     fromFields &= !!id && !!field.type;
                     continue;
@@ -10969,7 +10980,15 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         // pair called garbage. Of an interface of fields only, an object of them, each read from it by name (#1818)
         if (fromFields)
         {
-            ss << S("if (typeof a == 'object' || typeof a == 'tuple') {\nconst r: TYPE_IFACE_ALIAS = { ");
+            ss << S("if (typeof a == 'object' || typeof a == 'tuple') {\n");
+            for (auto &functionField : functionFields)
+            {
+                auto name = nameInGeneratedString(functionField);
+                ss << S("if (typeof b[\"") << name << S("\"] != \"undefined\") throw \"Can't cast from any: the function '") << name
+                   << S("' of an object literal can't be given to interface '") << nameInGeneratedString(interfaceInfo->fullName) << S("'\";\n");
+            }
+
+            ss << S("const r: TYPE_IFACE_ALIAS = { ");
             for (auto [index, field] : enumerate(dictionaryFields))
             {
                 auto name = nameInGeneratedString(field.first);
@@ -14531,11 +14550,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                             types->try_emplace(name.getValue(), field.type);
                         }
 
-                        // `o?: T`: not there while it is not set
-                        if (optionals && (field.isConditional || isa<mlir_ts::OptionalType>(field.type)))
-                        {
-                            optionals->insert(name.getValue());
-                        }
+                        // (a class declares its fields: each one is there, `o?: T` as undefined, #2886)
                     }
                 }
 
@@ -15612,6 +15627,15 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 {
                     return "if (op == " + set + ") " +
                            throwTypeErrorSource("a field of a union type can't be written through a value of type any: cast the value to its type") + "\n";
+                }
+
+                // nor an interface's optional function (TSLANG 20590): the adapter did not compile, so the object had no keys
+                // at all, `Object.keys(o)` threw (#2892)
+                if (auto fieldType = types.lookup(key); isa<mlir_ts::InterfaceType>(type) && fieldType && optionals.contains(key)
+                    && mth.isAnyFunctionType(mth.stripOptionalType(fieldType)))
+                {
+                    return "if (op == " + set + ") " +
+                           throwTypeErrorSource("an optional function of an interface can't be written through a value of type any") + "\n";
                 }
 
                 return "if (op == " + set + ") { " + anyKeyValueKindCheck(types.lookup(key), optionals.contains(key), throwWrongKind) +

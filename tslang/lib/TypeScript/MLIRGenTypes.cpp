@@ -2244,6 +2244,16 @@ namespace mlirgen
         return getTupleType(fields);
     }
 
+    // a member taken out of a type (`Pick`, `Omit`): an interface's `a?: T` is T or undefined, as `Q["a"]` is (#2890)
+    mlir::Type MLIRGenImpl::typeOfPickedMember(mlir::Type type, const mlir_ts::FieldInfo &field)
+    {
+        auto memberType = functionTypeWithoutThis(field.type);
+        return isa<mlir_ts::InterfaceType>(type) && field.isConditional
+                && !isa<mlir_ts::OptionalType, mlir_ts::NeverType, mlir_ts::AnyType, mlir_ts::UnknownType>(memberType)
+            ? getUnionType(mlir::UnknownLoc::get(builder.getContext()), memberType, getUndefinedType())
+            : memberType;
+    }
+
     mlir::Type MLIRGenImpl::PickTypes(mlir::Type type, mlir::Type keys)
     {
         LLVM_DEBUG(llvm::dbgs() << "\n!! Pick: " << type << ", keys: " << keys << "\n";);
@@ -2283,7 +2293,7 @@ namespace mlirgen
                     if (found != fields.end())
                     {
                         pickedFields.push_back(*found);
-                        pickedFields.back().type = functionTypeWithoutThis(pickedFields.back().type);
+                        pickedFields.back().type = typeOfPickedMember(type, pickedFields.back());
                     }
                 }
             };
@@ -2344,7 +2354,7 @@ namespace mlirgen
                 if (!existKey(field, keys))
                 {
                     pickedFields.push_back(field);
-                    pickedFields.back().type = functionTypeWithoutThis(field.type);
+                    pickedFields.back().type = typeOfPickedMember(type, field);
                 }
             }
         }
@@ -3245,7 +3255,13 @@ namespace mlirgen
 
         if (auto interfaceType = dyn_cast<mlir_ts::InterfaceType>(type))
         {
-            return functionTypeWithoutThis(mth.getFieldTypeByIndexType(type, indexType));
+            auto fieldType = functionTypeWithoutThis(mth.getFieldTypeByIndexType(type, indexType));
+            // `a?: T`: T or undefined, as a type literal's says it (its interface says it apart from the type). `Pick<Q, "a">`
+            // of an interface Q had an `a` that must be given (#2890)
+            auto literalType = dyn_cast<mlir_ts::LiteralType>(indexType);
+            auto interfaceInfo = literalType && fieldType ? getInterfaceInfoByFullName(interfaceType.getName().getValue()) : InterfaceInfo::TypePtr();
+            auto *field = interfaceInfo ? interfaceInfo->findField(literalType.getValue()) : nullptr;
+            return field ? typeOfPickedMember(type, {field->id, fieldType, field->isConditional, mlir_ts::AccessLevel::Public}) : fieldType;
         }
 
         if (auto anyType = dyn_cast<mlir_ts::AnyType>(type))
@@ -3637,7 +3653,10 @@ namespace mlirgen
             if (auto literalType = dyn_cast<mlir_ts::LiteralType>(nameType))
             {
                 LLVM_DEBUG(llvm::dbgs() << "\n!! mapped type... name: " << literalType << " type: " << type << "\n";);
-                if (questionToken && questionToken != SyntaxKind::MinusToken)
+                // (a member of T that may be missing may be in the mapped one too, of whatever type: #2886)
+                if (questionToken ? questionToken != SyntaxKind::MinusToken
+                                  : isa<mlir_ts::LiteralType>(typeParamItem)
+                                      && llvm::is_contained(optionalMembers, mlir::cast<mlir_ts::LiteralType>(typeParamItem).getValue()))
                 {
                     declareOptionalField(literalType.getValue(), type);
                 }

@@ -11,6 +11,7 @@ internals.ts                    # inline_asm with x86 instructions
 00stdcall_winapi.ts             # calls the Windows API (GetCurrentProcessId): the host has none of it
 00cppvtable_hidden_return.ts    # a @cpp class returning a struct needs the MSVC or a 64-bit Itanium ABI (excluded on i686 too)
 fetch.ts                        # (default library) fetch(): the host has no network, so the request throws
+http_server.ts                  # (default library) http.Server and fetch(): the host has no sockets to listen on
 json.ts none                    # (default library) builds a 100000-character string a character at a time: -mm=none frees none of the ~5 GB, more than a wasm memory holds
 00weak_field.ts rc              # @weak fields are an error under rc by design (own spec 93), as WeakRef is
 regexp_property_escapes.ts wasm32,wasm64 # (default library) \p{...}: the host matches with JavaScript's RegExp over the text's bytes, which has no property escapes for UTF-8
@@ -34,6 +35,7 @@ fs.ts emscripten-pthread        # (default library) fails linked by em++ with or
 process.ts emscripten-pthread   # (default library) fails linked by em++ with or without -pthread: argv has no program name (an assertion), not a thread matter
 00stack_test.ts emscripten-pthread # prints 2,000,000 lines, each handed from main's thread to Node's (PROXY_TO_PTHREAD): passes in ~95 s, past the timeout
 00async_await.ts emscripten,emscripten-pthread # async under --no-default-lib: Emscripten's async runtime is in the default library
+00await_in_branches.ts emscripten,emscripten-pthread # async under --no-default-lib: Emscripten's async runtime is in the default library
 00async_gc_threading.ts emscripten,emscripten-pthread # async under --no-default-lib: Emscripten's async runtime is in the default library
 00async_result_types.ts emscripten,emscripten-pthread # async under --no-default-lib: Emscripten's async runtime is in the default library
 00top_level_await_reparse.ts emscripten,emscripten-pthread # async under --no-default-lib: Emscripten's async runtime is in the default library

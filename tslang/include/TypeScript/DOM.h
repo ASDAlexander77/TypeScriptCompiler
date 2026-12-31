@@ -65,6 +65,12 @@ class VariableDeclarationDOM
     std::string genericFunctionSymbol;
     // a `const` of `Promise.reject(e)`, which holds e (MLIRGenImpl::isRejectedPromise, #2305)
     bool rejectedPromise = false;
+    // a `const` of `typeof x`: compared with a name as `typeof x` is (MLIRGenImpl::isTypeOfRead, #2887)
+    bool holdsTypeOf = false;
+
+    // no type written, and integer literals to infer it from: where they are in the value. "" is the variable itself
+    // (`let s = 0`), "[]" the elements of a list, ".n" a field of an object literal, ".t[]" the elements of a list in one
+    std::vector<std::string> integerPlaces;
 
     VariableDeclarationDOM(StringRef name, mlir::Type type, mlir::Location loc, Expression initValue = undefined)
         : name(name), type(type), loc(loc), initValue(initValue), captured(false), ignoreCapturing(false), _using(false),

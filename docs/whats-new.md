@@ -1,5 +1,24 @@
 # What's new
 
+- A getter runs once each time it is read: one whose result nothing used did not run, and one of an interface ran twice in `o.p ||= v` and ran
+  where it was only written (#2877).
+- `const k = typeof v; k === "number"` is true of a number, also in a `switch (k)`: the name was compared with tslang's own, `s32` (#2889).
+  Tested twice in a generic function it crashed the compiler (#2887).
+- `ready && start();`, `ready || start();` and `x ?? start()` compile where `start` returns nothing, and where the right side throws (#2888).
+- A field of type `T | undefined` that holds `undefined` is a key of its object, for `Object.keys`, `for...in`, `in`, spread and rest; one
+  declared `a?: T` that was not given is none, in a mapped type too (#2886).
+- `Pick` and `Omit` keep the optional members of an interface optional, and `Q["a"]` of one is `T | undefined` (#2890).
+- `const { b, ...rest } = new C()`: the rest has the fields of the class and of its bases, and no `.vtbl` (#2891).
+- `Object.keys` of an interface with a function member works; an `any` can be cast to such an interface, and the cast throws where a function
+  of the object can't be given to it (#2892). An optional function given `undefined` is `undefined` (#2893).
+- A file taken in by `/// <reference path>` can name the classes, interfaces and enums of the file that has the reference in its
+  signatures (#2881).
+- `-mm=rc`: an element written with a call's result inside `?:`, `&&` or a loop's condition compiles, `x === uf[x] ? x : (uf[x] = find(uf[x]))`
+  (#2878).
+- `-mm=rc`, `-mm=own`: `await` inside `?:`, `&&`, `??`, a loop's condition or a switch case compiles (#2879).
+- `own ? this.d : [3]`: a list of whole numbers beside a `number[]` is a `number[]`. It made a union, which could not be written into (#2882).
+- A fraction stored in a list or an object whose type came from whole numbers, `const a = [1, 2]; a.push(2.5)`, is warned of (20553), also
+  where the list is given to a function (#2883). `fill` of such a list stores the whole part: it stored the bits of the fraction (#2884).
 - The JavaScript host of a wasm program has the default library's `crypto`: hashes, HMAC, random bytes (#2874).
 - `-mm=own`: an object taken out of a field and returned, `const h = this.h; this.h = null; return h`, leaked: the caller was told it
   still belongs to the field. It is the caller's now, also through `this.h!`, a `let`, after `if (!h) return null;`, and with `this.h = h.next`.
