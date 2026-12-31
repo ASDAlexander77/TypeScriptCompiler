@@ -1262,7 +1262,7 @@ namespace own_inference
 
         for (auto loadOp : reads)
         {
-            if (loadOp->use_empty())
+            if (loadOp->use_empty() && loadOp->hasAttr(GETTER_PLACE_ATTR))
             {
                 loadOp->erase();
                 continue;
@@ -1273,6 +1273,14 @@ namespace own_inference
                 auto releaseOp = builder.create<mlir_ts::ReleaseOp>(loadOp.getLoc(), loadOp.getResult());
                 releaseOp->setAttr(OWN_CELL_READ_ATTR_NAME, builder.getUnitAttr());
             };
+
+            // read as a statement of its own (`i.item;`): the getter runs, and what it made is freed at once
+            if (loadOp->use_empty())
+            {
+                builder.setInsertionPointAfter(loadOp);
+                release(loadOp);
+                continue;
+            }
 
             mlir::Operation *last = nullptr;
             if (staysInBlock(loadOp.getResult(), loadOp->getBlock(), last) && last &&

@@ -710,14 +710,13 @@ namespace mlirgen
             }
             // (made while the function's result is found out: the type it declares, as the return statement's below)
             else if (!exactReturnType && genContext.dryRunReturnTypeOf && genContext.funcOp
-                     && (hasMethods(stripParentheses(body.as<Expression>()))
+                     && (yieldsExpression(body.as<Expression>(), hasMethods)
                          || stripParentheses(body.as<Expression>()) == SyntaxKind::ObjectLiteralExpression)
                      && genContext.dryRunReturnTypeOf == mlir_ts::FuncOp(genContext.funcOp).getOperation())
             {
                 auto declaredType = getType(genContext.dryRunReturnType, genContext);
                 if (declaredType && !mth.isGenericType(declaredType)
-                    && ((hasMethods(stripParentheses(body.as<Expression>()))
-                         && isa<mlir_ts::ObjectType, mlir_ts::InterfaceType, mlir_ts::TupleType>(declaredType))
+                    && ((yieldsExpression(body.as<Expression>(), hasMethods) && isObjectTypeOrListOfThem(declaredType))
                         || isUnionOfShapes(declaredType)))
                 {
                     receiverTypeGenContext.clearReceiverTypes();
@@ -840,6 +839,10 @@ namespace mlirgen
     {
         SymbolTableScopeT varScope(symbolTable);
 
+        // (for the statements of the referenced file itself, not of a namespace or a function in it)
+        auto declaredLater = referencingFile;
+        MLIRValueGuard<SourceFile> referencingGuard(referencingFile, SourceFile());
+
         noteUnassignedLetReads(statements);
 
         // What a run before this one did is cleared when it ends, but for the statements a failed run
@@ -918,6 +921,18 @@ namespace mlirgen
             // repeat if not all resolved
             if (lastTimeNotResolved > 0 && lastTimeNotResolved == notResolved)
             {
+                // (with the types of the file that references this one)
+                if (declaredLater)
+                {
+                    auto file = declaredLater;
+                    declaredLater = SourceFile();
+                    if (declareTypesOfReferencingFile(file, genContext))
+                    {
+                        notResolved++;
+                        continue;
+                    }
+                }
+
                 // Third layer of the chained-sibling-method-return discovery gap (see
                 // chained-sibling-method-return-gap memory): a statement in THIS list can
                 // fail to converge not because of a real dependency cycle, but because it
@@ -2174,6 +2189,27 @@ namespace mlirgen
         if (expression == SyntaxKind::BinaryExpression)
         {
             auto binaryExpression = expression.as<BinaryExpression>();
+
+            // `cb && cb(x);`, `ok || report();`: `if (cb) cb(x);`, `if (!ok) report();`. No value is made of the two sides,
+            // where the call may give none (#2888)
+            auto isAnd = binaryExpression->operatorToken == SyntaxKind::AmpersandAmpersandToken;
+            if (isAnd || binaryExpression->operatorToken == SyntaxKind::BarBarToken)
+            {
+                NodeFactory nf(NodeFactoryFlags::None);
+                auto placed = [](auto node, Node at) {
+                    node->pos = at->pos;
+                    node->_end = at->_end;
+                    return node;
+                };
+                auto left = binaryExpression->left;
+                auto condition = isAnd ? left
+                                       : placed(nf.createPrefixUnaryExpression(
+                                                    nf.createToken(SyntaxKind::ExclamationToken),
+                                                    placed(nf.createParenthesizedExpression(left), left)), left).as<Expression>();
+                auto right = placed(nf.createExpressionStatement(binaryExpression->right), binaryExpression->right);
+                return mlirGen(placed(nf.createIfStatement(condition, right.as<Statement>(), undefined), expression).as<Statement>(), genContext);
+            }
+
             if (binaryExpression->operatorToken == SyntaxKind::EqualsToken
                 && binaryExpression->left == SyntaxKind::Identifier)
             {
@@ -2213,31 +2249,6 @@ namespace mlirgen
         }
 
         narrowByAssertionCall(expression, result.value, genContext);
-
-        // `obj.prop;` calls the getter, as in JavaScript, though nothing uses what it gives: the
-        // canonicalizer erased an unused getter, and with it whatever the getter does
-        if (result.value)
-        {
-            if (auto *defOp = result.value.getDefiningOp())
-            {
-                if (mlir::isa<mlir_ts::AccessorOp, mlir_ts::ThisAccessorOp, mlir_ts::ThisIndirectAccessorOp,
-                              mlir_ts::ThisIndexAccessorOp, mlir_ts::ThisIndirectIndexAccessorOp,
-                              mlir_ts::BoundIndirectAccessorOp, mlir_ts::BoundIndirectIndexAccessorOp>(defOp))
-                {
-                    defOp->setAttr(GETTER_STATEMENT_ATTR, builder.getUnitAttr());
-                }
-
-                // an interface's field, which the class may give by a getter: read through a cell of
-                // accessors when the load is lowered
-                if (auto loadOp = mlir::dyn_cast<mlir_ts::LoadOp>(defOp))
-                {
-                    if (loadOp.getReference().getDefiningOp<mlir_ts::InterfaceSymbolRefOp>())
-                    {
-                        loadOp->setAttr(GETTER_STATEMENT_ATTR, builder.getUnitAttr());
-                    }
-                }
-            }
-        }
 
         return mlir::success();
     }
@@ -2342,8 +2353,10 @@ namespace mlirgen
             receiverTypeGenContext.clearReceiverTypes();
             auto exactReturnType = getExplicitReturnTypeOfCurrentFunction(genContext);
             // (a returned arrow, what it returns found here, in the dry run: by the declared type already)
-            if (auto returned = stripParentheses(expression); !exactReturnType && genContext.dryRunReturnTypeOf && genContext.funcOp
-                && (returned == SyntaxKind::ArrowFunction || returned == SyntaxKind::FunctionExpression)
+            // (...or one chosen, `return c ? (a) => a : (a) => a + 1`, #2901)
+            if (!exactReturnType && genContext.dryRunReturnTypeOf && genContext.funcOp
+                && yieldsExpression(expression, [](Expression returned) {
+                       return returned == SyntaxKind::ArrowFunction || returned == SyntaxKind::FunctionExpression; })
                 && genContext.dryRunReturnTypeOf == mlir_ts::FuncOp(genContext.funcOp).getOperation())
             {
                 auto declaredType = getType(genContext.dryRunReturnType, genContext);
@@ -2352,13 +2365,15 @@ namespace mlirgen
 
             // (...and an object literal, for the arrows in it: `return { next: () => ({ value: c++, done: false }) }` of a
             // function declared to return an Iterator<number> gave a next() of integers, #1681)
-            if (auto returned = stripParentheses(expression); !exactReturnType && genContext.dryRunReturnTypeOf && genContext.funcOp
-                && returned == SyntaxKind::ObjectLiteralExpression
+            // (...one chosen, `return c ? { run: (a) => a } : { run: (a) => a + 1 }`, or a list of them: an arrow made without
+            // its type returned an any, and stayed so where the function was made, #2901)
+            if (!exactReturnType && genContext.dryRunReturnTypeOf && genContext.funcOp
+                && yieldsExpression(expression, [](Expression returned) {
+                       return returned == SyntaxKind::ObjectLiteralExpression || returned == SyntaxKind::ArrayLiteralExpression; })
                 && genContext.dryRunReturnTypeOf == mlir_ts::FuncOp(genContext.funcOp).getOperation())
             {
                 auto declaredType = getType(genContext.dryRunReturnType, genContext);
-                if (declaredType && !mth.isGenericType(declaredType)
-                    && isa<mlir_ts::ObjectType, mlir_ts::InterfaceType, mlir_ts::TupleType>(declaredType))
+                if (declaredType && !mth.isGenericType(declaredType) && isObjectTypeOrListOfThem(declaredType))
                 {
                     receiverTypeGenContext.receiverType = declaredType;
                 }
@@ -3177,10 +3192,19 @@ namespace mlirgen
             return;
         }
 
-        auto runsCode = isa<mlir::CallOpInterface>(op)
-            || isa<mlir_ts::AccessorOp, mlir_ts::ThisAccessorOp, mlir_ts::ThisIndirectAccessorOp, mlir_ts::ThisIndexAccessorOp,
-                   mlir_ts::ThisIndirectIndexAccessorOp, mlir_ts::BoundIndirectAccessorOp, mlir_ts::BoundIndirectIndexAccessorOp,
-                   mlir_ts::SymbolCallInternalOp, mlir_ts::CallInternalOp, mlir_ts::CallHybridInternalOp, mlir_ts::InvokeOp,
+        auto isAccessor = isa<mlir_ts::AccessorOp, mlir_ts::ThisAccessorOp, mlir_ts::ThisIndirectAccessorOp, mlir_ts::ThisIndexAccessorOp,
+                              mlir_ts::ThisIndirectIndexAccessorOp, mlir_ts::BoundIndirectAccessorOp, mlir_ts::BoundIndirectIndexAccessorOp>(op);
+        if (readsPlace)
+        {
+            auto loadOp = dyn_cast<mlir_ts::LoadOp>(op);
+            if (isAccessor || (loadOp && loadOp.getReference().getDefiningOp<mlir_ts::InterfaceSymbolRefOp>()))
+            {
+                op->setAttr(GETTER_PLACE_ATTR, mlir::UnitAttr::get(op->getContext()));
+            }
+        }
+
+        auto runsCode = isa<mlir::CallOpInterface>(op) || isAccessor
+            || isa<mlir_ts::SymbolCallInternalOp, mlir_ts::CallInternalOp, mlir_ts::CallHybridInternalOp, mlir_ts::InvokeOp,
                    mlir_ts::InvokeHybridOp, mlir_ts::YieldReturnValOp>(op)
             || isa<mlir::async::AwaitOp, mlir::async::AwaitAllOp>(op);
         if (runsCode)
@@ -4526,6 +4550,8 @@ namespace mlirgen
         return mlir::success();
     }
 
+    // A field of an object that may be missing from it, `a?: T`. (`a: T | undefined` is a key of it also while it is
+    // undefined, and so is each field of a literal: #2886. The two are one type: told apart by the declaration)
     bool MLIRGenImpl::isOptionalField(mlir::Type type, StringRef key)
     {
         if (auto objectType = dyn_cast<mlir_ts::ObjectType>(type))
@@ -4545,7 +4571,7 @@ namespace mlirgen
 
         return llvm::any_of(fields, [&](const mlir_ts::FieldInfo &field) {
             auto name = dyn_cast_or_null<mlir::StringAttr>(field.id);
-            return name && name.getValue() == key && isa<mlir_ts::OptionalType>(field.type);
+            return name && name.getValue() == key && isa<mlir_ts::OptionalType>(field.type) && isDeclaredOptionalField(name, field.type);
         });
     }
 

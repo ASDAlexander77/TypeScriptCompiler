@@ -624,17 +624,6 @@ namespace mlirgen
             return mlir::Type();
         }
 
-        // remembered on the storage for warnIfIntegerLiteralVariableTruncates
-        if (variableDeclarationInfo.inferredFromIntegerLiteral && !variableDeclarationInfo.deleted)
-        {
-            auto varOp = variableDeclarationInfo.storage ? variableDeclarationInfo.storage.getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
-            mlir::Operation *storageOp = varOp ? varOp.getOperation() : variableDeclarationInfo.globalOp.getOperation();
-            if (storageOp)
-            {
-                storageOp->setAttr(INTEGER_LITERAL_INFERRED_ATTR_NAME, builder.getUnitAttr());
-            }
-        }
-
         if (variableDeclarationInfo.startsAtDefault && !variableDeclarationInfo.deleted && variableDeclarationInfo.storage)
         {
             if (auto varOp = variableDeclarationInfo.storage.getDefiningOp<mlir_ts::VariableOp>())
@@ -661,6 +650,16 @@ namespace mlirgen
         varDecl->functionName = declaredConstFunction.name;
         varDecl->functionLength = declaredConstFunction.length;
         varDecl->rejectedPromise = !declaredRejectedPromise.empty() && declaredRejectedPromise == variableDeclarationInfo.variableName;
+        varDecl->holdsTypeOf = !declaredTypeOf.empty() && declaredTypeOf == variableDeclarationInfo.variableName;
+        if (variableDeclarationInfo.inferredFromIntegerLiteral)
+        {
+            varDecl->integerPlaces.push_back(std::string());
+        }
+        else if (declaredIntegerPlaces.first == variableDeclarationInfo.variableName)
+        {
+            varDecl->integerPlaces = declaredIntegerPlaces.second;
+        }
+
         if (genContext.usingVars != nullptr && varDecl->getUsing())
         {
             varDecl->setDisposeGuard(variableDeclarationInfo.disposeGuard);
@@ -2151,6 +2150,31 @@ namespace mlirgen
         auto isMethodOfInterface = [&](const mlir_ts::FieldInfo &field) {
             return isa<mlir_ts::InterfaceType>(init.getType()) && field.type && mth.isAnyFunctionType(mth.stripOptionalType(field.type));
         };
+        // (a class's object: the keys it has, its bases' too. Its layout was taken for them: `{ b, ...rest } = new C()` had a
+        // `.vtbl` in the rest, and a base's fields under the name of the base, #2891)
+        if (auto classType = dyn_cast<mlir_ts::ClassType>(init.getType()))
+        {
+            SmallVector<std::string> keys;
+            forInFieldKeys(classType, keys);
+            llvm::SmallVector<mlir_ts::FieldInfo> restFields;
+            SmallVector<mlir::Value> restValues;
+            for (auto &key : keys)
+            {
+                auto id = MLIRHelper::TupleFieldName(key, builder.getContext());
+                if (llvm::is_contained(names, id))
+                {
+                    continue;
+                }
+
+                auto fieldValue = mlirGenPropertyAccessExpression(location, init, id, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(fieldValue)
+                restFields.push_back({id, V(fieldValue).getType(), false, mlir_ts::AccessLevel::Public});
+                restValues.push_back(V(fieldValue));
+            }
+
+            return V(builder.create<mlir_ts::CreateTupleOp>(location, getTupleType(restFields), restValues));
+        }
+
         if (llvm::any_of(destTupleFields, isMethodOfInterface)
             || (isa<mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::ObjectType>(init.getType())
                 && llvm::any_of(tupleFields, [&](auto &field) { return !accessorKey(field).empty(); })))
@@ -2176,6 +2200,10 @@ namespace mlirgen
                 EXIT_IF_FAILED_OR_NO_VALUE(fieldValue)
                 restFields.push_back({id, V(fieldValue).getType(), false, mlir_ts::AccessLevel::Public});
                 restValues.push_back(V(fieldValue));
+                if (field.isConditional || isDeclaredOptionalField(field.id, field.type))
+                {
+                    declareOptionalField(id, V(fieldValue).getType());
+                }
             }
 
             return V(builder.create<mlir_ts::CreateTupleOp>(location, getTupleType(restFields), restValues));
@@ -2604,6 +2632,21 @@ namespace mlirgen
         MLIRValueGuard<WrittenFunction> functionGuard(declaredConstFunction, isConstVariable ? writtenFunctionOf(item) : WrittenFunction());
         MLIRValueGuard<std::string> rejectedGuard(declaredRejectedPromise, rejectedPromises.contains(item.operator->())
             ? MLIRHelper::getName(item->name.as<Identifier>()) : std::string());
+        MLIRValueGuard<std::string> typeOfGuard(declaredTypeOf,
+            isConstVariable && item->initializer && item->name == SyntaxKind::Identifier
+                    && stripParentheses(item->initializer) == SyntaxKind::TypeOfExpression
+                ? MLIRHelper::getName(item->name.as<Identifier>()) : std::string());
+        std::pair<std::string, std::vector<std::string>> integerPlaces;
+        if (!item->type && item->initializer && item->name == SyntaxKind::Identifier &&
+            (stripParentheses(item->initializer) == SyntaxKind::ArrayLiteralExpression ||
+             stripParentheses(item->initializer) == SyntaxKind::ObjectLiteralExpression ||
+             stripParentheses(item->initializer) == SyntaxKind::CallExpression))
+        {
+            integerPlaces.first = MLIRHelper::getName(item->name.as<Identifier>());
+            integerPlacesOf(item->initializer, std::string(), integerPlaces.second);
+        }
+
+        MLIRValueGuard<std::pair<std::string, std::vector<std::string>>> placesGuard(declaredIntegerPlaces, integerPlaces);
         // (asked before the variable is declared: in `let x = x0` the name of another one)
         auto wideningLiterals = [&]() -> unsigned {
             return !item->type && item->initializer && item->name == SyntaxKind::Identifier
@@ -4095,6 +4138,18 @@ namespace mlirgen
             {
                 item->initializer->parent = item;
             }
+            // (each of two one of which it is, too: `const q = c ? { k: 1 } : { k: 2 }`)
+            else if (!item->type && item->initializer)
+            {
+                yieldsExpression(item->initializer, [&](Expression yielded) {
+                    if (yielded == SyntaxKind::ObjectLiteralExpression)
+                    {
+                        yielded->parent = item;
+                    }
+
+                    return false;
+                });
+            }
 
             if ((variableDeclarationListAST->flags & NodeFlags::Const) == NodeFlags::Const || genContext.rootStatementWasConst)
             {
@@ -5534,7 +5589,7 @@ namespace mlirgen
 
             if (!value.second->getReadWriteAccess())
             {
-                return value.first;
+                return withIntegerPlaces(value.first, value.second);
             }
 
             //LLVM_DEBUG(dbgs() << "\n!! variable: " << name << " type: " << value.first.getType() << "\n");
@@ -5622,7 +5677,7 @@ namespace mlirgen
                 return narrowed;
             }
 
-            return loadOp;
+            return withIntegerPlaces(loadOp, value.second);
         }
 
         return mlir::Value();

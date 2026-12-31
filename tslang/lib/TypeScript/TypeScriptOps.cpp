@@ -317,15 +317,21 @@ OpFoldResult mlir_ts::SafeCastOp::fold(FoldAdaptor adaptor)
 
 namespace
 {
+// a load of an interface's field, which the object may give by a getter (read through a cell of accessors)
+bool mayCallGetter(Operation *op)
+{
+    auto loadOp = dyn_cast<mlir_ts::LoadOp>(op);
+    return loadOp && loadOp.getReference().getDefiningOp<mlir_ts::InterfaceSymbolRefOp>() && !op->hasAttr(GETTER_PLACE_ATTR);
+}
+
 template <typename T> struct RemoveUnused : public OpRewritePattern<T>
 {
     using OpRewritePattern<T>::OpRewritePattern;
 
     LogicalResult matchAndRewrite(T op, PatternRewriter &rewriter) const override
     {
-        // report failure when nothing was erased: the greedy driver re-scans after every success. A read
-        // that is a statement of its own may call a getter (an interface's field): kept
-        if (!op->getResult(0).use_empty() || op->hasAttr(GETTER_STATEMENT_ATTR))
+        // report failure when nothing was erased: the greedy driver re-scans after every success
+        if (!op->getResult(0).use_empty() || mayCallGetter(op))
         {
             return failure();
         }
@@ -380,9 +386,9 @@ template <typename T> struct RemoveUnusedAccessor : public OpRewritePattern<T>
 
     LogicalResult matchAndRewrite(T op, PatternRewriter &rewriter) const override
     {
-        // a setter call has side effects; otherwise erase only an unused getter, and not one that is a
-        // statement of its own (`obj.prop;`), whose call is the point
-        if (op.getSetValue() || !op.getValue().use_empty() || op->hasAttr(GETTER_STATEMENT_ATTR))
+        // a getter is code of the program, called whether or not its value is used (#2877); only the read made for the left
+        // side of an assignment is none
+        if (op.getSetValue() || !op.getValue().use_empty() || !op->hasAttr(GETTER_PLACE_ATTR))
         {
             return failure();
         }
@@ -525,13 +531,12 @@ void mlir_ts::LoadOp::getCanonicalizationPatterns(RewritePatternSet &results, ML
 }
 
 // A load reads its reference. A field of an interface may be a cell of accessors, and then the load calls
-// the getter: one that is a statement of its own (`iface.field;`, __getter_statement) says it writes as
-// well, or a load nothing uses was dead and the getter never ran.
+// the getter: it says it writes as well, or one nothing uses was dead, and two of a field became one read.
 void mlir_ts::LoadOp::getEffects(SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &effects)
 {
     effects.emplace_back(MemoryEffects::Read::get(), &getOperation()->getOpOperand(0), 0, false,
                          SideEffects::DefaultResource::get());
-    if (getOperation()->hasAttr(GETTER_STATEMENT_ATTR))
+    if (mayCallGetter(getOperation()))
     {
         effects.emplace_back(MemoryEffects::Write::get(), SideEffects::DefaultResource::get());
     }

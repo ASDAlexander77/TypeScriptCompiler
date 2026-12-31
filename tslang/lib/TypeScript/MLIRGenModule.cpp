@@ -2114,6 +2114,61 @@ namespace mlirgen
         return &importUnits[importRecordStack.back()];
     }
 
+    // `/// <reference path="used.ts" />` with `function make(): Late` in used.ts and `class Late` in this file: used.ts is generated
+    // first, and names what is not declared yet. Asked once nothing in it can be done without: the file's types and classes are
+    // declared here. One that needs something of used.ts in its turn fails here, says nothing - its name is known by then - and
+    // is declared where it is written. Was any tried?
+    bool MLIRGenImpl::declareTypesOfReferencingFile(SourceFile file, const GenContext &genContext)
+    {
+        SourceFileScope sourceFileScope(*this, file);
+        MLIRNamespaceGuard moduleGuard(currentNamespace);
+        currentNamespace = rootNamespace;
+        enterModuleNamespace(file);
+
+        auto anyTried = false;
+        for (auto progress = true; progress;)
+        {
+            progress = false;
+            for (auto &statement : file->statements)
+            {
+                if ((statement != SyntaxKind::InterfaceDeclaration && statement != SyntaxKind::TypeAliasDeclaration
+                     && statement != SyntaxKind::EnumDeclaration && statement != SyntaxKind::ClassDeclaration)
+                    || declaredForReferences.contains(statement.operator->()))
+                {
+                    continue;
+                }
+
+                anyTried = true;
+                std::vector<mlir::Diagnostic> said;
+                auto insertionPointBefore = builder.saveInsertionPoint();
+                auto declared = false;
+                {
+                    mlir::ScopedDiagnosticHandler quiet(builder.getContext(), [&](mlir::Diagnostic &diag) {
+                        said.push_back(std::move(diag));
+                        return mlir::success();
+                    });
+                    declared = mlir::succeeded(mlirGen(statement, genContext));
+                }
+
+                if (!declared)
+                {
+                    builder.restoreInsertionPoint(insertionPointBefore);
+                    continue;
+                }
+
+                for (auto &diag : said)
+                {
+                    builder.getContext()->getDiagEngine().emit(std::move(diag));
+                }
+
+                declaredForReferences.insert(statement.operator->());
+                progress = true;
+            }
+        }
+
+        return anyTried;
+    }
+
     mlir::LogicalResult MLIRGenImpl::mlirGenRecordedInclude(SourceFile includeFile, const GenContext &genContext)
     {
         MLIRNamespaceGuard rootGuard(currentNamespace);
@@ -3358,6 +3413,12 @@ namespace mlirgen
                           bool skipCode)
     {
         clearState(statements);
+        // (declared already, for a file it references)
+        for (auto &statement : statements)
+        {
+            statement->processed = statement->processed || declaredForReferences.contains(statement.operator->());
+        }
+
         hoistTypeDeclarations(statements, genContext);
 
         auto notResolved = 0;
@@ -4091,6 +4152,7 @@ namespace mlirgen
             }
 
             SourceFileScope sourceFileScope(*this, includeFile);
+            MLIRValueGuard<SourceFile> referencingGuard(referencingFile, module);
             if (failed(mlirGenRecordedInclude(includeFile, genContext)))
             {
                 printDiagnostics(sourceMgrHandler, postponedMessages, compileOptions.disableWarnings);
@@ -4527,6 +4589,8 @@ namespace mlirgen
         genContextPartial.rootContext = &genContextPartial;
         genContextPartial.postponedMessages = &postponedMessages;
 
+        // (what is declared here goes with the discovery's module)
+        MLIRValueGuard<llvm::DenseSet<const void *>> declaredGuard(declaredForReferences, declaredForReferences);
         MLIRNamespaceGuard rootGuard(currentNamespace);
         currentNamespace = rootNamespace;
         for (auto includeFile : includeFiles)
@@ -4537,6 +4601,7 @@ namespace mlirgen
             }
 
             SourceFileScope sourceFileScope(*this, includeFile);
+            MLIRValueGuard<SourceFile> referencingGuard(referencingFile, module);
 
             if (failed(mlirGen(includeFile->statements, genContextPartial)))
             {
@@ -4621,6 +4686,7 @@ namespace mlirgen
             }
 
             SourceFileScope sourceFileScope(*this, includeFile);
+            MLIRValueGuard<SourceFile> referencingGuard(referencingFile, module);
 
             if (failed(mlirGenRecordedInclude(includeFile, genContext)))
             {
@@ -4648,6 +4714,12 @@ namespace mlirgen
         MLIRNamespaceGuard moduleGuard(currentNamespace);
         enterModuleNamespace(module);
         auto notResolved = processStatements(module->statements, genContext, isMain && anyGlobalCode, !isMain);
+        // (the parse of an imported file may be used again)
+        for (auto &statement : module->statements)
+        {
+            declaredForReferences.erase(statement.operator->());
+        }
+
         namespaceCodeContainer = savedContainer;
         if (notResolved == 0 && !isMain && anyGlobalCode && !declarationMode &&
             mlir::failed(generateModuleInitCode(loc(module), module->statements, genContext)))

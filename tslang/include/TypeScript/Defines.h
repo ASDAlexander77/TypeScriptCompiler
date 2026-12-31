@@ -40,10 +40,10 @@
 #define TRY_NUMBER_ATTR_NAME "__try_number"
 #define TRY_MOMENT_ATTR_NAME "__try_moment"
 
-// Marks a variable's storage (its ts.Variable, or its ts.Global) whose type was inferred from an
-// integer literal - `let s = 0` is an s32 - so that storing a fraction into it can be warned about.
-// See MLIRGen's warnIfIntegerLiteralVariableTruncates.
-#define INTEGER_LITERAL_INFERRED_ATTR_NAME "__int_literal_inferred"
+// On a read of a variable whose type was inferred from integer literals - `let s = 0` is an s32 - while MLIRGen generates
+// the function: the places in it that were (VariableDeclarationDOM::integerPlaces), so that storing a fraction into one can
+// be warned about. See MLIRGen's warnIfIntegerLiteralVariableTruncates.
+#define INTEGER_LITERAL_PLACES_ATTR_NAME "__int_literal_places"
 
 // Marks the ts.Variable of a `let v: number[] | string;` declared without a value, which MLIRGen starts at its type's
 // default (a value of a member: "", 0, an empty array): -mm=own takes it as it takes `let x: C;` (rc's ts.Default),
@@ -497,10 +497,9 @@
 // the field's function as a hybrid): the address of the class field a tagged slot's cell names, or
 // null where the slot can't be written (a method's cell, or an object literal's field)
 #define INTERFACE_FUNCTION_FIELD_WRITE_ATTR "__function_field_write"
-// on an accessor op whose getter is read as a statement of its own (`obj.prop;`), or a load of an
-// interface's field read so (`iface.field;`, which may call a getter): kept though nothing uses its result,
-// as the call is the point
-#define GETTER_STATEMENT_ATTR "__getter_statement"
+// on an accessor op, or a load of an interface's field, made for the left side of an assignment (`obj.prop = v`): only a
+// place, dropped where nothing reads its value. Any other one calls the getter though nothing uses what it gives (#2877)
+#define GETTER_PLACE_ATTR "__getter_place"
 #define INSTANCEOF_NONE_NAME ".instanceOf.none"
 #define MAIN_ENTRY_NAME "main"
 #define TS_NEST_ATTRIBUTE "ts.nest"

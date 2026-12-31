@@ -4522,6 +4522,8 @@ namespace mlirgen
             auto capturedParam =
                 std::make_shared<VariableDeclarationDOM>(name, variableInfo->getType(), variableInfo->getLoc());
             capturedParam->rejectedPromise = variableInfo->rejectedPromise;
+            capturedParam->holdsTypeOf = variableInfo->holdsTypeOf;
+            capturedParam->integerPlaces = variableInfo->integerPlaces;
             // a generator's variable in a box: what was captured is the box, and a closure in this one takes it too
             if (variableInfo->getBoxType())
             {

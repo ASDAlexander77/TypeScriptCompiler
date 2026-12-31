@@ -226,7 +226,8 @@ set(own_classes_base_only_main "base_only_classes_[0-9]+[.]OwnTypeError" "base_o
 set(library_classes_base_only_program Error)
 set(own_classes_base_only_program "base_only_program_[0-9]+[.]OwnTypeError" "base_only_program_[0-9]+[.]OwnRangeError")
 # what a program prints, where to print the same with `off` is not enough
-set(printed_object_main "true 42 4\r?\n")
+# (its fields that are not set, `filename` and `line`, are keys too, #2886)
+set(printed_object_main "true 42 6\r?\n")
 set(printed_base_only_main "cause=undefined&limit=10\r?\n.*cause=undefined&least=20\r?\n")
 set(printed_base_only_program "${printed_base_only_main}")
 

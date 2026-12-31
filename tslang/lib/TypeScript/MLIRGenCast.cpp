@@ -10811,6 +10811,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         // So is an object literal boxed as it is (`ap.inner = { v: 5 }` of an interface field, #1818): its fields
         // are read by name through its keys adapter.
         SmallVector<std::pair<std::string, mlir::Type>> dictionaryFields;
+        SmallVector<std::string> functionFields;
         auto fromFields = compileOptions.memoryModel != MemoryModelOwn;
         std::function<void(InterfaceInfo::TypePtr)> collectFields = [&](InterfaceInfo::TypePtr info) {
             if (!info || !info->methods.empty() || !info->accessors.empty() || !info->indexes.empty())
@@ -10822,8 +10823,18 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             for (auto &field : info->fields)
             {
                 auto id = dyn_cast_or_null<mlir::StringAttr>(field.id);
-                if (!id || !field.type || isa<mlir_ts::FunctionType, mlir_ts::HybridFunctionType, mlir_ts::BoundFunctionType>(field.type)
-                    || llvm::any_of(dictionaryFields, [&](auto &known) { return known.first == id.getValue(); }))
+                // a function of the object can't be made one of the interface's object: that has no place for what it captured. One
+                // that may be missing is left out, and the cast of an object that has it throws; one that must be there: no
+                // object of the interface is made, and the cast throws as for one with methods. (Left out too, the object did not
+                // fit the interface: the cast did not compile, nor the function that reads the interface's keys, #2892)
+                if (id && field.type && mth.isAnyFunctionType(mth.stripOptionalType(field.type)))
+                {
+                    fromFields &= field.isConditional;
+                    functionFields.push_back(id.getValue().str());
+                    continue;
+                }
+
+                if (!id || !field.type || llvm::any_of(dictionaryFields, [&](auto &known) { return known.first == id.getValue(); }))
                 {
                     fromFields &= !!id && !!field.type;
                     continue;
@@ -10969,7 +10980,15 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         // pair called garbage. Of an interface of fields only, an object of them, each read from it by name (#1818)
         if (fromFields)
         {
-            ss << S("if (typeof a == 'object' || typeof a == 'tuple') {\nconst r: TYPE_IFACE_ALIAS = { ");
+            ss << S("if (typeof a == 'object' || typeof a == 'tuple') {\n");
+            for (auto &functionField : functionFields)
+            {
+                auto name = nameInGeneratedString(functionField);
+                ss << S("if (typeof b[\"") << name << S("\"] != \"undefined\") throw \"Can't cast from any: the function '") << name
+                   << S("' of an object literal can't be given to interface '") << nameInGeneratedString(interfaceInfo->fullName) << S("'\";\n");
+            }
+
+            ss << S("const r: TYPE_IFACE_ALIAS = { ");
             for (auto [index, field] : enumerate(dictionaryFields))
             {
                 auto name = nameInGeneratedString(field.first);
@@ -13139,8 +13158,31 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 // type (`{ valid; msg?: undefined } | { valid; msg: string }`): `typeof` says "tuple" for each, but
                 // the tag's layout tells them apart - each member is tested for and cast as it is ("Cast from ... is
                 // not supported")
+                // (so are two that hold functions, objects of their fields, `const q = c ? { run: (a) => a } : { run: (a) => a + 1 }`,
+                // given to an object type: the function made below took the object for the interface itself, #2901)
+                auto toObject = isa<mlir_ts::InterfaceType, mlir_ts::ObjectType, mlir_ts::TupleType>(mth.stripOptionalType(type));
+                // (-mm=own: where a field is of another type, `k: 1` for a number, the object is copied, and the two would each
+                // free what it holds: the locals its functions read)
+                auto castByMember = [&](mlir::Type member) {
+                    auto objectType = dyn_cast<mlir_ts::ObjectType>(member);
+                    return isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(member)
+                        || (toObject && objectType && isa<mlir_ts::TupleType>(objectType.getStorageType()));
+                };
+                if (toObject && compileOptions.memoryModel == MemoryModelOwn && unionType.getTypes().size() > 1
+                    && llvm::all_of(unionType.getTypes(), castByMember) && llvm::any_of(unionType.getTypes(), [&](mlir::Type member) {
+                        auto objectType = dyn_cast<mlir_ts::ObjectType>(member);
+                        auto tupleType = objectType ? dyn_cast<mlir_ts::TupleType>(objectType.getStorageType()) : mlir_ts::TupleType();
+                        return tupleType && llvm::any_of(tupleType.getFields(), [&](auto &field) {
+                            return isa<mlir_ts::RefType>(field.type)
+                                || (!mth.isAnyFunctionType(field.type) && mth.ownsHeapMemory(location, field.type)); });
+                    }))
+                {
+                    emitError(location) << TSLANG_CODE(20375) << "Cast from " << to_print(value.getType()) << " to " << to_print(type) << " is not supported";
+                    return mlir::failure();
+                }
+
                 mlir::Type unionBaseType;
-                if (llvm::all_of(unionType.getTypes(), [](mlir::Type member) { return isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(member); })
+                if (llvm::all_of(unionType.getTypes(), castByMember)
                     && unionType.getTypes().size() > 1 && mth.isUnionTypeNeedsTag(location, unionType, unionBaseType)
                     && !MLIRTypeHelper::isFirstFieldDiscriminatedUnion(unionType))
                 {
@@ -13816,6 +13858,73 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         return castObjectToInterface(location, in, objType, interfaceInfo, genContext);
     }
 
+    // whether the field that holds what an object's functions captured is at another place in a clone of the object, whose fields
+    // before it have other types (`k: 1`, 4 bytes, as a number's 8)
+    static bool capturedFieldMoves(mlir::ArrayRef<mlir_ts::FieldInfo> fields, mlir::ArrayRef<mlir_ts::FieldInfo> cloneFields,
+                                   uint64_t pointerSize)
+    {
+        // the bytes a field takes, each at a multiple of them; 0 where it is not known here
+        auto sizeOf = [](mlir::Type type) -> uint64_t {
+            if (isa<mlir_ts::NumberType>(type))
+            {
+                return 8;
+            }
+
+            if (isa<mlir_ts::BooleanType>(type))
+            {
+                return 1;
+            }
+
+            return isa<mlir::IntegerType, mlir::FloatType>(type) ? llvm::divideCeil(type.getIntOrFloatBitWidth(), 8) : 0;
+        };
+        auto holdsCaptured = [](const mlir_ts::FieldInfo &field) {
+            auto name = dyn_cast_or_null<mlir::StringAttr>(field.id);
+            return name && name.getValue().starts_with(CAPTURED_NAME);
+        };
+        auto hasCaptured = llvm::any_of(fields, holdsCaptured);
+        uint64_t place = 0, clonePlace = 0;
+        for (auto [index, field] : llvm::enumerate(fields))
+        {
+            auto isCaptured = holdsCaptured(field);
+            if (index >= cloneFields.size() || cloneFields[index].id != field.id)
+            {
+                return hasCaptured;
+            }
+
+            auto cloneType = cloneFields[index].type;
+            auto bothPointers = isa<mlir_ts::FunctionType>(field.type) && isa<mlir_ts::FunctionType>(cloneType);
+            auto size = bothPointers || isCaptured ? pointerSize : sizeOf(field.type);
+            auto cloneSize = bothPointers || isCaptured ? pointerSize : sizeOf(cloneType);
+            if (size && cloneSize)
+            {
+                place = llvm::alignTo(place, size);
+                clonePlace = llvm::alignTo(clonePlace, cloneSize);
+            }
+            // (of a size not known here: what comes after it is at one place only where it is itself, and it is of one type)
+            else if (field.type != cloneType || llvm::alignTo(place, pointerSize) != llvm::alignTo(clonePlace, pointerSize))
+            {
+                return hasCaptured;
+            }
+            else
+            {
+                place = clonePlace = 0;
+            }
+
+            if (isCaptured)
+            {
+                return place != clonePlace;
+            }
+
+            if (size && cloneSize)
+            {
+                place += size;
+                clonePlace += cloneSize;
+            }
+        }
+
+        return false;
+    }
+
     ValueOrLogicalResult MLIRGenImpl::castObjectToInterface(mlir::Location location, mlir::Value in, mlir_ts::ObjectType objType,
                                     InterfaceInfo::TypePtr interfaceInfo, const GenContext &genContext,
                                     bool freshBlock)
@@ -13862,13 +13971,15 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                     auto name = dyn_cast<mlir::StringAttr>(id);
                     return !recorded || !name || thisFields->second.contains(name.getValue()) || thisFields->second.contains("");
                 };
+                // (what a member captured is read through its `this` as well, from where the object as it is has it)
+                auto capturesMove = capturedFieldMoves(storageTuple.getFields(), fields, compileOptions.sizeBits() / 8);
                 if (recorded || llvm::any_of(storageTuple.getFields(), [&](auto &field) { return isMethod(field.type); }))
                 {
                     for (auto &field : storageTuple.getFields())
                     {
                         auto found = llvm::find_if(fields, [&](auto &cloneField) { return cloneField.id == field.id; });
                         if (found == fields.end() || found->type == field.type || isMethod(field.type) ||
-                            !namedThroughThis(field.id))
+                            (!capturesMove && !namedThroughThis(field.id)))
                         {
                             continue;
                         }
@@ -14531,11 +14642,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                             types->try_emplace(name.getValue(), field.type);
                         }
 
-                        // `o?: T`: not there while it is not set
-                        if (optionals && (field.isConditional || isa<mlir_ts::OptionalType>(field.type)))
-                        {
-                            optionals->insert(name.getValue());
-                        }
+                        // (a class declares its fields: each one is there, `o?: T` as undefined, #2886)
                     }
                 }
 
@@ -15612,6 +15719,15 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 {
                     return "if (op == " + set + ") " +
                            throwTypeErrorSource("a field of a union type can't be written through a value of type any: cast the value to its type") + "\n";
+                }
+
+                // nor an interface's optional function (TSLANG 20590): the adapter did not compile, so the object had no keys
+                // at all, `Object.keys(o)` threw (#2892)
+                if (auto fieldType = types.lookup(key); isa<mlir_ts::InterfaceType>(type) && fieldType && optionals.contains(key)
+                    && mth.isAnyFunctionType(mth.stripOptionalType(fieldType)))
+                {
+                    return "if (op == " + set + ") " +
+                           throwTypeErrorSource("an optional function of an interface can't be written through a value of type any") + "\n";
                 }
 
                 return "if (op == " + set + ") { " + anyKeyValueKindCheck(types.lookup(key), optionals.contains(key), throwWrongKind) +

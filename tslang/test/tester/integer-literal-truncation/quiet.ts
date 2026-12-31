@@ -29,3 +29,21 @@ class Fields {
 const fields = new Fields();
 fields.step(0.5);
 print(fields.typed, fields.float, fields.count);
+
+// whole numbers lose nothing, however they are made; a list and an object of a written type keep fractions
+function whole(a: number, b: number): number {
+    let n = 0;
+    const list = [1, 2], o = { n: 0 };
+    n = list.length * 2 - n;
+    list[0] = n + 3;
+    list.push(n % 2);
+    o.n += list[0];
+    const typed: number[] = [0, 0], to: { n: number } = { n: 0 };
+    typed[0] = a;
+    typed.push(b);
+    to.n = a;
+    const mixed = [0, 0.5];
+    mixed[0] = a;
+    return n + o.n + typed[0] + to.n + mixed[0];
+}
+print(whole(0.5, 1.5));

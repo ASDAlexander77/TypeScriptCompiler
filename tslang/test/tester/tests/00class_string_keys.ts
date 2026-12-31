@@ -42,8 +42,8 @@ function main() {
     assert(<number>c[key("a")] == 1);
     assert(typeof c[key("nope")] == "undefined");
 
-    // an optional field not set is not there
-    assert(!(key("o") in c));
+    // an optional field not set is there, undefined, as in JavaScript (#2886)
+    assert(key("o") in c);
     assert(typeof c[key("o")] == "undefined");
     c.o = 5;
     assert(key("o") in c);

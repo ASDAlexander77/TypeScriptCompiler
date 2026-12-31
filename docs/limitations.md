@@ -24,9 +24,9 @@ integer (`s32`), not a `number`:
 | Code | Node | tslang |
 | --- | --- | --- |
 | `let s = 0; s += 0.5;` | `0.5` | `0` (warning 20553) |
-| `const o = { n: 0 }; o.n = 0.5;` | `0.5` | `0`, no warning |
+| `const o = { n: 0 }; o.n = 0.5;` | `0.5` | `0` (warning 20553) |
 | `class X { a = 1 }`, then `x.a = 2.5` | `2.5` | `2` (warning 20553) |
-| `const a = [1, 2]; a.push(2.5);` | `[1, 2, 2.5]` | `[1, 2, 2]`, no warning |
+| `const a = [1, 2]; a.push(2.5);` | `[1, 2, 2.5]` | `[1, 2, 2]` (warning 20553) |
 | `function f(a = 1) { return a; }  f(2.5)` | `2.5` | `2`, no warning |
 | `let a = 100000; a * a` | `10000000000` | `1410065408` |
 | `let a = 1, z = 0; a %= z; a` | `NaN` | `0`: an integer can't hold `NaN` |
@@ -36,7 +36,7 @@ integer (`s32`), not a `number`:
 Write the type and all of them give Node's result: `let s: number = 0`, `{ n: number }`, `a: number = 1`,
 `const a: number[] = [1, 2]`. Division always gives a fraction: `7 / 2` is `3.5`.
 
-- `typeof` of such an integer gives `"s32"`. The comparison `typeof x === "number"` is still true.
+- `typeof` of such an integer gives `"s32"`. The comparison `typeof x === "number"` is still true, also of a `const k = typeof x`.
 - `a % 0` is `NaN`, but `0` where an integer is stored, and for 64-bit integers (`s64`, `u64`, or a variable that
   starts above 2147483647).
 - `|`, `&`, `^` and `~` of such a 64-bit integer keep 64 bits: after `let crc = 0xffffffff`, `~crc` is not `0`. Write
@@ -83,7 +83,9 @@ Write the type and all of them give Node's result: `let s: number = 0`, `{ n: nu
   `{"a":0,"b":0}`, and `"a" in o` is true. It is `0`, `""`, `false` or `null`. Use `Partial<T>`, or a `Map`, for keys that may be missing.
 - **An object has the keys of its type.** A new key on `{ a: 1 }` held as `any` throws a `TypeError`. For keys
   known only at run time use `Record<string, T>`, `Map`, or an empty `{}` typed `any`.
-- `Object.keys` follows the order of the declared type, not the order the literal was written in.
+- `Object.keys` follows the order of the declared type, not the order the literal was written in; an interface's methods come first.
+- **An optional member given `undefined` is no key**: `const o: { a?: number } = { a: undefined }` has no `a` for `Object.keys` and `in`, as if it
+  was left out. Declared `a: number | undefined`, it has one.
 - `Object.defineProperty` takes only a plain value, no getter or setter. `Proxy` does not exist.
 - `console.log` of a class instance prints `[object Object]`. Give the class a `toString()`.
 - A static field written through a subclass changes the base class's field.
