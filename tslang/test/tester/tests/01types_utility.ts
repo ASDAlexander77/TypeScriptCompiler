@@ -123,7 +123,7 @@ function main() {
 
     const obj: Props = { a: 5 };
 
-    const obj2: Required<Props> = { a: 5, b: 6 };
+    const obj2: Required<Props> = { a: 5, b: "6" };
 
     print(obj.a, obj2.a, obj2.b);
 

@@ -1752,6 +1752,9 @@ namespace mlirgen
 
     mlir::LogicalResult MLIRGenImpl::mlirGen(InterfaceDeclaration interfaceDeclarationAST, const GenContext &genContext)
     {
+        MLIRValueGuard<bool> namingClassesGuard(namingClassesOnly);
+        namingClassesOnly = namingClassesOnly || isLocationInDefaultLib(loc(interfaceDeclarationAST));
+
         // `interface I2 extends D {}` of a dictionary interface D, adding nothing: that dictionary, `type I2 = D`
         // (it was an interface extending a class: "indexer is not declared" at an index of it)
         if (interfaceDeclarationAST->members.size() == 0 && interfaceDeclarationAST->heritageClauses.size() == 1)

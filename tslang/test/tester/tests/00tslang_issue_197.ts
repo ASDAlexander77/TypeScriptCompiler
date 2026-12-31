@@ -36,7 +36,7 @@ const K = class {
 @nodrops declare function strtod(str: string, end: Reference<string> | null): double;
 
 function toNumbers(x: any) {
-    const arr: number[] = ["3", x];
+    const arr: number[] = [<number>"3", x];
     return arr[0];
 }
 

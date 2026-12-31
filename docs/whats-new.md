@@ -1,5 +1,12 @@
 # What's new
 
+- **A number given for a `string` in a field or an element is an error**, as an assignment of it is (#2833): `const p: { name: string }
+  = { name: 5 }`, `const t: [string, number] = [1, 2]`, and a text for a number or a boolean. It was converted. A rest argument still is.
+- **An object literal given to a generic function is made for its parameter's type** (#2832): `run(1, { mode: "b" })` of `run<T>(v: T,
+  o: Options)` with `mode?: string | number` did not compile, nor did an object made before given for such an interface.
+- **A generic interface with a default for its `T`, named by a function with a `T` of its own** (#2831), took the function's in place of the
+  types it names.
+- **An interface of the default library can name a class like `Uint8Array` in a member** (#2812): no program compiled.
 - **A function that names itself in its body names the closure that runs.** A nested function given to a call from its own body
   (`function tick() { ...; setTimeout(tick, 1); }`) did not compile without a written return type (#2827), and one called from an
   arrow in it (`setTimeout(() => tick(), 1)`) was an internal error (#2829; under `-mm=own` it is a plain refusal). Under `-mm=rc` a

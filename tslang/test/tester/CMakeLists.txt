@@ -4657,6 +4657,16 @@ foreach(return_case ${return_string_number_cases})
                          PROPERTIES PASS_REGULAR_EXPRESSION "${return_case_error}"
                                     FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
 endforeach()
+# ...and so is one given to a field or an element: each place reported, one run a place, the regex being any of them (#2833)
+foreach(given_line "8:36.*'5'" "9:48.*'6'" "10:53.*'7'" "11:41.*'8'" "12:52.*'9'" "13:50.*'10'" "14:53.*'.yes.'" "15:45.*'11'" "16:43.*'s32'")
+    string(REGEX REPLACE ":.*" "" given_name "${given_line}")
+    add_test(NAME test-check-object-field-number-for-string-line-${given_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=check --no-default-lib
+                     "${PROJECT_SOURCE_DIR}/test/tester/tests/object_field_number_for_string_error.ts")
+    set_tests_properties(test-check-object-field-number-for-string-line-${given_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "_error[.]ts:${given_line} is not assignable to type '(string|boolean)'"
+                                    FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+endforeach()
 # ...and so is a boolean given to a number or a string, or a number to a boolean
 add_test(NAME test-compile-assign-boolean-to-number-error
          COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/assign_boolean_to_number_error.ts")
@@ -6627,6 +6637,13 @@ add_test(NAME test-default-lib-dir
          COMMAND ${CMAKE_COMMAND}
                  "-DTSLANG=$<TARGET_FILE:tslang>"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/default-lib-dir.cmake")
+
+# A type of the library that names a class whose body names what is declared later - see library-class-order.cmake (#2812)
+add_test(NAME test-library-class-order
+         COMMAND ${CMAKE_COMMAND}
+                 "-DTSLANG=$<TARGET_FILE:tslang>"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/library-class-order"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/library-class-order.cmake")
 
 # `export default <expression>` and `import x from` - see export-default.cmake
 add_test(NAME test-export-default
@@ -14116,6 +14133,13 @@ endforeach()
 foreach(mm gc rc own none)
     tslang_add_test(NAME test-jit-00mapped_type_key_order-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00mapped_type_key_order.ts")
     tslang_add_test(NAME test-compile-00mapped_type_key_order-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00mapped_type_key_order.ts")
+endforeach()
+# an object given for an interface with an optional union member (#2832), and one with a default named by a generic (#2831)
+foreach(round_test 00interface_optional_union_given_object 00interface_default_in_generic)
+foreach(mm gc rc own none)
+    tslang_add_test(NAME test-jit-${round_test}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${round_test}.ts")
+    tslang_add_test(NAME test-compile-${round_test}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${round_test}.ts")
+endforeach()
 endforeach()
 # try/finally in a file's own code (#2768, #2776), a null given to a wider union (#2779), stores at a step (#2770), a variable a
 # closure assigns and narrows (#2771, #2772, #2778), and arrays of texts and of several kinds given as wider ones (#2769, #2774, #2777)
