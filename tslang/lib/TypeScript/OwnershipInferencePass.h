@@ -1774,6 +1774,9 @@ class OwnershipInferencePass
         mlir::Location loc;
     };
 
+    // The other moves of the local whose move is being decided, each of a value of its own (decideSlot).
+    llvm::SmallVector<mlir::Operation *> otherMoves;
+
     // The use that kept placeOnUnmovedEdges from placing the releases, for the error's note.
     mlir::Operation *joinedUse = nullptr;
 

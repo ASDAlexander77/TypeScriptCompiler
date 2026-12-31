@@ -12,6 +12,7 @@
 - A function that declares a class, a function or an object with methods of its own can read a static field of a class
   declared further down in the file, or ask `instanceof` of one: it was an error, "redefinition of symbol", or crashed the
   compiler (#2839).
+- `-mm=own`: a local moved and refilled in a loop may be moved on some paths only after it: `for (...) { rows.push(row); row = []; } if (row.length) rows.push(row);` (#2861).
 - `-mm=own`: a list of an object type can be changed while it is walked, `while (p.next) { if (p.next.v === v) { p.next = p.next.next; return; } p = p.next; }`, as one of a class (#2858).
 - `-mm=own`: `list.head = { v, next: list.head }` compiles, also for a field of an array's element, `slots[b].h = { v, next: slots[b].h }`; `list.head = add(list.head, v + 1)`, with a computed argument, too (#2855).
 - `-mm=own`: `this.b = add(this.b, this.b.s)`, a text of the same object given beside it, used the text after it was freed (#2857).
