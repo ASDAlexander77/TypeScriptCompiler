@@ -2204,7 +2204,8 @@ class MLIRTypeHelper
                         // asked whether the object can stand for the interface as it is: not when an optional member's
                         // value has to be converted (`d?: string | number` given `{ d: "b" }`), which was taken for an
                         // absent one here, so no converted copy was made and the member was refused later (#2832)
-                        if (isConditional)
+                        // (a plain @value given for an optional member of its type is an error, which is said later)
+                        if (isConditional && !getPlainValueForOptionalMember(fieldType, stripLiteralType(foundField.type)))
                         {
                             llvm::StringMap<std::pair<ts::TypeParameterDOM::TypePtr, mlir::Type>> typeParamsWithArgs;
                             auto valueType = stripLiteralType(foundField.type);

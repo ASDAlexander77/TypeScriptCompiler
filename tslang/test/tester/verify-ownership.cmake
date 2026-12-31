@@ -162,6 +162,7 @@ set(not_compilable_alone
     # an error by design (test-compile-mixin-runtime-base-error)
     mixin_runtime_base_error.ts
     # errors by design (test-check-return-*: a string returned where a number is, and back)
+    object_field_number_for_string_error.ts
     return_string_from_number_error.ts
     return_number_from_string_error.ts
     return_arrow_body_string_error.ts

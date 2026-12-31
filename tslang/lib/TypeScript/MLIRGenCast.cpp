@@ -404,7 +404,7 @@ namespace mlirgen
                 if (value.getType() != fieldInfo.type)
                 {
                     // `{ d: 5 }` for a `{ d: string }` was converted as `<string>5` is (#2833)
-                    if (mlir::failed(checkStringNumberAssignment(location, value.getType(), fieldInfo.type, genContext)))
+                    if (mlir::failed(checkOtherPrimitive(location, value.getType(), fieldInfo.type, genContext)))
                     {
                         return mlir::failure();
                     }

@@ -6803,6 +6803,26 @@ class MLIRGenImpl
                             [](auto &entry) { return entry.getKey().starts_with("TGenParam_"); });
     }
 
+    // A text for a number, a number for a text, or a boolean and either: all that is asked of a field or an element converted by a
+    // cast (#2833). What more isStringNumberMismatch says, a cast may do: `one as Shape` makes a `kind: string` a `kind: "circle"`
+    bool isOtherPrimitive(mlir::Type valueType, mlir::Type destType, const GenContext &genContext)
+    {
+        if (untypedParametersInScope(genContext) || genContext.allowPartialResolve)
+        {
+            return false;
+        }
+
+        auto from = stringOrNumber(valueType);
+        auto to = stringOrNumber(mth.stripOptionalType(destType));
+        return from != StringOrNumber::Neither && to != StringOrNumber::Neither && from != to;
+    }
+
+    mlir::LogicalResult checkOtherPrimitive(mlir::Location location, mlir::Type valueType, mlir::Type destType, const GenContext &genContext)
+    {
+        return isOtherPrimitive(valueType, destType, genContext)
+            ? checkStringNumberAssignment(location, valueType, mth.stripOptionalType(destType), genContext) : mlir::success();
+    }
+
     // a string given where a number is wanted, a number where a string is, or a boolean and either of
     // them (checkStringNumberAssignment), or a union with a member no member of the type it is given
     // to takes (isUnionMemberMismatch)
@@ -26458,7 +26478,7 @@ class MLIRGenImpl
 
         // `[1, "a"]` for a `[string, number]`: each was converted, as a field of an object literal was (#2833)
         if (item != SyntaxKind::SpreadElement && recevierContext.receiverElementType && !arrayInfo.isRestArguments
-            && mlir::failed(checkStringNumberAssignment(loc(item), type, mth.stripOptionalType(recevierContext.receiverElementType), genContext)))
+            && mlir::failed(checkOtherPrimitive(loc(item), type, recevierContext.receiverElementType, genContext)))
         {
             return mlir::failure();
         }
@@ -29009,7 +29029,8 @@ class MLIRGenImpl
             }
 
             // ...and `{ d: 5 }` for `d: string`, converted as `<string>5` is (#2833)
-            if (!fieldType || !isStringNumberMismatch(valueType, mth.stripOptionalType(fieldType), genContext))
+            if (!fieldType || untypedParametersInScope(genContext) || genContext.allowPartialResolve
+                || (!isStringLiteralMismatch(valueType, fieldType) && !isOtherPrimitive(valueType, fieldType, genContext)))
             {
                 return mlir::success();
             }
