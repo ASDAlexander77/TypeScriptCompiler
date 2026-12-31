@@ -776,6 +776,20 @@ namespace own_inference
 
     bool OwnershipInferencePass::isBorrow(mlir::Operation *user, mlir::Value value)
     {
+        // a number or a boolean read out of what is asked about (a union's member, seen through its views) owns nothing,
+        // whatever is made of it: `print(r)` of a `string | boolean` made its text, taken for a move of `r` (#2842)
+        // (a literal's type too, the `1` and the `true` of `c ? "a" : d ? 1 : true`)
+        auto type = value.getType();
+        if (auto literalType = mlir::dyn_cast<mlir_ts::LiteralType>(type))
+        {
+            type = literalType.getElementType();
+        }
+
+        if (mlir::isa<mlir_ts::BooleanType, mlir_ts::NumberType>(type) || type.isIntOrIndexOrFloat())
+        {
+            return true;
+        }
+
         // marking a value immortal (a keeper's) reads it; the result is another value, owned by none
         if (mlir::isa<mlir_ts::MakeImmortalOp, mlir_ts::MarkImmortalCellOp>(user))
         {

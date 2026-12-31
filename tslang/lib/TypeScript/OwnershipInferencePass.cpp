@@ -2779,6 +2779,45 @@ namespace own_inference
         return false;
     }
 
+    bool OwnershipInferencePass::isForDroppedMerge(mlir::Operation *retain)
+    {
+        auto retainOp = mlir::dyn_cast<mlir_ts::RetainOp>(retain);
+        if (!retainOp || !isCopyableString(retainOp.getReference().getType()))
+        {
+            return false;
+        }
+
+        auto value = retainOp.getReference();
+        auto merged = mergedValuesOf(retain->getBlock()->getTerminator(), value);
+        return !merged.empty() && llvm::all_of(merged, [](mlir::Value argument) {
+            return llvm::any_of(argument.getUsers(), [](mlir::Operation *user) { return mlir::isa<mlir_ts::ReleaseOp>(user); });
+        });
+    }
+
+    bool OwnershipInferencePass::isForMergeBeforeGiven(mlir::Operation *retain)
+    {
+        auto retainOp = mlir::dyn_cast<mlir_ts::RetainOp>(retain);
+        if (!retainOp || !isCopyableString(retainOp.getReference().getType()))
+        {
+            return false;
+        }
+
+        auto value = retainOp.getReference();
+        auto load = keptParamLoadOf(value);
+        if (!load || mergedValuesOf(retain->getBlock()->getTerminator(), value).empty())
+        {
+            return false;
+        }
+
+        return llvm::any_of(load.getReference().getUsers(), [&](mlir::Operation *user) {
+            auto otherRead = mlir::dyn_cast<mlir_ts::LoadOp>(user);
+            return otherRead && otherRead != load && llvm::any_of(otherRead->getUsers(), [&](mlir::Operation *otherRetain) {
+                return mlir::isa<mlir_ts::RetainOp>(otherRetain) &&
+                       reachableAfter(retain, otherRetain, llvm::ArrayRef<mlir::Operation *>{});
+            });
+        });
+    }
+
     bool OwnershipInferencePass::copyForRetain(mlir::Operation *retain)
     {
         // `let x = v`: the local starts from a copy
@@ -2869,11 +2908,12 @@ namespace own_inference
         // A read of a parameter this function owns, or of the one its result borrows, stays what it
         // is: the borrow it returns, or the parameter's own. Stored into an element or a field
         // (`this[t] = this[s]` in a function that returns `this`) it is a copy, as any read is; not
-        // into a local, which may be what is returned.
+        // into a local, which may be what is returned. And given to a merge that is given back here, a text chosen or a
+        // new one that is only read (`print(x); return x;` of an `x: string | number`, #2843).
         auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(taking->getOwner());
         auto intoPlace = storeOp && storeOp.getValue() == taking->get() &&
                          mlir::isa_and_nonnull<mlir_ts::ElementRefOp, mlir_ts::PropertyRefOp>(storeOp.getReference().getDefiningOp());
-        if (borrowsKnownParam(value) &&
+        if (borrowsKnownParam(value) && !isForDroppedMerge(retain) && !isForMergeBeforeGiven(retain) &&
             !(intoPlace && borrowedParam(value) == run.returnsBorrowOf &&
               !llvm::is_contained(ownedParams(getFunction()), run.returnsBorrowOf)))
         {
