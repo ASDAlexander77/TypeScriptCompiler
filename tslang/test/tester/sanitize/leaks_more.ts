@@ -49,7 +49,7 @@ function constructorThrows() { using r = new Boom(true); }
 
 // a number printed into a string field (-mm=own: freed twice)
 function numberField(): string {
-    const o: { v: string }[] = [{ v: 3 }];
+    const o: { v: string }[] = [{ v: <string>3 }];
     return o[0].v;
 }
 
@@ -103,7 +103,7 @@ function firstIsNumber(a: any, ...rest: any[]) { return typeof a == "number" ? 1
 function spreadOverRest(i: number) { let n: number[] = [i]; return firstIsNumber(...n); }
 
 // a number given to a string field of a `const` (-mm=own: the text was given back by nothing)
-function numberName(i: number) { const o: { name: string } = { name: i }; const c: { name: string } = { name: 1 }; return o.name + c.name; }
+function numberName(i: number) { const o: { name: string } = { name: <string>i }; const c: { name: string } = { name: <string>1 }; return o.name + c.name; }
 
 // a closure boxed into `any`, cast back to a function or null and called (-mm=own: the box and the closure were given back by nothing)
 function anyToNullableFunction(i: number) {
