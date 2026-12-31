@@ -3189,10 +3189,19 @@ namespace mlirgen
             return;
         }
 
-        auto runsCode = isa<mlir::CallOpInterface>(op)
-            || isa<mlir_ts::AccessorOp, mlir_ts::ThisAccessorOp, mlir_ts::ThisIndirectAccessorOp, mlir_ts::ThisIndexAccessorOp,
-                   mlir_ts::ThisIndirectIndexAccessorOp, mlir_ts::BoundIndirectAccessorOp, mlir_ts::BoundIndirectIndexAccessorOp,
-                   mlir_ts::SymbolCallInternalOp, mlir_ts::CallInternalOp, mlir_ts::CallHybridInternalOp, mlir_ts::InvokeOp,
+        auto isAccessor = isa<mlir_ts::AccessorOp, mlir_ts::ThisAccessorOp, mlir_ts::ThisIndirectAccessorOp, mlir_ts::ThisIndexAccessorOp,
+                              mlir_ts::ThisIndirectIndexAccessorOp, mlir_ts::BoundIndirectAccessorOp, mlir_ts::BoundIndirectIndexAccessorOp>(op);
+        if (readsPlace)
+        {
+            auto loadOp = dyn_cast<mlir_ts::LoadOp>(op);
+            if (isAccessor || (loadOp && loadOp.getReference().getDefiningOp<mlir_ts::InterfaceSymbolRefOp>()))
+            {
+                op->setAttr(GETTER_PLACE_ATTR, mlir::UnitAttr::get(op->getContext()));
+            }
+        }
+
+        auto runsCode = isa<mlir::CallOpInterface>(op) || isAccessor
+            || isa<mlir_ts::SymbolCallInternalOp, mlir_ts::CallInternalOp, mlir_ts::CallHybridInternalOp, mlir_ts::InvokeOp,
                    mlir_ts::InvokeHybridOp, mlir_ts::YieldReturnValOp>(op)
             || isa<mlir::async::AwaitOp, mlir::async::AwaitAllOp>(op);
         if (runsCode)

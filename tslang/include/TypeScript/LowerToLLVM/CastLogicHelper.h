@@ -887,7 +887,8 @@ class CastLogicHelper
 
         if (auto undefType = dyn_cast<mlir_ts::UndefinedType>(inType))
         {
-            in.getDefiningOp()->emitWarning() << TSLANG_CODE(20003) << "using casting to undefined value";
+            // (the value of `c ? undefined : undefined` is a block's argument: no op made it)
+            emitWarning(in.getDefiningOp() ? in.getDefiningOp()->getLoc() : loc) << TSLANG_CODE(20003) << "using casting to undefined value";
             // the `mlir_ts::UndefOp` this makes is where an owning type is turned into null
             // instead of undef - see UndefOpLowering
             return rewriter.create<mlir_ts::UndefOp>(loc, resType);

@@ -9498,7 +9498,7 @@ set_tests_properties(test-rc-interface-call-owned-result-marked
 
 # -mm=own, phase 0 (docs/superpowers/plans/2026-09-28-own-phase-0.md). Positive programs run
 # under JIT and ahead of time; each owns every block once.
-foreach(own_test own_fresh_string own_record_literal_let_field own_record_returned_local own_counted_list_pop_used_after own_fresh_array own_return_new own_try_local own_print_number own_literals
+foreach(own_test own_param_default_read_by_calls own_fresh_string own_record_literal_let_field own_record_returned_local own_counted_list_pop_used_after own_fresh_array own_return_new own_try_local own_print_number own_literals
                  own_move_const_branch own_move_let own_move_field own_move_return own_move_loop_body
                  own_move_reassign
                  own_literal_reuse own_move_control_flow
@@ -14222,7 +14222,7 @@ foreach(mm gc rc own none)
 endforeach()
 # an object given for an interface with an optional union member (#2832), and one with a default named by a generic (#2831),
 # and a generic class used above a class its body names (#2837)
-foreach(round_test 00tree_changed_in_place 00taken_and_returned 00returned_two_ways_out 00class_default_in_prototype 00list_head_taken 00local_into_literal 00tree_optional_fields 00moved_in_some_arms 00list_step 00function_makes_node 00object_chain_in_array 00swap_through_local 00moved_then_on_some_paths 00object_list_walked 00object_list_by_literal 00object_tree_by_insert 00union_chosen_literal 00text_swapped 00interface_optional_union_given_object 00interface_default_in_generic 00generic_names_later_class 00function_declares_and_reads_later 00any_narrowed_twice 00union_text_or_other 00element_written_by_call 00await_in_branches 00literal_beside_numbers 00integer_list_given_on 00typeof_in_const 00getters_called 00nothing_on_the_right 00undefined_fields_are_keys 00reference_names_later_class 00generic_beside_generic_default 00interface_function_undefined)
+foreach(round_test 00tree_changed_in_place 00taken_and_returned 00returned_two_ways_out 00class_default_in_prototype 00list_head_taken 00local_into_literal 00tree_optional_fields 00moved_in_some_arms 00list_step 00function_makes_node 00object_chain_in_array 00swap_through_local 00moved_then_on_some_paths 00object_list_walked 00object_list_by_literal 00object_tree_by_insert 00union_chosen_literal 00text_swapped 00interface_optional_union_given_object 00interface_default_in_generic 00generic_names_later_class 00function_declares_and_reads_later 00any_narrowed_twice 00union_text_or_other 00element_written_by_call 00await_in_branches 00literal_beside_numbers 00integer_list_given_on 00typeof_in_const 00getters_called 00nothing_on_the_right 00undefined_fields_are_keys 00reference_names_later_class 00generic_beside_generic_default 00interface_function_undefined 00getter_made_unread)
 foreach(mm gc rc own none)
     tslang_add_test(NAME test-jit-${round_test}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${round_test}.ts")
     tslang_add_test(NAME test-compile-${round_test}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${round_test}.ts")

@@ -1,12 +1,16 @@
 # What's new
 
+- `-mm=own`: an object or a list that a parameter's default makes, `f(b = new Box())`, is freed when the function returns, also where `f` gives
+  it to calls that only read it (#2895).
+- `-mm=rc`: what a getter made is freed where nothing reads it, `g.made;` (#2896).
+- `c ? undefined : undefined` given to an optional function compiles: it crashed the compiler (#2897).
 - A getter runs once each time it is read: one whose result nothing used did not run, and one of an interface ran twice in `o.p ||= v` and ran
   where it was only written (#2877).
 - `const k = typeof v; k === "number"` is true of a number, also in a `switch (k)`: the name was compared with tslang's own, `s32` (#2889).
   Tested twice in a generic function it crashed the compiler (#2887).
 - `ready && start();`, `ready || start();` and `x ?? start()` compile where `start` returns nothing, and where the right side throws (#2888).
 - A field of type `T | undefined` that holds `undefined` is a key of its object, for `Object.keys`, `for...in`, `in`, spread and rest; one
-  declared `a?: T` that was not given is none, in a mapped type too (#2886).
+  declared `a?: T` that was not given is none, in a mapped type too. A class's field is a key from the start, `a?: T` too, as in Node (#2886).
 - `Pick` and `Omit` keep the optional members of an interface optional, and `Q["a"]` of one is `T | undefined` (#2890).
 - `const { b, ...rest } = new C()`: the rest has the fields of the class and of its bases, and no `.vtbl` (#2891).
 - `Object.keys` of an interface with a function member works; an `any` can be cast to such an interface, and the cast throws where a function

@@ -1,6 +1,6 @@
 // `for (k in x)` and Object.keys(x) with x of type any: its keys adapter lists the keys at run time
 // (ANY_KEYS_OP_KEYS) - a class object's public fields (its actual class's, base class first; an optional one
-// only while set; no accessor, no method, as JavaScript has them), an object's or a tuple's fields, an
+// not set too, #2886; no accessor, no method, as JavaScript has them), an object's or a tuple's fields, an
 // array's or a string's indices, and none for a number, null or undefined.
 class Base {
     b = 1;
@@ -24,12 +24,12 @@ function keysOf(v: any) {
 }
 
 function main() {
-    assert(keysOf(new C()) == "b,x,", "a class object's fields, base first");
+    assert(keysOf(new C()) == "b,x,o,", "a class object's fields, base first");
     const c = new C();
     c.o = 5;
-    assert(keysOf(c) == "b,x,o,", "an optional field once set");
+    assert(keysOf(c) == "b,x,o,", "an optional field set");
     const asBase: Base = new C();
-    assert(keysOf(asBase) == "b,x,", "the object's actual class");
+    assert(keysOf(asBase) == "b,x,o,", "the object's actual class");
     assert(keysOf({ p: 1, q: "a" }) == "p,q,", "an object literal");
     assert(keysOf([10, 20, 30]) == "0,1,2,", "an array's indices");
     assert(keysOf("hey") == "0,1,2,", "a string's indices");

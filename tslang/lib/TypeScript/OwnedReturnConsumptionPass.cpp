@@ -363,8 +363,8 @@ class OwnedReturnConsumptionPass
             // Assigning through an accessor builds a getter read first and a setter after it
             // (MLIRGen's assignment rebuilds the op with the value to set); the read is left with
             // no use, for the canonicalizer to delete. A release would be a use, and would keep a
-            // call the program never made.
-            if (!hasLiveUse(result))
+            // call the program never made. (Any other read calls its getter, read or not, and gives the result back)
+            if (op->hasAttr(GETTER_PLACE_ATTR) && !hasLiveUse(result))
             {
                 return;
             }
@@ -4942,6 +4942,115 @@ class OwnedReturnConsumptionPass
             }
         });
 
+        MLIRTypeHelper mth(&getContext(), compileOptions);
+        llvm::StringMap<llvm::SmallVector<mlir_ts::FuncOp>> functionsByMember;
+        module.walk([&](mlir_ts::FuncOp funcOp) {
+            auto name = funcOp.getName();
+            functionsByMember[name.substr(name.rfind('.') + 1)].push_back(funcOp);
+        });
+
+        // Does the function only read its parameter - its fields, its length, or given on to one that only reads it? What
+        // is asked again on the way (a method that calls itself) is taken to: every other use of it is looked at, and one that
+        // keeps it makes the whole answer no. So each question starts with none asked.
+        llvm::DenseSet<std::pair<mlir::Operation *, unsigned>> asked;
+        std::function<bool(mlir::Operation *, mlir::Value)> callOnlyReads;
+        std::function<bool(mlir::Value)> onlyRead = [&](mlir::Value value) {
+            return llvm::all_of(value.getUsers(), [&](mlir::Operation *user) {
+                if (auto castOp = mlir::dyn_cast<mlir_ts::CastOp>(user))
+                {
+                    return onlyRead(castOp.getResult());
+                }
+
+                if (auto paramOp = mlir::dyn_cast<mlir_ts::ParamOp>(user))
+                {
+                    return !paramOp.getCaptured().value_or(false) && llvm::all_of(paramOp->getResult(0).getUsers(), [&](mlir::Operation *reader) {
+                        auto loadOp = mlir::dyn_cast<mlir_ts::LoadOp>(reader);
+                        return loadOp && onlyRead(loadOp.getResult());
+                    });
+                }
+
+                return mlir::isa<mlir_ts::PropertyRefOp, mlir_ts::ElementRefOp, mlir_ts::LengthOfOp, mlir_ts::LogicalBinaryOp,
+                                 mlir_ts::StringLengthOp>(user) || callOnlyReads(user, value);
+            });
+        };
+        auto functionOnlyReads = [&](mlir_ts::FuncOp funcOp, unsigned index) {
+            if (!funcOp || funcOp.getBody().empty() || index >= funcOp.getBody().getNumArguments())
+            {
+                return false;
+            }
+
+            return !asked.insert({funcOp.getOperation(), index}).second || onlyRead(funcOp.getBody().getArgument(index));
+        };
+        auto methodOnlyReads = [&](mlir::StringRef name, unsigned index, bool overridden) {
+            if (!overridden)
+            {
+                return functionOnlyReads(module.lookupSymbol<mlir_ts::FuncOp>(name), index);
+            }
+
+            auto found = functionsByMember.find(name.substr(name.rfind('.') + 1));
+            return found != functionsByMember.end() &&
+                   llvm::all_of(found->second, [&](mlir_ts::FuncOp funcOp) { return functionOnlyReads(funcOp, index); });
+        };
+        // a result that may be a part of what was given (`b.name()` that gives its field) lives as long as it: not taken for
+        // a read, as the value would be let go of before
+        auto resultIsItsOwn = [&](mlir::Operation *op) {
+            return op->hasAttr(OWNED_RESULT_ATTR_NAME) ||
+                   llvm::none_of(op->getResultTypes(), [&](mlir::Type type) { return mth.ownsHeapMemory(op->getLoc(), type); });
+        };
+        callOnlyReads = [&](mlir::Operation *user, mlir::Value value) {
+            // `b.len()`: the method and its `this`
+            if (mlir::isa<mlir_ts::ThisSymbolRefOp, mlir_ts::ThisVirtualSymbolRefOp>(user))
+            {
+                return llvm::all_of(user->getUsers(), [&](mlir::Operation *part) {
+                    if (mlir::isa<mlir_ts::GetMethodOp>(part))
+                    {
+                        return true;
+                    }
+
+                    return mlir::isa<mlir_ts::GetThisOp>(part) &&
+                           llvm::all_of(part->getUsers(), [&](mlir::Operation *call) { return callOnlyReads(call, part->getResult(0)); });
+                });
+            }
+
+            if (auto accessorOp = mlir::dyn_cast<mlir_ts::ThisAccessorOp>(user))
+            {
+                return !accessorOp.getSetValue() && accessorOp.getGetAccessor() && resultIsItsOwn(user) &&
+                       methodOnlyReads(*accessorOp.getGetAccessor(), 0, false);
+            }
+
+            auto callOp = mlir::dyn_cast<mlir_ts::CallIndirectOp>(user);
+            if (!callOp || !resultIsItsOwn(user))
+            {
+                return false;
+            }
+
+            auto callee = callOp.getCallee();
+            if (auto getMethodOp = callee.getDefiningOp<mlir_ts::GetMethodOp>())
+            {
+                callee = getMethodOp.getBoundFunc();
+            }
+
+            auto overridden = false;
+            mlir::StringRef name;
+            if (auto symbolRefOp = callee.getDefiningOp<mlir_ts::SymbolRefOp>())
+            {
+                name = symbolRefOp.getIdentifier();
+            }
+            else if (auto thisSymbolRefOp = callee.getDefiningOp<mlir_ts::ThisSymbolRefOp>())
+            {
+                name = thisSymbolRefOp.getIdentifier();
+            }
+            else if (auto virtualSymbolRefOp = callee.getDefiningOp<mlir_ts::ThisVirtualSymbolRefOp>())
+            {
+                name = virtualSymbolRefOp.getIdentifier();
+                overridden = true;
+            }
+
+            return !name.empty() && llvm::all_of(llvm::enumerate(callOp.getArgOperands()), [&](auto operand) {
+                return operand.value() != value || methodOnlyReads(name, operand.index(), overridden);
+            });
+        };
+
         // the new value a region yields, where it is made: at its own `ts.Result`, or in a branch of a conditional
         // there (`p = e ?? mk(1)`: only the branch that makes one stores it, the other yields its borrow)
         std::function<void(mlir::Operation *, unsigned, mlir::Value)> storeNewValue = [&](mlir::Operation *resultOp, unsigned index,
@@ -4960,7 +5069,9 @@ class OwnedReturnConsumptionPass
 
                 // (and a closure, `f = () => a`: its bound function given as the parameter's function type)
                 auto castOp = produced.getDefiningOp<mlir_ts::CastOp>();
+                // (nor of a class as its base, `b: Base = new Derived()`)
                 if (!castOp || !(mlir::isa<mlir_ts::UnionType, mlir_ts::OptionalType>(castOp.getType()) ||
+                                 (mlir::isa<mlir_ts::ClassType>(castOp.getType()) && mlir::isa<mlir_ts::ClassType>(castOp.getIn().getType())) ||
                                  (mlir::isa<mlir_ts::HybridFunctionType>(castOp.getType()) &&
                                   mlir::isa<mlir_ts::BoundFunctionType>(castOp.getIn().getType()))))
                 {
@@ -4973,7 +5084,9 @@ class OwnedReturnConsumptionPass
             auto *producer = produced.getDefiningOp();
             // (a constant array's copy on the heap, `location: [x, y] = [1, 2]`: a new array the default makes, born
             // with no owner - as rc's consumeValueOrDefaultResults takes it. Not stored, it was given back by nothing)
-            if (producer && isConstArrayCopy(producer) && !producer->hasAttr(OWNED_RESULT_ATTR_NAME) && produced.hasOneUse() &&
+            // (a list made there, `xs = [i, 2]`, the same: a parameter's was given back by nothing, #2895)
+            if (producer && (isConstArrayCopy(producer) || mlir::isa<mlir_ts::CreateArrayOp>(producer)) &&
+                !producer->hasAttr(OWNED_RESULT_ATTR_NAME) && produced.hasOneUse() &&
                 producer->getParentRegion() == resultOp->getParentRegion())
             {
                 producer->setAttr(OWNED_RESULT_ATTR_NAME, mlir::UnitAttr::get(&getContext()));
@@ -5108,7 +5221,8 @@ class OwnedReturnConsumptionPass
                             }
 
                             return !mlir::isa<mlir_ts::PropertyRefOp, mlir_ts::ElementRefOp, mlir_ts::LengthOfOp,
-                                              mlir_ts::LogicalBinaryOp, mlir_ts::StringLengthOp>(reader);
+                                              mlir_ts::LogicalBinaryOp, mlir_ts::StringLengthOp>(reader) &&
+                                   (asked.clear(), !callOnlyReads(reader, value));
                         });
                     };
                     return handedOn(readOp.getResult());
@@ -5294,7 +5408,7 @@ class OwnedReturnConsumptionPass
             // a getter to give its result back.
             if (auto loadOp = mlir::dyn_cast<mlir_ts::LoadOp>(op))
             {
-                if (loadOp->use_empty() && loadOp.getReference().getDefiningOp<mlir_ts::InterfaceSymbolRefOp>())
+                if (loadOp->use_empty() && loadOp->hasAttr(GETTER_PLACE_ATTR) && loadOp.getReference().getDefiningOp<mlir_ts::InterfaceSymbolRefOp>())
                 {
                     unread.push_back(op);
                     return;

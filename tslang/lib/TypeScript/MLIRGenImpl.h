@@ -10560,6 +10560,7 @@ class MLIRGenImpl
         // false is less than what the place was, if it still is that: checked where it is read.
         auto readAsNarrowed = [&](bool asNarrowed) {
             MLIRValueGuard<bool> narrowingGuard(readingToNarrow, asNarrowed);
+            MLIRValueGuard<bool> placeGuard(codeRunListener.readsPlace, true);
             return mlirGen(expr, genContext);
         };
         auto result = readAsNarrowed(true);
@@ -16226,7 +16227,7 @@ class MLIRGenImpl
 
     // `h.f` of an interface's function-typed field, read as the interface binds it to its object: the
     // field's InterfaceSymbolRefOp, or null. An optional field (`fn?: () => int`) is bound only when present:
-    // `ts.If(ts.HasValue(v)) { ts.OptionalValue(ts.CreateBoundFunction(this, ts.Value(v))) }`.
+    // `ts.If(it holds a function) { ts.OptionalValue(ts.CreateBoundFunction(this, ts.Value(v))) }`.
     mlir_ts::InterfaceSymbolRefOp interfaceFunctionFieldOf(mlir::Value value)
     {
         if (auto ifOp = value.getDefiningOp<mlir_ts::IfOp>(); ifOp && !ifOp.getThenRegion().empty())
@@ -22076,11 +22077,6 @@ class MLIRGenImpl
                     [&](mlir::Type trueValueType) -> ValueOrLogicalResult {
                         return V(builder.create<mlir_ts::ConstantOp>(location, trueValueType, builder.getBoolAttr(false)));
                     });
-                value = V(mclhGiven.conditionalValue(
-                    V(isFunction), [&]() -> ValueOrLogicalResult { return given; },
-                    [&](mlir::Type trueValueType) -> ValueOrLogicalResult {
-                        return V(builder.create<mlir_ts::OptionalUndefOp>(location, trueValueType));
-                    }));
 
                 // ...read out unchecked under a `!` the compiler wrote where it checked it is there
                 // (UncheckedNonNull): the bound method itself, not one of it and undefined, which -mm=own can't
@@ -22088,15 +22084,18 @@ class MLIRGenImpl
                 if (uncheckedOptionalMember)
                 {
                     // (the optional left for the check that it is there, mlirGen(NonNullExpression))
-                    uncheckedOptionalRead = value;
+                    uncheckedOptionalRead = V(mclhGiven.conditionalValue(
+                        V(isFunction), [&]() -> ValueOrLogicalResult { return given; },
+                        [&](mlir::Type trueValueType) -> ValueOrLogicalResult {
+                            return V(builder.create<mlir_ts::OptionalUndefOp>(location, trueValueType));
+                        }));
                     return bindThis(builder.create<mlir_ts::ValueOp>(location, optionalType.getElementType(), value));
                 }
 
                 auto optionalValue = value;
-                auto hasValue = builder.create<mlir_ts::HasValueOp>(location, getBooleanType(), optionalValue);
                 MLIRCodeLogicHelper mclh(builder, location, compileOptions);
                 auto result = mclh.conditionalValue(
-                    hasValue,
+                    V(isFunction),
                     [&]() -> ValueOrLogicalResult {
                         auto funcValue =
                             builder.create<mlir_ts::ValueOp>(location, optionalType.getElementType(), optionalValue);
@@ -37886,6 +37885,9 @@ class MLIRGenImpl
     struct CodeRunListener : public mlir::OpBuilder::Listener
     {
         size_t &count;
+        // set while a place a test asked about is read again only for its type (addSafeCastStatement): its getter is no part
+        // of the program there, called only if the value read is used (GETTER_PLACE_ATTR)
+        bool readsPlace = false;
         CodeRunListener(size_t &count) : count(count) {}
         void notifyOperationInserted(mlir::Operation *op, mlir::OpBuilder::InsertPoint previous) override;
     };
