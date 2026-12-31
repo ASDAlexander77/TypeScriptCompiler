@@ -828,6 +828,47 @@ namespace own_inference
         return last;
     }
 
+    mlir::Operation *OwnershipInferencePass::clearsAtMove(mlir_ts::VariableOp varOp, mlir_ts::LoadOp load,
+                                                          mlir::Operation *acquire, mlir::Operation *taker)
+    {
+        auto &body = getFunction().getFunctionBody();
+        auto *block = load->getBlock();
+        auto index = -1;
+        if (!varOp || !isOwningVariable(varOp) || isParameterSlot(varOp, index) || borrowsOnly(varOp) ||
+            varOp.getCaptured().value_or(false) || varOp->getParentRegion() != &body || block->getParent() != &body ||
+            taker->getBlock() != block || acquire->getBlock() != block || !load->isBeforeInBlock(taker) ||
+            (isCall(taker) && acquire != taker))
+        {
+            return nullptr;
+        }
+
+        // a read of the local after the move, through the new owner while that holds the value (readsThroughOwner), would
+        // find it empty
+        auto slot = varOp.getResult();
+        auto kills = slotAssignments(slot);
+        kills.push_back(varOp);
+        for (auto *use : slot.getUsers())
+        {
+            if (use != load.getOperation() && !mlir::isa<mlir_ts::ReleaseSlotOp>(use) && !llvm::is_contained(kills, use) &&
+                reachableAfter(taker, use, kills))
+            {
+                return nullptr;
+            }
+        }
+
+        // (a call has taken the value whether it returns or throws: emptied right before it, as in clearsOnUnwind)
+        auto *last = taker->isBeforeInBlock(acquire) ? acquire : taker;
+        for (auto *op = load->getNextNode(); op && op != last; op = op->getNextNode())
+        {
+            if (isCall(op) || op->hasTrait<mlir::OpTrait::IsTerminator>())
+            {
+                return nullptr;
+            }
+        }
+
+        return isCall(taker) ? taker->getPrevNode() : last->hasTrait<mlir::OpTrait::IsTerminator>() ? nullptr : last;
+    }
+
     mlir::Operation *OwnershipInferencePass::clearsAtThrow(mlir_ts::VariableOp varOp, mlir_ts::LoadOp load,
                                                            mlir::Operation *acquire, mlir::Operation *taker)
     {

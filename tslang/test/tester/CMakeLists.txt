@@ -9483,7 +9483,7 @@ foreach(own_test own_fresh_string own_fresh_array own_return_new own_try_local o
                  own_param_markers own_generator_locals own_string_param_assigned own_lends
                  own_immortal_global own_immortal_global_region own_global_loop_store
                  own_literal_moves own_record_literal_given
-                 own_field_chain_let own_interface_getter_read own_read_after_move own_conditional_move
+                 own_field_chain_let own_interface_getter_read own_read_after_move own_conditional_move own_conditional_move_catch own_conditional_move_field_borrow
                  own_interface_facts own_declared_scalar_no_drops
                  own_borrowing_record own_borrowing_record_arg
                  own_reduce own_fresh_call_result own_ternary_outer_loop own_destructure_elements
@@ -10056,7 +10056,7 @@ if(WIN32)
                                   own_err_borrowing_record_kept_param own_err_borrowing_record_let_outlives own_err_record_field_overwritten
                                   own_err_record_literal_let_field own_err_value_record_field_stored own_err_value_record_global
                                   own_err_element_field_moved_replaced
-                                  own_fallback_linked_merge_sort own_err_fallback_lent_results own_err_conditional_move_catch own_err_conditional_move_field_borrow
+                                  own_fallback_linked_merge_sort own_err_fallback_lent_results
                                   own_err_conditional_move_outer own_err_conditional_move_read own_err_conditional_move_read_after_join
                                   own_err_conditional_move_view own_err_read_after_move_after_loop own_err_read_after_move_loop
                                   own_err_fill_in_loop own_err_list_pop_used_after
@@ -11286,8 +11286,6 @@ set(own_error_cases
     "own_err_ternary_loop_returned|:11:23: error: '[^']*' is moved inside a loop but was made outside it"
     "own_err_ternary_loop_captured|:17:31: error: '[^']*' is moved inside a loop but was made outside it"
     "own_err_conditional_move_read_after_join|:18:9: error: '[^']*' is moved here on some paths only"
-    "own_err_conditional_move_field_borrow|:22:9: error: '[^']*' is moved here on some paths only"
-    "own_err_conditional_move_catch|:24:13: error: '[^']*' is moved here on some paths only"
     "own_err_conditional_move_bound_method|:43:9: error: '[^']*' is moved here on some paths only"
     "own_err_conditional_move_view|:43:9: error: '[^']*' is moved here on some paths only"
     "own_err_conditional_move_old_view|:43:9: error: '[^']*' is moved here on some paths only"
@@ -14164,7 +14162,7 @@ foreach(mm gc rc own none)
 endforeach()
 # an object given for an interface with an optional union member (#2832), and one with a default named by a generic (#2831),
 # and a generic class used above a class its body names (#2837)
-foreach(round_test 00object_chain_in_array 00swap_through_local 00moved_then_on_some_paths 00object_list_walked 00object_list_by_literal 00object_tree_by_insert 00union_chosen_literal 00text_swapped 00interface_optional_union_given_object 00interface_default_in_generic 00generic_names_later_class 00function_declares_and_reads_later 00any_narrowed_twice 00union_text_or_other)
+foreach(round_test 00tree_changed_in_place 00moved_in_some_arms 00list_step 00function_makes_node 00object_chain_in_array 00swap_through_local 00moved_then_on_some_paths 00object_list_walked 00object_list_by_literal 00object_tree_by_insert 00union_chosen_literal 00text_swapped 00interface_optional_union_given_object 00interface_default_in_generic 00generic_names_later_class 00function_declares_and_reads_later 00any_narrowed_twice 00union_text_or_other)
 foreach(mm gc rc own none)
     tslang_add_test(NAME test-jit-${round_test}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${round_test}.ts")
     tslang_add_test(NAME test-compile-${round_test}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${round_test}.ts")

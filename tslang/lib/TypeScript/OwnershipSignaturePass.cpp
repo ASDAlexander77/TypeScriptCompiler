@@ -400,6 +400,11 @@ namespace own_signature
         // before the facts: a generator method whose state borrows `this` does not keep it
         findBorrowingStates(module);
         computeFacts();
+        while (findLiteralKeeps())
+        {
+            computeFacts();
+        }
+
         computeDrops();
         computeNoThrow();
         pinAssignedGlobals();
@@ -2855,7 +2860,14 @@ namespace own_signature
 
             if (mlir::isa<mlir_ts::PropertyRefOp, mlir_ts::InterfaceSymbolRefOp>(op))
             {
-                reads.places.insert(placeIdName(op->getResult(0)));
+                auto name = placeIdName(op->getResult(0));
+                reads.places.insert(name);
+                auto refType = mlir::dyn_cast<mlir_ts::RefType>(op->getResult(0).getType());
+                if (!refType || own_facts::ownsHeap(op->getLoc(), refType.getElementType()))
+                {
+                    reads.owners.insert({mlir::StringAttr::get(module.getContext(), name), storageOfObject(op->getOperand(0).getType()),
+                                         refType ? refType.getElementType() : op->getResult(0).getType()});
+                }
             }
 
             // an object read as a whole (`{ ...o }`)
@@ -2867,6 +2879,7 @@ namespace own_signature
                     for (auto &field : fieldsOfStorage(loadOp.getType()))
                     {
                         reads.places.insert(fieldIdName(field.id));
+                        reads.owners.insert({mlir::StringAttr::get(module.getContext(), fieldIdName(field.id)), loadOp.getType(), field.type});
                     }
                 }
             }
@@ -2947,6 +2960,11 @@ namespace own_signature
                 changed |= reads.places.insert(place.getKey()).second;
             }
 
+            for (auto &owner : more.owners)
+            {
+                changed |= reads.owners.insert(owner);
+            }
+
             return changed;
         };
         for (auto changed = true; changed;)
@@ -2968,7 +2986,9 @@ namespace own_signature
 
         for (auto &call : calls)
         {
-            call.op->removeAttr(OWN_READS_OUTSIDE_ATTR_NAME);
+            call.op->removeAttr(OWN_USED_PLACES_ATTR_NAME);
+            call.op->removeAttr(OWN_USED_OWNERS_ATTR_NAME);
+            call.op->removeAttr(OWN_REACHES_OUTSIDE_ATTR_NAME);
             if (!callNeverThrows(call.callees))
             {
                 call.op->removeAttr(OWN_NO_THROW_ATTR_NAME);
@@ -2982,11 +3002,19 @@ namespace own_signature
                 addReads(reads, outside.find(callee)->second);
             }
 
-            if (reads.reachesObjects && !reads.places.empty())
+            llvm::SmallVector<llvm::StringRef> places(reads.places.keys());
+            llvm::sort(places);
+            call.op->setAttr(OWN_USED_PLACES_ATTR_NAME, mlir::Builder(&getContext()).getStrArrayAttr(places));
+            llvm::SmallVector<mlir::Attribute> owners;
+            for (auto &[name, type, fieldType] : reads.owners)
             {
-                llvm::SmallVector<llvm::StringRef> places(reads.places.keys());
-                llvm::sort(places);
-                call.op->setAttr(OWN_READS_OUTSIDE_ATTR_NAME, mlir::Builder(&getContext()).getStrArrayAttr(places));
+                owners.push_back(mlir::ArrayAttr::get(&getContext(), {name, mlir::TypeAttr::get(type), mlir::TypeAttr::get(fieldType)}));
+            }
+
+            call.op->setAttr(OWN_USED_OWNERS_ATTR_NAME, mlir::ArrayAttr::get(&getContext(), owners));
+            if (reads.reachesObjects)
+            {
+                call.op->setAttr(OWN_REACHES_OUTSIDE_ATTR_NAME, mlir::UnitAttr::get(&getContext()));
             }
         }
     }

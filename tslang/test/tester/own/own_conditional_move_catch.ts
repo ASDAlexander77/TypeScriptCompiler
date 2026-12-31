@@ -1,7 +1,6 @@
 // @strict-null false
-// -mm=own rejects: `v` moves into `best` on one path only inside a catch clause. The edge that
-// did not move it is inside the exception handler, where -mm=own places no release of its own
-// (spec 30).
+// `v` moves into `best` on one path only inside a catch clause: it is emptied where it is moved, and its release
+// stays for the path that did not move it (#2862; refused before).
 class V {
     constructor(public x: number) {}
 }
@@ -31,4 +30,5 @@ function test(c: boolean) {
 function main() {
     test(true);
     test(false);
+    print("done.");
 }

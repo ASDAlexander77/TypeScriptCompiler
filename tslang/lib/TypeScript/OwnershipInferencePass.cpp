@@ -1243,6 +1243,23 @@ namespace own_inference
             }
         });
 
+        // an exchange of a field a getter fills would call the getter for a value nothing frees
+        getFunction()->walk([&](mlir_ts::SwapOp swapOp) {
+            for (auto place : swapOp->getOperands())
+            {
+                auto refOp = place.getDefiningOp<mlir_ts::InterfaceSymbolRefOp>();
+                auto fieldAttr = refOp ? mlir::dyn_cast<mlir::StringAttr>(refOp.getIdentifier()) : mlir::StringAttr();
+                auto filler = fieldAttr ? accessorFiller(fieldAttr.getValue()) : llvm::StringRef();
+                if (!filler.empty())
+                {
+                    swapOp.emitError() << TSLANG_CODE(20827) << "'" << fieldAttr.getValue()
+                        << "' is exchanged through an interface, and '" << filler
+                        << "' fills it with a getter, whose new value -mm=own frees only where it is read";
+                    signalPassFailure();
+                }
+            }
+        });
+
         for (auto loadOp : reads)
         {
             if (loadOp->use_empty())
@@ -2372,7 +2389,7 @@ namespace own_inference
                                OWN_NO_DROPS_ATTR_NAME, OWN_DROP_FIELDS_ATTR_NAME, OWN_DROP_FIELD_OWNERS_ATTR_NAME, OWN_DROP_FIELD_CLASSES_ATTR_NAME,
                                OWN_FACTS_LOST_ATTR_NAME,
                                OWN_OVERRIDABLE_CALL_ATTR_NAME, OWN_OVERRIDABLE_VIA_ATTR_NAME, OWN_FILL_ATTR_NAME,
-                               OWN_FRESH_RESULT_ATTR_NAME, OWN_READS_OUTSIDE_ATTR_NAME,
+                               OWN_FRESH_RESULT_ATTR_NAME, OWN_USED_PLACES_ATTR_NAME, OWN_USED_OWNERS_ATTR_NAME, OWN_REACHES_OUTSIDE_ATTR_NAME,
                                OWN_ASSIGNS_CAPTURES_ATTR_NAME,
                                OWN_RESULT_BOUNDED_ATTR_NAME, OWN_STATE_BORROW_ATTR_NAME, OWN_GENERATOR_MAKER_ATTR_NAME,
                                OWN_CAPTURE_BORROW_ATTR_NAME, OWN_BORROWING_ARRAY_ATTR_NAME,
