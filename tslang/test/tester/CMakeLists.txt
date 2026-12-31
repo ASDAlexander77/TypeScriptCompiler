@@ -14085,6 +14085,11 @@ add_test(NAME test-compile-own-closure-given-moved-error
          COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/own_closure_given_moved_error.ts")
 set_tests_properties(test-compile-own-closure-given-moved-error PROPERTIES PASS_REGULAR_EXPRESSION "own_closure_given_moved_error[.]ts:8:38: error: 'cap' is used here after its value was moved"
                                                                           FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed|bound_func")
+# ...a field emptied for a call whose callee reads it through a global (#2865)
+add_test(NAME test-compile-own-field-read-by-global-error
+         COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/own_field_read_by_global_error.ts")
+set_tests_properties(test-compile-own-field-read-by-global-error PROPERTIES PASS_REGULAR_EXPRESSION "own_field_read_by_global_error[.]ts:8:[0-9]+: error: a value that borrows 'l[.]h'"
+                                                                            FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
 # ...a class refused for what it is given: the reason is printed first (#2852)
 add_test(NAME test-compile-own-shared-elements-reason-error
          COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/own_shared_elements_reason_error.ts")
@@ -14159,7 +14164,7 @@ foreach(mm gc rc own none)
 endforeach()
 # an object given for an interface with an optional union member (#2832), and one with a default named by a generic (#2831),
 # and a generic class used above a class its body names (#2837)
-foreach(round_test 00object_tree_by_insert 00union_chosen_literal 00text_swapped 00interface_optional_union_given_object 00interface_default_in_generic 00generic_names_later_class 00function_declares_and_reads_later 00any_narrowed_twice 00union_text_or_other)
+foreach(round_test 00object_chain_in_array 00swap_through_local 00moved_then_on_some_paths 00object_list_walked 00object_list_by_literal 00object_tree_by_insert 00union_chosen_literal 00text_swapped 00interface_optional_union_given_object 00interface_default_in_generic 00generic_names_later_class 00function_declares_and_reads_later 00any_narrowed_twice 00union_text_or_other)
 foreach(mm gc rc own none)
     tslang_add_test(NAME test-jit-${round_test}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${round_test}.ts")
     tslang_add_test(NAME test-compile-${round_test}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${round_test}.ts")

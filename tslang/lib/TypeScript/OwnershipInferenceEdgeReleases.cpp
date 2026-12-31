@@ -141,6 +141,29 @@ namespace own_inference
             return false;
         }
 
+        // the local's other moves, each of another value of it: none may come, before the local is given a value
+        // again, to a release that goes here or to where one is placed - what is released there is that move's to say
+        llvm::SmallVector<mlir::Operation *> decidedHere(erased.begin(), erased.end());
+        for (auto &release : placed)
+        {
+            decidedHere.push_back(release.from->getTerminator());
+        }
+
+        for (auto *join : releasedInto)
+        {
+            decidedHere.push_back(&join->front());
+        }
+
+        llvm::SmallVector<mlir::Operation *> givenAgain(assignments.begin(), assignments.end());
+        givenAgain.push_back(varOp);
+        for (auto *other : otherMoves)
+        {
+            if (llvm::any_of(decidedHere, [&](mlir::Operation *op) { return reachableAfter(other, op, givenAgain); }))
+            {
+                return false;
+            }
+        }
+
         toErase.insert(erased.begin(), erased.end());
         run.edgeReleases.append(placed.begin(), placed.end());
         return true;

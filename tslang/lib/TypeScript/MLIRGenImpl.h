@@ -2019,6 +2019,12 @@ class MLIRGenImpl
             // TODO: we have issue, we can create IfStatement/ForStatment/WhileStatment (etc) which have blocks
             // which will not be removed as it is partially process code
             // so it will not be removed and cause "dirt" in the code which wil cause compile issue
+            if (mlirGenSwapThroughLocal(blockAST->statements, statementIndex, genContext))
+            {
+                skipStatements = 2;
+                continue;
+            }
+
             auto messagesBeforeStatement = genContext.postponedMessages ? genContext.postponedMessages->size() : 0;
             // (the builder can be left before an op the statement made and then erased, as in processStatements, #2839)
             auto insertionPointBefore = builder.saveInsertionPoint();
@@ -17339,6 +17345,172 @@ class MLIRGenImpl
         if (expression == SyntaxKind::PrefixUnaryExpression)
         {
             return readsThroughPlace(expression.as<PrefixUnaryExpression>()->operand, place);
+        }
+
+        return false;
+    }
+
+    // Whether storing into `place` may change which place `expression` names: a member it reads on its way has the name of
+    // the member stored, or it reads an element on its way and an element is stored. (`a.next.next` after `a.next = ...`,
+    // whatever `a` is called there.)
+    bool mayReadThroughPlace(Expression expression, Expression place)
+    {
+        std::function<bool(Expression, bool)> reads = [&](Expression part, bool onTheWay) -> bool {
+            while (part == SyntaxKind::ParenthesizedExpression)
+            {
+                part = part.as<ParenthesizedExpression>()->expression;
+            }
+
+            if (part == SyntaxKind::PropertyAccessExpression)
+            {
+                auto access = part.as<PropertyAccessExpression>();
+                return (onTheWay && place == SyntaxKind::PropertyAccessExpression &&
+                        access->name.as<Identifier>()->escapedText ==
+                            place.as<PropertyAccessExpression>()->name.as<Identifier>()->escapedText) ||
+                       reads(access->expression, true);
+            }
+
+            if (part == SyntaxKind::ElementAccessExpression)
+            {
+                auto access = part.as<ElementAccessExpression>();
+                return (onTheWay && place == SyntaxKind::ElementAccessExpression) || reads(access->expression, true) ||
+                       reads(access->argumentExpression, true);
+            }
+
+            if (part == SyntaxKind::BinaryExpression)
+            {
+                auto binary = part.as<BinaryExpression>();
+                return reads(binary->left, true) || reads(binary->right, true);
+            }
+
+            if (part == SyntaxKind::PrefixUnaryExpression)
+            {
+                return reads(part.as<PrefixUnaryExpression>()->operand, true);
+            }
+
+            return false;
+        };
+
+        return reads(expression, false);
+    }
+
+    // -mm=own: `const t = p; p = q; q = t;` of two elements or fields, `t` named nowhere else in its block, is
+    // `[p, q] = [q, p]`: an exchange (mlirGenSwap). Statement by statement `t` borrows `p`, and a borrow is not stored
+    // (#2859). True when the three statements from `index` on were generated so.
+    bool mlirGenSwapThroughLocal(NodeArray<Statement> &statements, int index, const GenContext &genContext)
+    {
+        if (compileOptions.memoryModel != MemoryModelOwn || index + 2 >= static_cast<int>(statements.size()) ||
+            statements[index] != SyntaxKind::VariableStatement)
+        {
+            return false;
+        }
+
+        auto declarationList = statements[index].as<VariableStatement>()->declarationList;
+        auto flags = declarationList->flags;
+        if (((flags & NodeFlags::Const) != NodeFlags::Const && (flags & NodeFlags::Let) != NodeFlags::Let) ||
+            (flags & NodeFlags::Using) == NodeFlags::Using || declarationList->declarations.size() != 1)
+        {
+            return false;
+        }
+
+        auto declaration = declarationList->declarations.front();
+        if (declaration->name != SyntaxKind::Identifier || !declaration->initializer)
+        {
+            return false;
+        }
+
+        auto assignmentOf = [&](Statement statement) -> BinaryExpression {
+            if (statement != SyntaxKind::ExpressionStatement)
+            {
+                return BinaryExpression();
+            }
+
+            auto expression = statement.as<ExpressionStatement>()->expression;
+            if (expression != SyntaxKind::BinaryExpression ||
+                (SyntaxKind)expression.as<BinaryExpression>()->operatorToken != SyntaxKind::EqualsToken)
+            {
+                return BinaryExpression();
+            }
+
+            return expression.as<BinaryExpression>();
+        };
+        auto over = assignmentOf(statements[index + 1]);
+        auto back = assignmentOf(statements[index + 2]);
+        auto name = declaration->name.as<Identifier>()->escapedText;
+        if (!over || !back || back->right != SyntaxKind::Identifier || back->right.as<Identifier>()->escapedText != name)
+        {
+            return false;
+        }
+
+        auto first = over->left;
+        auto second = back->left;
+        auto isPlace = [](Expression expression) {
+            return expression == SyntaxKind::ElementAccessExpression ||
+                   (expression == SyntaxKind::PropertyAccessExpression &&
+                    expression.as<PropertyAccessExpression>()->name == SyntaxKind::Identifier);
+        };
+        if (!isPlace(first) || !isPlace(second) || !isSamePlaceExpression(declaration->initializer, first) ||
+            !isSamePlaceExpression(over->right, second) || mayReadThroughPlace(second, first))
+        {
+            return false;
+        }
+
+        // (the declaration and the last assignment)
+        auto named = 0;
+        for (auto &statement : statements)
+        {
+            FilterVisitorAST<Identifier> names(SyntaxKind::Identifier, [&](auto identifier) {
+                named += identifier->escapedText == name ? 1 : 0;
+            });
+            names.visit(statement);
+        }
+
+        if (named != 2)
+        {
+            return false;
+        }
+
+        auto location = loc(statements[index]);
+        auto *block = builder.getInsertionBlock();
+        auto *last = block->empty() || builder.getInsertionPoint() == block->begin() ? nullptr : &*std::prev(builder.getInsertionPoint());
+        ValueOrLogicalResult firstValue(mlir::failure());
+        ValueOrLogicalResult secondValue(mlir::failure());
+        {
+            // (an error is the statement's to report)
+            mlir::ScopedDiagnosticHandler quiet(builder.getContext(), [](mlir::Diagnostic &) { return mlir::success(); });
+            firstValue = mlirGen(first, genContext);
+            if (!firstValue.failed_or_no_value())
+            {
+                secondValue = mlirGen(second, genContext);
+            }
+        }
+
+        if (!firstValue.failed_or_no_value() && !secondValue.failed_or_no_value())
+        {
+            auto firstPlace = swappablePlace(V(firstValue));
+            auto secondPlace = swappablePlace(V(secondValue));
+            if (firstPlace && secondPlace && firstPlace.getType() == secondPlace.getType() && isOwningSlot(location, firstPlace) &&
+                (!declaration->type ||
+                 getType(declaration->type, genContext) == mlir::cast<mlir_ts::RefType>(firstPlace.getType()).getElementType()))
+            {
+                builder.create<mlir_ts::SwapOp>(location, firstPlace, secondPlace);
+                return true;
+            }
+        }
+
+        // the reads go: the statements read the places themselves
+        if (builder.getInsertionBlock() == block)
+        {
+            while (builder.getInsertionPoint() != block->begin())
+            {
+                auto *made = &*std::prev(builder.getInsertionPoint());
+                if (made == last || !made->use_empty())
+                {
+                    break;
+                }
+
+                made->erase();
+            }
         }
 
         return false;

@@ -775,6 +775,12 @@ namespace own_inference
         // function today's analysis accepts is decided as it was
         fn = FunctionState();
 
+        // (a function that counts keeps rc's retain of the literal, which gives it an owner of its own)
+        if (!countingMode())
+        {
+            takeFieldsIntoLiterals();
+        }
+
         // --own-fallback=count: what the report sites emit is seen here first. In the dry run it is
         // recorded and swallowed; in the real run an error about a counted value becomes a note of
         // its warning, and any other stays an error. Only this thread's: the pass runs on the
@@ -2366,7 +2372,7 @@ namespace own_inference
                                OWN_NO_DROPS_ATTR_NAME, OWN_DROP_FIELDS_ATTR_NAME, OWN_DROP_FIELD_OWNERS_ATTR_NAME, OWN_DROP_FIELD_CLASSES_ATTR_NAME,
                                OWN_FACTS_LOST_ATTR_NAME,
                                OWN_OVERRIDABLE_CALL_ATTR_NAME, OWN_OVERRIDABLE_VIA_ATTR_NAME, OWN_FILL_ATTR_NAME,
-                               OWN_FRESH_RESULT_ATTR_NAME,
+                               OWN_FRESH_RESULT_ATTR_NAME, OWN_READS_OUTSIDE_ATTR_NAME,
                                OWN_ASSIGNS_CAPTURES_ATTR_NAME,
                                OWN_RESULT_BOUNDED_ATTR_NAME, OWN_STATE_BORROW_ATTR_NAME, OWN_GENERATOR_MAKER_ATTR_NAME,
                                OWN_CAPTURE_BORROW_ATTR_NAME, OWN_BORROWING_ARRAY_ATTR_NAME,

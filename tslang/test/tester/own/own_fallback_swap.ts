@@ -1,6 +1,6 @@
 // -mm=own --own-fallback=count: a swap of two elements through a local, `let t = a[i]; a[i] = a[j];
-// a[j] = t`. Own refuses it (the local is a second owner of what it read); with the flag the
-// elements are counted while they are swapped.
+// a[j] = t`, the local read after it. Own refuses it (the local is a second owner of what it read;
+// not read again, it is an exchange, #2859); with the flag the elements are counted while they are swapped.
 class Node {
     constructor(public v: number, public s: string) {}
 }
@@ -9,6 +9,7 @@ function swap(a: Node[], i: number, j: number) {
     let t = a[i];
     a[i] = a[j];
     a[j] = t;
+    if (t.v < 0) print("bad");
 }
 
 function main() {

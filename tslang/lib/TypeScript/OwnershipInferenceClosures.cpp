@@ -3198,11 +3198,23 @@ namespace own_inference
         auto merged = llvm::any_of(receivers, [&](const SlotReceiver &receiver) { return run.mergedSlotRetains.contains(receiver.retain); });
         if (!merged && (receivers.size() == 1 || takeValuesOfTheirOwn(slot, receivers)))
         {
-            // a move on some paths only is placed when it is the local's one receiver (spec 30)
+            // a move on some paths only is placed beside the other moves of the local, each of a value of its own:
+            // `rows.push(row); row = [];` in a loop, then `if (row.length) rows.push(row);` (spec 30, #2861)
             for (auto &receiver : receivers)
             {
-                decideSlotReceiver(slot, receiver, owner, toErase, receivers.size() == 1);
+                otherMoves.clear();
+                for (auto &other : receivers)
+                {
+                    if (other.retain != receiver.retain)
+                    {
+                        otherMoves.push_back(other.retain);
+                    }
+                }
+
+                decideSlotReceiver(slot, receiver, owner, toErase, true);
             }
+
+            otherMoves.clear();
 
             return;
         }

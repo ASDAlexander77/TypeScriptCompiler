@@ -1485,6 +1485,16 @@ class TakeOutOfFieldOpLowering : public TsLlvmPattern<mlir_ts::TakeOutOfFieldOp>
         {
             auto fieldType = cast<mlir_ts::RefType>(op.getField().getType()).getElementType();
             OwnershipRoutineLogic orl(op, rewriter, getTypeConverter(), tsLlvmContext->compileOptions);
+            if (isa<mlir_ts::ArrayType>(op.getObject().getType()))
+            {
+                // an element, given another value next: whoever else holds the array sees that one
+                rewriter.create<LLVM::StoreOp>(op->getLoc(),
+                                               rewriter.create<LLVM::ZeroOp>(op->getLoc(), getTypeConverter()->convertType(fieldType)),
+                                               transformed.getField());
+                rewriter.eraseOp(op);
+                return mlir::success();
+            }
+
             orl.emitTakeOutOfField(transformed.getObject(), transformed.getField(), fieldType);
         }
 
