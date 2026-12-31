@@ -7378,6 +7378,18 @@ class MLIRGenImpl
         // the array literal an element is in, the variable an initializer is of, the function declaration or the variable
         // a function's body is of
         llvm::DenseMap<const void *, Node> arrayOf, variableOf, functionOf;
+        // the names of fields whose value is used other than by its elements (`f(this.cells)`, `o.cells = xs`, `cells.push(1)`), or
+        // whose elements are (`f(this.rows[1])`) (addListsGiven)
+        llvm::StringSet<> listsGiven, innerListsGiven;
+        // the names of a written `number` or `number[]`, the variables the file declares, and the assignments to an element of a
+        // field's list (mayBeFraction)
+        llvm::StringSet<> numberNames;
+        std::vector<Node> variablesMade;
+        std::vector<std::pair<std::string, Node>> elementsWritten;
+        // `export { C }`: any class of the file may be seen by others
+        bool exportsNames = false;
+        // the function a `return` is of
+        llvm::DenseMap<const void *, Node> returnOf;
         // a value in an object literal: its property, and the literal
         llvm::DenseMap<const void *, std::pair<Node, Node>> propertyOf;
         // the variables, functions and classes of a name, in the order of the file
@@ -7395,6 +7407,11 @@ class MLIRGenImpl
     llvm::DenseMap<const void *, std::shared_ptr<SourceFileUses>> sourceFileUses;
     const SourceFileUses &usesOfSourceFile();
     static void addAsyncNames(Node node, SourceFileUses &uses);
+    static bool isLiteralOfNumbers(ts::ArrayLiteralExpression arrayLiteral);
+    mlir::Type fieldListType(mlir::Type type, PropertyDeclaration field);
+    static void addNumberName(Node name, Node type, SourceFileUses &uses);
+    static bool mayBeFraction(Node value, const SourceFileUses &uses);
+    static void addListsGiven(Node node, llvm::DenseSet<const void *> &onlyElements, SourceFileUses &uses);
     void fieldsAssertedNumbers(ObjectLiteralExpression objectLiteral, llvm::StringSet<> &fields);
 
     // the local or the module's own variable of that name
@@ -10681,6 +10698,8 @@ class MLIRGenImpl
                          const GenContext &genContext);
     mlir::Value unionHoldsAnyOf(mlir::Location location, mlir::Value value, mlir_ts::UnionType unionType, ArrayRef<mlir::Type> members);
     ValueOrLogicalResult holdsNarrowed(mlir::Location location, mlir::Value value, mlir::Type narrowedType, const GenContext &genContext);
+    mlir::LogicalResult mlirGenCheckHolds(mlir::Location location, mlir::Value holds, StringRef name, StringRef message,
+                                          const GenContext &genContext);
     mlir::LogicalResult checkStillNarrowed(mlir::Location location, mlir::Value value, const NarrowedPlaceType &narrowed,
                                            const GenContext &genContext);
 

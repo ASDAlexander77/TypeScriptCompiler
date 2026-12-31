@@ -1,5 +1,13 @@
 # What's new
 
+- A test that narrows a getter, `if (typeof g.u === "string")` or `if (g.b !== null)`, calls it once: it was called once more. `-mm=own` reads a getter
+  of a union through an interface where its value stays there (#2899).
+- A class field that is a list of whole numbers, `cells = [3, 1, 2]`, is a `number[]`, as in TypeScript, where it is given to something, is given a
+  `number`, or the class is exported, has a base class or an interface. It was one of 32-bit integers, copied where a `number[]` is expected: what a
+  function wrote there was lost, and the class did not implement an interface's `cells: number[]` (#2885). One read and written by whole
+  numbers only stays one of integers, which is faster. So is a variable's list returned as a `number[]`, or assigned one, a `number[]` (#2904).
+- `-mm=own`: an `any` cast to a function type is checked, as in the other models: a TypeError where it holds no function (#2898), or one of
+  another type (#2906). It was called as it is.
 - An arrow that captures a local, in an object copied for an interface, `const h = { o: { k: 1, j: 2, run: (a) => a + i } }; const t: T = h.o`, reads
   the local: it read garbage where the interface's fields are numbers. The integer fields of such a literal are numbers, as in one with methods (#2903).
 - `{ run: c ? (a) => a + 1 : undefined }` and `{ run: f }` of a `f?: (a: number) => number`, given for an interface's `run?: (a: number) => number`,

@@ -69,6 +69,8 @@ class OwnedReturnConsumptionPass
         auto module = getOperation();
         MLIRTypeHelper mth(module->getContext(), compileOptions);
 
+        eraseReadsOfPlacesOnly(module);
+
         weakBoundMethodsOnOwnObject(module);
 
         copyEscapingStringViews(module);
@@ -356,15 +358,6 @@ class OwnedReturnConsumptionPass
 
             auto result = op->getResult(0);
             if (!mth.ownsHeapMemory(op->getLoc(), result.getType()))
-            {
-                return;
-            }
-
-            // Assigning through an accessor builds a getter read first and a setter after it
-            // (MLIRGen's assignment rebuilds the op with the value to set); the read is left with
-            // no use, for the canonicalizer to delete. A release would be a use, and would keep a
-            // call the program never made. (Any other read calls its getter, read or not, and gives the result back)
-            if (op->hasAttr(GETTER_PLACE_ATTR) && !hasLiveUse(result))
             {
                 return;
             }
@@ -5402,23 +5395,10 @@ class OwnedReturnConsumptionPass
         });
 
         llvm::SmallVector<mlir::Operation *> discarded;
-        llvm::SmallVector<mlir::Operation *> unread;
         module.walk([&](mlir::Operation *op) {
             if (!op->hasAttr(OWNED_RESULT_ATTR_NAME) || op->hasAttr(OWNED_RESULT_CONSUMED_ATTR_NAME))
             {
                 return;
-            }
-
-            // A read through an interface's field is owned only once it is lowered (InterfaceFieldAccess), so one
-            // nothing uses - what an assignment `i.f = v` leaves of the place it wrote - goes, rather than calling
-            // a getter to give its result back.
-            if (auto loadOp = mlir::dyn_cast<mlir_ts::LoadOp>(op))
-            {
-                if (loadOp->use_empty() && loadOp->hasAttr(GETTER_PLACE_ATTR) && loadOp.getReference().getDefiningOp<mlir_ts::InterfaceSymbolRefOp>())
-                {
-                    unread.push_back(op);
-                    return;
-                }
             }
 
             if (op->getNumResults() != 1 || !mth.ownsHeapMemory(op->getLoc(), op->getResult(0).getType()))
@@ -5437,11 +5417,6 @@ class OwnedReturnConsumptionPass
 
             discarded.push_back(op);
         });
-
-        for (auto *op : unread)
-        {
-            op->erase();
-        }
 
         mlir::OpBuilder builder(&getContext());
         std::set<std::tuple<mlir::Operation *, mlir::Operation *, std::string>> placedAfterFinally;
@@ -6976,6 +6951,29 @@ class OwnedReturnConsumptionPass
         return sawCandidate;
     }
 
+    // The read an assignment or a test that narrows makes of its place (GETTER_PLACE_ATTR), a getter's or an interface's field's,
+    // which the object may give by one: where nothing uses the value, it goes, rather than calling a getter the program does
+    // not call there. (Any other read calls its getter, read or not.) Before anything is released: a release would be a use
+    static void eraseReadsOfPlacesOnly(mlir::ModuleOp module)
+    {
+        llvm::SmallVector<mlir::Operation *> reads;
+        module.walk([&](mlir::Operation *op) {
+            if (op->hasAttr(GETTER_PLACE_ATTR) && (mlir::isa<mlir_ts::LoadOp>(op) || isGetterRead(op)))
+            {
+                reads.push_back(op);
+            }
+        });
+
+        // (one read through another, `i.a.b`: the inner first)
+        for (auto *op : llvm::reverse(reads))
+        {
+            if (!own_facts::hasLiveUse(op->getResult(0)))
+            {
+                own_facts::eraseWithDeadUses(op);
+            }
+        }
+    }
+
     // `h.cc`, `h[i]` through a `get` accessor: the ops that call a getter and have its result.
     static bool isGetterRead(mlir::Operation *op)
     {
@@ -6983,21 +6981,6 @@ class OwnedReturnConsumptionPass
                mlir::isa<mlir_ts::AccessorOp, mlir_ts::ThisAccessorOp, mlir_ts::ThisIndirectAccessorOp,
                          mlir_ts::ThisIndexAccessorOp, mlir_ts::ThisIndirectIndexAccessorOp,
                          mlir_ts::BoundIndirectAccessorOp, mlir_ts::BoundIndirectIndexAccessorOp>(op);
-    }
-
-    // Is anything going to read this value? A use that is itself dead - a `ts.Cast` of it that
-    // nothing reads - is not one: the canonicalizer deletes the pair.
-    static bool hasLiveUse(mlir::Value value)
-    {
-        for (auto *user : value.getUsers())
-        {
-            if (!mlir::isOpTriviallyDead(user))
-            {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     // The getter a getter read calls, by the same rules as calleeNameOf and the two

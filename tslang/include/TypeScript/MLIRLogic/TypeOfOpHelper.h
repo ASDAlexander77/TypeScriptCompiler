@@ -158,7 +158,7 @@ class TypeOfOpHelper
             {
                 if (!isa<mlir_ts::VoidType>(result))
                 {
-                    result.print(os);
+                    typeOfLiterals(result).print(os);
                 }
             }
 
@@ -184,6 +184,19 @@ class TypeOfOpHelper
         }
 
         return false;
+    }
+
+    // `() => b ? 1.5 : 2.5` returns a `1.5 | 2.5`, which is a number and is returned as one
+    static mlir::Type typeOfLiterals(mlir::Type type)
+    {
+        auto baseOf = [](mlir::Type part) {
+            auto literalType = dyn_cast<mlir_ts::LiteralType>(part);
+            return literalType ? literalType.getElementType() : mlir::Type();
+        };
+        auto unionType = dyn_cast<mlir_ts::UnionType>(type);
+        auto base = unionType ? baseOf(unionType.getTypes().front()) : baseOf(type);
+        return base && (!unionType || llvm::all_of(unionType.getTypes(), [&](mlir::Type member) { return baseOf(member) == base; }))
+            ? base : type;
     }
 
     // TYPE_DESCR_LAYOUT of a type's descriptor: an id of a tuple's layout text, or of an interface's

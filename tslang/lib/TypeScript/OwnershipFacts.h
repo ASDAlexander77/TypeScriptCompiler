@@ -8,9 +8,11 @@
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/IR/Dominance.h"
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
@@ -26,6 +28,43 @@ namespace own_facts
 
 namespace mlir_ts = mlir::typescript;
 
+// Is anything going to read this value? A use that is itself dead - a `ts.Cast` of it that
+// nothing reads - is not one: the canonicalizer deletes the pair. Nor is a chain of them: a narrowed place
+// is taken out of its union and that is a `ts.SafeCast`, unread where the program does not name it again (#2899). (--di's
+// record of it only names it to the debugger.)
+inline bool hasLiveUse(mlir::Value value)
+{
+    for (auto *user : value.getUsers())
+    {
+        if ((!mlir::wouldOpBeTriviallyDead(user) && !mlir::isa<mlir_ts::DebugVariableOp>(user)) || llvm::any_of(user->getResults(), hasLiveUse))
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+// Erases a read with no live use, and the dead uses it has.
+inline void eraseWithDeadUses(mlir::Operation *op)
+{
+    llvm::SetVector<mlir::Operation *> dead;
+    dead.insert(op);
+    for (size_t index = 0; index < dead.size(); index++)
+    {
+        dead.insert(dead[index]->user_begin(), dead[index]->user_end());
+    }
+
+    for (auto *deadOp : dead)
+    {
+        deadOp->dropAllReferences();
+    }
+
+    for (auto *deadOp : dead)
+    {
+        deadOp->erase();
+    }
+}
 
 // The facts OwnershipSignaturePass pins on a call it resolved, and on a function whose callers all
 // know them (spec 2.4, 3.2). Absent means rc's convention: every parameter borrowed, the result

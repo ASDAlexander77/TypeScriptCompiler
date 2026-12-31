@@ -8421,13 +8421,14 @@ foreach(truncation_case "global|3:1" "local|5:9" "field|7:9" "base_field|7:9")
                          PROPERTIES PASS_REGULAR_EXPRESSION "${truncation_name}\\.ts:${truncation_position}: warning: a 'number' is stored in (a|the) 's32'( field '[a-z]+')?, so any fraction is dropped"
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
 endforeach()
-# a list or an object of whole numbers changed where it is given: each of the nine places is said (#2883, #2884)
+# a list or an object of whole numbers changed where it is given: each of the eight places is said (#2883, #2884); a class's
+# field is a number[], and says nothing (#2885)
 add_test(NAME test-compile-integer-literal-truncation-list
          COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=none
                  "${PROJECT_SOURCE_DIR}/test/tester/integer-literal-truncation/list.ts"
                  -o "${CMAKE_CURRENT_BINARY_DIR}/integer-literal-truncation-list.obj")
 set_tests_properties(test-compile-integer-literal-truncation-list
-                     PROPERTIES PASS_REGULAR_EXPRESSION "list\\.ts:12:40: warning.*list\\.ts:16:5: warning.*list\\.ts:17:23: warning.*list\\.ts:19:5: warning.*list\\.ts:4:1: warning.*list\\.ts:5:1: warning.*list\\.ts:7:1: warning.*list\\.ts:8:1: warning.*list\\.ts:10:30: warning"
+                     PROPERTIES PASS_REGULAR_EXPRESSION "list\\.ts:16:5: warning.*list\\.ts:17:23: warning.*list\\.ts:19:5: warning.*list\\.ts:4:1: warning.*list\\.ts:5:1: warning.*list\\.ts:7:1: warning.*list\\.ts:8:1: warning.*list\\.ts:10:30: warning"
                                 FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
 add_test(NAME test-compile-integer-literal-truncation-quiet
          COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=none
@@ -9498,7 +9499,7 @@ set_tests_properties(test-rc-interface-call-owned-result-marked
 
 # -mm=own, phase 0 (docs/superpowers/plans/2026-09-28-own-phase-0.md). Positive programs run
 # under JIT and ahead of time; each owns every block once.
-foreach(own_test own_chosen_function_members own_chosen_literals own_param_default_read_by_calls own_fresh_string own_record_literal_let_field own_record_returned_local own_counted_list_pop_used_after own_fresh_array own_return_new own_try_local own_print_number own_literals
+foreach(own_test own_getter_narrowed_once own_any_cast_to_function own_any_function_of_another_type own_field_list_of_numbers own_field_list_kept_integers own_chosen_function_members own_chosen_literals own_param_default_read_by_calls own_fresh_string own_record_literal_let_field own_record_returned_local own_counted_list_pop_used_after own_fresh_array own_return_new own_try_local own_print_number own_literals
                  own_move_const_branch own_move_let own_move_field own_move_return own_move_loop_body
                  own_move_reassign
                  own_literal_reuse own_move_control_flow
@@ -14236,7 +14237,7 @@ foreach(mm gc rc none own)
     tslang_add_test(NAME test-compile-${round_test}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${round_test}.ts")
 endforeach()
 endforeach()
-foreach(round_test 00chosen_function_members 00chosen_literals 00chosen_literals_object_type 00narrowed_in_closure 00texts_and_kinds_widened 00element_written_by_replacing_call)
+foreach(round_test 00getter_narrowed_once 00any_cast_to_function 00field_list_of_numbers 00field_list_kept_integers 00chosen_function_members 00chosen_literals 00chosen_literals_object_type 00narrowed_in_closure 00texts_and_kinds_widened 00element_written_by_replacing_call)
 foreach(mm gc rc none)
     tslang_add_test(NAME test-jit-${round_test}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${round_test}.ts")
     tslang_add_test(NAME test-compile-${round_test}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${round_test}.ts")
@@ -14472,6 +14473,14 @@ add_test(NAME test-rc-generator-captured-method-call-hold
 set_tests_properties(test-rc-generator-captured-method-call-hold
                      PROPERTIES PASS_REGULAR_EXPRESSION "\"ts[.]Retain\"[(]%[0-9]+[)] : [(]!ts[.]class<@K[^\n]*\n *%[0-9]+ = \"ts[.]CallIndirect\""
                                 FAIL_REGULAR_EXPRESSION "[(]!ts[.]ref<!ts[.]tuple<[{]\"k\",!ts[.]class<@K[^\n]*[)] -> !ts[.]ref<!ts[.]class<@K[^\n]*\n *%[0-9]+ = \"ts[.]Load\"[^\n]*\n *\"ts[.]Retain\"|error:|Stack dump")
+
+# a class field's table of indexes stays a list of 32-bit integers: as a number[] it was read three times slower (#2885)
+add_test(NAME test-field-list-kept-integers-ir
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib
+                 "${PROJECT_SOURCE_DIR}/test/tester/tests/00field_list_kept_integers.ts")
+set_tests_properties(test-field-list-kept-integers-ir
+                     PROPERTIES PASS_REGULAR_EXPRESSION "position = 1 : i32}> : [(]!ts[.]class<@Table, [^\n]*-> !ts[.]ref<!ts[.]array<si32>>"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump")
 
 # rc, -mm=own and --own-fallback=count: a generator given a field read and stepped by its for-of (#1420 review)
 foreach(gen_field_arg_mm "-mm=rc" "-mm=own" "-mm=own --own-fallback=count")
