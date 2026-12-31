@@ -2201,6 +2201,23 @@ class MLIRTypeHelper
                             return {emptyFieldInfo, mlir::failure()};
                         }
 
+                        // asked whether the object can stand for the interface as it is: not when an optional member's
+                        // value has to be converted (`d?: string | number` given `{ d: "b" }`), which was taken for an
+                        // absent one here, so no converted copy was made and the member was refused later (#2832)
+                        if (isConditional)
+                        {
+                            llvm::StringMap<std::pair<ts::TypeParameterDOM::TypePtr, mlir::Type>> typeParamsWithArgs;
+                            auto valueType = stripLiteralType(foundField.type);
+                            // (a whole number for `string | number`)
+                            auto unionType = dyn_cast<mlir_ts::UnionType>(fieldType);
+                            if (extendsType(location, valueType, fieldType, typeParamsWithArgs) == ExtendsResult::True
+                                || (unionType && llvm::any_of(unionType.getTypes(), [&](auto item) {
+                                       return canWideTypeWithoutDataLoss(valueType, item); })))
+                            {
+                                return {emptyFieldInfo, mlir::failure()};
+                            }
+                        }
+
                         return {emptyFieldInfo, mlir::success()};
                     }
 

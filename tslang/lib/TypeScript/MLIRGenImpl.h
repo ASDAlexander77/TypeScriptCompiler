@@ -21959,7 +21959,9 @@ class MLIRGenImpl
                                              SmallVector<mlir::Type> &receivers, ArrayRef<mlir::Type> constraints,
                                              const GenContext &genContext);
     mlir::Type constraintOfGenericParameter(mlir::Value funcResult, size_t index, const GenContext &genContext,
-                                            NodeArray<Expression> arguments = undefined);
+                                            NodeArray<Expression> arguments = undefined, mlir::Type *plainType = nullptr);
+    void plainParameterReceivers(mlir::Value funcResult, NodeArray<Expression> arguments,
+                                 SmallVector<mlir::Type> &receivers, const GenContext &genContext);
     void constraintArgumentReceivers(mlir::Value funcResult, NodeArray<Expression> arguments,
                                      SmallVector<mlir::Type> &receivers, const GenContext &genContext);
 
@@ -23789,6 +23791,7 @@ class MLIRGenImpl
         // calculate array context
         SmallVector<ArrayElement> values;
         struct ArrayInfo arrayInfo{};
+        arrayInfo.isRestArguments = true;
 
         // set receiver type
         auto elementReceiverType = operandsProcessingInfo.getReceiverType();
@@ -25650,6 +25653,8 @@ class MLIRGenImpl
 
     struct ArrayInfo
     {
+        // the arguments a rest parameter takes, converted to its element (`console.log(5)` of a `log(...texts: string[])`)
+        bool isRestArguments = false;
         ArrayInfo() : recevierContext(), 
             dataType{TypeData::NotSet},
             isConst{true},
@@ -26450,6 +26455,13 @@ class MLIRGenImpl
         }
 
         auto type = itemValue.getType();
+
+        // `[1, "a"]` for a `[string, number]`: each was converted, as a field of an object literal was (#2833)
+        if (item != SyntaxKind::SpreadElement && recevierContext.receiverElementType && !arrayInfo.isRestArguments
+            && mlir::failed(checkStringNumberAssignment(loc(item), type, mth.stripOptionalType(recevierContext.receiverElementType), genContext)))
+        {
+            return mlir::failure();
+        }
 
         if (item == SyntaxKind::SpreadElement)
         {
@@ -28996,8 +29008,8 @@ class MLIRGenImpl
                 }
             }
 
-            if (!fieldType || untypedParametersInScope(genContext) || genContext.allowPartialResolve
-                || !isStringLiteralMismatch(valueType, fieldType))
+            // ...and `{ d: 5 }` for `d: string`, converted as `<string>5` is (#2833)
+            if (!fieldType || !isStringNumberMismatch(valueType, mth.stripOptionalType(fieldType), genContext))
             {
                 return mlir::success();
             }
@@ -35858,10 +35870,15 @@ class MLIRGenImpl
     auto getClassInfoByFullName(StringRef fullName) -> ClassInfo::TypePtr
     {
         auto classInfo = lookupFullName(fullNameClassesMap, fullName);
-        if (!classInfo && !deferredClassSpecializations.empty())
+        if (!deferredClassSpecializations.empty()
+            && (!classInfo || (!namingClassesOnly && deferredClassSpecializations.contains(fullName))))
         {
             // a specialization made as its type alone (deferClassSpecialization) is made in full when first looked up
-            classInfo = realizeDeferredClassSpecialization(fullName);
+            // (one the discovery pass made has an entry, and is still to be made in the module: namingClassesOnly)
+            if (auto realized = realizeDeferredClassSpecialization(fullName))
+            {
+                classInfo = realized;
+            }
         }
 
         return classInfo;
@@ -38055,6 +38072,15 @@ class MLIRGenImpl
     // there, its members failed, and the next use made it again: "redefinition of symbol named
     // 'ObjectDictionary<!ts.string>.get'" (#2006).
     bool predeclaringCachedImports = false;
+
+    // set while an interface of the default library's sources is declared: a generic class its members name is a type only
+    // there, made when it is first used. Made there, it named what the library declares further on, was left half made
+    // with no error, and no program compiled (`data?: Uint8Array`, #2812); and every program had it, used or not.
+    // ...and while a generic interface is made in the prototype of a generic function (instantiateSpecializedInterfaceType)
+    bool namingClassesOnly = false;
+    // the specializations made in full, and where: the module, the pass (an entry in fullNameClassesMap may be the
+    // discovery pass's)
+    llvm::StringMap<std::pair<mlir::Operation *, Stages>> classSpecializationsMade;
 
     mlir_ts::ClassType deferClassSpecialization(mlir::Location location, GenericClassInfo::TypePtr genericClassInfo,
                                                 const GenContext &genericTypeGenContext);

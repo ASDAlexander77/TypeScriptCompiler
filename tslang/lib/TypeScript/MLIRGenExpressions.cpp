@@ -9534,6 +9534,7 @@ namespace mlirgen
             inferObjectLiteralArgumentReceivers(location, funcResult, callExpression->arguments, argumentReceivers,
                                                 constraintReceivers, genContext);
             functionArgumentsTypeLiterals(funcResult, callExpression->arguments, argumentReceivers, genContext);
+            plainParameterReceivers(funcResult, callExpression->arguments, argumentReceivers, genContext);
         }
 
         // `fs.push(() => i)`, `fs.unshift(...)` of a `(() => number)[]`: a function written as the item takes its
@@ -9844,7 +9845,7 @@ namespace mlirgen
     // n: number }>(m: M)`), or no type: `index` is the parameter's place among the declared ones. One that names another
     // type parameter (`M extends { c: (x: T) => void }`) has the type the call's other `arguments` give it (#1515).
     mlir::Type MLIRGenImpl::constraintOfGenericParameter(mlir::Value funcResult, size_t index, const GenContext &genContext,
-                                                         NodeArray<Expression> arguments)
+                                                         NodeArray<Expression> arguments, mlir::Type *plainType)
     {
         // a function, or a method of a class
         StringRef funcName;
@@ -9882,6 +9883,13 @@ namespace mlirgen
                                      : mlir_ts::NamedGenericType();
         if (!genericType)
         {
+            // no type parameter in it (plainParameterReceivers)
+            if (plainType)
+            {
+                *plainType = paramType && !mth.isGenericType(paramType) ? paramType : mlir::Type();
+                return mlir::Type();
+            }
+
             // T deeper in the parameter's type (`props: Readonly<T>`): that type, of T's constraint (#1590)
             auto hasConstraint = llvm::any_of(info->typeParams, [](auto &typeParam) { return typeParam->hasConstraint(); });
             if (!paramType || !hasConstraint || !mth.isGenericType(paramType) || mth.isAnyFunctionType(paramType)
@@ -10024,6 +10032,32 @@ namespace mlirgen
             }
         }
     }
+
+    // A parameter of a generic function whose type names no type parameter (`options: Options`): a literal is made for that
+    // type, as where the function is not generic. On its own `[{ mode: "a" }, { mode: 1 }]` was an array of two shapes no
+    // `Options[]` takes, and `{ mode: "a" }` one to be copied (#2832)
+    void MLIRGenImpl::plainParameterReceivers(mlir::Value funcResult, NodeArray<Expression> arguments,
+                                              SmallVector<mlir::Type> &receivers, const GenContext &genContext)
+    {
+        for (auto [index, argument] : enumerate(arguments))
+        {
+            auto literal = stripParentheses(argument);
+            if ((index < receivers.size() && receivers[index])
+                || (literal != SyntaxKind::ObjectLiteralExpression && literal != SyntaxKind::ArrayLiteralExpression))
+            {
+                continue;
+            }
+
+            mlir::Type plainType;
+            constraintOfGenericParameter(funcResult, index, genContext, arguments, &plainType);
+            if (plainType)
+            {
+                receivers.resize(std::max(receivers.size(), static_cast<size_t>(arguments.size())));
+                receivers[index] = plainType;
+            }
+        }
+    }
+
     // A generic call with such a literal for an argument: `foo({ read: () => s, write: value => s = value })` for
     // `foo<T>(x: Computed<T>)`. The members' parameters are of T, which the rest of the call gives - the other
     // arguments, and the literal's other members. Inferred from their types first (no code is made), the

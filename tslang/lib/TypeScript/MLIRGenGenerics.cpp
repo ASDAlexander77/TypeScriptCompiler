@@ -2753,6 +2753,7 @@ namespace mlirgen
 
             auto ownLayout = suspendValueLayoutFrames();
             classInstantiationsInProgress.push_back(genericClassInfo.get());
+            classSpecializationsMade[getSpecializedClassName(genericClassInfo, genericTypeGenContext)] = {theModule.getOperation(), stage};
             auto res = std::get<0>(mlirGen(genericClassInfo->classDeclaration, genericTypeGenContext));
             classInstantiationsInProgress.pop_back();
             if (mlir::failed(res))
@@ -2873,6 +2874,7 @@ namespace mlirgen
 
             auto ownLayout = suspendValueLayoutFrames();
             classInstantiationsInProgress.push_back(genericClassInfo.get());
+            classSpecializationsMade[getSpecializedClassName(genericClassInfo, genericTypeGenContext)] = {theModule.getOperation(), stage};
             auto res = std::get<0>(mlirGen(genericClassInfo->classDeclaration, genericTypeGenContext));
             classInstantiationsInProgress.pop_back();
             count--;
@@ -2898,14 +2900,22 @@ namespace mlirgen
                                                              GenericClassInfo::TypePtr genericClassInfo,
                                                              const GenContext &genericTypeGenContext)
     {
-        if (!predeclaringCachedImports && !llvm::is_contained(classInstantiationsInProgress, genericClassInfo.get()))
+        if (!predeclaringCachedImports && !namingClassesOnly && !llvm::is_contained(classInstantiationsInProgress, genericClassInfo.get()))
         {
             return mlir_ts::ClassType();
         }
 
         auto name = getSpecializedClassName(genericClassInfo, genericTypeGenContext);
         // made already, or being made; or the deferred one being made in full now
-        if (fullNameClassesMap.lookup(name) || name == realizingClassSpecialization)
+        auto isMade = !!fullNameClassesMap.lookup(name);
+        if (isMade && namingClassesOnly)
+        {
+            auto made = classSpecializationsMade.find(name);
+            isMade = made != classSpecializationsMade.end()
+                && made->second == std::pair<mlir::Operation *, Stages>(theModule.getOperation(), stage);
+        }
+
+        if (isMade || name == realizingClassSpecialization)
         {
             return mlir_ts::ClassType();
         }
@@ -2981,6 +2991,8 @@ namespace mlirgen
 
         auto namePtr = StringRef(fullName).copy(stringAllocator);
         MLIRValueGuard<StringRef> realizingGuard(realizingClassSpecialization, namePtr);
+        MLIRValueGuard<bool> namingClassesGuard(namingClassesOnly);
+        namingClassesOnly = false;
         MLIRValueGuard<int> nestedGuard(nestedClassRealizations, nestedClassRealizations + 1);
         mlir::OpBuilder::InsertionGuard insertionGuard(builder);
         GenContext genContext{};
@@ -3424,6 +3436,34 @@ namespace mlirgen
                             : genericTypeGenContext.typeAliasMap) llvm::dbgs()
                        << " name: " << typeAlias.getKey() << " type: " << typeAlias.getValue();
                        llvm::dbgs() << "\n";);
+
+            // the type parameters of the generic function whose prototype names it are not its own: `interface P<T = number>
+            // { a?: Arr<string> }` in `function f<T>(p?: P)` was made with an `Arr<T>`, for good (#2831). A class it names is
+            // a type only there: what a prototype makes is not the module's
+            MLIRValueGuard<bool> namingClassesGuard(namingClassesOnly);
+            auto inFunction = false;
+            for (auto around = genericInterfaceInfo->elementNamespace; around && !inFunction; around = around->parentNamespace)
+            {
+                inFunction = around->isFunctionNamespace;
+            }
+
+            if (hasAnyNamedGenericType != IsGeneric::True && !inFunction)
+            {
+                SmallVector<std::string> ofPrototype;
+                for (auto &alias : genericTypeGenContext.typeAliasMap)
+                {
+                    if (isa_and_nonnull<mlir_ts::NamedGenericType>(alias.getValue()))
+                    {
+                        ofPrototype.push_back(alias.getKey().str());
+                    }
+                }
+
+                for (auto &name : ofPrototype)
+                {
+                    genericTypeGenContext.typeAliasMap.erase(name);
+                    namingClassesOnly = true;
+                }
+            }
 
             if (auto deferredType = deferInterfaceSpecialization(location, genericInterfaceInfo, genericTypeGenContext))
             {
