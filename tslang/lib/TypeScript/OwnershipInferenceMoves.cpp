@@ -2431,6 +2431,15 @@ namespace own_inference
                     continue;
                 }
 
+                // ...or the local is moved on several paths and not on another (`if (a) r.push(c); else if (b)
+                // q.push(c);`, #2862): it is emptied where it is moved, and its releases stay, which free what is
+                // still in it
+                if (auto *after = placeReleases ? clearsAtMove(varOp, load, acquire, taker) : nullptr)
+                {
+                    clearAfter = after;
+                    continue;
+                }
+
                 reportMovedOnSomePaths(taker, use, name, placeReleases ? joinedUse : nullptr);
                 return false;
             }

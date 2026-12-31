@@ -1347,8 +1347,8 @@ class OwnershipSignaturePass : public mlir::PassWrapper<OwnershipSignaturePass, 
     {
         bool reachesObjects = false;
         llvm::StringSet<> places;
-        // the fields that may hold an object, with the type of the object each is in
-        llvm::SetVector<std::pair<mlir::StringAttr, mlir::Type>> owners;
+        // the fields that may hold an object: the name, the type of the object it is in, the field's type
+        llvm::SetVector<std::tuple<mlir::StringAttr, mlir::Type, mlir::Type>> owners;
     };
 
     static OutsideReads outsideReadsOf(mlir::ModuleOp module, mlir_ts::FuncOp funcOp);

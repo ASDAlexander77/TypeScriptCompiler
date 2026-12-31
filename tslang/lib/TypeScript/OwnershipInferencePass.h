@@ -1873,6 +1873,13 @@ class OwnershipInferencePass
                                     mlir::Operation *taker, mlir::Operation *release,
                                     const llvm::SmallPtrSet<mlir::Block *, 8> &handler);
 
+    // The move out of the local `varOp` at `taker` leaves it empty, so that its releases can stay for the paths that did
+    // not move it: where no place on the edges answers for them all, as several moves on several paths (#2862). The op to
+    // put the clear after, or null: a parameter, a captured or borrowing local, one read again after the move, or a move that
+    // could unwind part-way.
+    mlir::Operation *clearsAtMove(mlir_ts::VariableOp varOp, mlir_ts::LoadOp load, mlir::Operation *acquire,
+                                  mlir::Operation *taker);
+
     // The move out of `varOp` is a `throw` (`catch (x) { e = x; } ... throw e;`, a YieldingFinally's `throw E`), and a
     // release of it - the scope's, at the end of the function or on an unwind leg - is reached past it as well as on paths
     // that did not move the value: a `catch` around the throw goes on to it. Nothing comes back from a throw, so the

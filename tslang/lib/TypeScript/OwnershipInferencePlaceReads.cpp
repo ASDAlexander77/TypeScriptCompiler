@@ -1884,6 +1884,25 @@ namespace own_inference
                 return false;
             }
 
+            // the borrow itself given to a callee that only goes down from it (`invert(node.left)` of a function that
+            // exchanges the two sides of what it is given, #2863): it may free what is under the object, never the object.
+            // (not with the counting fallback, under which two places may hold one object)
+            if (read && read->getNumResults() == 1 && !countsFallback && placeReadOf(read->getResult(0)) &&
+                (!borrowed || rootOf(borrowed) == read->getResult(0)) && callReachesDownOnly(drop))
+            {
+                auto args = callArgs(drop);
+                auto given = false;
+                if (llvm::all_of(args, [&](mlir::Value arg) {
+                        auto isBorrow = rootOf(arg) == read->getResult(0);
+                        given |= isBorrow;
+                        return isBorrow || holdsNoBlock(arg) || callReachesNothingBy(drop, arg) ||
+                               !typeMayHold(module, arg.getType(), read->getResult(0).getType());
+                    }) && given)
+                {
+                    return false;
+                }
+            }
+
             // --own-fallback=count: a root a closure captures - a local this function made, which plain own moves into a
             // closure that escapes and never reads again, is counted and shared with it here. Any call may run the closure
             // (kept anywhere: `k12.run()` calling a `Shared` field), and it may free what is under the root: no summary of

@@ -12,6 +12,8 @@
 - A function that declares a class, a function or an object with methods of its own can read a static field of a class
   declared further down in the file, or ask `instanceof` of one: it was an error, "redefinition of symbol", or crashed the
   compiler (#2839).
+- `-mm=own`: a recursive function may change the tree it walks (`[t.l, t.r] = [t.r, t.l]; invert(t.l); invert(t.r);`), and two fields of an object type can be exchanged (#2863).
+- `-mm=own`: a local moved in several arms of an `if` or a `switch` and not in another compiles, after a loop that refills it too (#2862).
 - `-mm=own`: `this.h = this.h?.next`, `this.h = this.h ? this.h.next : null`, `this.h = this.h?.next ?? null` and `this.h = this.h && this.h.next` compile, and the same of a local that owns its list: `while (h) h = h.next` (#2866).
 - `-mm=own`: a function that returns a literal of its parameter, `function cons(v, next) { return { v, next }; }`, may be given what its result replaces: `list = cons(v, list)`, `l.head = cons(v, l.head)`, also through another function, an arrow function or a method (#2858).
 - `-mm=own`: a method may be given a field its result replaces and `this` with it: `this.root = this.insert(this.root, v)`, `t.left = this.insert(t.left, v)`. Refused where the method uses a field of `this` that holds an object (#2858).

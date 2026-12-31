@@ -17157,7 +17157,8 @@ class MLIRGenImpl
 
     // The element or field a target names, when it is one a store writes as is: not a local, a
     // global or a captured variable, whose slot the ownership inference follows by its stores, nor
-    // an interface's optional field, whose store sets a flag.
+    // an interface's optional field, whose store sets a flag. An interface's other field under -mm=own
+    // only (#2863), which refuses one that a getter fills (OwnershipInferencePass::releaseCellReads).
     mlir::Value swappablePlace(mlir::Value targetValue)
     {
         auto loadOp = targetValue.getDefiningOp<mlir_ts::LoadOp>();
@@ -17167,8 +17168,13 @@ class MLIRGenImpl
         }
 
         auto reference = loadOp.getReference();
+        auto interfaceRefOp = reference.getDefiningOp<mlir_ts::InterfaceSymbolRefOp>();
+        auto isPlainInterfaceField = compileOptions.memoryModel == MemoryModelOwn && interfaceRefOp &&
+                                     !interfaceRefOp.getOptional().value_or(false) &&
+                                     !isa<mlir_ts::FunctionType, mlir_ts::OptionalType>(loadOp.getType());
         if (!isa<mlir_ts::RefType>(reference.getType()) ||
-            !isa_and_nonnull<mlir_ts::ElementRefOp, mlir_ts::PropertyRefOp>(reference.getDefiningOp()))
+            (!isPlainInterfaceField &&
+             !isa_and_nonnull<mlir_ts::ElementRefOp, mlir_ts::PropertyRefOp>(reference.getDefiningOp())))
         {
             return mlir::Value();
         }

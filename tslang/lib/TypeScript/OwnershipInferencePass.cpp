@@ -1243,6 +1243,23 @@ namespace own_inference
             }
         });
 
+        // an exchange of a field a getter fills would call the getter for a value nothing frees
+        getFunction()->walk([&](mlir_ts::SwapOp swapOp) {
+            for (auto place : swapOp->getOperands())
+            {
+                auto refOp = place.getDefiningOp<mlir_ts::InterfaceSymbolRefOp>();
+                auto fieldAttr = refOp ? mlir::dyn_cast<mlir::StringAttr>(refOp.getIdentifier()) : mlir::StringAttr();
+                auto filler = fieldAttr ? accessorFiller(fieldAttr.getValue()) : llvm::StringRef();
+                if (!filler.empty())
+                {
+                    swapOp.emitError() << TSLANG_CODE(20827) << "'" << fieldAttr.getValue()
+                        << "' is exchanged through an interface, and '" << filler
+                        << "' fills it with a getter, whose new value -mm=own frees only where it is read";
+                    signalPassFailure();
+                }
+            }
+        });
+
         for (auto loadOp : reads)
         {
             if (loadOp->use_empty())

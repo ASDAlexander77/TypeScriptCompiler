@@ -2865,7 +2865,8 @@ namespace own_signature
                 auto refType = mlir::dyn_cast<mlir_ts::RefType>(op->getResult(0).getType());
                 if (!refType || own_facts::ownsHeap(op->getLoc(), refType.getElementType()))
                 {
-                    reads.owners.insert({mlir::StringAttr::get(module.getContext(), name), storageOfObject(op->getOperand(0).getType())});
+                    reads.owners.insert({mlir::StringAttr::get(module.getContext(), name), storageOfObject(op->getOperand(0).getType()),
+                                         refType ? refType.getElementType() : op->getResult(0).getType()});
                 }
             }
 
@@ -2878,7 +2879,7 @@ namespace own_signature
                     for (auto &field : fieldsOfStorage(loadOp.getType()))
                     {
                         reads.places.insert(fieldIdName(field.id));
-                        reads.owners.insert({mlir::StringAttr::get(module.getContext(), fieldIdName(field.id)), loadOp.getType()});
+                        reads.owners.insert({mlir::StringAttr::get(module.getContext(), fieldIdName(field.id)), loadOp.getType(), field.type});
                     }
                 }
             }
@@ -3005,9 +3006,9 @@ namespace own_signature
             llvm::sort(places);
             call.op->setAttr(OWN_USED_PLACES_ATTR_NAME, mlir::Builder(&getContext()).getStrArrayAttr(places));
             llvm::SmallVector<mlir::Attribute> owners;
-            for (auto &[name, type] : reads.owners)
+            for (auto &[name, type, fieldType] : reads.owners)
             {
-                owners.push_back(mlir::ArrayAttr::get(&getContext(), {name, mlir::TypeAttr::get(type)}));
+                owners.push_back(mlir::ArrayAttr::get(&getContext(), {name, mlir::TypeAttr::get(type), mlir::TypeAttr::get(fieldType)}));
             }
 
             call.op->setAttr(OWN_USED_OWNERS_ATTR_NAME, mlir::ArrayAttr::get(&getContext(), owners));

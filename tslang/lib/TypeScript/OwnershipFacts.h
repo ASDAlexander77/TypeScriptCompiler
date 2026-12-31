@@ -84,7 +84,7 @@ namespace mlir_ts = mlir::typescript;
 #define OWN_USED_PLACES_ATTR_NAME "__own_used_places"
 // On a ts.TakeOutOfField of an interface's optional field: the object may be without it, and its place is then null
 #define OWN_FIELD_MAY_BE_MISSING_ATTR_NAME "__own_field_may_be_missing"
-// Beside it, for each used field that may hold an object: [its name, the type of the object it is in].
+// Beside it, for each used field that may hold an object: [its name, the type of the object it is in, the field's type].
 #define OWN_USED_OWNERS_ATTR_NAME "__own_used_owners"
 // Beside them: one of those functions reaches objects by another way than its arguments - a global, captured variables. A
 // place it uses may be read there, so it is not emptied for the call (#2865).
@@ -388,6 +388,60 @@ inline bool callReachesNothingBy(mlir::Operation *call, mlir::Value arg)
                return name.empty() || (mlir::isa<mlir_ts::ClassStorageType>(owner)
                                            ? storageHolds(owner, storage) || storageHolds(storage, owner)
                                            : storageHasField(storage, name));
+           });
+}
+
+// Is an object in a place of this type owned by the place alone: a class's, an object type's, an array of them? Not a
+// handle (Shared, WeakRef), a function, `any`.
+inline bool isOwnedByPlaceAlone(mlir::Type type, llvm::SmallPtrSetImpl<mlir::Type> &seen)
+{
+    // (a type that names itself: `type Json = number | Json[]`)
+    if (!seen.insert(type).second)
+    {
+        return true;
+    }
+
+    if (auto unionType = mlir::dyn_cast<mlir_ts::UnionType>(type))
+    {
+        return llvm::all_of(unionType.getTypes(), [&](mlir::Type member) { return isOwnedByPlaceAlone(member, seen); });
+    }
+
+    if (auto optionalType = mlir::dyn_cast<mlir_ts::OptionalType>(type))
+    {
+        return isOwnedByPlaceAlone(optionalType.getElementType(), seen);
+    }
+
+    if (auto arrayType = mlir::dyn_cast<mlir_ts::ArrayType>(type))
+    {
+        return isOwnedByPlaceAlone(arrayType.getElementType(), seen);
+    }
+
+    return mlir::isa<mlir_ts::ClassType, mlir_ts::InterfaceType, mlir_ts::ObjectType, mlir_ts::StringType, mlir_ts::NumberType,
+                     mlir_ts::BooleanType, mlir_ts::CharType, mlir_ts::EnumType, mlir_ts::LiteralType, mlir_ts::NullType,
+                     mlir_ts::UndefinedType, mlir::IntegerType, mlir::FloatType, mlir::IndexType>(type);
+}
+
+// Does the callee reach what is under its arguments only, each step down by a place that alone owns what it holds? It then
+// never comes to the place an argument is itself in: the owner is above it, and what is owned makes a tree.
+inline bool callReachesDownOnly(mlir::Operation *call)
+{
+    auto owners = call->getAttrOfType<mlir::ArrayAttr>(OWN_USED_OWNERS_ATTR_NAME);
+    auto module = call->getParentOfType<mlir::ModuleOp>();
+    if (!owners || !module || call->hasAttr(OWN_REACHES_OUTSIDE_ATTR_NAME))
+    {
+        return false;
+    }
+
+    auto backReferences = module->getAttrOfType<mlir::ArrayAttr>(OWN_BACK_REFERENCE_FIELDS_ATTR_NAME);
+    auto borrowing = module->getAttrOfType<mlir::ArrayAttr>(OWN_BORROWING_FIELDS_ATTR_NAME);
+    return (!backReferences || backReferences.empty()) && llvm::all_of(owners.getAsRange<mlir::ArrayAttr>(), [&](mlir::ArrayAttr used) {
+               auto owner = mlir::cast<mlir::TypeAttr>(used[1]).getValue();
+               llvm::SmallPtrSet<mlir::Type, 8> seen;
+               return isOwnedByPlaceAlone(mlir::cast<mlir::TypeAttr>(used[2]).getValue(), seen) &&
+                      (!borrowing || llvm::none_of(borrowing.getAsRange<mlir::ArrayAttr>(), [&](mlir::ArrayAttr entry) {
+                          auto typeAttr = mlir::dyn_cast<mlir::TypeAttr>(entry[0]);
+                          return !typeAttr || storageOfObject(typeAttr.getValue()) == owner;
+                      }));
            });
 }
 
@@ -1242,6 +1296,10 @@ inline int64_t swappedPosition(mlir::Value place)
     if (auto propertyRefOp = place.getDefiningOp<mlir_ts::PropertyRefOp>())
     {
         position = propertyRefOp.getPosition();
+    }
+    else if (isInterfaceField(place))
+    {
+        position = OWN_INTERFACE_FIELD_POSITION;
     }
 
     return position;
