@@ -3077,23 +3077,31 @@ namespace mlirgen
         }
     }
 
-    // --check-reads, or what the file the code is written in says of itself: `// @check-reads true` or `false`. A generic's
-    // code is its own file's, wherever it is instantiated (SourceFileScope).
-    bool MLIRGenImpl::checksReads()
+    // `// @check-reads true` or `false` at the file's top; nullopt: it says nothing
+    std::optional<bool> MLIRGenImpl::checkReadsOfFile(ts::SourceFile file)
     {
-        if (sourceFile)
+        if (!file)
         {
-            auto pragma = sourceFile->pragmas.find(S("check-reads"));
-            if (pragma != sourceFile->pragmas.end() && !pragma->second.empty())
-            {
-                // (with no value, true; any other is the parser's error)
-                auto &arguments = pragma->second.front();
-                auto option = arguments.find(S("option"));
-                return option == arguments.end() || option->second._arg.value != S("false");
-            }
+            return std::nullopt;
         }
 
-        return compileOptions.checkReads;
+        auto pragma = file->pragmas.find(S("check-reads"));
+        if (pragma == file->pragmas.end() || pragma->second.empty())
+        {
+            return std::nullopt;
+        }
+
+        // (with no value, true; any other is the parser's error)
+        auto &arguments = pragma->second.front();
+        auto option = arguments.find(S("option"));
+        return option == arguments.end() || option->second._arg.value != S("false");
+    }
+
+    // --check-reads, or what the file the code is written in says of itself. A generic's code is its own file's, wherever
+    // it is instantiated (SourceFileScope).
+    bool MLIRGenImpl::checksReads()
+    {
+        return checkReadsOfFile(sourceFile).value_or(compileOptions.checkReads);
     }
 
     // --check-reads: `a[i] ?? d`, `a[i]?.x`, `a[i]?.()` ask whether the element is there, so one outside the array is undefined, as

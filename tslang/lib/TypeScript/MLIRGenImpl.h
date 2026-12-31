@@ -8588,7 +8588,7 @@ class MLIRGenImpl
 
         newGenericFunctionPtr->thisType = genContext.thisType;
         newGenericFunctionPtr->thisClassType = genContext.thisClassType;
-        newGenericFunctionPtr->sourceFile = sourceFile;
+        newGenericFunctionPtr->sourceFile = sourceFileOf(functionLikeDeclarationBaseAST);
         newGenericFunctionPtr->fileName = mainSourceFileName;
         newGenericFunctionPtr->declaredInFunction =
             (genContext.funcOp && genContext.funcOp != genContext.rootStatementsFuncOp) || !lexicalFuncOps.empty();
@@ -10424,6 +10424,7 @@ class MLIRGenImpl
     void markTested(Expression expr, TestedAs as = TestedAs::Any);
     bool runsCode(Node node);
     void markTestedCondition(Expression condition);
+    std::optional<bool> checkReadsOfFile(ts::SourceFile file);
     bool checksReads();
     void markElementAsked(Expression expr);
     ValueOrLogicalResult mlirGenElementRead(ElementAccessExpression elementAccessExpression, mlir::Value object, mlir::Value index,
@@ -36856,6 +36857,14 @@ class MLIRGenImpl
     }
 
     // is the node one of a helper's source, not of the program's
+    // the text a node was parsed from: not the file being generated for a module's exported generic, declared from the text
+    // its object keeps (`__decls_generic_`)
+    ts::SourceFile sourceFileOf(TextRange node)
+    {
+        auto helper = helperNodeSources.find(static_cast<const void *>(node.operator->()));
+        return helper != helperNodeSources.end() ? helper->second.second : sourceFile;
+    }
+
     bool isNodeOfHelper(TextRange node)
     {
         return helperNodeSources.contains(static_cast<const void *>(node.operator->()));

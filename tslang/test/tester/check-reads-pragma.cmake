@@ -56,22 +56,40 @@ foreach(main main_on main_off main_plain)
         set(jit "${TSLANG}" --emit=jit ${common} "--shared-libs=${RUNTIME}")
         check("${label} jit" ${main} "${option}" ${jit} "${sources}/${main}.ts")
         check("${label} jit, from the cache" ${main} "${option}" ${jit} "${sources}/${main}.ts")
+        # the main file alone compiled again: what it imports is declared from the objects, their generics' code with it
+        file(APPEND "${sources}/${main}.ts" "// changed\n")
+        check("${label} jit, the main file changed" ${main} "${option}" ${jit} "${sources}/${main}.ts")
         check("${label} jit, one module" ${main} "${option}" ${jit} --jit-cache=false "${sources}/${main}.ts")
         check("${label} jit --opt" ${main} "${option}" ${jit} --opt --opt_level=3 "${sources}/${main}.ts")
 
         # (gc's needs the collector's library: what an exe is linked with is not this test's)
         if(NOT MM STREQUAL "gc")
-            execute_process(COMMAND "${TSLANG}" --emit=exe ${common} ${exe_opt} "--llvm-lib-path=${LLVM_LIB}" "--tslang-lib-path=${TSLANG_LIB}"
-                                    "${sources}/${main}.ts" "-o=${WORK_DIR}/${main}${option}.exe"
-                OUTPUT_VARIABLE out ERROR_VARIABLE err RESULT_VARIABLE status)
-            if(NOT status EQUAL 0)
-                set(failures "${failures}\n${label}: --emit=exe: exit ${status}: ${out}${err}")
-            else()
-                check("${label} exe" ${main} "${option}" "${WORK_DIR}/${main}${option}.exe")
-            endif()
+            foreach(jobs 1 4)
+                set(exe "${WORK_DIR}/${main}${option}-${jobs}.exe")
+                execute_process(COMMAND "${TSLANG}" --emit=exe --jobs=${jobs} ${common} ${exe_opt} "--llvm-lib-path=${LLVM_LIB}"
+                                        "--tslang-lib-path=${TSLANG_LIB}" "${sources}/${main}.ts" "-o=${exe}"
+                    OUTPUT_VARIABLE out ERROR_VARIABLE err RESULT_VARIABLE status)
+                if(NOT status EQUAL 0)
+                    set(failures "${failures}\n${label}: --emit=exe --jobs=${jobs}: exit ${status}: ${out}${err}")
+                else()
+                    check("${label} exe, --jobs=${jobs}" ${main} "${option}" "${exe}")
+                endif()
+            endforeach()
         endif()
     endforeach()
 endforeach()
+
+# an imported file's comment changed: the program, whose object holds the generics' code, is compiled again
+execute_process(COMMAND "${TSLANG}" --emit=jit --no-default-lib -mm=${MM} "--shared-libs=${RUNTIME}" "${sources}/main_plain.ts"
+    OUTPUT_VARIABLE out ERROR_VARIABLE err)
+file(READ "${sources}/on.ts" text)
+string(REPLACE "@check-reads true" "@check-reads false" text "${text}")
+file(WRITE "${sources}/on.ts" "${text}")
+execute_process(COMMAND "${TSLANG}" --emit=jit --no-default-lib -mm=${MM} "--shared-libs=${RUNTIME}" "${sources}/main_plain.ts"
+    OUTPUT_VARIABLE out ERROR_VARIABLE err RESULT_VARIABLE status)
+if(NOT status EQUAL 0 OR NOT out MATCHES "on 0 0 0 0")
+    set(failures "${failures}\nthe imported file's comment changed: exit ${status}: ${out}${err}")
+endif()
 
 if(NOT failures STREQUAL "")
     message(FATAL_ERROR "-mm=${MM}:${failures}")
