@@ -2206,6 +2206,9 @@ namespace own_inference
         return nullptr;
     }
 
+    // Is `ref` a field of a class object, of an object type's or one an interface always has (objectFieldOf, below)?
+    static bool isObjectField(mlir::Value ref);
+
     bool OwnershipInferencePass::checkPlaceRead(mlir::Operation *read, llvm::SetVector<mlir::Operation *> &toErase)
     {
         auto loadOp = mlir::dyn_cast<mlir_ts::LoadOp>(read);
@@ -2784,7 +2787,7 @@ namespace own_inference
         // or an element of what the `let` holds, overwritten (`c.next = n` at the end of a list), is
         // then under the value read too, and frees nothing above it: an owner is never under what it
         // owns.
-        // a place whose value is its object's own: an element of an array, or a field of a class
+        // a place whose value is its object's own: an element of an array, or a field of an
         // object that is no back-reference and borrows nothing. What is read out of one is under
         // the object, never above it
         auto owningPlace = [&](mlir::Operation *placeOp) {
@@ -2793,9 +2796,10 @@ namespace own_inference
                 return true;
             }
 
-            auto propertyRefOp = mlir::dyn_cast_or_null<mlir_ts::PropertyRefOp>(placeOp);
-            return propertyRefOp && mlir::isa<mlir_ts::ClassType>(propertyRefOp->getOperand(0).getType()) &&
-                   !isBackReferenceField(propertyRefOp.getResult()) && !isBorrowingField(propertyRefOp.getResult());
+            // (`while (p.next) { ... p.next = p.next.next; ... p = p.next; }` of a class or of an object type)
+            return mlir::isa_and_nonnull<mlir_ts::PropertyRefOp, mlir_ts::InterfaceSymbolRefOp>(placeOp) &&
+                   isObjectField(placeOp->getResult(0)) && !isBackReferenceField(placeOp->getResult(0)) &&
+                   !isBorrowingField(placeOp->getResult(0));
         };
         // is `value` the value read (or, with `underLet`, what the local holds), or read out of it
         // through such places; `letRead` is then that read of the local
@@ -2853,7 +2857,7 @@ namespace own_inference
         auto frees = [&](mlir::Operation *drop) {
             auto releaseSlotOp = mlir::dyn_cast<mlir_ts::ReleaseSlotOp>(drop);
             auto *placeOp = releaseSlotOp ? releaseSlotOp.getSlot().getDefiningOp() : nullptr;
-            if (!mlir::isa_and_nonnull<mlir_ts::PropertyRefOp, mlir_ts::ElementRefOp>(placeOp))
+            if (!mlir::isa_and_nonnull<mlir_ts::PropertyRefOp, mlir_ts::InterfaceSymbolRefOp, mlir_ts::ElementRefOp>(placeOp))
             {
                 return true;
             }
@@ -3461,9 +3465,15 @@ namespace own_inference
             return {propertyRefOp.getObjectRef(), static_cast<int64_t>(propertyRefOp.getPosition())};
         }
 
-        // (not one the object may be without: its place is then none)
+        // (not one the object may be without: its place is then none; nor one that may be a class's back-reference, which
+        // cannot be told through the interface)
+        auto mayBeBackReference = [&]() {
+            auto module = ref.getDefiningOp()->getParentOfType<mlir::ModuleOp>();
+            auto entries = module ? module->getAttrOfType<mlir::ArrayAttr>(OWN_BACK_REFERENCE_FIELDS_ATTR_NAME) : mlir::ArrayAttr();
+            return entries && !entries.empty();
+        };
         if (auto interfaceRefOp = ref.getDefiningOp<mlir_ts::InterfaceSymbolRefOp>();
-            interfaceRefOp && isInterfaceField(ref) && !interfaceRefOp.getOptional().value_or(false))
+            interfaceRefOp && isInterfaceField(ref) && !interfaceRefOp.getOptional().value_or(false) && !mayBeBackReference())
         {
             return {interfaceRefOp.getInterfaceVal(), static_cast<int64_t>(interfaceRefOp.getIndex())};
         }
@@ -3558,6 +3568,11 @@ namespace own_inference
             mlir::OpBuilder builder(refill);
             takeOutOfField(builder, refill->getLoc(), loadOp.getReference());
         }
+    }
+
+    static bool isObjectField(mlir::Value ref)
+    {
+        return static_cast<bool>(objectFieldOf(ref));
     }
 
     void OwnershipInferencePass::takeOutOfField(mlir::OpBuilder &builder, mlir::Location location, mlir::Value field)
