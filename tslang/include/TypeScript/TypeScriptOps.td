@@ -1817,7 +1817,11 @@ class TypeScript_BinaryOpArgsBase<string mnemonic, list<Trait> traits = []> :
   );
 }
 
-def TypeScript_ArithmeticBinaryOp : TypeScript_BinaryOpArgsBase<"ArithmeticBinary", [Pure]> {
+// Not Pure: `a + b` of texts makes a new one (getEffects), of numbers it has no effect
+def TypeScript_ArithmeticBinaryOp : TypeScript_BinaryOpArgsBase<"ArithmeticBinary", [
+    AlwaysSpeculatable,
+    DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
+]> {
   let description = [{
     ```mlir
     %2 = ts.arithmetic_binary 1, %0, %1 : f32

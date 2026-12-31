@@ -901,6 +901,23 @@ void mlir_ts::CastOp::getEffects(SmallVectorImpl<SideEffects::EffectInstance<Mem
 }
 
 //===----------------------------------------------------------------------===//
+// ArithmeticBinaryOp
+//===----------------------------------------------------------------------===//
+
+// `a + b` of texts, not yet a StringConcatOp (an operand is a literal's cast, or a union of literals), makes a new text. With no
+// effect told, two of the same operands were merged into one, and -mm=rc read and freed the text the first statement had
+// released: `take(r + "a" + sep()); take(r + "a" + sep())` (#2917)
+void mlir_ts::ArithmeticBinaryOp::getEffects(SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &effects)
+{
+    if (isa<mlir_ts::StringType, mlir_ts::AnyType>(getResult().getType()))
+    {
+        auto result = cast<OpResult>(getResult());
+        effects.emplace_back(MemoryEffects::Allocate::get(), result);
+        effects.emplace_back(MemoryEffects::Write::get(), result);
+    }
+}
+
+//===----------------------------------------------------------------------===//
 // BoxOp
 //===----------------------------------------------------------------------===//
 

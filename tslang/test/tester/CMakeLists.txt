@@ -9514,7 +9514,7 @@ set_tests_properties(test-rc-interface-call-owned-result-marked
 
 # -mm=own, phase 0 (docs/superpowers/plans/2026-09-28-own-phase-0.md). Positive programs run
 # under JIT and ahead of time; each owns every block once.
-foreach(own_test own_getter_narrowed_once own_any_cast_to_function own_any_function_of_another_type own_field_list_of_numbers own_field_list_kept_integers own_list_assigned_unwritten_result own_object_of_integers_replaced own_number_storage_chosen own_integer_parameter_given own_chosen_function_members own_chosen_literals own_param_default_read_by_calls own_fresh_string own_record_literal_let_field own_record_returned_local own_counted_list_pop_used_after own_fresh_array own_return_new own_try_local own_print_number own_literals
+foreach(own_test own_same_text_twice own_getter_narrowed_once own_any_cast_to_function own_any_function_of_another_type own_field_list_of_numbers own_field_list_kept_integers own_list_assigned_unwritten_result own_object_of_integers_replaced own_number_storage_chosen own_integer_parameter_given own_chosen_function_members own_chosen_literals own_param_default_read_by_calls own_fresh_string own_record_literal_let_field own_record_returned_local own_counted_list_pop_used_after own_fresh_array own_return_new own_try_local own_print_number own_literals
                  own_move_const_branch own_move_let own_move_field own_move_return own_move_loop_body
                  own_move_reassign
                  own_literal_reuse own_move_control_flow

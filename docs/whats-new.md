@@ -5,6 +5,8 @@
   was dropped, with a warning (20552, 20553) or with none. What goes in chooses the type now; what only whole numbers go into stays a 32-bit integer.
   An exported declaration that its own file's text leaves an integer refuses a `number`, with an error (20904): write the type there. A parameter
   that is an integer, `a: int` or `a = 1`, stays one: a `number` given for it is made an integer, with a warning now (20905) (#2911).
+- The same text made twice of the same parts, `take(root + "a" + sep()); take(root + "a" + sep())`, is two texts under `-mm=rc`: they were merged into one,
+  read and freed after its release (#2917).
 - An object of whole numbers replaced by one with fractions keeps them: `let o = { n: 1 }; o = { n: 0.5 }` gave 0, as did `best = e` in a loop over a
   list, `c[0] = { n: 0.5 }`, and a class field `pos = { x: 0, y: 0 }` replaced, or changed by a function it is given to. Its fields are
   `number`s there, as in TypeScript; an object no `number` is found for stays one of 32-bit integers (#2909).
