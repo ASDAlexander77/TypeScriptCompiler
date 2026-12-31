@@ -5115,7 +5115,8 @@ class MLIRGenImpl
             type = literalType.getElementType();
         }
 
-        return type.isSignedInteger(32) || isa<mlir::IndexType>(type);
+        // (64 bits: a length on a 32-bit target, `let t = 5000000000`)
+        return type.isSignedInteger(32) || type.isSignedInteger(64) || isa<mlir::IndexType>(type);
     }
 
     // Is the class field this reference addresses one whose type was inferred from an integer literal,
