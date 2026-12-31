@@ -2900,6 +2900,12 @@ namespace mlirgen
     mlir::Type MLIRGenImpl::noteUnfinishedClassSpecialization(mlir::Location location, GenericClassInfo::TypePtr genericClassInfo,
                                                               const GenContext &genericTypeGenContext)
     {
+        // (one declared in a function is made there: out of it the function's locals its body reads are not known)
+        if (genericClassInfo->declaredInFunction)
+        {
+            return mlir::Type();
+        }
+
         SmallVector<mlir::Type> typeArguments;
         for (auto &typeParam : genericClassInfo->typeParams)
         {

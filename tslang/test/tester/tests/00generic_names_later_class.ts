@@ -43,6 +43,16 @@ function bodies(): string {
     return `${a.get()} ${a.isBase(new Later())} ${a.isBase(1)} ${a.size(new Later())} ${a.cast(new Later())} ${a.typed(true)} ${a.typed(false)} ${a.text(new Later())} ${a.text(5)} ${r.made()} ${r.four()}`;
 }
 
+// a generic class of a function is finished there, with the function's own names
+function inFunction(): int {
+    class Local<T> {
+        ask(a: any): int { return a instanceof Later ? Later.made : 0; }
+    }
+
+    const l = new Local<u8>();
+    return l.ask(new Later()) * 10 + l.ask(1);
+}
+
 class LaterBase { b: int = 2; }
 
 class Later extends LaterBase {
@@ -56,6 +66,7 @@ function main() {
     assert(fields() == 111, "named by a field, an optional field, an array and an interface");
     assert(new Parameter().m(new Asks<s16>(new Later())) == 1, "named by a parameter");
     assert(new Child<number>(new Later()).get() == 1, "named by a base class");
+    assert(inFunction() == 30, "a generic class declared in a function");
     print(bodies());
     assert(bodies() == "0 true false 3 1 true false later x 3 4", "what the bodies say of it");
     print("done.");
