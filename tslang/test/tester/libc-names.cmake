@@ -3,14 +3,13 @@
 # on every platform, so that such a test does not first fail in the Linux debug job.
 set(names "read|write|open|close|free|malloc|calloc|realloc|mmap|munmap|signal|sigaction|time|access|getpid|getenv|memcpy|memset|strlen|exit|abort")
 # (run by the JIT only: it is about these names. A generic function is no clash, its symbol names its types; and an
-# error test is never linked)
-set(allowed 00libc_names.ts)
+# error test is never linked. No IN_LIST: CMake 3 refuses it in a script that sets no policy)
 
 file(GLOB programs "${TESTS_DIR}/tests/*.ts" "${TESTS_DIR}/defaultlib/*.ts")
 set(found "")
 foreach(program ${programs})
     get_filename_component(name "${program}" NAME)
-    if(name IN_LIST allowed OR name MATCHES "_error[.]ts$")
+    if(name STREQUAL "00libc_names.ts" OR name MATCHES "_error[.]ts$")
         continue()
     endif()
 
