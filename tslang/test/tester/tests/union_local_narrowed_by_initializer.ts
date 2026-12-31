@@ -47,7 +47,7 @@ function written(c: boolean) {
     assert(q == "g", "after a closure");
 }
 
-function read() {
+function readBack() {
     // read by a closure, assigned more than once before it
     let q: number | string = "s";
     q = 1;
@@ -73,7 +73,7 @@ function main() {
     declared();
     written(true);
     written(false);
-    read();
+    readBack();
     nullish(true);
     nullish(false);
     print("done.");

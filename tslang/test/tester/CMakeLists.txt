@@ -7614,6 +7614,10 @@ foreach(ownership_shard RANGE ${ownership_last})
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/verify-ownership.cmake")
 endforeach()
 
+# No test program names a function as libc does (libc-names.cmake)
+add_test(NAME test-programs-no-libc-names
+         COMMAND ${CMAKE_COMMAND} "-DTESTS_DIR=${CMAKE_CURRENT_SOURCE_DIR}" -P "${CMAKE_CURRENT_SOURCE_DIR}/libc-names.cmake")
+
 # Programs that reference what only another object defines: compiled to an object, which must succeed.
 foreach(obj_only_test declared_generic_call declare_var_module_code)
     add_test(NAME test-compile-obj-only-${obj_only_test}

@@ -55,7 +55,7 @@ function widened() {
     assert(o.f === 3);
 }
 
-function read() {
+function readBack() {
     print(lit(1), lit(2), litNested(2), litBool(1), litBool(9));
     const r = madeBool(1);
     print(r);
@@ -105,7 +105,7 @@ function given(n: number) {
 
 function main() {
     widened();
-    read();
+    readBack();
     tested();
     given(1);
     given(7);
