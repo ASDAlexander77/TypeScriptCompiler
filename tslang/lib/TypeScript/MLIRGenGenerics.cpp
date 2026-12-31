@@ -2903,14 +2903,14 @@ namespace mlirgen
         SmallVector<mlir::Type> typeArguments;
         for (auto &typeParam : genericClassInfo->typeParams)
         {
-            auto found = genericTypeGenContext.typeParamsWithArgs.find(typeParam->getName());
-            if (found == genericTypeGenContext.typeParamsWithArgs.end() || !std::get<1>(found->getValue())
-                || mth.isGenericType(std::get<1>(found->getValue())))
+            // (as its name does: `Response` with its default u8 in the prototype of `fetch<T = u8>` is a `Response<T>`, a type only)
+            auto typeArgument = getResolveTypeParameter(typeParam->getName(), false, genericTypeGenContext);
+            if (!typeArgument || mth.isGenericType(typeArgument))
             {
                 return mlir::Type();
             }
 
-            typeArguments.push_back(std::get<1>(found->getValue()));
+            typeArguments.push_back(typeArgument);
         }
 
         auto name = getSpecializedClassName(genericClassInfo, genericTypeGenContext);
