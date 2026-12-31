@@ -1,5 +1,7 @@
 # What's new
 
+- An assignment to `[o.x, o.y]` calls no getter of what it only writes, and those it reads once each: `[o.x, o.y] = [o.y, o.x]` called each getter
+  three times (#2920).
 - A `const`, `let` or caught error of an inner block hides the function, class, enum or namespace of its name, and only in its block:
   `function f() {} { const f = 5; print(f); }` read the function, and after `class A {} { const A = 5; }` a function's `new A()` did not
   compile. A destructured name, `const { f } = o`, and a generic function's name given to a call do so too (#2915).

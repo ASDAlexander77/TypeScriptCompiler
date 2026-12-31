@@ -17670,6 +17670,67 @@ class MLIRGenImpl
         return false;
     }
 
+    // What is generated from here on, to see what an expression comes to (its type, the place it names): what is not used
+    // then has to go again. A read left behind is no dead one when it calls a getter (#2920).
+    struct ProbeMark
+    {
+        mlir::Block *block;
+        mlir::Operation *last;
+    };
+
+    ProbeMark markProbe()
+    {
+        auto *block = builder.getInsertionBlock();
+        return {block, builder.getInsertionPoint() == block->begin() ? nullptr : &*std::prev(builder.getInsertionPoint())};
+    }
+
+    SmallVector<mlir::Operation *> madeSince(const ProbeMark &mark)
+    {
+        SmallVector<mlir::Operation *> made;
+        if (builder.getInsertionBlock() == mark.block)
+        {
+            auto from = mark.last ? std::next(mark.last->getIterator()) : mark.block->begin();
+            for (auto it = from; it != builder.getInsertionPoint(); ++it)
+            {
+                made.push_back(&*it);
+            }
+        }
+
+        return made;
+    }
+
+    void eraseProbed(ArrayRef<mlir::Operation *> made)
+    {
+        for (auto *op : llvm::reverse(made))
+        {
+            if (op->use_empty())
+            {
+                op->erase();
+            }
+        }
+    }
+
+    // a getter on the way to a place (`this.items[0]`), which each read and each write of the place calls
+    static bool callsOnTheWay(ArrayRef<mlir::Operation *> made)
+    {
+        return llvm::any_of(made, [](mlir::Operation *op) {
+            return op->walk([](mlir::Operation *inner) {
+                return isa<mlir_ts::CallOp, mlir_ts::CallIndirectOp, mlir_ts::SymbolCallInternalOp, mlir_ts::CallInternalOp,
+                           mlir_ts::CallHybridInternalOp, mlir_ts::AccessorOp, mlir_ts::ThisAccessorOp, mlir_ts::ThisIndirectAccessorOp, mlir_ts::ThisIndexAccessorOp, mlir_ts::ThisIndirectIndexAccessorOp, mlir_ts::BoundIndirectAccessorOp, mlir_ts::BoundIndirectIndexAccessorOp>(inner)
+                           ? mlir::WalkResult::interrupt()
+                           : mlir::WalkResult::advance();
+            }).wasInterrupted();
+        });
+    }
+
+    // An exchange names each of its two places once, where the assignment reads and writes them: with a getter on the way
+    // that is half of its calls. Under -mm=own what a place owns can only be exchanged.
+    bool exchangeSkipsCalls(mlir::Location location, mlir::Value place, ArrayRef<mlir::Operation *> made)
+    {
+        return callsOnTheWay(made) &&
+               !(compileOptions.memoryModel == MemoryModelOwn && isOwningSlot(location, place));
+    }
+
     // The element or field a target names, when it is one a store writes as is: not a local, a
     // global or a captured variable, whose slot the ownership inference follows by its stores, nor
     // an interface's optional field, whose store sets a flag. An interface's other field under -mm=own
@@ -17765,13 +17826,28 @@ class MLIRGenImpl
             return mlir::success();
         }
 
+        auto mark = markProbe();
         auto first = mlirGen(targets[0], genContext);
         EXIT_IF_FAILED_OR_NO_VALUE(first)
         auto second = mlirGen(targets[1], genContext);
         EXIT_IF_FAILED_OR_NO_VALUE(second)
 
+        auto probed = madeSince(mark);
+        // otherwise the assignment reads the places itself
+        auto unread = llvm::make_scope_exit([&]() {
+            if (!swapped)
+            {
+                eraseProbed(probed);
+            }
+        });
+
         auto firstPlace = swappablePlace(V(first));
         auto secondPlace = swappablePlace(V(second));
+        if ((firstPlace || secondPlace) && exchangeSkipsCalls(location, firstPlace ? firstPlace : secondPlace, probed))
+        {
+            return mlir::success();
+        }
+
         if (!firstPlace && !secondPlace)
         {
             // two locals: `[a, b] = [b, a]` (#1455, USER RULING) is an exchange as two places' is, two loads and two
@@ -17793,7 +17869,6 @@ class MLIRGenImpl
                 swapped = true;
             }
 
-            // otherwise the reads are dead: the assignment reads the places again
             return mlir::success();
         }
 
@@ -17818,13 +17893,11 @@ class MLIRGenImpl
                 swapped = true;
             }
 
-            // otherwise the reads are dead: the assignment reads the places again
             return mlir::success();
         }
 
         if (firstPlace.getType() != secondPlace.getType())
         {
-            // the reads are dead: the assignment reads the places again
             return mlir::success();
         }
 
@@ -17993,8 +18066,7 @@ class MLIRGenImpl
         }
 
         auto location = loc(statements[index]);
-        auto *block = builder.getInsertionBlock();
-        auto *last = block->empty() || builder.getInsertionPoint() == block->begin() ? nullptr : &*std::prev(builder.getInsertionPoint());
+        auto mark = markProbe();
         ValueOrLogicalResult firstValue(mlir::failure());
         ValueOrLogicalResult secondValue(mlir::failure());
         {
@@ -18020,21 +18092,8 @@ class MLIRGenImpl
             }
         }
 
-        // the reads go: the statements read the places themselves
-        if (builder.getInsertionBlock() == block)
-        {
-            while (builder.getInsertionPoint() != block->begin())
-            {
-                auto *made = &*std::prev(builder.getInsertionPoint());
-                if (made == last || !made->use_empty())
-                {
-                    break;
-                }
-
-                made->erase();
-            }
-        }
-
+        // the statements read the places themselves
+        eraseProbed(madeSince(mark));
         return false;
     }
 
@@ -18084,19 +18143,43 @@ class MLIRGenImpl
             }
         }
 
-        // the targets' types (their reads are dead: each is named again where it is stored)
+        // the targets' types and places: each is named again where it is stored, and what no exchange uses goes
         SmallVector<mlir::Value> targetValues;
+        SmallVector<SmallVector<mlir::Operation *>> probed;
+        SmallVector<bool> exchanged(count, false);
+        auto eraseUnused = [&]() {
+            for (size_t index = probed.size(); index-- > 0;)
+            {
+                if (!exchanged[index])
+                {
+                    eraseProbed(probed[index]);
+                }
+            }
+
+            probed.clear();
+        };
+        auto unread = llvm::make_scope_exit([&]() {
+            if (!stored)
+            {
+                exchanged.assign(count, false);
+            }
+
+            eraseUnused();
+        });
         auto owning = false;
         for (auto target : targets)
         {
+            auto mark = markProbe();
             auto result = mlirGen(target, genContext);
             EXIT_IF_FAILED_OR_NO_VALUE(result)
             targetValues.push_back(V(result));
+            probed.push_back(madeSince(mark));
             owning |= mth.ownsHeapMemory(location, V(result).getType());
         }
 
         if (!owning)
         {
+            eraseUnused();
             SmallVector<mlir::Value> values;
             for (auto source : sources)
             {
@@ -18176,7 +18259,9 @@ class MLIRGenImpl
             auto rightLocal = rightPlace ? mlir::Value() : swappableLocal(targetValues[right]);
             auto leftSlot = leftPlace ? leftPlace : leftLocal;
             auto rightSlot = rightPlace ? rightPlace : rightLocal;
-            if (!leftSlot || !rightSlot || leftSlot.getType() != rightSlot.getType())
+            if (!leftSlot || !rightSlot || leftSlot.getType() != rightSlot.getType() ||
+                (leftPlace && exchangeSkipsCalls(location, leftPlace, probed[left])) ||
+                (rightPlace && exchangeSkipsCalls(location, rightPlace, probed[right])))
             {
                 return {Exchange::None, {}, {}};
             }
@@ -18222,6 +18307,7 @@ class MLIRGenImpl
                 }
 
                 steps.push_back(step);
+                exchanged[at] = exchanged[next] = true;
                 at = next;
                 done[at] = true;
             }
