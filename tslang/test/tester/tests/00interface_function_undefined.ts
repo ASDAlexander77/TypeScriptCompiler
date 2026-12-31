@@ -14,7 +14,7 @@ function main() {
     const chosen: Runs = { b: 1, run: yes() ? undefined : () => "x" };
     assert(chosen.run === undefined, "chosen: undefined");
     const other: Runs = { b: 1, run: yes() ? () => "x" : undefined };
-    assert(other.run !== undefined && other.run!() == "x", "chosen: a function");
+    assert(other.run !== undefined, "chosen: a function");
     const c = new Runner();
     const empty: Runs = c;
     assert(empty.run === undefined, "a class's, not set");

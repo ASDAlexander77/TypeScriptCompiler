@@ -9140,8 +9140,10 @@ class MLIRGenImpl
         {
             // `m: Map<string, number> = new Map()`: a Map of what the parameter's type says (#2365)
             GenContext defaultGenContext(genContext);
+            // (...and of a literal, one chosen too, `o: T = { run: (a) => a + 1 }`: its arrow took an any, #2901)
             if (stripParentheses(defaultExpr) == SyntaxKind::NewExpression
-                || (stripParentheses(defaultExpr) == SyntaxKind::ObjectLiteralExpression && isUnionOfShapes(dataType)))
+                || (yieldsExpression(defaultExpr, [](Expression yielded) { return yielded == SyntaxKind::ObjectLiteralExpression; })
+                    && !mth.isGenericType(dataType) && (isUnionOfShapes(dataType) || isObjectTypeOrListOfThem(dataType))))
             {
                 defaultGenContext.clearReceiverTypes();
                 defaultGenContext.receiverType = dataType;
@@ -22449,6 +22451,7 @@ class MLIRGenImpl
     void takeAllParametersOfMethod(ObjectLiteralElementLike property, mlir_ts::TupleType receiverTuple, const GenContext &genContext);
     void methodAsFunctionField(ObjectLiteralElementLike &property, mlir_ts::TupleType receiverTuple, const GenContext &genContext);
     mlir::LogicalResult functionValuesAsMethods(ObjectLiteralExpression objectLiteral, mlir::Type receiverType,
+                                                SmallVector<std::pair<mlir::Attribute, mlir::Value>> &mayBeEmpty,
                                                 const GenContext &genContext);
     // the methods functionValuesAsMethods made, by their literal and place in it, and the values they call
     llvm::DenseMap<std::pair<void *, int>, Expression> functionValueMethods;
@@ -24527,6 +24530,90 @@ class MLIRGenImpl
         }
 
         return mlir::success();
+    }
+
+    // is it, or may it give the value of, an expression `test` says yes to: `c ? a : b`, `x ?? a`, `x || a`, `x && a`, `(x, a)`
+    bool yieldsExpression(Expression expr, llvm::function_ref<bool(Expression)> test)
+    {
+        expr = stripParentheses(expr);
+        if (expr == SyntaxKind::ConditionalExpression)
+        {
+            auto conditional = expr.as<ConditionalExpression>();
+            return yieldsExpression(conditional->whenTrue, test) || yieldsExpression(conditional->whenFalse, test);
+        }
+
+        if (expr == SyntaxKind::BinaryExpression)
+        {
+            auto binary = expr.as<BinaryExpression>();
+            switch ((SyntaxKind)binary->operatorToken)
+            {
+            case SyntaxKind::QuestionQuestionToken:
+            case SyntaxKind::BarBarToken:
+                return yieldsExpression(binary->left, test) || yieldsExpression(binary->right, test);
+            case SyntaxKind::AmpersandAmpersandToken:
+            case SyntaxKind::CommaToken:
+                return yieldsExpression(binary->right, test);
+            default:
+                return false;
+            }
+        }
+
+        return test(expr);
+    }
+
+    // an object type, a list of them, or one of these beside null or undefined
+    bool isObjectTypeOrListOfThem(mlir::Type type)
+    {
+        type = mth.stripOptionalType(type);
+        if (auto unionType = dyn_cast<mlir_ts::UnionType>(type))
+        {
+            mlir::Type member;
+            for (auto subType : unionType.getTypes())
+            {
+                if (isa<mlir_ts::NullType, mlir_ts::UndefinedType>(subType)) continue;
+                if (member) return false;
+                member = subType;
+            }
+
+            type = member ? member : type;
+        }
+
+        if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(type))
+        {
+            type = arrayType.getElementType();
+        }
+
+        return isa<mlir_ts::ObjectType, mlir_ts::InterfaceType, mlir_ts::TupleType>(type);
+    }
+
+    // the arguments of `new C(...)` in the discovery pass, where the constructor is not called: each is made, for the locals
+    // it reads, and for its parameter's type. The arrow of `new C({ run: (a) => a + 1 })` made without it returned an any, and
+    // stayed so where the call is made: "return type 'any' is not 'number'" (#2901)
+    void walkConstructorArguments(ClassInfo::TypePtr classInfo, NodeArray<Expression> arguments, const GenContext &genContext)
+    {
+        auto *constructorInfo = classInfo->findMethod(CONSTRUCTOR_NAME);
+        auto funcType = !constructorInfo ? mlir_ts::FunctionType()
+            : constructorInfo->declaredFuncType ? constructorInfo->declaredFuncType : constructorInfo->funcType;
+        // (with overloads the one called is not known yet)
+        auto constructors = llvm::count_if(classInfo->methods, [](auto &method) {
+            return !method.isStatic && cppOverloadedName(method.name) == CONSTRUCTOR_NAME; });
+        // (`this` ahead of the declared parameters)
+        auto parameters = funcType && constructors < 2 ? funcType.getInputs() : llvm::ArrayRef<mlir::Type>();
+        for (auto [index, argument] : enumerate(arguments))
+        {
+            GenContext argumentGenContext(genContext);
+            argumentGenContext.clearReceiverTypes();
+            auto isRest = funcType && funcType.isVarArg() && index + 2 >= parameters.size();
+            if (index + 1 < parameters.size() && !isRest && !mth.isGenericType(parameters[index + 1])
+                && yieldsExpression(argument, [](Expression yielded) {
+                       return yielded == SyntaxKind::ObjectLiteralExpression || yielded == SyntaxKind::ArrayLiteralExpression; }))
+            {
+                argumentGenContext.receiverType = parameters[index + 1];
+                argumentGenContext.receiverFuncType = parameters[index + 1];
+            }
+
+            mlirGen(argument, argumentGenContext);
+        }
     }
 
     // `int`, `end?: int`: a 32-bit integer parameter, or an index
@@ -29760,6 +29847,13 @@ class MLIRGenImpl
                     // a member of the object: its type parameters are `any` (bindTypeParamsToAny)
                     propertyAssignment->initializer->parent = propertyAssignment;
                 }
+                // ...nor do those of one chosen, `run: c ? (a) => a + 1 : undefined`
+                else if (yieldsExpression(propertyAssignment->initializer, [](Expression yielded) {
+                             return yielded == SyntaxKind::ArrowFunction || yielded == SyntaxKind::FunctionExpression;
+                         }))
+                {
+                    receiverTypeGenContext.receiverFuncType = getObjectLiteralMemberReceiverFuncType(oli, fieldId);
+                }
 
                 // `{ mode: "dark", n: { k: "a" } } as const`, and a literal given for a type parameter whose constraint names
                 // literals at the field: the field's type is the literal's, not `string` (#2363, #2352)
@@ -30667,7 +30761,8 @@ class MLIRGenImpl
     ValueOrLogicalResult mlirGen(ts::ObjectLiteralExpression objectLiteral, const GenContext &genContext);
     ValueOrLogicalResult mlirGenCreateTuple(mlir::Location location, mlir::Type tupleType, mlir::Value initValue,
                                             SmallVector<std::pair<mlir::Attribute, mlir::Value>> &fieldsToSet,
-                                            const GenContext &genContext)
+                                            const GenContext &genContext,
+                                            ArrayRef<std::pair<mlir::Attribute, mlir::Value>> mayBeEmpty = {})
     {
         // we need to cast it to tuple and set values
         auto tupleVar = builder.create<mlir_ts::VariableOp>(location, mlir_ts::RefType::get(tupleType), initValue,
@@ -30684,6 +30779,26 @@ class MLIRGenImpl
             auto result2 = mlirGenSaveLogicOneItem(location, getField, fieldToSet.second, genContext);
             EXIT_IF_FAILED(result2)
             auto savedValue = V(result2);
+        }
+
+        // a method that calls a function there may not be: no method then (functionValuesAsMethods)
+        for (auto [fieldId, hasValue] : mayBeEmpty)
+        {
+            auto index = mlir::cast<mlir_ts::TupleType>(tupleType).getIndex(fieldId);
+            auto methodType = index < 0 ? mlir::Type() : mlir::cast<mlir_ts::TupleType>(tupleType).getFieldInfo(index).type;
+            if (!isa_and_nonnull<mlir_ts::FunctionType>(methodType))
+            {
+                continue;
+            }
+
+            auto noValue = builder.create<mlir_ts::ArithmeticUnaryOp>(
+                location, getBooleanType(), builder.getI32IntegerAttr((int)SyntaxKind::ExclamationToken), hasValue);
+            auto ifOp = builder.create<mlir_ts::IfOp>(location, noValue, /*withElseRegion=*/false);
+            mlir::OpBuilder::InsertionGuard insertGuard(builder);
+            builder.setInsertionPointToStart(&ifOp.getThenRegion().front());
+            auto slot = builder.create<mlir_ts::PropertyRefOp>(location, mlir_ts::RefType::get(methodType), tupleVar,
+                                                               builder.getI32IntegerAttr(index));
+            builder.create<mlir_ts::StoreOp>(location, builder.create<mlir_ts::DefaultOp>(location, methodType), slot);
         }
 
         auto loadedValue = builder.create<mlir_ts::LoadOp>(location, tupleType, tupleVar);

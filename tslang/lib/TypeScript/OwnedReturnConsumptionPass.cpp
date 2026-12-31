@@ -4626,6 +4626,12 @@ class OwnedReturnConsumptionPass
                     {
                         value = createUnionInstanceOp.getIn();
                     }
+                    // an object made for the interface it is given as, `c ? { run: (a) => a } : { run: (a) => a + 1 }`: the
+                    // interface shows that object, and its branch gave it back (#2901)
+                    else if (auto newInterfaceOp = mlir::dyn_cast<mlir_ts::NewInterfaceOp>(definingOp))
+                    {
+                        value = newInterfaceOp.getThisVal();
+                    }
                     else
                     {
                         break;

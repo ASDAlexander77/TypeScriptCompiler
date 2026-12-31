@@ -1,5 +1,11 @@
 # What's new
 
+- `{ run: c ? (a) => a + 1 : undefined }` and `{ run: f }` of a `f?: (a: number) => number`, given for an interface's `run?: (a: number) => number`,
+  call that function: the first read its arguments one off, the second was refused (#2902).
+- `list.push(c ? { a: 1, b: 2 } : { b: 2 })`, `unshift` and `splice` of a chosen literal store the right object: it was read as another one, or
+  crashed (#2900).
+- `new Service({ run: (a) => a + 1 })` compiles in a function, and so does an arrow in a literal that is returned or a default by choice,
+  `return c ? { run: (a) => a } : { run: (a) => a + 1 }`. Given to an interface, such a choice crashed (#2901).
 - `-mm=own`: an object or a list that a parameter's default makes, `f(b = new Box())`, is freed when the function returns, also where `f` gives
   it to calls that only read it (#2895).
 - `-mm=rc`: what a getter made is freed where nothing reads it, `g.made;` (#2896).

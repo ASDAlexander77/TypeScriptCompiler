@@ -1763,16 +1763,21 @@ namespace mlirgen
             // to anything after the merge: no `typeof` tells a tuple apart. Given what receives it
             // (`Two | null`, a return or a declaration's type), each branch is cast to that instead
             // (or an optional one, `c ? undefined : { h, n }`: it boxes the literal only after the merge)
-            auto unionHoldsTuple = [](mlir::Type type) {
+            // (a literal that holds a function is an object of its fields: `c ? { run: (a) => a + 1 } : { run: (a) => a }` was a
+            // union of two, and the object was taken for the interface itself, #2900)
+            auto isMadeOfFields = [](mlir::Type type) {
+                auto objectType = dyn_cast<mlir_ts::ObjectType>(type);
+                return isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(type)
+                       || (objectType && isa<mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::ObjectStorageType>(objectType.getStorageType()));
+            };
+            auto unionHoldsTuple = [&](mlir::Type type) {
                 if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(type))
                 {
-                    return isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(optionalType.getElementType());
+                    return isMadeOfFields(optionalType.getElementType());
                 }
 
                 auto unionType = dyn_cast<mlir_ts::UnionType>(type);
-                return unionType && llvm::any_of(unionType.getTypes(), [](mlir::Type member) {
-                    return isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(member);
-                });
+                return unionType && llvm::any_of(unionType.getTypes(), isMadeOfFields);
             };
             // Only a receiver that is an interface, with null or undefined: the receiver type reaches
             // nested expressions too (`(c ? undefined : { n: 1 })?.n` given to a `number`), where the
@@ -5238,11 +5243,28 @@ namespace mlirgen
     // `{ next }`, `{ next: o.f }` for `{ next(v: number): void }`: a method's slot holds a function called with the object
     // for its `this`, and a function value is called with its captures - put there as it is, it read its arguments one off
     // (#2209). A method that calls it: `next: (a) => next(a)`, of a value read once, when the object is made
+    // One that may be undefined, `{ run: f }` of a `f?: (a: number) => void`, `{ run: c ? (a) => a : undefined }` for
+    // `{ run?(a: number): void }`: its slot is emptied where it is (`mayBeEmpty`, its field and whether it has a value, #2902)
     mlir::LogicalResult MLIRGenImpl::functionValuesAsMethods(ObjectLiteralExpression objectLiteral, mlir::Type receiverType,
+                                                             SmallVector<std::pair<mlir::Attribute, mlir::Value>> &mayBeEmpty,
                                                              const GenContext &genContext)
     {
         auto receiverTuple = dyn_cast_or_null<mlir_ts::TupleType>(MLIRTypeHelper::stripValueType(receiverType));
         auto isHelper = isInHelperSource(loc(objectLiteral), genContext);
+        // an interface: its members that may be missing only, any other calls a function value through its table
+        auto givenForInterface = false;
+        SmallVector<mlir_ts::FieldInfo> interfaceFields;
+        if (auto interfaceType = dyn_cast_or_null<mlir_ts::InterfaceType>(receiverType); interfaceType && !isHelper
+            && mlir::succeeded(mth.getFields(interfaceType, interfaceFields)))
+        {
+            llvm::erase_if(interfaceFields, [](auto &field) { return !field.isConditional; });
+            if (!interfaceFields.empty())
+            {
+                givenForInterface = true;
+                receiverTuple = mlir::cast<mlir_ts::TupleType>(getTupleType(interfaceFields));
+            }
+        }
+
         if (isHelper || (!receiverTuple && !literalsOfFunctionValues.contains(objectLiteral.operator->())))
         {
             return mlir::success();
@@ -5253,12 +5275,12 @@ namespace mlirgen
         for (auto &property : objectLiteral->properties)
         {
             auto madeKey = std::make_pair((void *)objectLiteral.operator->(), index++);
-            if (receiverTuple && !functionValueMethods.contains(madeKey))
+            if (receiverTuple && !givenForInterface && !functionValueMethods.contains(madeKey))
             {
                 takeAllParametersOfMethod(property, receiverTuple, genContext);
             }
 
-            if (property == SyntaxKind::MethodDeclaration && receiverTuple && !functionValueMethods.contains(madeKey))
+            if (property == SyntaxKind::MethodDeclaration && receiverTuple && !givenForInterface && !functionValueMethods.contains(madeKey))
             {
                 methodAsFunctionField(property, receiverTuple, genContext);
                 continue;
@@ -5291,6 +5313,23 @@ namespace mlirgen
 
             GenContext valueGenContext(genContext);
             valueGenContext.clearReceiverTypes();
+            // a function written there takes the member's parameters
+            auto isFunction = [](Expression yielded) {
+                return yielded == SyntaxKind::ArrowFunction || yielded == SyntaxKind::FunctionExpression;
+            };
+            auto memberName = name ? name : property.as<PropertyAssignment>()->name;
+            if (receiverTuple && memberName != SyntaxKind::ComputedPropertyName && yieldsExpression(value, isFunction))
+            {
+                auto fieldIndex = receiverTuple.getIndex(TupleFieldName(memberName, genContext));
+                auto slotType = fieldIndex < 0 ? mlir_ts::FunctionType()
+                    : dyn_cast<mlir_ts::FunctionType>(mth.stripOptionalType(receiverTuple.getFieldInfo(fieldIndex).type));
+                if (slotType && slotType.getNumInputs() > 0 && isa<mlir_ts::OpaqueType>(slotType.getInput(0)) && !mth.isGenericType(slotType))
+                {
+                    valueGenContext.receiverFuncType = mlir_ts::HybridFunctionType::get(
+                        builder.getContext(), slotType.getInputs().drop_front(), slotType.getResults(), slotType.isVarArg());
+                }
+            }
+
             if (name)
             {
                 auto function = stripParentheses(value);
@@ -5309,7 +5348,13 @@ namespace mlirgen
                 }
 
                 auto valueType = evaluate(value, valueGenContext);
-                if (!valueType || !mth.isAnyFunctionType(valueType) || mth.isGenericType(valueType))
+                auto optionalType = dyn_cast_or_null<mlir_ts::OptionalType>(valueType);
+                if (optionalType)
+                {
+                    valueType = optionalType.getElementType();
+                }
+
+                if (!valueType || !mth.isAnyFunctionType(valueType) || mth.isGenericType(valueType) || (givenForInterface && !optionalType && !yieldsExpression(value, isFunction)))
                 {
                     continue;
                 }
@@ -5349,7 +5394,13 @@ namespace mlirgen
                     }
                 }
 
-                auto call = placed(nf.createCallExpression(placed(nf.createIdentifier(stows(variableName))), undefined, callArguments));
+                Expression callee = placed(nf.createIdentifier(stows(variableName)));
+                if (optionalType)
+                {
+                    callee = placed(nf.createNonNullExpression(callee));
+                }
+
+                auto call = placed(nf.createCallExpression(callee, undefined, callArguments));
                 auto arrow = placed(nf.createArrowFunction(undefined, undefined, parameters, undefined,
                                                            nf.createToken(SyntaxKind::EqualsGreaterThanToken), call));
                 auto assignment = nf.createPropertyAssignment(name, arrow);
@@ -5365,6 +5416,13 @@ namespace mlirgen
             auto result = mlirGen(value, valueGenContext);
             EXIT_IF_FAILED_OR_NO_VALUE(result)
             auto functionValue = V(result);
+            if (isa<mlir_ts::OptionalType>(functionValue.getType()))
+            {
+                mayBeEmpty.push_back({TupleFieldName(memberName, genContext),
+                                      builder.create<mlir_ts::HasValueOp>(loc(value), getBooleanType(), functionValue)});
+            }
+
+            valueGenContext.clearReceiverTypes();
             valueGenContext.switchCasesScope = nullptr;
             valueGenContext.allocateVarsInContextThis = false;
             if (!registerVariable(loc(value), StringRef(variableName).copy(stringAllocator), false, VariableType::Const,
@@ -9715,12 +9773,14 @@ namespace mlirgen
                     // ...and an object literal pushed into an array of its shape (`ps.push({ x: i, bump() {...} })` of a
                     // `{ x: number, bump(): void }[]`) is made as that shape: made on its own, its `x` was the s32 of
                     // `i`, and its method went on reading and writing an s32 in the element's number (TSLANG 268)
-                    auto takesElementType = elementIsInterface
-                        ? stripParentheses(argument) == SyntaxKind::ObjectLiteralExpression
-                        : elementIsTuple || elementIsShapes
-                        ? stripParentheses(argument) == SyntaxKind::ArrayLiteralExpression ||
-                              stripParentheses(argument) == SyntaxKind::ObjectLiteralExpression
-                        : argument == SyntaxKind::ArrowFunction || argument == SyntaxKind::FunctionExpression;
+                    // (so is one chosen: `ps.push(c ? { x: i, n: 1 } : { x: i })`. Each made on its own, the two were of
+                    // different layouts, and one was read as the other, #2900)
+                    auto takesElementType = yieldsExpression(argument, [&](Expression yielded) {
+                        return elementIsInterface ? yielded == SyntaxKind::ObjectLiteralExpression
+                            : elementIsTuple || elementIsShapes
+                            ? yielded == SyntaxKind::ArrayLiteralExpression || yielded == SyntaxKind::ObjectLiteralExpression
+                            : yielded == SyntaxKind::ArrowFunction || yielded == SyntaxKind::FunctionExpression;
+                    });
                     argumentReceivers.push_back(takesElementType ? arrayType.getElementType() : mlir::Type());
                 }
             }
@@ -10193,9 +10253,9 @@ namespace mlirgen
     {
         for (auto [index, argument] : enumerate(arguments))
         {
-            auto literal = stripParentheses(argument);
             if ((index < receivers.size() && receivers[index])
-                || (literal != SyntaxKind::ObjectLiteralExpression && literal != SyntaxKind::ArrayLiteralExpression))
+                || !yieldsExpression(argument, [](Expression literal) {
+                       return literal == SyntaxKind::ObjectLiteralExpression || literal == SyntaxKind::ArrayLiteralExpression; }))
             {
                 continue;
             }
@@ -14660,9 +14720,10 @@ namespace mlirgen
 
         // (once with the type, the literal may be made again with none)
         auto valuesNamed = false;
+        SmallVector<std::pair<mlir::Attribute, mlir::Value>> mayBeEmpty;
         auto nameFunctionValues = [&]() {
             valuesNamed = true;
-            return functionValuesAsMethods(objectLiteral, oli.receiverType, genContext);
+            return functionValuesAsMethods(objectLiteral, oli.receiverType, mayBeEmpty, genContext);
         };
 
         if (oli.receiverType)
@@ -15188,7 +15249,7 @@ namespace mlirgen
         // it down to plain FunctionType, losing the binding ("losing this reference" warning)
         // for a value that gets discarded anyway once boxed (the real `this` at call time comes
         // from the boxed ObjectType pointer, not from this seed value).
-        mlir::Value tupleValue = mlirGenCreateTuple(location, tupleType, constantVal, oli.fieldsToSet, genContext);
+        mlir::Value tupleValue = mlirGenCreateTuple(location, tupleType, constantVal, oli.fieldsToSet, genContext, mayBeEmpty);
         if (!tupleValue)
         {
             return mlir::failure();

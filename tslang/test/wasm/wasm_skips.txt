@@ -28,6 +28,7 @@ message_queue.ts emscripten     # (default library) its messages come from a thr
 shared_array_buffer.ts emscripten # (default library) shares the buffer with a thread: a standalone program cannot start a thread (em++ -pthread: emscripten-pthread)
 atomics_wait.ts emscripten      # (default library) waits for a thread: a standalone program cannot start a thread (em++ -pthread: emscripten-pthread)
 fs.ts emscripten                # (default library) a standalone Emscripten program has no file system (stdio only)
+fs_open.ts emscripten           # (default library) fs.openSync: the same
 process.ts emscripten           # (default library) process.chdir and the rest call the file system, which a standalone program has none of
 path.ts emscripten              # (default library) path.resolve asks for the current directory, which a standalone program has none of
 path_cases.ts emscripten        # (default library) as path.ts

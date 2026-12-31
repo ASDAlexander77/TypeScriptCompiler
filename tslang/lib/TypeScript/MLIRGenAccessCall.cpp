@@ -13409,10 +13409,7 @@ function __gpu_sort_T(__a: T[]) {
         {
             // discovery (or a constructor not declared yet): the arguments are walked for what they
             // capture, as NewClassInstance does, and the value is all the type that is wanted
-            for (auto argument : arguments)
-            {
-                mlirGen(argument, genContext);
-            }
+            walkConstructorArguments(classInfo, arguments, genContext);
 
             SmallVector<mlir::Value, 4> noOperands;
             return NewValueClassInstance(location, classInfo, noOperands, genContext);
@@ -14080,13 +14077,10 @@ function __gpu_sort_T(__a: T[]) {
                 // `new C(...)`'s arguments was therefore missed, and the real pass then emitted the
                 // read against the enclosing function's own value from inside the lambda's body -
                 // "'ts.Load' op using value defined outside the region", since ts.Func is
-                // IsolatedFromAbove. Errors here are the shortcut's own (no constructor, no
-                // receiver types); discovery is best-effort, so ignore them and keep the ops that
+                // IsolatedFromAbove. Errors here are the shortcut's own (no constructor);
+                // discovery is best-effort, so ignore them and keep the ops that
                 // the walk produced - they land in the throwaway dummy function.
-                for (auto argument : arguments)
-                {
-                    mlirGen(argument, genContext);
-                }
+                walkConstructorArguments(classInfo, arguments, genContext);
 
                 // (nor `this`, whose locals the new one is given)
                 if (methodCallWay && classInfo->holdsCaptures())

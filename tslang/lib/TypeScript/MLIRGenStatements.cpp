@@ -710,14 +710,13 @@ namespace mlirgen
             }
             // (made while the function's result is found out: the type it declares, as the return statement's below)
             else if (!exactReturnType && genContext.dryRunReturnTypeOf && genContext.funcOp
-                     && (hasMethods(stripParentheses(body.as<Expression>()))
+                     && (yieldsExpression(body.as<Expression>(), hasMethods)
                          || stripParentheses(body.as<Expression>()) == SyntaxKind::ObjectLiteralExpression)
                      && genContext.dryRunReturnTypeOf == mlir_ts::FuncOp(genContext.funcOp).getOperation())
             {
                 auto declaredType = getType(genContext.dryRunReturnType, genContext);
                 if (declaredType && !mth.isGenericType(declaredType)
-                    && ((hasMethods(stripParentheses(body.as<Expression>()))
-                         && isa<mlir_ts::ObjectType, mlir_ts::InterfaceType, mlir_ts::TupleType>(declaredType))
+                    && ((yieldsExpression(body.as<Expression>(), hasMethods) && isObjectTypeOrListOfThem(declaredType))
                         || isUnionOfShapes(declaredType)))
                 {
                     receiverTypeGenContext.clearReceiverTypes();
@@ -2354,8 +2353,10 @@ namespace mlirgen
             receiverTypeGenContext.clearReceiverTypes();
             auto exactReturnType = getExplicitReturnTypeOfCurrentFunction(genContext);
             // (a returned arrow, what it returns found here, in the dry run: by the declared type already)
-            if (auto returned = stripParentheses(expression); !exactReturnType && genContext.dryRunReturnTypeOf && genContext.funcOp
-                && (returned == SyntaxKind::ArrowFunction || returned == SyntaxKind::FunctionExpression)
+            // (...or one chosen, `return c ? (a) => a : (a) => a + 1`, #2901)
+            if (!exactReturnType && genContext.dryRunReturnTypeOf && genContext.funcOp
+                && yieldsExpression(expression, [](Expression returned) {
+                       return returned == SyntaxKind::ArrowFunction || returned == SyntaxKind::FunctionExpression; })
                 && genContext.dryRunReturnTypeOf == mlir_ts::FuncOp(genContext.funcOp).getOperation())
             {
                 auto declaredType = getType(genContext.dryRunReturnType, genContext);
@@ -2364,13 +2365,15 @@ namespace mlirgen
 
             // (...and an object literal, for the arrows in it: `return { next: () => ({ value: c++, done: false }) }` of a
             // function declared to return an Iterator<number> gave a next() of integers, #1681)
-            if (auto returned = stripParentheses(expression); !exactReturnType && genContext.dryRunReturnTypeOf && genContext.funcOp
-                && returned == SyntaxKind::ObjectLiteralExpression
+            // (...one chosen, `return c ? { run: (a) => a } : { run: (a) => a + 1 }`, or a list of them: an arrow made without
+            // its type returned an any, and stayed so where the function was made, #2901)
+            if (!exactReturnType && genContext.dryRunReturnTypeOf && genContext.funcOp
+                && yieldsExpression(expression, [](Expression returned) {
+                       return returned == SyntaxKind::ObjectLiteralExpression || returned == SyntaxKind::ArrayLiteralExpression; })
                 && genContext.dryRunReturnTypeOf == mlir_ts::FuncOp(genContext.funcOp).getOperation())
             {
                 auto declaredType = getType(genContext.dryRunReturnType, genContext);
-                if (declaredType && !mth.isGenericType(declaredType)
-                    && isa<mlir_ts::ObjectType, mlir_ts::InterfaceType, mlir_ts::TupleType>(declaredType))
+                if (declaredType && !mth.isGenericType(declaredType) && isObjectTypeOrListOfThem(declaredType))
                 {
                     receiverTypeGenContext.receiverType = declaredType;
                 }

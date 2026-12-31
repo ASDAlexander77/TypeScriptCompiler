@@ -9498,7 +9498,7 @@ set_tests_properties(test-rc-interface-call-owned-result-marked
 
 # -mm=own, phase 0 (docs/superpowers/plans/2026-09-28-own-phase-0.md). Positive programs run
 # under JIT and ahead of time; each owns every block once.
-foreach(own_test own_param_default_read_by_calls own_fresh_string own_record_literal_let_field own_record_returned_local own_counted_list_pop_used_after own_fresh_array own_return_new own_try_local own_print_number own_literals
+foreach(own_test own_chosen_function_members own_chosen_literals own_param_default_read_by_calls own_fresh_string own_record_literal_let_field own_record_returned_local own_counted_list_pop_used_after own_fresh_array own_return_new own_try_local own_print_number own_literals
                  own_move_const_branch own_move_let own_move_field own_move_return own_move_loop_body
                  own_move_reassign
                  own_literal_reuse own_move_control_flow
@@ -14236,7 +14236,7 @@ foreach(mm gc rc none own)
     tslang_add_test(NAME test-compile-${round_test}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${round_test}.ts")
 endforeach()
 endforeach()
-foreach(round_test 00narrowed_in_closure 00texts_and_kinds_widened 00element_written_by_replacing_call)
+foreach(round_test 00chosen_function_members 00chosen_literals 00chosen_literals_object_type 00narrowed_in_closure 00texts_and_kinds_widened 00element_written_by_replacing_call)
 foreach(mm gc rc none)
     tslang_add_test(NAME test-jit-${round_test}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${round_test}.ts")
     tslang_add_test(NAME test-compile-${round_test}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${round_test}.ts")

@@ -13158,8 +13158,28 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 // type (`{ valid; msg?: undefined } | { valid; msg: string }`): `typeof` says "tuple" for each, but
                 // the tag's layout tells them apart - each member is tested for and cast as it is ("Cast from ... is
                 // not supported")
+                // (so are two that hold functions, objects of their fields, `const q = c ? { run: (a) => a } : { run: (a) => a + 1 }`,
+                // given to an object type: the function made below took the object for the interface itself, #2901)
+                auto toObject = isa<mlir_ts::InterfaceType, mlir_ts::ObjectType, mlir_ts::TupleType>(mth.stripOptionalType(type));
+                // (-mm=own: where a field is of another type, `k: 1` for a number, the object is copied, and the two would each
+                // free what it holds: the locals its functions read)
+                if (toObject && compileOptions.memoryModel == MemoryModelOwn && llvm::any_of(unionType.getTypes(), [&](mlir::Type member) {
+                        auto objectType = dyn_cast<mlir_ts::ObjectType>(member);
+                        auto tupleType = objectType ? dyn_cast<mlir_ts::TupleType>(objectType.getStorageType()) : mlir_ts::TupleType();
+                        return tupleType && llvm::any_of(tupleType.getFields(), [&](auto &field) {
+                            return isa<mlir_ts::RefType>(field.type)
+                                || (!mth.isAnyFunctionType(field.type) && mth.ownsHeapMemory(location, field.type)); });
+                    }))
+                {
+                    emitError(location) << TSLANG_CODE(20375) << "Cast from " << to_print(value.getType()) << " to " << to_print(type) << " is not supported";
+                    return mlir::failure();
+                }
+
                 mlir::Type unionBaseType;
-                if (llvm::all_of(unionType.getTypes(), [](mlir::Type member) { return isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(member); })
+                if (llvm::all_of(unionType.getTypes(), [&](mlir::Type member) {
+                        auto objectType = dyn_cast<mlir_ts::ObjectType>(member);
+                        return isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(member)
+                               || (toObject && objectType && isa<mlir_ts::TupleType>(objectType.getStorageType())); })
                     && unionType.getTypes().size() > 1 && mth.isUnionTypeNeedsTag(location, unionType, unionBaseType)
                     && !MLIRTypeHelper::isFirstFieldDiscriminatedUnion(unionType))
                 {

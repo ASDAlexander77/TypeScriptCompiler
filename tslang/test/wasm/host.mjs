@@ -1072,6 +1072,44 @@ export function createHost(options = {})
         setResult(`${code}: ${text}, ${op}${path !== undefined ? ` '${path}'` : ""}${dest !== undefined ? ` -> '${dest}'` : ""}`);
         return -1;
     };
+    // fs.File (the library's wrappers/file.cpp): a handle is a number that names one of these. Its position is kept here, and
+    // each read and write says where. A call that fails leaves its message as the handle's text, as a line is, and gives -2
+    const files = new Map();
+    let lastFile = 0;
+    const fileErrors = {
+        EBADF: "bad file descriptor", EINVAL: "invalid argument", ESPIPE: "illegal seek", EISDIR: "illegal operation on a directory",
+    };
+    const fileOf = (handle) => files.get(N(handle));
+    const fileText = (f, bytes) => { f.text = typeof bytes === "string" ? utf8Encoder.encode(bytes) : bytes; return f.text.length; };
+    const fileFail = (f, e, op) =>
+    {
+        const code = typeof e === "string" ? e : (e?.code ?? "EIO");
+        const text = typeof e === "string" ? fileErrors[code] : (e?.message ?? String(e)).replace(/^[A-Z]+: /, "").replace(/, .*$/, "");
+        fileText(f, `${code}: ${text}, ${op} '${f.path}'`);
+        return -2;
+    };
+    const isFilePosition = (at) => Number.isSafeInteger(at) && at >= 0;
+    // up to `count` bytes from `at`: fewer at the end only
+    const readFile = (f, count, at) =>
+    {
+        const bytes = new Uint8Array(count);
+        let done = 0;
+        while (done < count)
+        {
+            let got = 0;
+            try { got = node.fs.readSync(f.fd, bytes, done, count - done, f.seekable ? at + done : null); }
+            catch (e) { if (e.code === "EOF") break; if (done === 0) throw e; break; }
+            if (got === 0) break;
+            done += got;
+        }
+        return bytes.subarray(0, done);
+    };
+    // the operations but open: the file, then what it does, whose error is the handle's
+    const onFile = (op, action) => (handle, ...rest) =>
+    {
+        const f = fileOf(handle);
+        try { return action(f, ...rest); } catch (e) { return fileFail(f, e, op); }
+    };
     const validEnvName = (name) => name.length > 0 && !name.includes("=");
     const invalidEnvName = (op, name) => { setResult(`EINVAL: invalid argument, ${op} '${name}'`); return -1; };
     const needNode = (what) => { if (!node) throw new Error(`${what} needs the Node host`); };
@@ -1589,6 +1627,115 @@ export function createHost(options = {})
         tslang_fs_rmdir: (path) => { needNode("fs"); try { node.fs.rmdirSync(readStr(path)); return 0; } catch (e) { return fsFail(e, "rmdir", readStr(path)); } },
         tslang_fs_rename: (from, to) => { needNode("fs"); try { node.fs.renameSync(readStr(from), readStr(to)); return 0; } catch (e) { return fsFail(e, "rename", readStr(from), readStr(to)); } },
         tslang_fs_copy_file: (from, to) => { needNode("fs"); try { node.fs.copyFileSync(readStr(from), readStr(to)); return 0; } catch (e) { return fsFail(e, "copyfile", readStr(from), readStr(to)); } },
+
+        // the library's wrappers/file.cpp
+        tslang_file_open: (path, flags) =>
+        {
+            needNode("fs");
+            const f = { fd: -1, path: readStr(path), position: 0, seekable: true, kept: new Uint8Array(0), text: new Uint8Array(0) };
+            files.set(++lastFile, f);
+            const text = readStr(flags);
+            const parsed = /^(?:(r)(\+?)|([wa])(\+?)|([wa])x(\+?)|([wa])\+x)$/.exec(text);
+            if (!parsed) { fileFail(f, "EINVAL", `open as '${text}'`); return P(lastFile); }
+            const exclusive = text.includes("x");
+            const plus = text.includes("+");
+            f.readable = plus || text[0] === "r";
+            f.writable = plus || text[0] !== "r";
+            f.append = text[0] === "a";
+            try
+            {
+                if (!exclusive && node.fs.statSync(f.path, { throwIfNoEntry: false })?.isDirectory()) fileFail(f, "EISDIR", "open");
+                else
+                {
+                    f.fd = node.fs.openSync(f.path, text[0] + (exclusive ? "x" : "") + (plus ? "+" : ""));
+                    f.seekable = node.fs.fstatSync(f.fd).isFile();
+                }
+            }
+            catch (e) { fileFail(f, e, "open"); }
+            return P(lastFile);
+        },
+        tslang_file_is_open: (handle) => (fileOf(handle).fd >= 0 ? 1 : 0),
+        tslang_file_read: onFile("read", (f, bytes, count, given, at) =>
+        {
+            if (!f.readable) return fileFail(f, "EBADF", "read");
+            if (given && !(f.seekable && isFilePosition(at))) return fileFail(f, f.seekable ? "EINVAL" : "ESPIPE", "read");
+            // (what a line read from a pipe left)
+            const kept = given ? f.kept.subarray(0, 0) : f.kept.subarray(0, count);
+            if (!given) f.kept = f.kept.subarray(kept.length);
+            const got = readFile(f, count - kept.length, given ? at : f.position);
+            u8().set(kept, N(bytes));
+            u8().set(got, N(bytes) + kept.length);
+            const done = kept.length + got.length;
+            if (!given) f.position += done;
+            return done;
+        }),
+        tslang_file_write: onFile("write", (f, bytes, count, given, at) =>
+        {
+            if (!f.writable) return fileFail(f, "EBADF", "write");
+            if (given && !(f.seekable && !f.append && isFilePosition(at))) return fileFail(f, f.seekable ? "EINVAL" : "ESPIPE", "write");
+            const data = bytesOf(N(bytes), count);
+            const start = given ? at : f.position;
+            for (let done = 0; done < count;)
+            {
+                done += node.fs.writeSync(f.fd, data, done, count - done, f.seekable && !f.append ? start + done : null);
+            }
+            if (!given && !f.append) f.position += count;
+            return 0;
+        }),
+        tslang_file_read_line: onFile("read", (f) =>
+        {
+            if (!f.readable) return fileFail(f, "EBADF", "read");
+            const parts = [];
+            let taken = 0;
+            let ended = false;
+            while (!ended)
+            {
+                const fromKept = f.kept.length > 0;
+                let part = fromKept ? f.kept : new Uint8Array(65536);
+                if (!fromKept)
+                {
+                    let got = 0;
+                    try { got = node.fs.readSync(f.fd, part, 0, part.length, f.seekable ? f.position + taken : null); }
+                    catch (e) { if (e.code !== "EOF") throw e; }
+                    part = part.subarray(0, got);
+                }
+                if (part.length === 0) break;
+                const end = part.indexOf(10);
+                ended = end >= 0;
+                const used = ended ? end + 1 : part.length;
+                // (a file is read again from where the line ends)
+                f.kept = f.seekable ? part.subarray(0, 0) : part.subarray(used);
+                parts.push(part.subarray(0, ended ? end : used));
+                taken += used;
+            }
+            f.position += taken;
+            if (taken === 0) { fileText(f, ""); return -1; }
+            const line = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+            parts.reduce((at, part) => { line.set(part, at); return at + part.length; }, 0);
+            return fileText(f, ended && line[line.length - 1] === 13 ? line.subarray(0, line.length - 1) : line);
+        }),
+        tslang_file_position: (handle) => fileOf(handle).position,
+        tslang_file_set_position: onFile("seek", (f, at) =>
+        {
+            if (!f.seekable || !isFilePosition(at)) return fileFail(f, f.seekable ? "EINVAL" : "ESPIPE", "seek");
+            f.position = at;
+            return 0;
+        }),
+        tslang_file_size: onFile("fstat", (f) => (f.seekable ? node.fs.fstatSync(f.fd).size : 0)),
+        tslang_file_truncate: onFile("ftruncate", (f, length) =>
+        {
+            if (!f.writable) return fileFail(f, "EBADF", "ftruncate");
+            if (!f.seekable || !isFilePosition(length)) return fileFail(f, "EINVAL", "ftruncate");
+            try { node.fs.ftruncateSync(f.fd, length); }
+            // (Windows: one opened to append can't be cut through its handle)
+            catch (e) { if (e.code !== "EPERM" || !f.append) throw e; node.fs.truncateSync(f.path, length); }
+            return 0;
+        }),
+        tslang_file_sync: onFile("fsync", (f) => { if (f.writable && f.seekable) node.fs.fsyncSync(f.fd); return 0; }),
+        tslang_file_close: onFile("close", (f) => { const fd = f.fd; f.fd = -1; node.fs.closeSync(fd); return 0; }),
+        tslang_file_text_length: (handle) => fileOf(handle).text.length,
+        tslang_file_text_copy_to: (handle, target, count) => { u8().set(fileOf(handle).text.subarray(0, count), N(target)); },
+        tslang_file_free: (handle) => { files.delete(N(handle)); },
 
         // the library's wrappers/crypto.cpp: the state is the program's, an array of 240 bytes, so a hash never
         // finished leaves nothing here. The data's hash at 0, an HMAC's outer one at 108, and at 216 whether it is one.
