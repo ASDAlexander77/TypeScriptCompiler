@@ -101,7 +101,7 @@ class OwnershipVerifierPass : public mlir::PassWrapper<OwnershipVerifierPass, Ty
 
         for (auto releaseOp : releases)
         {
-            if (!acquiredSlots.contains(releaseOp.getSlot()) && !isHandOver(releaseOp))
+            if (!acquiredSlots.contains(releaseOp.getSlot()) && !isHandOver(releaseOp) && !isNeverStored(releaseOp.getSlot()))
             {
                 releaseOp.emitError() << TSLANG_CODE(20865) << "ownership: this slot is released but never retained";
                 signalPassFailure();
@@ -115,6 +115,17 @@ class OwnershipVerifierPass : public mlir::PassWrapper<OwnershipVerifierPass, Ty
     }
 
   private:
+    // A slot hoisted out in front of a TryOp is null until its declaration stores into it, and one written after a `return`
+    // never does (`return; using f = make();`): the release at the block's end has nothing to give back.
+    static bool isNeverStored(mlir::Value slot)
+    {
+        auto varOp = slot.getDefiningOp<mlir_ts::VariableOp>();
+        return varOp && !varOp.getInitializer() && llvm::none_of(slot.getUsers(), [&](mlir::Operation *user) {
+            auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
+            return storeOp && storeOp.getReference() == slot;
+        });
+    }
+
     // Is this release the giving-up half of an overwrite, rather than an unmatched release?
     //
     // An assignment into owning storage hands the count over: `ts.Retain` on the value coming
