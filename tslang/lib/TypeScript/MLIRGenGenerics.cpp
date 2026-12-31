@@ -2758,7 +2758,7 @@ namespace mlirgen
             classInstantiationsInProgress.pop_back();
             if (mlir::failed(res))
             {
-                return {mlir::failure(), mlir::Type()};
+                return {mlir::failure(), noteUnfinishedClassSpecialization(location, genericClassInfo, genericTypeGenContext)};
             }
 
             // get instance of generic interface type
@@ -2882,7 +2882,7 @@ namespace mlirgen
             // create new instance of class with TypeArguments
             if (mlir::failed(res))
             {
-                return {mlir::failure(), mlir::Type()};
+                return {mlir::failure(), noteUnfinishedClassSpecialization(location, genericClassInfo, genericTypeGenContext)};
             }
 
             // get instance of generic interface type
@@ -2892,6 +2892,82 @@ namespace mlirgen
 
         // can't find generic instance
         return {mlir::success(), mlir::Type()};
+    }
+
+    // An instance that could not be made in full: what its body names is declared further on, in the file or in a later file of the
+    // default library. Its type is known, and it is made by the next use or once more is declared
+    // (finishClassSpecializations). Null when it has no type (an argument still generic).
+    mlir::Type MLIRGenImpl::noteUnfinishedClassSpecialization(mlir::Location location, GenericClassInfo::TypePtr genericClassInfo,
+                                                              const GenContext &genericTypeGenContext)
+    {
+        // (one declared in a function is made there: out of it the function's locals its body reads are not known)
+        if (genericClassInfo->declaredInFunction)
+        {
+            return mlir::Type();
+        }
+
+        SmallVector<mlir::Type> typeArguments;
+        for (auto &typeParam : genericClassInfo->typeParams)
+        {
+            // (as its name does: `Response` with its default u8 in the prototype of `fetch<T = u8>` is a `Response<T>`, a type only)
+            auto typeArgument = getResolveTypeParameter(typeParam->getName(), false, genericTypeGenContext);
+            if (!typeArgument || mth.isGenericType(typeArgument))
+            {
+                return mlir::Type();
+            }
+
+            typeArguments.push_back(typeArgument);
+        }
+
+        auto name = getSpecializedClassName(genericClassInfo, genericTypeGenContext);
+        auto classInfo = fullNameClassesMap.lookup(name);
+        if (!classInfo || !classInfo->classType)
+        {
+            return mlir::Type();
+        }
+
+        unfinishedClassSpecializations.insert_or_assign(
+            name, DeferredClassSpecialization{genericClassInfo, typeArguments, location, theModule.getOperation()});
+        return classInfo->classType;
+    }
+
+    // Makes the unfinished instances what is declared by now allows, and says how many are left
+    int MLIRGenImpl::finishClassSpecializations(const GenContext &genContext)
+    {
+        for (auto progress = true; progress && !unfinishedClassSpecializations.empty();)
+        {
+            progress = false;
+            SmallVector<std::string> names;
+            for (auto &entry : unfinishedClassSpecializations)
+            {
+                names.push_back(entry.getKey().str());
+            }
+
+            llvm::sort(names);
+            for (auto &name : names)
+            {
+                auto found = unfinishedClassSpecializations.find(name);
+                if (found == unfinishedClassSpecializations.end())
+                {
+                    continue;
+                }
+
+                auto unfinished = found->second;
+                unfinishedClassSpecializations.erase(found);
+                // (of a module that is gone: a discovery pass's)
+                if (unfinished.module != theModule.getOperation())
+                {
+                    continue;
+                }
+
+                mlir::OpBuilder::InsertionGuard insertionGuard(builder);
+                auto [result, specType] = instantiateSpecializedClassType(
+                    unfinished.location, unfinished.genericClassInfo->classType, unfinished.typeArguments, genContext);
+                progress = progress || mlir::succeeded(result);
+            }
+        }
+
+        return static_cast<int>(unfinishedClassSpecializations.size());
     }
 
     // See DeferredClassSpecialization: the type alone of an instantiation asked for while its generic is being

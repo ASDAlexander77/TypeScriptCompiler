@@ -3414,6 +3414,14 @@ namespace mlirgen
                 }
             }
 
+            // the generic classes' instances that waited for a declaration of these. One left by the discovery is made again by the
+            // module's pass, which says what is wrong with it
+            auto unfinished = finishClassSpecializations(genContext);
+            if (!genContext.allowPartialResolve)
+            {
+                notResolved += unfinished;
+            }
+
             if (lastTimeNotResolved > 0 && lastTimeNotResolved == notResolved)
             {
                 break;

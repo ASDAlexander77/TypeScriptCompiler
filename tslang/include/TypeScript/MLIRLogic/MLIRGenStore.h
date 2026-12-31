@@ -5,6 +5,7 @@
 #include "TypeScript/Defines.h"
 #include "TypeScript/MLIRLogic/MLIRHelper.h"
 
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
 
@@ -871,6 +872,12 @@ struct ClassInfo
 
     NodeArray<ClassElement> extraMembers;
     NodeArray<ClassElement> extraMembersPost;
+
+    // a generic class's instance whose generation failed in the module's pass (its body names what is declared further on):
+    // the members made by then, and the module they are in. The next try goes on from there, as a class of the program does
+    // by the marks of its own members - an instance has the generic's, shared by all (#2837)
+    llvm::SmallPtrSet<void *, 8> membersMadeBeforeError;
+    mlir::Operation *failedInModule = nullptr;
 
     // `readonly kind = "a"`, `kind = "a" as const`: the literals a union of classes is told apart by (#2750)
     llvm::StringMap<mlir_ts::LiteralType> literalFields;

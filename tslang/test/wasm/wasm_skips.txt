@@ -28,6 +28,8 @@ shared_array_buffer.ts emscripten # (default library) shares the buffer with a t
 atomics_wait.ts emscripten      # (default library) waits for a thread: a standalone program cannot start a thread (em++ -pthread: emscripten-pthread)
 fs.ts emscripten                # (default library) a standalone Emscripten program has no file system (stdio only)
 process.ts emscripten           # (default library) process.chdir and the rest call the file system, which a standalone program has none of
+path.ts emscripten              # (default library) path.resolve asks for the current directory, which a standalone program has none of
+path_cases.ts emscripten        # (default library) as path.ts
 fs.ts emscripten-pthread        # (default library) fails linked by em++ with or without -pthread (-sNODERAWFS): an exception escapes, not a thread matter
 process.ts emscripten-pthread   # (default library) fails linked by em++ with or without -pthread: argv has no program name (an assertion), not a thread matter
 00stack_test.ts emscripten-pthread # prints 2,000,000 lines, each handed from main's thread to Node's (PROXY_TO_PTHREAD): passes in ~95 s, past the timeout

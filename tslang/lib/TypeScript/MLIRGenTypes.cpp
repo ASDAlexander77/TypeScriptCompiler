@@ -1150,7 +1150,8 @@ namespace mlirgen
                 return specType;
             }
 
-            return inValueLayout ? mlir::Type() : classType;
+            // (one that is not finished yet is known by its name: the generic's was the field's or the parameter's for good, #2837)
+            return inValueLayout ? mlir::Type() : specType ? specType : classType;
         }
 
         if (auto genericInterfaceTypeInfo = lookupGenericInterfacesMap(name))
