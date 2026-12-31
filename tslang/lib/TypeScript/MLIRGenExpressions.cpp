@@ -10396,7 +10396,7 @@ namespace mlirgen
 
                 MLIRNamespaceGuard ng(currentNamespace);
                 currentNamespace = functionGenericTypeInfo->elementNamespace;
-                SourceFileScope sourceFileScope(*this, functionGenericTypeInfo->sourceFile, functionGenericTypeInfo->fileName);
+                SourceFileScope sourceFileScope(*this, functionGenericTypeInfo->sourceFile, functionGenericTypeInfo->fileName, functionGenericTypeInfo->writtenIn);
                 auto type = getType(declarationParams[index]->type, typeGenContextOfParameter);
                 return type && !mth.isNoneType(type) ? type : mlir::Type();
             };

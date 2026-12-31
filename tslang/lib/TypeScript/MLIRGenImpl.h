@@ -218,7 +218,14 @@ class MLIRGenImpl
     {
       public:
         SourceFileScope(MLIRGenImpl &mlirGenImpl, ts::SourceFile newSourceFile, llvm::StringRef newFileName)
+            : SourceFileScope(mlirGenImpl, newSourceFile, newFileName, newSourceFile)
+        {
+        }
+
+        // `writtenIn`: the text a generic's code is in, when that is not the file it was declared in (textOf)
+        SourceFileScope(MLIRGenImpl &mlirGenImpl, ts::SourceFile newSourceFile, llvm::StringRef newFileName, ts::SourceFile writtenIn)
             : sourceFileGuard(mlirGenImpl.sourceFile, newSourceFile),
+              writtenInGuard(mlirGenImpl.writtenIn, writtenIn),
               fileNameGuard(mlirGenImpl.mainSourceFileName, newFileName)
         {
         }
@@ -232,6 +239,7 @@ class MLIRGenImpl
 
       private:
         MLIRValueGuard<ts::SourceFile> sourceFileGuard;
+        MLIRValueGuard<ts::SourceFile> writtenInGuard;
         MLIRValueGuard<llvm::StringRef> fileNameGuard;
     };
 
@@ -8588,7 +8596,8 @@ class MLIRGenImpl
 
         newGenericFunctionPtr->thisType = genContext.thisType;
         newGenericFunctionPtr->thisClassType = genContext.thisClassType;
-        newGenericFunctionPtr->sourceFile = sourceFileOf(functionLikeDeclarationBaseAST);
+        newGenericFunctionPtr->sourceFile = sourceFile;
+        newGenericFunctionPtr->writtenIn = textOf(functionLikeDeclarationBaseAST);
         newGenericFunctionPtr->fileName = mainSourceFileName;
         newGenericFunctionPtr->declaredInFunction =
             (genContext.funcOp && genContext.funcOp != genContext.rootStatementsFuncOp) || !lexicalFuncOps.empty();
@@ -36859,7 +36868,7 @@ class MLIRGenImpl
     // is the node one of a helper's source, not of the program's
     // the text a node was parsed from: not the file being generated for a module's exported generic, declared from the text
     // its object keeps (`__decls_generic_`)
-    ts::SourceFile sourceFileOf(TextRange node)
+    ts::SourceFile textOf(TextRange node)
     {
         auto helper = helperNodeSources.find(static_cast<const void *>(node.operator->()));
         return helper != helperNodeSources.end() ? helper->second.second : sourceFile;
@@ -38256,6 +38265,9 @@ class MLIRGenImpl
     // helper to get line number
     Parser parser;
     ts::SourceFile sourceFile;
+    // the text the code being generated is in, whose comments it follows (checksReads): sourceFile, but for a generic of
+    // a module declared from its object. Null: sourceFile
+    ts::SourceFile writtenIn;
 
     // a JSX node's call of the factory, made once: every pass (discovery, dummy runs, the real one) generates
     // the same nodes, and the JSX node is held beside it so that its address is not reused for another while

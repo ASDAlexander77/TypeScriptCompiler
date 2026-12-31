@@ -63,7 +63,8 @@ namespace mlirgen
             newGenericClassPtr->typeParams = typeParameters;
             newGenericClassPtr->classDeclaration = classDeclarationAST;
             newGenericClassPtr->elementNamespace = currentNamespace;
-            newGenericClassPtr->sourceFile = sourceFileOf(classDeclarationAST);
+            newGenericClassPtr->sourceFile = sourceFile;
+            newGenericClassPtr->writtenIn = textOf(classDeclarationAST);
             newGenericClassPtr->fileName = mainSourceFileName;
             newGenericClassPtr->declaredInFunction =
             (genContext.funcOp && genContext.funcOp != genContext.rootStatementsFuncOp) || !lexicalFuncOps.empty();

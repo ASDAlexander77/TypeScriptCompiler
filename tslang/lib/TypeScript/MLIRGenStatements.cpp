@@ -3101,7 +3101,7 @@ namespace mlirgen
     // it is instantiated (SourceFileScope).
     bool MLIRGenImpl::checksReads()
     {
-        return checkReadsOfFile(sourceFile).value_or(compileOptions.checkReads);
+        return checkReadsOfFile(writtenIn ? writtenIn : sourceFile).value_or(compileOptions.checkReads);
     }
 
     // --check-reads: `a[i] ?? d`, `a[i]?.x`, `a[i]?.()` ask whether the element is there, so one outside the array is undefined, as
