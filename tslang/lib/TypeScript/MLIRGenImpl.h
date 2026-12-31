@@ -5468,7 +5468,15 @@ class MLIRGenImpl
             noted |= !place.first.empty() && wholeNumberPlaces && !wholeNumberPlacesAreFinal && wholeNumberPlaces->insert(place).second;
         }
 
-        if (noted)
+        // (a wider integer known only at run time, `start = start + this.length` where lengths are counted in 64 bits,
+        // WebAssembly: no fraction to lose. The library's `slice(start = 0)` did not compile there)
+        auto stored = value;
+        while (auto castOp = stored.getDefiningOp<mlir_ts::CastOp>())
+        {
+            stored = castOp.getIn();
+        }
+
+        if (noted || (isa<mlir::IntegerType>(valueType) && !stored.getDefiningOp<mlir_ts::ConstantOp>()))
         {
             return mlir::success();
         }
