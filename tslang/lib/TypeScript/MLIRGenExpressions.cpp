@@ -14392,34 +14392,61 @@ namespace mlirgen
         return found;
     }
 
-    // A fraction given for a parameter that is an integer, as its default is a whole number
-    mlir::LogicalResult MLIRGenImpl::checkGivenToWholeNumbers(mlir::Location location, mlir::Value callee, ArrayRef<mlir::Type> inputs,
-                                                              ArrayRef<mlir::Value> operands)
+    // A `number` given for a parameter that is an `int`, written so or by its default (`digits = 0`: the literal 0 is an int),
+    // is made one, with a warning (USER RULING 2026-12-31)
+    mlir::LogicalResult MLIRGenImpl::warnGivenToIntegers(mlir::Location location, mlir::Value callee, ArrayRef<mlir::Type> inputs,
+                                                         ArrayRef<mlir::Value> operands)
     {
-        auto *calleeOp = callee && !wholeNumberParameters.empty() ? callee.getDefiningOp() : nullptr;
-        auto name = calleeOp ? calleeOp->getAttrOfType<mlir::FlatSymbolRefAttr>("identifier") : mlir::FlatSymbolRefAttr();
-        auto found = name ? wholeNumberParameters.find(name.getValue()) : wholeNumberParameters.end();
-        if (found == wholeNumberParameters.end() || inputs.size() < found->second.first)
+        if (isGeneratingDefaultLib() || isInHelperSource(location, GenContext()))
         {
             return mlir::success();
         }
 
-        for (auto &[index, key] : found->second.second)
+        auto *calleeOp = callee ? callee.getDefiningOp() : nullptr;
+        if (auto getMethodOp = dyn_cast_or_null<mlir_ts::GetMethodOp>(calleeOp))
         {
-            auto at = inputs.size() - found->second.first + index;
-            if (at < operands.size() && isa<mlir::IntegerType, mlir::IndexType>(mth.stripOptionalType(inputs[at]))
-                && isa<mlir_ts::NumberType, mlir::FloatType>(mth.stripLiteralType(operands[at].getType())) && !isWholeNumber(operands[at]))
-            {
-                if (!key.empty() && wholeNumberPlaces && !wholeNumberPlacesAreFinal && wholeNumberPlaces->insert({key, std::string()}).second)
-                {
-                    continue;
-                }
+            calleeOp = getMethodOp.getOperand().getDefiningOp();
+        }
 
-                emitError(location) << TSLANG_CODE(20905) << "a '" << to_print(mth.stripLiteralType(operands[at].getType()))
-                                    << "' can't be given for a parameter whose type came from a whole number, its default. "
-                                    << "Declare it 'number' (e.g. `scale: number = 1`), or give a whole number";
-                return mlir::failure();
+        auto warnIfGiven = [&](size_t at, StringRef parameter) {
+            if (at >= operands.size() || at >= inputs.size() || !isa<mlir::IntegerType, mlir::IndexType>(mth.stripOptionalType(inputs[at]))
+                || !isa<mlir_ts::NumberType, mlir::FloatType>(mth.stripLiteralType(operands[at].getType())) || isWholeNumber(operands[at]))
+            {
+                return;
             }
+
+            auto warning = emitWarning(location);
+            warning << TSLANG_CODE(20905) << "a '" << to_print(mth.stripLiteralType(operands[at].getType())) << "' is given for ";
+            if (parameter.empty())
+            {
+                warning << "a parameter that is an integer, so any fraction is dropped. Declare it 'number' to keep it, or give a whole number";
+            }
+            else
+            {
+                warning << "the parameter '" << parameter << "', an integer, so any fraction is dropped. Declare it 'number' (e.g. `" << parameter
+                        << ": number`) to keep it, or give a whole number";
+            }
+        };
+
+        // a function or a method by its name: those of the library say nothing, as JavaScript cuts what they are given too
+        if (isa_and_nonnull<mlir_ts::SymbolRefOp, mlir_ts::ThisSymbolRefOp, mlir_ts::ThisVirtualSymbolRefOp>(calleeOp))
+        {
+            auto found = integerParameters.find(calleeOp->getAttrOfType<mlir::FlatSymbolRefAttr>("identifier").getValue());
+            if (found != integerParameters.end() && inputs.size() >= found->second.first)
+            {
+                for (auto &[index, parameter] : found->second.second)
+                {
+                    warnIfGiven(inputs.size() - found->second.first + index, parameter);
+                }
+            }
+
+            return mlir::success();
+        }
+
+        // a function held in a variable, or in an object
+        for (size_t at = 0; at < inputs.size(); at++)
+        {
+            warnIfGiven(at, StringRef());
         }
 
         return mlir::success();
@@ -14592,12 +14619,14 @@ namespace mlirgen
         }
 
         auto done = llvm::make_scope_exit([&]() { writtenNumberAsked.erase(declaration.operator->()); });
+        // (a parameter whose default is a whole number is an `int`, whatever is given for it: warnGivenToIntegers)
+        auto isParameter = declaration == SyntaxKind::Parameter;
         auto given = [&](Node value, const std::string &place) {
             std::set<std::string> paths;
             numberPaths(value, genContext, paths, 0);
             for (auto &path : paths)
             {
-                if (llvm::is_contained(integers, place + path))
+                if (llvm::is_contained(integers, place + path) && !(isParameter && (place + path).empty()))
                 {
                     places.insert(place + path);
                 }
@@ -14628,7 +14657,10 @@ namespace mlirgen
             {
             case SyntaxKind::SlashEqualsToken:
             case SyntaxKind::AsteriskAsteriskEqualsToken:
-                places.insert(write.place);
+                if (!isParameter || !write.place.empty())
+                {
+                    places.insert(write.place);
+                }
                 break;
             case SyntaxKind::EqualsToken:
             case SyntaxKind::PlusEqualsToken:

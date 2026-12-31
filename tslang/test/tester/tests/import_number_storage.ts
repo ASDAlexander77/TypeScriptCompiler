@@ -11,5 +11,5 @@ put(1, 0.25);
 assert(table[0] == 0 && table[1] == 0.25 && place.x == 0.25 && place.y == 1, "a list and an object");
 table[0] = 0.75;
 assert(table[0] == 0.75, "written here");
-assert(scale(3) == 6 && scale(3, 0.5) == 1.5 && halfOf(3) == 1.5, "a parameter's default");
+assert(scale(3) == 6 && scale(3, 0.5) == 0 && halfOf(3) == 0, "a parameter's default is an int");
 print("done.");

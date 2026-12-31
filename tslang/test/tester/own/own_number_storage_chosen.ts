@@ -1,4 +1,4 @@
-// A `number` stored where a whole number gave the type - a variable, a field, an element of a list, a parameter's default, and
+// A `number` stored where a whole number gave the type - a variable, a field, an element of a list, and
 // another name of any - makes it a `number` (#2911): the fraction was dropped, with a warning or with none
 let out = "";
 
@@ -63,245 +63,217 @@ let x_25 = 0; const f_25 = () => 5000000000; x_25 = f_25(); log(`${x_25};`);
 check("25", "5000000000;");
 const xs_26 = [1, 2, 3]; let n_26 = xs_26.length; n_26 = 0.5; log(`${n_26};`);
 check("26", "0.5;");
-function f_27(a = 1) { return a; } log(`${f_27(2.5)};`);
-check("27", "2.5;");
-{ let i = 1; let j = i; j = 0.5; log(`${j};`); }
+let i_27 = 1; let j_27 = i_27; j_27 = 0.5; log(`${j_27};`);
+check("27", "0.5;");
+{ const o = { n: 0 }; o.n = 0.5; log(`${o.n};`); }
 check("28", "0.5;");
-const o_29 = { n: 0 }; o_29.n = 0.5; log(`${o_29.n};`);
-check("29", "0.5;");
-const o_30 = { n: 0, l: [1, 2] }; const k_30: number[] = [0.5]; o_30.l[0] = k_30[0]; o_30.n += k_30[0]; log(`${o_30.n} ${o_30.l[0]} ${o_30.l[1]};`);
-check("30", "0.5 0.5 2;");
-const a_31 = [1, 2]; a_31.push(2.5); log(`${a_31[2]} ${a_31.length};`);
-check("31", "2.5 3;");
-{ class X { a = 1; t = [0, 0]; static s = 3; } const x = new X(); x.a = 2.5; x.t[1] = 0.25; X.s = 1.5; log(`${x.a} ${x.t[1]} ${X.s};`); }
-check("32", "2.5 0.25 1.5;");
-class E_33 { code = 2.5; } let n_33 = 0; try { throw new E_33(); } catch (e) { n_33 = (<E_33>e).code; } log(`${n_33};`);
-check("33", "2.5;");
-function call_34(f: (x: number) => void) { f(1.5); } function g_34() { let c = 0; call_34(x => { c += x; }); call_34(x => { c += x; }); return c; } log(`${g_34()};`);
-check("34", "3;");
+const o_29 = { n: 0, l: [1, 2] }; const k_29: number[] = [0.5]; o_29.l[0] = k_29[0]; o_29.n += k_29[0]; log(`${o_29.n} ${o_29.l[0]} ${o_29.l[1]};`);
+check("29", "0.5 0.5 2;");
+const a_30 = [1, 2]; a_30.push(2.5); log(`${a_30[2]} ${a_30.length};`);
+check("30", "2.5 3;");
+class X_31 { a = 1; t = [0, 0]; static s = 3; } const x_31 = new X_31(); x_31.a = 2.5; x_31.t[1] = 0.25; X_31.s = 1.5; log(`${x_31.a} ${x_31.t[1]} ${X_31.s};`);
+check("31", "2.5 0.25 1.5;");
+{ class E { code = 2.5; } let n = 0; try { throw new E(); } catch (e) { n = (<E>e).code; } log(`${n};`); }
+check("32", "2.5;");
+function call_33(f: (x: number) => void) { f(1.5); } function g_33() { let c = 0; call_33(x => { c += x; }); call_33(x => { c += x; }); return c; } log(`${g_33()};`);
+check("33", "3;");
 { let a = 0, b = 0; function s(v: number) { a = v; } s(1.5); b = a; log(`${a} ${b};`); }
-check("35", "1.5 1.5;");
-{ let h = 0; for (const c of [104, 105]) h = (h * 31 + c) | 0; log(`${h};`); }
-check("36", "3329;");
-const g_37 = [[0, 0], [0, 0]]; g_37[1][0] = 0.5; log(`${g_37[1][0]} ${g_37[0][0]};`);
-check("37", "0.5 0;");
+check("34", "1.5 1.5;");
+let h_35 = 0; for (const c of [104, 105]) h_35 = (h_35 * 31 + c) | 0; log(`${h_35};`);
+check("35", "3329;");
+{ const g = [[0, 0], [0, 0]]; g[1][0] = 0.5; log(`${g[1][0]} ${g[0][0]};`); }
+check("36", "0.5 0;");
 { const xs = [1, 2]; const [p, q] = xs; let m = p; m = q / 4; log(`${m};`); }
-check("38", "0.5;");
-function f_39(a = 1) { return a; } log(`${f_39(2.5)} ${f_39()};`);
-check("39", "2.5 1;");
-{ const f = (x: number, k = 2) => x * k; log(`${f(3, 0.5)} ${f(3)};`); }
-check("40", "1.5 6;");
-class C_41 { constructor(public v = 1) {} scale(k = 1) { return this.v * k; } } const c_41 = new C_41(0.5); log(`${c_41.v} ${c_41.scale(1.5)};`);
-check("41", "0.5 0.75;");
-class S_42 { static n = 0; static add(k: number) { S_42.n += k; } } S_42.add(0.5); S_42.add(1); log(`${S_42.n};`);
-check("42", "1.5;");
-class P_43 { x = 0; move(d: number) { this.x += d; } } const p_43 = new P_43(); p_43.move(1.25); log(`${p_43.x};`);
-check("43", "1.25;");
+check("37", "0.5;");
+class S_38 { static n = 0; static add(k: number) { S_38.n += k; } } S_38.add(0.5); S_38.add(1); log(`${S_38.n};`);
+check("38", "1.5;");
+class P_39 { x = 0; move(d: number) { this.x += d; } } const p_39 = new P_39(); p_39.move(1.25); log(`${p_39.x};`);
+check("39", "1.25;");
 { class Q { x = 0; } const q = new Q(); const r = q; r.x = 0.75; log(`${q.x};`); }
+check("40", "0.75;");
+function g_41(s = 0, e = 3) { let t = 0; for (let i = s; i < e; i++) t += i; return t; } log(`${g_41(1)} ${g_41(0, 4)};`);
+check("41", "3 6;");
+interface I_42 { a: number; } const o_42 = { a: 1 }; const i_42: I_42 = o_42; i_42.a = 0.5; log(`${o_42.a};`);
+check("42", "0.5;");
+const o_43 = { n: 1 }; const p_43 = o_43; p_43.n = 0.5; log(`${o_43.n} ${p_43 === o_43};`);
+check("43", "0.5 true;");
+{ function make() { let n = 0; return { add: (v: number) => { n += v; return n; } }; } const m = make(); m.add(0.5); log(`${m.add(0.25)};`); }
 check("44", "0.75;");
-function f_45(n = 0) { n += 0.5; return n; } log(`${f_45()} ${f_45(1)};`);
-check("45", "0.5 1.5;");
-function g_46(s = 0, e = 3) { let t = 0; for (let i = s; i < e; i++) t += i; return t; } log(`${g_46(1)} ${g_46(0, 4)};`);
-check("46", "3 6;");
-interface I_47 { a: number; } const o_47 = { a: 1 }; const i_47: I_47 = o_47; i_47.a = 0.5; log(`${o_47.a};`);
-check("47", "0.5;");
-{ const o = { n: 1 }; const p = o; p.n = 0.5; log(`${o.n} ${p === o};`); }
-check("48", "0.5 true;");
-function make_49() { let n = 0; return { add: (v: number) => { n += v; return n; } }; } const m_49 = make_49(); m_49.add(0.5); log(`${m_49.add(0.25)};`);
-check("49", "0.75;");
 function* gen() { let t = 0; for (const x of [0.5, 1.5]) { t += x; yield t; } } for (const v of gen()) log(`${v};`);
-check("50", "0.5;2;");
-let h_51 = 7; for (let i = 0; i < 20; i++) h_51 = (h_51 * 31 + i) & 0xffff; log(`${h_51} ${h_51 >> 3};`);
-check("51", "27281 3410;");
-{ const xs = [5, 6, 7]; let i = 0; const half: number = xs.length / 2; i = half; log(`${i} ${xs[i - 0.5]};`); }
-check("52", "1.5 6;");
-let best_53 = 0; const ws_53: number[] = [3, 9, 4]; let at_53 = 0; for (let i = 0; i < ws_53.length; i++) if (ws_53[i] > best_53) { best_53 = ws_53[i]; at_53 = i; } log(`${best_53} ${at_53} ${ws_53[at_53]};`);
-check("53", "9 1 9;");
-class V_54 { x = 0; y = 0; add(o: V_54) { this.x += o.x; this.y += o.y; return this; } } const v_54 = new V_54(); const u_54 = new V_54(); u_54.x = 1.5; log(`${v_54.add(u_54).x} ${v_54.y};`);
-check("54", "1.5 0;");
-class A_55 { n = 1; } class B_55 extends A_55 { up(k: number) { this.n *= k; } } const b_55 = new B_55(); b_55.up(0.5); const a_55: A_55 = b_55; log(`${a_55.n};`);
-check("55", "0.5;");
+check("45", "0.5;2;");
+let h_46 = 7; for (let i = 0; i < 20; i++) h_46 = (h_46 * 31 + i) & 0xffff; log(`${h_46} ${h_46 >> 3};`);
+check("46", "27281 3410;");
+const xs_47 = [5, 6, 7]; let i_47 = 0; const half_47: number = xs_47.length / 2; i_47 = half_47; log(`${i_47} ${xs_47[i_47 - 0.5]};`);
+check("47", "1.5 6;");
+{ let best = 0; const ws: number[] = [3, 9, 4]; let at = 0; for (let i = 0; i < ws.length; i++) if (ws[i] > best) { best = ws[i]; at = i; } log(`${best} ${at} ${ws[at]};`); }
+check("48", "9 1 9;");
+class V_49 { x = 0; y = 0; add(o: V_49) { this.x += o.x; this.y += o.y; return this; } } const v_49 = new V_49(); const u_49 = new V_49(); u_49.x = 1.5; log(`${v_49.add(u_49).x} ${v_49.y};`);
+check("49", "1.5 0;");
+class A_50 { n = 1; } class B_50 extends A_50 { up(k: number) { this.n *= k; } } const b_50 = new B_50(); b_50.up(0.5); const a_50: A_50 = b_50; log(`${a_50.n};`);
+check("50", "0.5;");
 { let a = 1, b = 2.5; [a, b] = [b, a]; log(`${a} ${b};`); }
-check("56", "2.5 1;");
-let x_57 = 1; const r_57 = { v: 0.5 }; ({ v: x_57 } = r_57); log(`${x_57};`);
-check("57", "0.5;");
-let n_58 = 3; n_58--; n_58 /= 2; n_58++; log(`${n_58};`);
-check("58", "2;");
+check("51", "2.5 1;");
+{ let x = 1; const r = { v: 0.5 }; ({ v: x } = r); log(`${x};`); }
+check("52", "0.5;");
+let n_53 = 3; n_53--; n_53 /= 2; n_53++; log(`${n_53};`);
+check("53", "2;");
 { let t = 0; for (const [k, v] of [["a", 0.5], ["b", 1]] as [string, number][]) t += v; log(`${t};`); }
-check("59", "1.5;");
+check("54", "1.5;");
 { let lo = 0, hi = 1; for (let i = 0; i < 4; i++) { const mid = (lo + hi) / 2; if (mid * mid < 0.5) lo = mid; else hi = mid; } log(`${lo} ${hi};`); }
-check("60", "0.6875 0.75;");
-let min_61 = 100; for (const v of [3.5, 2.25]) min_61 = Math.min(min_61, v); log(`${min_61};`);
-check("61", "2.25;");
-let s_62 = "" + 0; let k_62 = 0; switch (k_62) { case 0: k_62 = 1.5; break; } log(`${s_62} ${k_62};`);
-check("62", "0 1.5;");
+check("55", "0.6875 0.75;");
+{ let min = 100; for (const v of [3.5, 2.25]) min = Math.min(min, v); log(`${min};`); }
+check("56", "2.25;");
+let s_57 = "" + 0; let k_57 = 0; switch (k_57) { case 0: k_57 = 1.5; break; } log(`${s_57} ${k_57};`);
+check("57", "0 1.5;");
 { function avg(xs: number[]) { let n = 0, t = 0; for (const x of xs) { t += x; n++; } return n ? t / n : 0; } log(`${avg([1, 2])} ${avg([])};`); }
-check("63", "1.5 0;");
-{ let z = 0; const mb: number | undefined = 0.5; z = mb ?? 1; log(`${z};`); }
-check("64", "0.5;");
-let q_65 = 0; q_65 ||= 0.5; log(`${q_65};`);
-check("65", "0.5;");
-let d_66 = 1; d_66 **= 0.5; d_66 = 2 ** -1; log(`${d_66};`);
-check("66", "0.5;");
-let w_67 = 0; w_67 = true ? 0.5 : 1; log(`${w_67};`);
-check("67", "0.5;");
-{ const st = { count: 0, sum: 0 }; for (const v of [0.5, 1]) { st.count++; st.sum += v; } log(`${st.count} ${st.sum};`); }
-check("68", "2 1.5;");
-const g_69 = [[1, 2], [3, 4]]; for (const r of g_69) r[0] = 0.5; log(`${g_69[0][0]} ${g_69[1][0]};`);
-check("69", "0.5 0.5;");
-const ps_70 = [{ n: 1 }, { n: 2 }]; for (const p of ps_70) p.n += 0.5; log(`${ps_70[0].n} ${ps_70[1].n};`);
-check("70", "1.5 2.5;");
-class C_71 { t = [1, 2]; o = { n: 1 }; f() { const t = this.t; t[0] = 0.5; const o = this.o; o.n = 1.5; return this.t[0] + this.o.n; } } log(`${new C_71().f()};`);
-check("71", "2;");
+check("58", "1.5 0;");
+let z_59 = 0; const mb_59: number | undefined = 0.5; z_59 = mb_59 ?? 1; log(`${z_59};`);
+check("59", "0.5;");
+{ let q = 0; q ||= 0.5; log(`${q};`); }
+check("60", "0.5;");
+let d_61 = 1; d_61 **= 0.5; d_61 = 2 ** -1; log(`${d_61};`);
+check("61", "0.5;");
+let w_62 = 0; w_62 = true ? 0.5 : 1; log(`${w_62};`);
+check("62", "0.5;");
+const st_63 = { count: 0, sum: 0 }; for (const v of [0.5, 1]) { st_63.count++; st_63.sum += v; } log(`${st_63.count} ${st_63.sum};`);
+check("63", "2 1.5;");
+{ const g = [[1, 2], [3, 4]]; for (const r of g) r[0] = 0.5; log(`${g[0][0]} ${g[1][0]};`); }
+check("64", "0.5 0.5;");
+const ps_65 = [{ n: 1 }, { n: 2 }]; for (const p of ps_65) p.n += 0.5; log(`${ps_65[0].n} ${ps_65[1].n};`);
+check("65", "1.5 2.5;");
+class C_66 { t = [1, 2]; o = { n: 1 }; f() { const t = this.t; t[0] = 0.5; const o = this.o; o.n = 1.5; return this.t[0] + this.o.n; } } log(`${new C_66().f()};`);
+check("66", "2;");
+const o_67 = { n: 1 }; const f_67 = (q: { n: number }) => { q.n = 0.25; }; f_67(o_67); log(`${o_67.n};`);
+check("67", "0.25;");
+{ let i = 2; const o = { n: i }; o.n = 0.5; log(`${o.n} ${i};`); }
+check("68", "0.5 2;");
 { const o = { n: 1 }; const f = (q: { n: number }) => { q.n = 0.25; }; f(o); log(`${o.n};`); }
+check("69", "0.25;");
+function g_70() { const o = { n: 1 }; const f = (q: { n: number }) => { q.n = 0.25; }; f(o); log(`${o.n};`); } g_70();
+check("70", "0.25;");
+function g_71() { const o = { n: 1 }; f_71(o); log(`${o.n};`); } function f_71(q: { n: number }) { q.n = 0.25; } g_71();
+check("71", "0.25;");
+{ { const o = { n: 1 }; f(o); log(`${o.n};`); } function f(q: { n: number }) { q.n = 0.25; } }
 check("72", "0.25;");
-let i_73 = 2; const o_73 = { n: i_73 }; o_73.n = 0.5; log(`${o_73.n} ${i_73};`);
-check("73", "0.5 2;");
-{ const o = { n: 1 }; const f = (q: { n: number }) => { q.n = 0.25; }; f(o); log(`${o.n};`); }
-check("74", "0.25;");
-function g_75() { const o = { n: 1 }; const f = (q: { n: number }) => { q.n = 0.25; }; f(o); log(`${o.n};`); } g_75();
-check("75", "0.25;");
-{ function g() { const o = { n: 1 }; f(o); log(`${o.n};`); } function f(q: { n: number }) { q.n = 0.25; } g(); }
-check("76", "0.25;");
-{ const o = { n: 1 }; f_77(o); log(`${o.n};`); } function f_77(q: { n: number }) { q.n = 0.25; }
-check("77", "0.25;");
-{ const o = [1, 2]; f_78(o); log(`${o[0]};`); } function f_78(q: number[]) { q[0] = 0.25; }
-check("78", "0.25;");
+{ const o = [1, 2]; f_73(o); log(`${o[0]};`); } function f_73(q: number[]) { q[0] = 0.25; }
+check("73", "0.25;");
 { const o = { n: 1 }; const f = function (q: { n: number }) { q.n = 0.25; }; f(o); log(`${o.n};`); }
-check("79", "0.25;");
-{ { const o = { n: 1 }; const f = (q: { m: string }) => q.m; log(`${f({ m: "a" })} ${o.n};`); } { const o = { n: 1 }; const f = (q: { n: number }) => { q.n = 0.25; }; f(o); log(`${o.n};`); } }
-check("80", "a 1;0.25;");
-function f_81(a: number) { return a; } { const o = { n: 1 }; const f_81 = (q: { n: number }) => { q.n = 0.25; }; f_81(o); log(`${o.n};`); } log(`${f_81(1)};`);
-check("81", "0.25;1;");
-const f_82 = (x: number, k = 2) => x * k; { const o = { n: 1 }; const f_82 = (q: { n: number }) => { q.n = 0.25; }; f_82(o); log(`${o.n};`); } log(`${f_82(1)};`);
-check("82", "0.25;2;");
-const o_83 = { a: 1 }; { const o_83 = { n: 1 }; const f = (q: { n: number }) => { q.n = 0.25; }; f(o_83); log(`${o_83.n};`); } log(`${o_83.a};`);
-check("83", "0.25;1;");
-{ let t = 5000000000; t = 0.5; log(`${t};`); }
-check("84", "0.5;");
-let t_85 = 5000000000; t_85 += 1; log(`${t_85};`);
-check("85", "5000000001;");
-const o_86 = { t: 5000000000 }; o_86.t = 0.5; log(`${o_86.t};`);
-check("86", "0.5;");
-const a_87 = [5000000000, 1]; a_87[0] = 0.5; log(`${a_87[0]} ${a_87[1]};`);
-check("87", "0.5 1;");
-{ class C { t = 5000000000; half() { this.t = this.t / 8; } } const c = new C(); c.t = 5; c.half(); log(`${c.t};`); }
-check("88", "0.625;");
-let crc_89 = 0xffffffff; crc_89 = crc_89 / 2; log(`${crc_89};`);
-check("89", "2147483647.5;");
-let m_90 = 1; m_90 = 5000000000; log(`${m_90};`);
-check("90", "5000000000;");
-let m_91 = 1; m_91 = 5000000000; m_91 = 0.5; log(`${m_91};`);
-check("91", "0.5;");
-{ let k = 0; for (let i = 0; i < 3; i++) k += 5000000000; log(`${k};`); }
-check("92", "15000000000;");
-function f_93(a = 5000000000) { return a; } log(`${f_93(0.5)} ${f_93()};`);
-check("93", "0.5 5000000000;");
-let crc_94 = 0xffffffff; for (let i = 0; i < 3; i++) crc_94 = (crc_94 >>> 1) ^ 0x1234; log(`${crc_94 >>> 0};`);
-check("94", "536862812;");
+check("74", "0.25;");
+{ const o = { n: 1 }; const f = (q: { m: string }) => q.m; log(`${f({ m: "a" })} ${o.n};`); } { const o = { n: 1 }; const f = (q: { n: number }) => { q.n = 0.25; }; f(o); log(`${o.n};`); }
+check("75", "a 1;0.25;");
+{ const f = (x: number, k = 2) => x * k; { const o = { n: 1 }; const f = (q: { n: number }) => { q.n = 0.25; }; f(o); log(`${o.n};`); } log(`${f(1)};`); }
+check("76", "0.25;2;");
+const o_77 = { a: 1 }; { const o_77 = { n: 1 }; const f = (q: { n: number }) => { q.n = 0.25; }; f(o_77); log(`${o_77.n};`); } log(`${o_77.a};`);
+check("77", "0.25;1;");
+let t_78 = 5000000000; t_78 = 0.5; log(`${t_78};`);
+check("78", "0.5;");
+let t_79 = 5000000000; t_79 += 1; log(`${t_79};`);
+check("79", "5000000001;");
+{ const o = { t: 5000000000 }; o.t = 0.5; log(`${o.t};`); }
+check("80", "0.5;");
+const a_81 = [5000000000, 1]; a_81[0] = 0.5; log(`${a_81[0]} ${a_81[1]};`);
+check("81", "0.5 1;");
+class C_82 { t = 5000000000; half() { this.t = this.t / 8; } } const c_82 = new C_82(); c_82.t = 5; c_82.half(); log(`${c_82.t};`);
+check("82", "0.625;");
+let crc_83 = 0xffffffff; crc_83 = crc_83 / 2; log(`${crc_83};`);
+check("83", "2147483647.5;");
+{ let m = 1; m = 5000000000; log(`${m};`); }
+check("84", "5000000000;");
+let m_85 = 1; m_85 = 5000000000; m_85 = 0.5; log(`${m_85};`);
+check("85", "0.5;");
+let k_86 = 0; for (let i = 0; i < 3; i++) k_86 += 5000000000; log(`${k_86};`);
+check("86", "15000000000;");
+let crc_87 = 0xffffffff; for (let i = 0; i < 3; i++) crc_87 = (crc_87 >>> 1) ^ 0x1234; log(`${crc_87 >>> 0};`);
+check("87", "536862812;");
 { let i = 0, j = i; j = 0.5; log(`${i} ${j};`); }
-check("95", "0 0.5;");
-{ let h = 1; h = h * 0x100000000; log(`${h};`); }
-check("96", "4294967296;");
+check("88", "0 0.5;");
+let h_89 = 1; h_89 = h_89 * 0x100000000; log(`${h_89};`);
+check("89", "4294967296;");
 { let a = 0, b = 0; [a, b] = [0.5, 1.5]; log(`${a} ${b};`); }
-check("97", "0.5 1.5;");
+check("90", "0.5 1.5;");
 { let { x, y } = { x: 1, y: 2 }; x = 0.5; log(`${x} ${y};`); }
-check("98", "0.5 2;");
+check("91", "0.5 2;");
 { let [p, q] = [1, 2]; q = 0.5; log(`${p} ${q};`); }
-check("99", "1 0.5;");
-{ let s = 0; const add = () => { s += 0.5; }; add(); add(); log(`${s};`); }
-check("100", "1;");
-let s_101 = 0; [0.5, 1.5].forEach(v => { s_101 += v; }); log(`${s_101};`);
-check("101", "2;");
-function g_102(n = 1, k = n) { k = k / 2; return n + k; } log(`${g_102()} ${g_102(3)};`);
-check("102", "1.5 4.5;");
-let best_103 = -1; for (const v of [0.5, 2.5, 1.5]) if (v > best_103) best_103 = v; log(`${best_103};`);
-check("103", "2.5;");
+check("92", "1 0.5;");
+let s_93 = 0; const add_93 = () => { s_93 += 0.5; }; add_93(); add_93(); log(`${s_93};`);
+check("93", "1;");
+let s_94 = 0; [0.5, 1.5].forEach(v => { s_94 += v; }); log(`${s_94};`);
+check("94", "2;");
+let best_95 = -1; for (const v of [0.5, 2.5, 1.5]) if (v > best_95) best_95 = v; log(`${best_95};`);
+check("95", "2.5;");
 { let lo = 0, hi = 10; while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (mid > 4) hi = mid; else lo = mid; } log(`${lo} ${hi};`); }
-check("104", "4 5;");
-let t_105 = 0; try { t_105 = 0.5; throw 1; } catch (e) { t_105 += 1; } log(`${t_105};`);
-check("105", "1.5;");
-let r_106 = 1; switch (3) { case 3: r_106 = 0.25; break; default: r_106 = 2; } log(`${r_106};`);
-check("106", "0.25;");
-let x_107 = 0; x_107 = true ? 0.5 : 1; log(`${x_107};`);
-check("107", "0.5;");
+check("96", "4 5;");
+let t_97 = 0; try { t_97 = 0.5; throw 1; } catch (e) { t_97 += 1; } log(`${t_97};`);
+check("97", "1.5;");
+let r_98 = 1; switch (3) { case 3: r_98 = 0.25; break; default: r_98 = 2; } log(`${r_98};`);
+check("98", "0.25;");
+let x_99 = 0; x_99 = true ? 0.5 : 1; log(`${x_99};`);
+check("99", "0.5;");
 { let x = 3; x /= 2; log(`${x};`); }
-check("108", "1.5;");
-let x_109 = 2; x_109 **= -1; log(`${x_109};`);
-check("109", "0.5;");
-let x_110 = 0; x_110 ||= 0.5; log(`${x_110};`);
-check("110", "0.5;");
-let i_111 = 0; i_111++; i_111--; --i_111; log(`${i_111};`);
-check("111", "-1;");
+check("100", "1.5;");
+let x_101 = 2; x_101 **= -1; log(`${x_101};`);
+check("101", "0.5;");
+let x_102 = 0; x_102 ||= 0.5; log(`${x_102};`);
+check("102", "0.5;");
+let i_103 = 0; i_103++; i_103--; --i_103; log(`${i_103};`);
+check("103", "-1;");
 { const o = { a: { b: [1, 2] } }; o.a.b[1] /= 4; log(`${o.a.b[1]};`); }
-check("112", "0.5;");
-const m_113 = [[1, 2], [3, 4]]; m_113[1] = [0.5, 1]; log(`${m_113[1][0]} ${m_113[0][0]};`);
-check("113", "0.5 1;");
-const o_114 = { n: 1 }; const k_114 = "n"; o_114[k_114] = 0.5; log(`${o_114.n};`);
-check("114", "0.5;");
-class A_115 { static total = 0; static add(v: number) { A_115.total += v; } } A_115.add(0.5); A_115.add(1); log(`${A_115.total};`);
-check("115", "1.5;");
+check("104", "0.5;");
+const m_105 = [[1, 2], [3, 4]]; m_105[1] = [0.5, 1]; log(`${m_105[1][0]} ${m_105[0][0]};`);
+check("105", "0.5 1;");
+const o_106 = { n: 1 }; const k_106 = "n"; o_106[k_106] = 0.5; log(`${o_106.n};`);
+check("106", "0.5;");
+class A_107 { static total = 0; static add(v: number) { A_107.total += v; } } A_107.add(0.5); A_107.add(1); log(`${A_107.total};`);
+check("107", "1.5;");
 { class A { v = 0; } class B extends A { set(n: number) { this.v = n; } } const b = new B(); b.set(0.5); log(`${b.v};`); }
-check("116", "0.5;");
-class A_117 { constructor(public v = 1) {} } const a_117 = new A_117(); a_117.v = 0.5; log(`${a_117.v} ${new A_117(2.5).v};`);
-check("117", "0.5 2.5;");
-class A_118 { private v = 0; get w() { return this.v; } set w(n: number) { this.v = n; } } const a_118 = new A_118(); a_118.w = 0.5; log(`${a_118.w};`);
-check("118", "0.5;");
-let v_119 = 0; v_119 = parseFloatish_119(); function parseFloatish_119() { return 0.75; } log(`${v_119};`);
-check("119", "0.75;");
-{ let avg = 0; const xs = [1, 2]; for (const x of xs) avg += x; avg /= xs.length; log(`${avg};`); }
-check("120", "1.5;");
-const c_121 = [0, 0, 0]; c_121[1]++; c_121[2] += 0.5; log(`${c_121[0]} ${c_121[1]} ${c_121[2]};`);
-check("121", "0 1 0.5;");
-const fs_122 = { count: 0, add(v: number) { this.count += v; } }; fs_122.add(0.5); log(`${fs_122.count};`);
-check("122", "0.5;");
-let w_123 = 0; function outer_123() { function inner() { w_123 = 0.125; } inner(); } outer_123(); log(`${w_123};`);
-check("123", "0.125;");
+check("108", "0.5;");
+class A_109 { private v = 0; get w() { return this.v; } set w(n: number) { this.v = n; } } const a_109 = new A_109(); a_109.w = 0.5; log(`${a_109.w};`);
+check("109", "0.5;");
+let v_110 = 0; v_110 = parseFloatish_110(); function parseFloatish_110() { return 0.75; } log(`${v_110};`);
+check("110", "0.75;");
+let avg_111 = 0; const xs_111 = [1, 2]; for (const x of xs_111) avg_111 += x; avg_111 /= xs_111.length; log(`${avg_111};`);
+check("111", "1.5;");
+{ const c = [0, 0, 0]; c[1]++; c[2] += 0.5; log(`${c[0]} ${c[1]} ${c[2]};`); }
+check("112", "0 1 0.5;");
+const fs_113 = { count: 0, add(v: number) { this.count += v; } }; fs_113.add(0.5); log(`${fs_113.count};`);
+check("113", "0.5;");
+let w_114 = 0; function outer_114() { function inner() { w_114 = 0.125; } inner(); } outer_114(); log(`${w_114};`);
+check("114", "0.125;");
 { const t = [1, 2]; const [f0] = t; t.push(0.5); log(`${f0} ${t[2]} ${t.length};`); }
-check("124", "1 0.5 3;");
-let n_125 = 0; do { n_125 += 0.5; } while (n_125 < 2); log(`${n_125};`);
-check("125", "2;");
-let u_126 = 0; for (u_126 = 0.5; u_126 < 2; u_126 += 1) { } log(`${u_126};`);
-check("126", "2.5;");
-const e_127 = { x: 0 }; function step_127(d: number) { e_127.x += d; } step_127(0.5); step_127(0.25); log(`${e_127.x};`);
-check("127", "0.75;");
-{ const list = [{ w: 1 }]; list.push({ w: 0.5 }); log(`${list[1].w} ${list[0].w};`); }
-check("128", "0.5 1;");
-const list_129 = [{ w: 1 }]; list_129[0] = { w: 0.5 }; log(`${list_129[0].w};`);
-check("129", "0.5;");
-enum E { A, B } let e_130 = E.A; e_130 = E.B; log(`${e_130};`);
-check("130", "1;");
-let a_131 = 1; let b_131 = a_131; b_131 = 0.5; a_131 = 2; log(`${a_131} ${b_131};`);
-check("131", "2 0.5;");
-{ let max = 0; for (const o of [{ v: 1.5 }, { v: 0.5 }]) max = o.v > max ? o.v : max; log(`${max};`); }
-check("132", "1.5;");
-let z_133 = 0; z_133 = -0.5; log(`${z_133};`);
-check("133", "-0.5;");
-const cfg_134 = { rate: 1, on: true }; const f_134 = (c: typeof cfg_134) => { c.rate = 0.5; }; f_134(cfg_134); log(`${cfg_134.rate};`);
-check("134", "0.5;");
-function f_135(xs: number[], end = xs.length) { return end; } log(`${f_135([1, 2])} ${f_135([1, 2], 0.5)};`);
-check("135", "2 0.5;");
-{ function f(a: number, b = a > 1 ? 1 : 2) { b *= 0.5; return b; } log(`${f(3)} ${f(0)};`); }
-check("136", "0.5 1;");
-const cfg_137 = { rate: 1 }; type Cfg = typeof cfg_137; function set_137(c: Cfg) { c.rate = 0.5; } set_137(cfg_137); log(`${cfg_137.rate};`);
-check("137", "0.5;");
-const cfg_138 = { rate: 1, n: 2 }; let other_138: typeof cfg_138 = { rate: 0.5, n: 3 }; log(`${other_138.rate} ${cfg_138.rate};`);
-check("138", "0.5 1;");
-const cfg_139 = { rate: 1, n: 2 }; const all_139: (typeof cfg_139)[] = [cfg_139]; all_139[0].rate = 0.25; log(`${cfg_139.rate};`);
-check("139", "0.25;");
+check("115", "1 0.5 3;");
+{ let n = 0; do { n += 0.5; } while (n < 2); log(`${n};`); }
+check("116", "2;");
+let u_117 = 0; for (u_117 = 0.5; u_117 < 2; u_117 += 1) { } log(`${u_117};`);
+check("117", "2.5;");
+const e_118 = { x: 0 }; function step_118(d: number) { e_118.x += d; } step_118(0.5); step_118(0.25); log(`${e_118.x};`);
+check("118", "0.75;");
+const list_119 = [{ w: 1 }]; list_119.push({ w: 0.5 }); log(`${list_119[1].w} ${list_119[0].w};`);
+check("119", "0.5 1;");
+{ const list = [{ w: 1 }]; list[0] = { w: 0.5 }; log(`${list[0].w};`); }
+check("120", "0.5;");
+enum E { A, B } let e_121 = E.A; e_121 = E.B; log(`${e_121};`);
+check("121", "1;");
+let a_122 = 1; let b_122 = a_122; b_122 = 0.5; a_122 = 2; log(`${a_122} ${b_122};`);
+check("122", "2 0.5;");
+let max_123 = 0; for (const o of [{ v: 1.5 }, { v: 0.5 }]) max_123 = o.v > max_123 ? o.v : max_123; log(`${max_123};`);
+check("123", "1.5;");
+{ let z = 0; z = -0.5; log(`${z};`); }
+check("124", "-0.5;");
+const cfg_125 = { rate: 1, on: true }; const f_125 = (c: typeof cfg_125) => { c.rate = 0.5; }; f_125(cfg_125); log(`${cfg_125.rate};`);
+check("125", "0.5;");
+const cfg_126 = { rate: 1 }; type Cfg = typeof cfg_126; function set_126(c: Cfg) { c.rate = 0.5; } set_126(cfg_126); log(`${cfg_126.rate};`);
+check("126", "0.5;");
+const cfg_127 = { rate: 1, n: 2 }; let other_127: typeof cfg_127 = { rate: 0.5, n: 3 }; log(`${other_127.rate} ${cfg_127.rate};`);
+check("127", "0.5 1;");
 { function g() { let { x, y: [z, w] } = { x: 1, y: [2, 3] }; x /= 4; w = 0.5; log(`${x} ${z} ${w};`); } g(); }
-check("140", "0.25 2 0.5;");
+check("128", "0.25 2 0.5;");
 { function g(xs: number[]) { let [lo, hi] = [0, xs.length]; hi = hi / 4; lo += 1; log(`${lo} ${hi};`); } g([1, 2]); }
-check("141", "1 0.5;");
+check("129", "1 0.5;");
 { for (let [a, b] of [[1, 2], [3, 4]]) { a = a / 8; log(`${a} ${b};`); } }
-check("142", "0.125 2;0.375 4;");
-class C_143 { m(k = 1) { k = k / 2; return k; } } log(`${new C_143().m()} ${new C_143().m(3)};`);
-check("143", "0.5 1.5;");
-{ const f = (k = 1) => { k = k / 2; return k; }; log(`${f()} ${f(3)};`); }
-check("144", "0.5 1.5;");
-function f_145(n: number, i = 0) { while (i < n) i = i + 1; return i; } log(`${f_145(3)} ${f_145(2.5)};`);
-check("145", "3 3;");
+check("130", "0.125 2;0.375 4;");
+function f_131(n: number, i = 0) { while (i < n) i = i + 1; return i; } log(`${f_131(3)} ${f_131(2.5)};`);
+check("131", "3 3;");
 { const [a, b] = [1, 2]; const c = a / b; log(`${c} ${a} ${b};`); }
-check("146", "0.5 1 2;");
+check("132", "0.5 1 2;");
 
 print("done.");

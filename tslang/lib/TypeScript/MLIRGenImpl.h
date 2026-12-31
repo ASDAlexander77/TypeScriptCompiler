@@ -7629,11 +7629,11 @@ class MLIRGenImpl
     static void addWrite(Node target, Node value, SyntaxKind operatorToken, std::string place, SourceFileUses &uses);
     // the functions with a parameter whose type its default gave, a whole number (`function f(a = 1)`): how many parameters,
     // and which are such
-    // (how many parameters it has, and of each such one its index and wholeNumberKey)
-    llvm::StringMap<std::pair<size_t, SmallVector<std::pair<size_t, std::string>, 1>>> wholeNumberParameters;
+    // (how many parameters it has, and of each such one its index and name)
+    llvm::StringMap<std::pair<size_t, SmallVector<std::pair<size_t, std::string>, 1>>> integerParameters;
     // the places of whole numbers of the variables a `typeof v` names, by its type: `(c: typeof cfg) => { c.rate = 0.5; }`
     llvm::DenseMap<mlir::Type, std::vector<VariableDeclarationDOM::IntegerPlace>> typeQueriedPlaces;
-    mlir::LogicalResult checkGivenToWholeNumbers(mlir::Location location, mlir::Value callee, ArrayRef<mlir::Type> inputs,
+    mlir::LogicalResult warnGivenToIntegers(mlir::Location location, mlir::Value callee, ArrayRef<mlir::Type> inputs,
                                                  ArrayRef<mlir::Value> operands);
     // (the declarations writtenNumberPlaces is being asked about)
     llvm::DenseSet<const void *> writtenNumberAsked;
@@ -23348,7 +23348,7 @@ class MLIRGenImpl
             calledNever = true;
         }
 
-        if (mlir::failed(checkGivenToWholeNumbers(location, funcRefValue, calledFuncType.getInputs(), operands)))
+        if (mlir::failed(warnGivenToIntegers(location, funcRefValue, calledFuncType.getInputs(), operands)))
         {
             return mlir::failure();
         }

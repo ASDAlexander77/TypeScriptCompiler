@@ -8427,10 +8427,13 @@ foreach(truncation_name global local field base_field list)
     set_tests_properties(test-compile-integer-literal-truncation-${truncation_name}
                          PROPERTIES FAIL_REGULAR_EXPRESSION "warning:|error:|Stack dump|Assertion failed")
 endforeach()
-# ...and an error where the declaration is another file's, which its own compile has made an integer
+# ...and an error where the declaration is another file's, which its own compile has made an integer, or is a parameter's; a
+# `number` given for a parameter that is an integer is made one, with a warning
 foreach(truncation_case "imported_field|3:1: error: a 'number' can't be stored in the 's32' field 'h'"
                         "imported_variable_list|3:1: error: a 'number' can't be stored in a 's32': the type of the list's elements"
-                        "imported_parameter|3:7: error: a 'number' can't be given for a parameter whose type came from a whole number")
+                        "parameter_stored|1:21: error: a 'number' can't be stored in a 's32'"
+                        "parameter_field|3:1: error: a 'number' can't be stored in the 's32' field 'v'"
+                        "imported_parameter|3:7: warning: a 'number' is given for the parameter 'k', an integer")
     string(REPLACE "|" ";" truncation_parts "${truncation_case}")
     list(GET truncation_parts 0 truncation_name)
     list(GET truncation_parts 1 truncation_says)
@@ -9511,7 +9514,7 @@ set_tests_properties(test-rc-interface-call-owned-result-marked
 
 # -mm=own, phase 0 (docs/superpowers/plans/2026-09-28-own-phase-0.md). Positive programs run
 # under JIT and ahead of time; each owns every block once.
-foreach(own_test own_getter_narrowed_once own_any_cast_to_function own_any_function_of_another_type own_field_list_of_numbers own_field_list_kept_integers own_list_assigned_unwritten_result own_object_of_integers_replaced own_number_storage_chosen own_chosen_function_members own_chosen_literals own_param_default_read_by_calls own_fresh_string own_record_literal_let_field own_record_returned_local own_counted_list_pop_used_after own_fresh_array own_return_new own_try_local own_print_number own_literals
+foreach(own_test own_getter_narrowed_once own_any_cast_to_function own_any_function_of_another_type own_field_list_of_numbers own_field_list_kept_integers own_list_assigned_unwritten_result own_object_of_integers_replaced own_number_storage_chosen own_integer_parameter_given own_chosen_function_members own_chosen_literals own_param_default_read_by_calls own_fresh_string own_record_literal_let_field own_record_returned_local own_counted_list_pop_used_after own_fresh_array own_return_new own_try_local own_print_number own_literals
                  own_move_const_branch own_move_let own_move_field own_move_return own_move_loop_body
                  own_move_reassign
                  own_literal_reuse own_move_control_flow
@@ -14249,7 +14252,7 @@ foreach(mm gc rc none own)
     tslang_add_test(NAME test-compile-${round_test}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${round_test}.ts")
 endforeach()
 endforeach()
-foreach(round_test 00getter_narrowed_once 00any_cast_to_function 00number_storage_chosen 00field_list_of_numbers 00field_list_kept_integers 00list_assigned_unwritten_result 00object_of_integers_replaced 00chosen_function_members 00chosen_literals 00chosen_literals_object_type 00narrowed_in_closure 00texts_and_kinds_widened 00element_written_by_replacing_call)
+foreach(round_test 00getter_narrowed_once 00any_cast_to_function 00number_storage_chosen 00integer_parameter_given 00field_list_of_numbers 00field_list_kept_integers 00list_assigned_unwritten_result 00object_of_integers_replaced 00chosen_function_members 00chosen_literals 00chosen_literals_object_type 00narrowed_in_closure 00texts_and_kinds_widened 00element_written_by_replacing_call)
 foreach(mm gc rc none)
     tslang_add_test(NAME test-jit-${round_test}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${round_test}.ts")
     tslang_add_test(NAME test-compile-${round_test}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${round_test}.ts")

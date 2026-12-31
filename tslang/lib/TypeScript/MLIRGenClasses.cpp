@@ -5539,6 +5539,12 @@ namespace mlirgen
 
             newClassPtr->declaredFields[MLIRHelper::getName(parameter->name)] = isReadonly;
             newClassPtr->parameterProperties.insert(MLIRHelper::getName(parameter->name));
+            // (`constructor(public v = 1)`: a `number` stored in the field is an error, checkStoredInWholeNumber)
+            if (!parameter->type && parameter->initializer
+                && (type.isSignedInteger(32) || type.isSignedInteger(64) || isa<mlir::IndexType>(type)))
+            {
+                newClassPtr->fieldsFromIntegerLiterals.try_emplace(MLIRHelper::getName(parameter->name), std::string());
+            }
 
             if (redeclaresBaseField(newClassPtr, fieldId, type))
             {

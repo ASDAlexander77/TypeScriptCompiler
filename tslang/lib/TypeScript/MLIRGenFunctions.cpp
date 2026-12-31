@@ -1109,14 +1109,13 @@ namespace mlirgen
                 functionNames[fullName] = writtenName;
             }
         }
-        // `function f(a = 1)`, whose `a` is an integer: a call that gives it a fraction is an error (checkGivenToWholeNumbers)
+        // (warnGivenToIntegers)
         if (!isGeneratingDefaultLib())
         {
-            SmallVector<std::pair<size_t, std::string>, 1> ofWholeNumbers;
+            SmallVector<std::pair<size_t, std::string>, 1> integers;
             for (auto [index, param] : llvm::enumerate(funcProto->getParams()))
             {
-                Node written = param->getInitValue();
-                auto paramType = written && param->getType() ? mth.stripLiteralType(mth.stripOptionalType(param->getType())) : mlir::Type();
+                auto paramType = param->getType() ? mth.stripLiteralType(mth.stripOptionalType(param->getType())) : mlir::Type();
                 if (!paramType || (!paramType.isSignedInteger(32) && !paramType.isSignedInteger(64) && !isa<mlir::IndexType>(paramType)))
                 {
                     continue;
@@ -1124,19 +1123,24 @@ namespace mlirgen
 
                 for (auto parameter : functionLikeDeclarationBaseAST->parameters)
                 {
-                    if (!parameter->type && parameter->initializer && Node(parameter->initializer).operator->() == written.operator->())
+                    if (parameter->name != SyntaxKind::Identifier || MLIRHelper::getName(parameter->name) != param->getName())
                     {
-                        // (a `number` the body stores in it: checkStoredInWholeNumber)
-                        auto key = wholeNumberKey(parameter);
-                        param->integerPlaces = {{std::string(), key, std::string()}};
-                        ofWholeNumbers.push_back({index, key});
+                        continue;
                     }
+
+                    if (!parameter->type && parameter->initializer)
+                    {
+                        // (a `number` the body stores in it is an error: checkStoredInWholeNumber)
+                        param->integerPlaces = {{std::string(), std::string(), std::string()}};
+                    }
+
+                    integers.push_back({index, param->getName().str()});
                 }
             }
 
-            if (!ofWholeNumbers.empty())
+            if (!integers.empty())
             {
-                wholeNumberParameters[fullName] = {funcProto->getParams().size(), ofWholeNumbers};
+                integerParameters[fullName] = {funcProto->getParams().size(), integers};
             }
         }
 
