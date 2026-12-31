@@ -9835,7 +9835,10 @@ namespace mlirgen
             if (arrayType && isa<mlir::IntegerType>(arrayType.getElementType())
                 && isa<mlir_ts::NumberType>(mth.stripLiteralType(value.getType())))
             {
-                warnIfIntegerLiteralVariableTruncates(location, extensionOp.getThisVal(), arrayType.getElementType(), value, "[]");
+                if (mlir::failed(checkStoredInWholeNumber(location, extensionOp.getThisVal(), arrayType.getElementType(), value, genContext, "[]")))
+                {
+                    return mlir::failure();
+                }
                 CAST(value, location, arrayType.getElementType(), value, genContext);
             }
         }
@@ -13612,7 +13615,31 @@ namespace mlirgen
 
         // the type of an expression at a use: what it evaluates to, or for a name declared after the literal (not known
         // yet), its declaration's written type or its initializer's (`const s = new Squad()`)
+        // (declared further down in its block, the name is another one's until then: a function `f` of the file)
+        auto declaredLater = [&](Node expr) {
+            auto declaration = sourceFile && expr == SyntaxKind::Identifier ? declarationOf(expr) : Node();
+            return declaration && declaration == SyntaxKind::VariableDeclaration && (number)declaration->pos > (number)objectLiteral->pos
+                ? declaration : Node();
+        };
+
         auto typeOf = [&](Node expr) -> mlir::Type {
+            if (auto declaration = declaredLater(expr))
+            {
+                auto variable = declaration.as<VariableDeclaration>();
+                if (variable->type)
+                {
+                    return getType(variable->type, evalGenContext);
+                }
+
+                if (variable->initializer && !isTheVariable(variable->initializer))
+                {
+                    if (auto type = evaluate(variable->initializer, evalGenContext))
+                    {
+                        return type;
+                    }
+                }
+            }
+
             if (auto type = evaluate(expr, evalGenContext))
             {
                 return type;
@@ -13965,7 +13992,7 @@ namespace mlirgen
                     mlir::Type calleeType;
                     if (node == SyntaxKind::CallExpression)
                     {
-                        calleeType = evaluate(callee, evalGenContext);
+                        calleeType = declaredLater(callee) ? mlir::Type() : evaluate(callee, evalGenContext);
 
                         // (a method of an object made after the literal: `const s = new Store(); s.take(xs)`)
                         if (!calleeType && numberArray && callee == SyntaxKind::PropertyAccessExpression)
@@ -14345,6 +14372,401 @@ namespace mlirgen
         }
     }
 
+    // The declaration a name used there is of: the innermost block's that has one
+    Node MLIRGenImpl::declarationOf(Node used)
+    {
+        auto bindings = usesOfSourceFile().bindings.lookup(MLIRHelper::getName(used));
+        auto at = (number)used->pos;
+        Node found;
+        number foundLength = 0;
+        for (auto &binding : bindings)
+        {
+            auto length = binding.end - binding.begin;
+            if (binding.begin <= at && at < binding.end && (!found || length < foundLength))
+            {
+                found = binding.declaration;
+                foundLength = length;
+            }
+        }
+
+        return found;
+    }
+
+    // A `number` given for a parameter that is an `int`, written so or by its default (`digits = 0`: the literal 0 is an int),
+    // is made one, with a warning (USER RULING 2026-12-31)
+    mlir::LogicalResult MLIRGenImpl::warnGivenToIntegers(mlir::Location location, mlir::Value callee, ArrayRef<mlir::Type> inputs,
+                                                         ArrayRef<mlir::Value> operands)
+    {
+        if (isGeneratingDefaultLib() || isInHelperSource(location, GenContext()))
+        {
+            return mlir::success();
+        }
+
+        auto *calleeOp = callee ? callee.getDefiningOp() : nullptr;
+        if (auto getMethodOp = dyn_cast_or_null<mlir_ts::GetMethodOp>(calleeOp))
+        {
+            calleeOp = getMethodOp.getOperand().getDefiningOp();
+        }
+
+        auto warnIfGiven = [&](size_t at, StringRef parameter) {
+            if (at >= operands.size() || at >= inputs.size() || !isa<mlir::IntegerType, mlir::IndexType>(mth.stripOptionalType(inputs[at]))
+                || !isa<mlir_ts::NumberType, mlir::FloatType>(mth.stripLiteralType(operands[at].getType())) || isWholeNumber(operands[at]))
+            {
+                return;
+            }
+
+            auto warning = emitWarning(location);
+            warning << TSLANG_CODE(20905) << "a '" << to_print(mth.stripLiteralType(operands[at].getType())) << "' is given for ";
+            if (parameter.empty())
+            {
+                warning << "a parameter that is an integer, so any fraction is dropped. Declare it 'number' to keep it, or give a whole number";
+            }
+            else
+            {
+                warning << "the parameter '" << parameter << "', an integer, so any fraction is dropped. Declare it 'number' (e.g. `" << parameter
+                        << ": number`) to keep it, or give a whole number";
+            }
+        };
+
+        // a function or a method by its name: those of the library say nothing, as JavaScript cuts what they are given too
+        if (isa_and_nonnull<mlir_ts::SymbolRefOp, mlir_ts::ThisSymbolRefOp, mlir_ts::ThisVirtualSymbolRefOp>(calleeOp))
+        {
+            auto found = integerParameters.find(calleeOp->getAttrOfType<mlir::FlatSymbolRefAttr>("identifier").getValue());
+            if (found != integerParameters.end() && inputs.size() >= found->second.first)
+            {
+                for (auto &[index, parameter] : found->second.second)
+                {
+                    warnIfGiven(inputs.size() - found->second.first + index, parameter);
+                }
+            }
+
+            return mlir::success();
+        }
+
+        // a function held in a variable, or in an object
+        for (size_t at = 0; at < inputs.size(); at++)
+        {
+            warnIfGiven(at, StringRef());
+        }
+
+        return mlir::success();
+    }
+
+    std::vector<VariableDeclarationDOM::IntegerPlace> MLIRGenImpl::integerPlacesOfValue(Node value, const std::string &key, bool ofWhole, int depth)
+    {
+        std::vector<VariableDeclarationDOM::IntegerPlace> places;
+        if (!value || depth > 16)
+        {
+            return places;
+        }
+
+        auto add = [&](const std::string &in, const std::vector<VariableDeclarationDOM::IntegerPlace> &added) {
+            for (auto &place : added)
+            {
+                places.push_back({in + place.place, place.key, place.placeOfKey});
+            }
+        };
+
+        switch ((SyntaxKind)value)
+        {
+        case SyntaxKind::ParenthesizedExpression:
+            return integerPlacesOfValue(value.as<ParenthesizedExpression>()->expression, key, ofWhole, depth + 1);
+        case SyntaxKind::NonNullExpression:
+            return integerPlacesOfValue(value.as<NonNullExpression>()->expression, key, ofWhole, depth + 1);
+        case SyntaxKind::ConditionalExpression:
+            add("", integerPlacesOfValue(value.as<ConditionalExpression>()->whenTrue, key, ofWhole, depth + 1));
+            add("", integerPlacesOfValue(value.as<ConditionalExpression>()->whenFalse, key, ofWhole, depth + 1));
+            return places;
+        case SyntaxKind::Identifier:
+            if (auto variable = symbolTable.lookup(MLIRHelper::getName(value)); variable.second)
+            {
+                return variable.second->integerPlaces;
+            }
+
+            if (auto global = getGlobalsMap().lookup(MLIRHelper::getName(value)))
+            {
+                return global->integerPlaces;
+            }
+
+            return places;
+        case SyntaxKind::ElementAccessExpression:
+            return placesWithin(integerPlacesOfValue(value.as<ElementAccessExpression>()->expression, key, ofWhole, depth + 1), "[]");
+        case SyntaxKind::PropertyAccessExpression:
+        {
+            auto access = value.as<PropertyAccessExpression>();
+            auto name = MLIRHelper::getName(access->name);
+            places = placesWithin(integerPlacesOfValue(access->expression, key, ofWhole, depth + 1), "." + name);
+            // (a class's field)
+            auto members = sourceFile ? usesOfSourceFile().membersOf.lookup(name) : SmallVector<Node, 1>();
+            if (places.empty() && members.size() == 1 && members.front() == SyntaxKind::PropertyDeclaration
+                && !members.front().as<PropertyDeclaration>()->type)
+            {
+                return integerPlacesOfValue(members.front().as<PropertyDeclaration>()->initializer, wholeNumberKey(members.front()), true, depth + 1);
+            }
+
+            return places;
+        }
+        case SyntaxKind::ArrayLiteralExpression:
+            for (auto element : value.as<ts::ArrayLiteralExpression>()->elements)
+            {
+                add("[]", integerPlacesOfValue(element, key, false, depth + 1));
+            }
+            break;
+        case SyntaxKind::ObjectLiteralExpression:
+            for (auto property : value.as<ObjectLiteralExpression>()->properties)
+            {
+                if (property == SyntaxKind::PropertyAssignment)
+                {
+                    auto assignment = property.as<PropertyAssignment>();
+                    add("." + MLIRHelper::getName(assignment->name), integerPlacesOfValue(assignment->initializer, key, false, depth + 1));
+                }
+                else if (property == SyntaxKind::ShorthandPropertyAssignment)
+                {
+                    Node name = property.as<ShorthandPropertyAssignment>()->name;
+                    add("." + MLIRHelper::getName(name), integerPlacesOfValue(name, key, false, depth + 1));
+                }
+            }
+            break;
+        default:
+            break;
+        }
+
+        // the literals written in it, by their places in the whole
+        if (ofWhole)
+        {
+            std::vector<std::string> literals;
+            integerPlacesOf(value.as<Expression>(), std::string(), literals);
+            for (auto &literal : literals)
+            {
+                if (llvm::none_of(places, [&](auto &known) { return known.place == literal; }))
+                {
+                    places.push_back({literal, key, literal});
+                }
+            }
+        }
+
+        return places;
+    }
+
+    // Is the variable declared in a block, a function's or another, and not at the top of its file?
+    bool MLIRGenImpl::isInBlock(Node declaration)
+    {
+        Node name = declaration.as<VariableDeclaration>()->name;
+        if (name != SyntaxKind::Identifier)
+        {
+            return false;
+        }
+
+        auto bindings = usesOfSourceFile().bindings.lookup(MLIRHelper::getName(name));
+        return llvm::any_of(bindings, [&](auto &binding) {
+            return binding.declaration.operator->() == declaration.operator->() && binding.begin > 0;
+        });
+    }
+
+    // The places of a declaration's whole numbers this file writes a `number` into: "" the variable, the parameter or the class's
+    // field itself (`let total = 0; total += v` of a `v: number`, `f(0.5)` of `function f(a = 1)`), "[]" the elements of its
+    // list (`t[i] = v`, `t.push(v)`), ".n" a field of its object. They are `number`s then, as in TypeScript. (USER RULING
+    // 2026-12-31: values that are known choose the type)
+    std::set<std::string> MLIRGenImpl::writtenNumberPlaces(Node declaration, const GenContext &genContext)
+    {
+        std::set<std::string> places;
+        Node name, type;
+        Expression initializer;
+        if (declaration == SyntaxKind::VariableDeclaration)
+        {
+            auto variable = declaration.as<VariableDeclaration>();
+            name = variable->name;
+            type = variable->type;
+            initializer = variable->initializer;
+        }
+        else if (declaration == SyntaxKind::Parameter)
+        {
+            auto parameter = declaration.as<ParameterDeclaration>();
+            name = parameter->name;
+            type = parameter->type;
+            initializer = parameter->initializer;
+        }
+        else if (declaration == SyntaxKind::PropertyDeclaration)
+        {
+            auto field = declaration.as<PropertyDeclaration>();
+            name = field->name;
+            type = field->type;
+            initializer = field->initializer;
+        }
+
+        if (!sourceFile || !name || type || name != SyntaxKind::Identifier || !initializer || isGeneratingDefaultLib())
+        {
+            return places;
+        }
+
+        // (and those the generation before this one found, checkStoredInWholeNumber)
+        if (auto key = wholeNumberKey(declaration); !key.empty())
+        {
+            for (auto &[ofKey, place] : *wholeNumberPlaces)
+            {
+                if (ofKey == key)
+                {
+                    places.insert(place);
+                }
+            }
+        }
+
+        std::vector<std::string> integers;
+        integerPlacesOf(initializer, std::string(), integers);
+        if (integers.empty() || !writtenNumberAsked.insert(declaration.operator->()).second)
+        {
+            return places;
+        }
+
+        auto done = llvm::make_scope_exit([&]() { writtenNumberAsked.erase(declaration.operator->()); });
+        // (a parameter whose default is a whole number is an `int`, whatever is given for it: warnGivenToIntegers)
+        auto isParameter = declaration == SyntaxKind::Parameter;
+        auto given = [&](Node value, const std::string &place) {
+            std::set<std::string> paths;
+            numberPaths(value, genContext, paths, 0);
+            for (auto &path : paths)
+            {
+                if (llvm::is_contained(integers, place + path) && !(isParameter && (place + path).empty()))
+                {
+                    places.insert(place + path);
+                }
+            }
+        };
+
+        if (declaration == SyntaxKind::Parameter)
+        {
+            forEachArgumentOf(declaration, [&](Node argument) { given(argument, std::string()); });
+        }
+
+        // (a field by its name alone: `.n`)
+        auto isField = declaration == SyntaxKind::PropertyDeclaration;
+        auto writes = usesOfSourceFile().writesOf.lookup((isField ? "." : "") + MLIRHelper::getName(name));
+        for (auto &write : writes)
+        {
+            if (!llvm::is_contained(integers, write.place) && !llvm::any_of(integers, [&](auto &place) { return StringRef(place).starts_with(write.place); }))
+            {
+                continue;
+            }
+
+            if (!isField && declarationOf(write.target).operator->() != declaration.operator->())
+            {
+                continue;
+            }
+
+            switch (write.operatorToken)
+            {
+            case SyntaxKind::SlashEqualsToken:
+            case SyntaxKind::AsteriskAsteriskEqualsToken:
+                if (!isParameter || !write.place.empty())
+                {
+                    places.insert(write.place);
+                }
+                break;
+            case SyntaxKind::EqualsToken:
+            case SyntaxKind::PlusEqualsToken:
+            case SyntaxKind::MinusEqualsToken:
+            case SyntaxKind::AsteriskEqualsToken:
+            case SyntaxKind::PercentEqualsToken:
+                given(write.value, write.place);
+                break;
+            default:
+                break;
+            }
+        }
+
+        return places;
+    }
+
+    // The arguments given for the parameter, in the calls this file has
+    void MLIRGenImpl::forEachArgumentOf(Node parameter, llvm::function_ref<void(Node)> visit)
+    {
+        auto &uses = usesOfSourceFile();
+        auto found = uses.parameterOf.find(parameter.operator->());
+        if (found == uses.parameterOf.end())
+        {
+            return;
+        }
+
+        auto [function, index, className] = found->second;
+        for (auto call : uses.calls)
+        {
+            auto isNew = call == SyntaxKind::NewExpression;
+            Node callee = isNew ? Node(call.as<NewExpression>()->expression) : Node(call.as<CallExpression>()->expression);
+            auto arguments = isNew ? call.as<NewExpression>()->arguments : call.as<CallExpression>()->arguments;
+            if (arguments.size() <= index)
+            {
+                continue;
+            }
+
+            auto isCalled = false;
+            if (isNew)
+            {
+                isCalled = function == SyntaxKind::Constructor && callee == SyntaxKind::Identifier && MLIRHelper::getName(callee) == className;
+            }
+            else if (callee == SyntaxKind::Identifier)
+            {
+                auto declaration = declarationOf(callee);
+                if (declaration && declaration == SyntaxKind::VariableDeclaration)
+                {
+                    declaration = declaration.as<VariableDeclaration>()->initializer;
+                }
+
+                isCalled = declaration && declaration.operator->() == function.operator->();
+            }
+            else if (callee == SyntaxKind::PropertyAccessExpression)
+            {
+                auto members = uses.membersOf.lookup(MLIRHelper::getName(callee.as<PropertyAccessExpression>()->name));
+                isCalled = llvm::any_of(members, [&](Node member) {
+                    return member.operator->() == function.operator->()
+                        || (member == SyntaxKind::PropertyDeclaration
+                            && Node(member.as<PropertyDeclaration>()->initializer).operator->() == function.operator->());
+                });
+            }
+
+            if (isCalled)
+            {
+                visit(arguments[index]);
+            }
+        }
+    }
+
+    // Notes what is written to `target` (`x`, `x.n`, `x.t[i]`) under each name in it, with the place it is of that one's value
+    void MLIRGenImpl::addWrite(Node target, Node value, SyntaxKind operatorToken, std::string place, SourceFileUses &uses)
+    {
+        for (;;)
+        {
+            if (target == SyntaxKind::ParenthesizedExpression)
+            {
+                target = target.as<ParenthesizedExpression>()->expression;
+            }
+            else if (target == SyntaxKind::NonNullExpression)
+            {
+                target = target.as<NonNullExpression>()->expression;
+            }
+            else if (target == SyntaxKind::ElementAccessExpression)
+            {
+                place = "[]" + place;
+                target = target.as<ElementAccessExpression>()->expression;
+            }
+            else if (target == SyntaxKind::PropertyAccessExpression)
+            {
+                auto field = "." + MLIRHelper::getName(target.as<PropertyAccessExpression>()->name);
+                uses.writesOf[field].push_back({target, value, operatorToken, place});
+                place = field + place;
+                target = target.as<PropertyAccessExpression>()->expression;
+            }
+            else
+            {
+                break;
+            }
+        }
+
+        if (target == SyntaxKind::Identifier)
+        {
+            uses.writesOf[MLIRHelper::getName(target)].push_back({target, value, operatorToken, place});
+        }
+    }
+
     // The same of an expression by how the file writes it, for one whose type is not known yet: a function's result by what it
     // returns, a variable and a field by what they are made with. A place it can't follow, or that is of integers, is not named.
     void MLIRGenImpl::numberPaths(Node value, const GenContext &genContext, std::set<std::string> &paths, unsigned depth)
@@ -14378,7 +14800,7 @@ namespace mlirgen
                 paths.insert(part + path);
             }
         };
-        auto ofResult = [&](Node function) {
+        std::function<void(Node, std::set<std::string> &)> ofResult = [&](Node function, std::set<std::string> &paths) {
             auto signature = function.as<FunctionLikeDeclarationBase>();
             // (`g(0.5)` of a `g<T>(v: T) { return [v]; }`: T is a number, and so what a list it returns is of)
             if (signature->typeParameters.size() > 0 && !signature->type)
@@ -14412,18 +14834,21 @@ namespace mlirgen
                 return;
             }
 
-            if (signature->typeParameters.size() > 0 || signature->asteriskToken || hasModifier(function, SyntaxKind::AsyncKeyword))
+            // (an interface's method and a function's type have no body to read)
+            auto hasBody = function != SyntaxKind::MethodSignature && function != SyntaxKind::FunctionType;
+            if (signature->typeParameters.size() > 0 || (hasBody && signature->asteriskToken) || hasModifier(function, SyntaxKind::AsyncKeyword))
             {
                 return;
             }
 
             if (signature->type)
             {
-                ofType(signature->type);
+                mlir::ScopedDiagnosticHandler quiet(builder.getContext(), [](mlir::Diagnostic &) { return mlir::success(); });
+                numberPathsOfType(getType(signature->type, genContext), "", paths, 0);
                 return;
             }
 
-            if (!signature->body)
+            if (!hasBody || !signature->body)
             {
                 return;
             }
@@ -14453,24 +14878,23 @@ namespace mlirgen
             return node && (node == SyntaxKind::ArrowFunction || node == SyntaxKind::FunctionExpression);
         };
         // the one declaration of a name there: a parameter or a variable of the function, or the file's own (of two, none)
-        // the declaration a name used there is of: the innermost block's that has one
-        auto declarationOf = [&](Node used) -> Node {
-            auto name = MLIRHelper::getName(used);
-            auto bindings = usesOfSourceFile().bindings.lookup(name);
-            auto at = (number)used->pos;
-            Node found;
-            number foundLength = 0;
-            for (auto &binding : bindings)
+        // members of one name: what each gives, where all give the same
+        auto ofMembers = [&](const std::string &name, llvm::function_ref<void(Node, std::set<std::string> &)> ofMember) {
+            auto members = usesOfSourceFile().membersOf.lookup(name);
+            std::set<std::string> first;
+            for (size_t index = 0; index < members.size(); index++)
             {
-                auto length = binding.end - binding.begin;
-                if (binding.begin <= at && at < binding.end && (!found || length < foundLength))
+                std::set<std::string> memberPaths;
+                ofMember(members[index], memberPaths);
+                if (index && memberPaths != first)
                 {
-                    found = binding.declaration;
-                    foundLength = length;
+                    return;
                 }
+
+                first = std::move(memberPaths);
             }
 
-            return found;
+            paths.insert(first.begin(), first.end());
         };
 
         switch ((SyntaxKind)value)
@@ -14488,6 +14912,50 @@ namespace mlirgen
             numberPaths(value.as<ConditionalExpression>()->whenTrue, genContext, paths, depth + 1);
             numberPaths(value.as<ConditionalExpression>()->whenFalse, genContext, paths, depth + 1);
             break;
+        case SyntaxKind::PrefixUnaryExpression:
+            if ((SyntaxKind)value.as<PrefixUnaryExpression>()->_operator == SyntaxKind::MinusToken)
+            {
+                numberPaths(value.as<PrefixUnaryExpression>()->operand, genContext, paths, depth + 1);
+            }
+            break;
+        case SyntaxKind::BinaryExpression:
+        {
+            auto binary = value.as<BinaryExpression>();
+            switch ((SyntaxKind)binary->operatorToken)
+            {
+            case SyntaxKind::SlashToken:
+            case SyntaxKind::AsteriskAsteriskToken:
+                paths.insert("");
+                break;
+            case SyntaxKind::PlusToken:
+            case SyntaxKind::MinusToken:
+            case SyntaxKind::AsteriskToken:
+            case SyntaxKind::PercentToken:
+            {
+                std::set<std::string> operands;
+                numberPaths(binary->left, genContext, operands, depth + 1);
+                numberPaths(binary->right, genContext, operands, depth + 1);
+                if (operands.count(""))
+                {
+                    paths.insert("");
+                }
+                break;
+            }
+            case SyntaxKind::BarBarToken:
+            case SyntaxKind::AmpersandAmpersandToken:
+            case SyntaxKind::QuestionQuestionToken:
+                numberPaths(binary->left, genContext, paths, depth + 1);
+                numberPaths(binary->right, genContext, paths, depth + 1);
+                break;
+            case SyntaxKind::CommaToken:
+            case SyntaxKind::EqualsToken:
+                numberPaths(binary->right, genContext, paths, depth + 1);
+                break;
+            default:
+                break;
+            }
+            break;
+        }
         case SyntaxKind::ArrayLiteralExpression:
             for (auto element : value.as<ts::ArrayLiteralExpression>()->elements)
             {
@@ -14522,13 +14990,43 @@ namespace mlirgen
         {
             // a field of a class of the file, by its name: as fieldListType has it
             auto name = MLIRHelper::getName(value.as<PropertyAccessExpression>()->name);
-            auto members = usesOfSourceFile().membersOf.lookup(name);
-            if (members.size() == 1 && members.front() == SyntaxKind::PropertyDeclaration)
+            if (name == LENGTH_FIELD_NAME)
             {
-                auto field = members.front().as<PropertyDeclaration>();
+                break;
+            }
+
+            ofMembers(name, [&](Node member, std::set<std::string> &paths) {
+                if (member == SyntaxKind::PropertySignature)
+                {
+                    if (auto type = member.as<PropertySignature>()->type)
+                    {
+                        mlir::ScopedDiagnosticHandler quiet(builder.getContext(), [](mlir::Diagnostic &) { return mlir::success(); });
+                        numberPathsOfType(getType(type, genContext), "", paths, 0);
+                    }
+
+                    return;
+                }
+
+                if (member == SyntaxKind::GetAccessor)
+                {
+                    ofResult(member, paths);
+                    return;
+                }
+
+                if (member != SyntaxKind::PropertyDeclaration)
+                {
+                    return;
+                }
+
+                auto field = member.as<PropertyDeclaration>();
                 if (field->type)
                 {
-                    ofType(field->type);
+                    mlir::ScopedDiagnosticHandler quiet(builder.getContext(), [](mlir::Diagnostic &) { return mlir::success(); });
+                    numberPathsOfType(getType(field->type, genContext), "", paths, 0);
+                }
+                else if (auto places = writtenNumberPlaces(member, genContext); !places.empty())
+                {
+                    paths.insert(places.begin(), places.end());
                 }
                 else if (auto initializer = field->initializer)
                 {
@@ -14549,8 +15047,8 @@ namespace mlirgen
                         numberPathsOfType(fieldListType(listType, field), "", paths, 0);
                     }
                 }
-            }
-            else if (members.empty())
+            });
+            if (usesOfSourceFile().membersOf.lookup(name).empty())
             {
                 ofPart(value.as<PropertyAccessExpression>()->expression, "." + name);
             }
@@ -14565,21 +15063,47 @@ namespace mlirgen
                 auto declaration = declarationOf(callee);
                 if (declaration && declaration == SyntaxKind::FunctionDeclaration)
                 {
-                    ofResult(declaration);
+                    ofResult(declaration, paths);
                 }
                 else if (declaration && declaration == SyntaxKind::VariableDeclaration
                          && isFunction(declaration.as<VariableDeclaration>()->initializer))
                 {
-                    ofResult(declaration.as<VariableDeclaration>()->initializer);
+                    ofResult(declaration.as<VariableDeclaration>()->initializer, paths);
                 }
             }
             else if (callee == SyntaxKind::PropertyAccessExpression)
             {
-                auto members = usesOfSourceFile().membersOf.lookup(MLIRHelper::getName(callee.as<PropertyAccessExpression>()->name));
-                if (members.size() == 1 && members.front() == SyntaxKind::MethodDeclaration)
+                auto method = MLIRHelper::getName(callee.as<PropertyAccessExpression>()->name);
+                Node object = callee.as<PropertyAccessExpression>()->expression;
+                if (object == SyntaxKind::Identifier && MLIRHelper::getName(object) == "Math" && !declarationOf(object))
                 {
-                    ofResult(members.front());
+                    // (as isWholeNumber has it)
+                    if (method == "abs" || method == "min" || method == "max")
+                    {
+                        for (auto argument : value.as<CallExpression>()->arguments)
+                        {
+                            numberPaths(argument, genContext, paths, depth + 1);
+                        }
+                    }
+                    else if (method != "floor" && method != "ceil" && method != "round" && method != "trunc" && method != "sign"
+                             && method != "imul" && method != "clz32")
+                    {
+                        paths.insert("");
+                    }
+
+                    break;
                 }
+
+                ofMembers(method, [&](Node member, std::set<std::string> &paths) {
+                    if (member == SyntaxKind::MethodDeclaration || member == SyntaxKind::MethodSignature)
+                    {
+                        ofResult(member, paths);
+                    }
+                    else if (member == SyntaxKind::PropertyDeclaration && isFunction(member.as<PropertyDeclaration>()->initializer))
+                    {
+                        ofResult(member.as<PropertyDeclaration>()->initializer, paths);
+                    }
+                });
             }
 
             break;
@@ -14603,6 +15127,14 @@ namespace mlirgen
             else if (auto list = usesOfSourceFile().elementOf.lookup(declaration.operator->()))
             {
                 ofPart(list, "[]");
+            }
+            else if (auto places = writtenNumberPlaces(declaration, genContext); !places.empty())
+            {
+                paths.insert(places.begin(), places.end());
+                if (declaration == SyntaxKind::VariableDeclaration)
+                {
+                    numberPaths(declaration.as<VariableDeclaration>()->initializer, genContext, paths, depth + 1);
+                }
             }
             else if (declaration == SyntaxKind::VariableDeclaration)
             {
@@ -14913,13 +15445,42 @@ namespace mlirgen
         };
 
         // the blocks around the node, as [begin, end)
-        SmallVector<std::pair<number, number>> blocks{{std::numeric_limits<number>::min(), std::numeric_limits<number>::max()}};
+        for (auto statement : sourceFile->statements)
+        {
+            uses.isModule = uses.isModule || statement == SyntaxKind::ExportDeclaration || statement == SyntaxKind::ExportAssignment
+                || hasModifier(statement, SyntaxKind::ExportKeyword);
+        }
+
+        auto parametersOf = [&](Node function, const std::string &className) {
+            size_t index = 0;
+            for (auto parameter : function.as<SignatureDeclarationBase>()->parameters)
+            {
+                // (`this: T` is none of the arguments)
+                if (parameter->name == SyntaxKind::Identifier && MLIRHelper::getName(parameter->name) == THIS_NAME)
+                {
+                    continue;
+                }
+
+                uses.parameterOf[parameter.operator->()] = {function, index++, className};
+            }
+        };
+
+        SmallVector<std::pair<number, number>> blocks{{0, std::numeric_limits<number>::max()}};
         llvm::DenseSet<const void *> onlyElements;
         ts::visitPreorder(sourceFile, [&](Node node) {
             // (a node's own block is around it; one that has ended is not)
             while (blocks.size() > 1 && (number)node->pos >= blocks.back().second)
             {
                 blocks.pop_back();
+            }
+
+            if (node == SyntaxKind::BindingElement)
+            {
+                uses.declarations.insert(node.operator->());
+                if (blocks.back().first > 0)
+                {
+                    uses.elementsInBlock.insert(node.operator->());
+                }
             }
 
             auto binds = [&](Node name) {
@@ -14962,6 +15523,27 @@ namespace mlirgen
                 break;
             default:
                 break;
+            }
+
+            if (node == SyntaxKind::FunctionDeclaration || node == SyntaxKind::FunctionExpression || node == SyntaxKind::ArrowFunction
+                || node == SyntaxKind::MethodDeclaration)
+            {
+                parametersOf(node, std::string());
+            }
+            else if (node == SyntaxKind::ClassDeclaration && node.as<ClassDeclaration>()->name)
+            {
+                for (auto member : node.as<ClassDeclaration>()->members)
+                {
+                    if (member == SyntaxKind::Constructor)
+                    {
+                        parametersOf(member, MLIRHelper::getName(node.as<ClassDeclaration>()->name));
+                    }
+                }
+            }
+
+            if (node == SyntaxKind::VariableDeclaration || node == SyntaxKind::Parameter || node == SyntaxKind::PropertyDeclaration)
+            {
+                uses.declarations.insert(node.operator->());
             }
 
             addListsGiven(node, onlyElements, uses);
@@ -15020,6 +15602,16 @@ namespace mlirgen
                     }
                 }
                 break;
+            case SyntaxKind::PropertySignature:
+            case SyntaxKind::MethodSignature:
+            case SyntaxKind::GetAccessor:
+                if (Node name = node == SyntaxKind::PropertySignature ? Node(node.as<PropertySignature>()->name)
+                        : node == SyntaxKind::MethodSignature ? Node(node.as<MethodSignature>()->name) : Node(node.as<GetAccessorDeclaration>()->name);
+                    name == SyntaxKind::Identifier)
+                {
+                    uses.membersOf[MLIRHelper::getName(name)].push_back(node);
+                }
+                break;
             case SyntaxKind::PropertyDeclaration:
             case SyntaxKind::MethodDeclaration:
             {
@@ -15068,6 +15660,24 @@ namespace mlirgen
             }
             case SyntaxKind::CallExpression:
                 uses.uses.push_back(node);
+                uses.calls.push_back(node);
+                // (`xs.push(v)`, `xs.fill(v)`)
+                if (Node callee = node.as<CallExpression>()->expression; callee == SyntaxKind::PropertyAccessExpression)
+                {
+                    auto method = MLIRHelper::getName(callee.as<PropertyAccessExpression>()->name);
+                    if (method == "push" || method == "unshift" || method == "fill")
+                    {
+                        for (auto argument : node.as<CallExpression>()->arguments)
+                        {
+                            addWrite(callee.as<PropertyAccessExpression>()->expression, argument, SyntaxKind::EqualsToken, "[]", uses);
+                            if (method == "fill")
+                            {
+                                break;
+                            }
+                        }
+                    }
+                }
+
                 for (auto argument : node.as<CallExpression>()->arguments)
                 {
                     use(argument, at);
@@ -15103,12 +15713,19 @@ namespace mlirgen
                 break;
             case SyntaxKind::NewExpression:
                 uses.uses.push_back(node);
+                uses.calls.push_back(node);
                 for (auto argument : node.as<NewExpression>()->arguments)
                 {
                     use(argument, at);
                 }
                 break;
             case SyntaxKind::BinaryExpression:
+                if (auto binary = node.as<BinaryExpression>(); (SyntaxKind)binary->operatorToken >= SyntaxKind::FirstAssignment
+                    && (SyntaxKind)binary->operatorToken <= SyntaxKind::LastAssignment)
+                {
+                    addWrite(binary->left, binary->right, (SyntaxKind)binary->operatorToken, std::string(), uses);
+                }
+
                 if (node.as<BinaryExpression>()->operatorToken == SyntaxKind::EqualsToken)
                 {
                     uses.uses.push_back(node);
@@ -15359,6 +15976,23 @@ namespace mlirgen
 
     ValueOrLogicalResult MLIRGenImpl::mlirGen(ts::ObjectLiteralExpression objectLiteral, const GenContext &genContext)
     {
+        // `const other: typeof cfg = { rate: 0.5 }` of a `const cfg = { rate: 1 }` (checkStoredInWholeNumber)
+        if (genContext.receiverType && !typeQueriedPlaces.empty() && wholeNumberPlaces && !wholeNumberPlacesAreFinal)
+        {
+            if (auto places = typeQueriedPlaces.lookup(mth.stripOptionalType(genContext.receiverType)); !places.empty())
+            {
+                std::set<std::string> paths;
+                numberPaths(objectLiteral, genContext, paths, 0);
+                for (auto &place : places)
+                {
+                    if (paths.count(place.place) && !place.key.empty())
+                    {
+                        wholeNumberPlaces->insert({place.key, place.placeOfKey});
+                    }
+                }
+            }
+        }
+
         llvm::SaveAndRestore<bool> literalElements(castsLiteralElements, true);
         auto location = loc(objectLiteral);
 

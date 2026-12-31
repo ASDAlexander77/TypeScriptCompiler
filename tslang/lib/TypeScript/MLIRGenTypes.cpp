@@ -2425,6 +2425,14 @@ namespace mlirgen
 
         mlir::Type type;
         evaluate(exprName.as<Expression>(), [&](mlir::Value val) { type = typeOfQueried(val); }, genContext);
+        if (type && exprName == SyntaxKind::Identifier && !typeQueriedPlaces.count(type))
+        {
+            if (auto places = integerPlacesOfValue(exprName, std::string()); !places.empty())
+            {
+                typeQueriedPlaces[type] = places;
+            }
+        }
+
         return type;
     }
 

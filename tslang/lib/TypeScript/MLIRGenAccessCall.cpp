@@ -3398,7 +3398,10 @@ namespace mlirgen
             {
                 for (size_t index = functionName == "__array_splice" ? 3 : 1; index < operands.size(); index++)
                 {
-                    warnIfIntegerLiteralVariableTruncates(location, operands.front(), arrayType.getElementType(), operands[index], "[]");
+                    if (mlir::failed(checkStoredInWholeNumber(location, operands.front(), arrayType.getElementType(), operands[index], genContext, "[]")))
+                    {
+                        return mlir::failure();
+                    }
                 }
             }
         }

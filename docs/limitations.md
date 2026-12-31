@@ -19,15 +19,16 @@ the [issue tracker](https://github.com/ASDAlexander77/TypeScriptCompiler/issues)
 ## Numbers
 
 A variable, field, array or parameter with no written type that starts as a whole number is a 32-bit
-integer (`s32`), not a `number`:
+integer (`s32`) as long as only whole numbers are seen going in. Where its file stores a `number` in it
+(`let s = 0; s += 0.5`), it is a `number`. Other files can read an exported declaration, so only the text of
+its own file chooses there; a `number` stored in one that stayed an integer is a compile error (20904): write the type.
+A parameter whose default is a whole number is an integer (`int`) always, as if it said so: a `number` given for it is made one, with a
+warning (20905), and storing a `number` in it is error 20904.
 
 | Code | Node | tslang |
 | --- | --- | --- |
-| `let s = 0; s += 0.5;` | `0.5` | `0` (warning 20553) |
-| `const o = { n: 0 }; o.n = 0.5;` | `0.5` | `0` (warning 20553) |
-| `class X { a = 1 }`, then `x.a = 2.5` | `2.5` | `2` (warning 20553) |
-| `const a = [1, 2]; a.push(2.5);` | `[1, 2, 2.5]` | `[1, 2, 2]` (warning 20553) |
-| `function f(a = 1) { return a; }  f(2.5)` | `2.5` | `2`, no warning |
+| `export class X { a = 1 }`, then `x.a = 2.5` in another file | `2.5` | compile error 20904 |
+| `function f(a = 1) { return a; }  f(2.5)` | `2.5` | `2` (warning 20905) |
 | `let a = 100000; a * a` | `10000000000` | `1410065408` |
 | `let a = 1, z = 0; a %= z; a` | `NaN` | `0`: an integer can't hold `NaN` |
 | `parseInt("x")` | `NaN` | `0`, no warning: it gives an integer, so `isNaN(parseInt(s))` is never true. `Number(s)` and `parseFloat(s)` give `NaN` |

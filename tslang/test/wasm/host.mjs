@@ -1591,6 +1591,9 @@ export function createHost(options = {})
         tslang_process_chdir: (path) => { needNode("process.chdir"); try { node.process.chdir(readStr(path)); return 0; } catch (e) { return fsFail(e, "chdir", readStr(path)); } },
         tslang_process_pid: () => (node ? node.process.pid : 1),
         tslang_process_platform: () => setResult(node ? node.process.platform : "browser"),
+        // (os.homedir asks the variable itself: this is the system's word, for when there is none)
+        tslang_os_homedir: () => { try { return setResult(node ? node.os.userInfo().homedir : "/"); } catch (e) { return fsFail(e, "uv_os_homedir", ""); } },
+        tslang_os_hostname: () => setResult(node ? node.os.hostname() : "localhost"),
         tslang_process_exit: (code) => { throw new ExitSignal(code); },
         tslang_fs_read_file: (path) =>
         {
@@ -1623,6 +1626,7 @@ export function createHost(options = {})
             catch (e) { entries = []; return fsFail(e, "scandir", readStr(path)); }
         },
         tslang_fs_mkdir: (path, recursive) => { needNode("fs"); try { node.fs.mkdirSync(readStr(path), { recursive: !!recursive }); return 0; } catch (e) { return fsFail(e, "mkdir", readStr(path)); } },
+        tslang_fs_mkdtemp: (prefix) => { needNode("fs"); try { return setResult(node.fs.mkdtempSync(readStr(prefix))); } catch (e) { return fsFail(e, "mkdtemp", readStr(prefix) + "XXXXXX"); } },
         tslang_fs_remove: (path, recursive, force) => { needNode("fs"); try { node.fs.rmSync(readStr(path), { recursive: !!recursive, force: !!force }); return 0; } catch (e) { return fsFail(e, "rm", readStr(path)); } },
         tslang_fs_rmdir: (path) => { needNode("fs"); try { node.fs.rmdirSync(readStr(path)); return 0; } catch (e) { return fsFail(e, "rmdir", readStr(path)); } },
         tslang_fs_rename: (from, to) => { needNode("fs"); try { node.fs.renameSync(readStr(from), readStr(to)); return 0; } catch (e) { return fsFail(e, "rename", readStr(from), readStr(to)); } },

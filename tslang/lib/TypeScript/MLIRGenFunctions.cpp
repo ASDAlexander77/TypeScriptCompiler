@@ -229,6 +229,11 @@ namespace mlirgen
         // a tag's strings, which have a `raw` (templateStringsArray)
         for (auto parameter : parametersContextAST->parameters)
         {
+            if (parameter->initializer && !parameter->type)
+            {
+                makeNumbers(parameter, parameter->initializer, parameter->type, genContext);
+            }
+
             if (parameter->name == SyntaxKind::Identifier && parameter->type && parameter->type == SyntaxKind::TypeReference)
             {
                 auto typeName = parameter->type.as<TypeReferenceNode>()->typeName;
@@ -1104,6 +1109,41 @@ namespace mlirgen
                 functionNames[fullName] = writtenName;
             }
         }
+        // (warnGivenToIntegers)
+        if (!isGeneratingDefaultLib())
+        {
+            SmallVector<std::pair<size_t, std::string>, 1> integers;
+            for (auto [index, param] : llvm::enumerate(funcProto->getParams()))
+            {
+                auto paramType = param->getType() ? mth.stripLiteralType(mth.stripOptionalType(param->getType())) : mlir::Type();
+                if (!paramType || (!paramType.isSignedInteger(32) && !paramType.isSignedInteger(64) && !isa<mlir::IndexType>(paramType)))
+                {
+                    continue;
+                }
+
+                for (auto parameter : functionLikeDeclarationBaseAST->parameters)
+                {
+                    if (parameter->name != SyntaxKind::Identifier || MLIRHelper::getName(parameter->name) != param->getName())
+                    {
+                        continue;
+                    }
+
+                    if (!parameter->type && parameter->initializer)
+                    {
+                        // (a `number` the body stores in it is an error: checkStoredInWholeNumber)
+                        param->integerPlaces = {{std::string(), std::string(), std::string()}};
+                    }
+
+                    integers.push_back({index, param->getName().str()});
+                }
+            }
+
+            if (!integers.empty())
+            {
+                integerParameters[fullName] = {funcProto->getParams().size(), integers};
+            }
+        }
+
         // (what a call of it gives is a promise, of an `any` as well: `a().then(f)`, mlirGenPropertyAccessExpressionLogic)
         if (hasModifier(functionLikeDeclarationBaseAST, SyntaxKind::AsyncKeyword))
         {

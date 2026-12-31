@@ -118,6 +118,12 @@ bool SaidDiagnostics::first(mlir::Diagnostic &diag)
 
 void SourceMgrDiagnosticHandlerEx::emit(mlir::Diagnostic &diag)
 {
+    if (held)
+    {
+        held->push_back(std::move(diag));
+        return;
+    }
+
     if (said && !said->first(diag))
     {
         return;
@@ -221,38 +227,61 @@ void addImportedOwnFactsToModule(mlir::ModuleOp module, llvm::StringRef factsTex
     return convertWideToUTF8(s.str());
 }
 
+// Generates the file `load` reads; again where a `number` was found stored into the place of a whole number, which is a
+// `number` then (MLIRGenImpl::checkStoredInWholeNumber): what is stored may show another one, so up to a few times. What
+// the last one says is what is said.
+static mlir::OwningOpRef<mlir::ModuleOp> mlirGenOfSource(
+    const mlir::MLIRContext &context, const llvm::StringRef &fileName, const llvm::SourceMgr &sourceMgr, CompileOptions &compileOptions,
+    llvm::function_ref<std::pair<SourceFile, std::vector<SourceFile>>(mlirgen::MLIRGenImpl &)> load)
+{
+    constexpr auto maxGenerations = 5;
+    auto path = llvm::sys::path::parent_path(fileName);
+    auto generateDebugInfo = compileOptions.generateDebugInfo;
+    std::set<std::pair<std::string, std::string>> places;
+    for (auto generation = 1;; generation++)
+    {
+        compileOptions.generateDebugInfo = generateDebugInfo;
+        mlirgen::MLIRGenImpl mlirGenImpl(context, fileName, path, sourceMgr, compileOptions);
+        mlir::SmallVector<mlir::Diagnostic> held;
+        mlirGenImpl.holdDiagnostics(&held);
+        auto [sourceFile, includeFiles] = load(mlirGenImpl);
+        if (!sourceFile)
+        {
+            // a referenced file is missing; the error is reported
+            mlirGenImpl.sayDiagnostics(held);
+            return nullptr;
+        }
+
+        // (the last one has the places found so far, and an error for another)
+        auto known = places;
+        mlirGenImpl.wholeNumberPlaces = &places;
+        mlirGenImpl.wholeNumberPlacesKnown = places.size();
+        mlirGenImpl.wholeNumberFile = convertWideToUTF8(sourceFile->fileName);
+        mlirGenImpl.wholeNumberPlacesAreFinal = generation == maxGenerations;
+        auto module = mlirGenImpl.mlirGenSourceFile(sourceFile, includeFiles);
+        if (places == known)
+        {
+            mlirGenImpl.sayDiagnostics(held);
+            mlirGenImpl.printStatsIfAsked();
+            return module;
+        }
+
+        mlirGenImpl.dropParses();
+    }
+}
+
 mlir::OwningOpRef<mlir::ModuleOp> mlirGenFromMainSource(const mlir::MLIRContext &context, const llvm::StringRef &fileName,
                                         const llvm::SourceMgr &sourceMgr, CompileOptions &compileOptions)
 {
-    auto path = llvm::sys::path::parent_path(fileName);
-    mlirgen::MLIRGenImpl mlirGenImpl(context, fileName, path, sourceMgr, compileOptions);
-    auto [sourceFile, includeFiles] = mlirGenImpl.loadMainSourceFile();
-    if (!sourceFile)
-    {
-        // a referenced file is missing; the error is reported
-        return nullptr;
-    }
-
-    auto module = mlirGenImpl.mlirGenSourceFile(sourceFile, includeFiles);
-    mlirGenImpl.printStatsIfAsked();
-    return module;
+    return mlirGenOfSource(context, fileName, sourceMgr, compileOptions,
+                           [](mlirgen::MLIRGenImpl &mlirGenImpl) { return mlirGenImpl.loadMainSourceFile(); });
 }
 
 mlir::OwningOpRef<mlir::ModuleOp> mlirGenFromSource(const mlir::MLIRContext &context, SMLoc &smLoc, const llvm::StringRef &fileName,
                                         const llvm::SourceMgr &sourceMgr, CompileOptions &compileOptions)
 {
-    auto path = llvm::sys::path::parent_path(fileName);
-    mlirgen::MLIRGenImpl mlirGenImpl(context, fileName, path, sourceMgr, compileOptions);
-    auto [sourceFile, includeFiles] = mlirGenImpl.loadSourceFile(smLoc);
-    if (!sourceFile)
-    {
-        // a referenced file is missing; the error is reported
-        return nullptr;
-    }
-
-    auto module = mlirGenImpl.mlirGenSourceFile(sourceFile, includeFiles);
-    mlirGenImpl.printStatsIfAsked();
-    return module;
+    return mlirGenOfSource(context, fileName, sourceMgr, compileOptions,
+                           [&](mlirgen::MLIRGenImpl &mlirGenImpl) { return mlirGenImpl.loadSourceFile(smLoc); });
 }
 
 std::vector<std::string> directSourceImports(const mlir::MLIRContext &context, const llvm::StringRef &fileName,

@@ -44,6 +44,8 @@
 // the function: the places in it that were (VariableDeclarationDOM::integerPlaces), so that storing a fraction into one can
 // be warned about. See MLIRGen's warnIfIntegerLiteralVariableTruncates.
 #define INTEGER_LITERAL_PLACES_ATTR_NAME "__int_literal_places"
+// ...and the declaration they are in (MLIRGenImpl::wholeNumberKey)
+#define INTEGER_LITERAL_KEY_ATTR_NAME "__int_literal_key"
 
 // Marks the ts.Variable of a `let v: number[] | string;` declared without a value, which MLIRGen starts at its type's
 // default (a value of a member: "", 0, an empty array): -mm=own takes it as it takes `let x: C;` (rc's ts.Default),

@@ -3,7 +3,7 @@
 // parameter type's layout and the callee's change was lost (tslang printed 100 where Node prints 70). A literal declared
 // into an untyped `const` or `let` now types such a field `number` where its variable is given for one - a call's
 // argument (a function, a method, a static method, a function value declared after it), a typed variable - so the
-// variable is that object. Other integer fields, and a plain `let i = 0`, stay s32. Every model, -mm=own too (there a
+// variable is that object. Other integer fields stay s32. Every model, -mm=own too (there a
 // second holder that keeps the object moves it, as a class object: see own/own_literal_number_at_use.ts).
 interface Unit { hp: number; x: number }
 type Pos = { x: number; y: number };
@@ -54,10 +54,10 @@ function main() {
     hurt(k);
     assert(k.hp == -23);
 
-    // a plain integer local stays s32
+    // a plain integer local is a `number` where one is stored in it (#2911)
     let i = 0;
     i = 2.5;
-    assert(i == 2);
+    assert(i == 2.5);
 
     print("done.");
 }

@@ -4817,6 +4817,17 @@ foreach(record_mm gc rc own)
     tslang_add_test(NAME test-compile-shared-export-import-own-record-${record_mm} COMMAND test-runner -shared -mm=${record_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/import_own_record.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/export_own_record.ts")
     tslang_add_test(NAME test-jit-shared-export-import-own-record-${record_mm} COMMAND test-runner -jit -shared -mm=${record_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/import_own_record.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/export_own_record.ts")
 endforeach()
+# Whole numbers a `number` is stored into, in a file whose declarations another one reads (#2911): both choose the same type
+foreach(storage_mm gc rc own)
+    foreach(storage_kind compile jit)
+        set(storage_jit "")
+        if(storage_kind STREQUAL "jit")
+            set(storage_jit -jit)
+        endif()
+        tslang_add_test(NAME test-${storage_kind}-shared-export-import-number-storage-${storage_mm} COMMAND test-runner ${storage_jit} -shared -mm=${storage_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/import_number_storage.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/export_number_storage.ts")
+    endforeach()
+    tslang_add_test(NAME test-compile-export-import-number-storage-${storage_mm} COMMAND test-runner -mm=${storage_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/import_number_storage.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/export_number_storage.ts")
+endforeach()
 # ...a read of the record after an argument it borrows is given a new value is refused
 add_test(NAME test-compile-shared-import-own-record-outlives
          COMMAND test-runner -shared -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/import_own_record_outlives.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/export_own_record.ts")
@@ -8406,30 +8417,34 @@ set_tests_properties(test-compile-diagnostic-location-break-label
                      PROPERTIES PASS_REGULAR_EXPRESSION "break_label\\.ts:7:17: error: A 'break' statement can only jump to a label of an enclosing statement"
                                 FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed|break_label\\.ts:10:")
 
-# Storing a fraction into a variable whose type was inferred from an integer literal (`let s = 0`
-# is an s32) drops it, and is warned about; the inference itself stays.
-# A class field typed by an integer literal is warned of the same way, naming the field (GitHub #1144 item 1).
-foreach(truncation_case "global|3:1" "local|5:9" "field|7:9" "base_field|7:9")
-    string(REPLACE "|" ";" truncation_parts "${truncation_case}")
-    list(GET truncation_parts 0 truncation_name)
-    list(GET truncation_parts 1 truncation_position)
+# A fraction stored where a whole number gave the type (`let s = 0; s += 0.5`, a list's element, a class's field): the place is a
+# number, and nothing is said (#2911; it was dropped, with a warning)
+foreach(truncation_name global local field base_field list)
     add_test(NAME test-compile-integer-literal-truncation-${truncation_name}
              COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=none
                      "${PROJECT_SOURCE_DIR}/test/tester/integer-literal-truncation/${truncation_name}.ts"
                      -o "${CMAKE_CURRENT_BINARY_DIR}/integer-literal-truncation-${truncation_name}.obj")
     set_tests_properties(test-compile-integer-literal-truncation-${truncation_name}
-                         PROPERTIES PASS_REGULAR_EXPRESSION "${truncation_name}\\.ts:${truncation_position}: warning: a 'number' is stored in (a|the) 's32'( field '[a-z]+')?, so any fraction is dropped"
-                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
+                         PROPERTIES FAIL_REGULAR_EXPRESSION "warning:|error:|Stack dump|Assertion failed")
 endforeach()
-# a list or an object of whole numbers changed where it is given: each of the eight places is said (#2883, #2884); a class's
-# field is a number[], and says nothing (#2885)
-add_test(NAME test-compile-integer-literal-truncation-list
-         COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=none
-                 "${PROJECT_SOURCE_DIR}/test/tester/integer-literal-truncation/list.ts"
-                 -o "${CMAKE_CURRENT_BINARY_DIR}/integer-literal-truncation-list.obj")
-set_tests_properties(test-compile-integer-literal-truncation-list
-                     PROPERTIES PASS_REGULAR_EXPRESSION "list\\.ts:16:5: warning.*list\\.ts:17:23: warning.*list\\.ts:19:5: warning.*list\\.ts:4:1: warning.*list\\.ts:5:1: warning.*list\\.ts:7:1: warning.*list\\.ts:8:1: warning.*list\\.ts:10:30: warning"
-                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
+# ...and an error where the declaration is another file's, which its own compile has made an integer, or is a parameter's; a
+# `number` given for a parameter that is an integer is made one, with a warning
+foreach(truncation_case "imported_field|3:1: error: a 'number' can't be stored in the 's32' field 'h'"
+                        "imported_variable_list|3:1: error: a 'number' can't be stored in a 's32': the type of the list's elements"
+                        "parameter_stored|1:21: error: a 'number' can't be stored in a 's32'"
+                        "parameter_field|3:1: error: a 'number' can't be stored in the 's32' field 'v'"
+                        "imported_parameter|3:7: warning: a 'number' is given for the parameter 'k', an integer")
+    string(REPLACE "|" ";" truncation_parts "${truncation_case}")
+    list(GET truncation_parts 0 truncation_name)
+    list(GET truncation_parts 1 truncation_says)
+    add_test(NAME test-compile-integer-literal-truncation-${truncation_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=none
+                     "${PROJECT_SOURCE_DIR}/test/tester/integer-literal-truncation/${truncation_name}.ts"
+                     -o "${CMAKE_CURRENT_BINARY_DIR}/integer-literal-truncation-${truncation_name}.obj")
+    set_tests_properties(test-compile-integer-literal-truncation-${truncation_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "${truncation_name}\\.ts:${truncation_says}"
+                                    FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+endforeach()
 add_test(NAME test-compile-integer-literal-truncation-quiet
          COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=none
                  "${PROJECT_SOURCE_DIR}/test/tester/integer-literal-truncation/quiet.ts"
@@ -9499,7 +9514,7 @@ set_tests_properties(test-rc-interface-call-owned-result-marked
 
 # -mm=own, phase 0 (docs/superpowers/plans/2026-09-28-own-phase-0.md). Positive programs run
 # under JIT and ahead of time; each owns every block once.
-foreach(own_test own_getter_narrowed_once own_any_cast_to_function own_any_function_of_another_type own_field_list_of_numbers own_field_list_kept_integers own_list_assigned_unwritten_result own_object_of_integers_replaced own_chosen_function_members own_chosen_literals own_param_default_read_by_calls own_fresh_string own_record_literal_let_field own_record_returned_local own_counted_list_pop_used_after own_fresh_array own_return_new own_try_local own_print_number own_literals
+foreach(own_test own_same_text_twice own_getter_narrowed_once own_any_cast_to_function own_any_function_of_another_type own_field_list_of_numbers own_field_list_kept_integers own_list_assigned_unwritten_result own_object_of_integers_replaced own_number_storage_chosen own_integer_parameter_given own_chosen_function_members own_chosen_literals own_param_default_read_by_calls own_fresh_string own_record_literal_let_field own_record_returned_local own_counted_list_pop_used_after own_fresh_array own_return_new own_try_local own_print_number own_literals
                  own_move_const_branch own_move_let own_move_field own_move_return own_move_loop_body
                  own_move_reassign
                  own_literal_reuse own_move_control_flow
@@ -14237,7 +14252,7 @@ foreach(mm gc rc none own)
     tslang_add_test(NAME test-compile-${round_test}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${round_test}.ts")
 endforeach()
 endforeach()
-foreach(round_test 00getter_narrowed_once 00any_cast_to_function 00field_list_of_numbers 00field_list_kept_integers 00list_assigned_unwritten_result 00object_of_integers_replaced 00chosen_function_members 00chosen_literals 00chosen_literals_object_type 00narrowed_in_closure 00texts_and_kinds_widened 00element_written_by_replacing_call)
+foreach(round_test 00getter_narrowed_once 00any_cast_to_function 00number_storage_chosen 00integer_parameter_given 00field_list_of_numbers 00field_list_kept_integers 00list_assigned_unwritten_result 00object_of_integers_replaced 00chosen_function_members 00chosen_literals 00chosen_literals_object_type 00narrowed_in_closure 00texts_and_kinds_widened 00element_written_by_replacing_call)
 foreach(mm gc rc none)
     tslang_add_test(NAME test-jit-${round_test}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${round_test}.ts")
     tslang_add_test(NAME test-compile-${round_test}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${round_test}.ts")
@@ -15702,7 +15717,7 @@ add_test(NAME test-jit-rc-interface-self-bound-weak-loop
                  --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
                  "${PROJECT_SOURCE_DIR}/test/tester/tests/rc_interface_self_bound_weak_loop.ts")
 set_tests_properties(test-jit-rc-interface-self-bound-weak-loop
-                     PROPERTIES PASS_REGULAR_EXPRESSION "1216652192"
+                     PROPERTIES PASS_REGULAR_EXPRESSION "100000900000"
                                 FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 # -mm=own --own-fallback=count: a held borrow a `finally` the exception leaves through lends to a call (#1302: no move),
 # given back there by UnwindReleasePass with rc's release of the held call's result; looped

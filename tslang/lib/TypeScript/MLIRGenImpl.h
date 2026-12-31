@@ -213,6 +213,35 @@ class MLIRGenImpl
     // gives the parses this compile used back to the pool (parseSourceText)
     ~MLIRGenImpl();
 
+    // The places of whole numbers a `number` is stored into, each with its declaration (wholeNumberKey): found by this
+    // generation, for the next one (mlirGenOfSource); null: none is noted
+    std::set<std::pair<std::string, std::string>> *wholeNumberPlaces = nullptr;
+    // (no more generations: another place is an error)
+    bool wholeNumberPlacesAreFinal = false;
+    // ...how many the generation began with: with more after the discovery there is no need to generate the code
+    size_t wholeNumberPlacesKnown = 0;
+    // the file they are looked for in as a whole
+    std::string wholeNumberFile;
+    // The trees are not used again: they say what this generation found (makeNumbers), and the next one is given it anew
+    void dropParses()
+    {
+        pooledParses.clear();
+    }
+
+    void holdDiagnostics(mlir::SmallVector<mlir::Diagnostic> *held)
+    {
+        sourceMgrHandler.held = held;
+    }
+
+    void sayDiagnostics(mlir::SmallVector<mlir::Diagnostic> &held)
+    {
+        sourceMgrHandler.held = nullptr;
+        for (auto &diag : held)
+        {
+            sourceMgrHandler.emit(diag);
+        }
+    }
+
     // RAII scope switching the current source file and file name (used for locations and debug info).
     class SourceFileScope
     {
@@ -5043,7 +5072,7 @@ class MLIRGenImpl
         bool needsIdentityStorage;
         bool typeAndInitResolved;
         // `let s = 0`: no type given and an integer literal to infer it from, so it is an s32 -
-        // see warnIfIntegerLiteralVariableTruncates
+        // see checkStoredInWholeNumber
         bool inferredFromIntegerLiteral;
         // `let v: number[] | string;`: started at its type's default (UNINITIALIZED_LET_ATTR_NAME)
         bool startsAtDefault = false;
@@ -5080,14 +5109,20 @@ class MLIRGenImpl
             return false;
         }
 
-        auto literalType = dyn_cast<mlir_ts::LiteralType>(type);
-        return literalType && isa<mlir::IntegerType>(literalType.getElementType());
+        // (`let n = xs.length`, `let j = i` too)
+        if (auto literalType = dyn_cast<mlir_ts::LiteralType>(type))
+        {
+            type = literalType.getElementType();
+        }
+
+        // (64 bits: a length on a 32-bit target, `let t = 5000000000`)
+        return type.isSignedInteger(32) || type.isSignedInteger(64) || isa<mlir::IndexType>(type);
     }
 
     // Is the class field this reference addresses one whose type was inferred from an integer literal,
     // in the class that declares it or a base class? Its name if so, else empty.
     // (`inField`: a place in the field's own value, `t[]` of `t = [0, 0]`)
-    StringRef fieldInferredFromIntegerLiteral(mlir_ts::PropertyRefOp propertyRefOp, StringRef inField = {})
+    StringRef fieldInferredFromIntegerLiteral(mlir_ts::PropertyRefOp propertyRefOp, StringRef inField = {}, std::string *key = nullptr)
     {
         // `this.n` of the class's own field: the object; of a base class's field (`n` of A written in B): a reference
         // to the base's storage in the object
@@ -5122,7 +5157,18 @@ class MLIRGenImpl
 
             if (classInfo->declaredFields.count(fieldId.getValue()))
             {
-                return classInfo->fieldsFromIntegerLiterals.contains((fieldId.getValue() + inField).str());
+                auto found = classInfo->fieldsFromIntegerLiterals.find((fieldId.getValue() + inField).str());
+                if (found == classInfo->fieldsFromIntegerLiterals.end())
+                {
+                    return false;
+                }
+
+                if (key)
+                {
+                    *key = found->second;
+                }
+
+                return true;
             }
 
             return llvm::any_of(classInfo->baseClasses, declaredInferred);
@@ -5132,7 +5178,9 @@ class MLIRGenImpl
     }
 
     // The places in a value written as a literal whose type an integer literal gives (VariableDeclarationDOM::integerPlaces)
-    void integerPlacesOf(Expression value, const std::string &place, std::vector<std::string> &places)
+    // (`numbers`: the places whose literals are made `number`s, makeNumbers)
+    void integerPlacesOf(Expression value, const std::string &place, std::vector<std::string> &places,
+                         const std::set<std::string> *numbers = nullptr)
     {
         value = stripParentheses(value);
         if (value == SyntaxKind::NumericLiteral ||
@@ -5143,12 +5191,22 @@ class MLIRGenImpl
             {
                 places.push_back(place);
             }
+
+            if (numbers && numbers->count(place))
+            {
+                auto literal = value == SyntaxKind::NumericLiteral ? value.as<NumericLiteral>()
+                                                                   : value.as<PrefixUnaryExpression>()->operand.as<NumericLiteral>();
+                if (literal->text.find_first_not_of(S("0123456789")) == string::npos)
+                {
+                    literal->text += S(".0");
+                }
+            }
         }
         else if (value == SyntaxKind::ArrayLiteralExpression)
         {
             for (auto element : value.as<ArrayLiteralExpression>()->elements)
             {
-                integerPlacesOf(element, place + "[]", places);
+                integerPlacesOf(element, place + "[]", places, numbers);
             }
         }
         // `Array(n).fill(0)`, `Array.from({ length: n }, () => [0, 0])`
@@ -5166,7 +5224,7 @@ class MLIRGenImpl
             Node list = access->expression;
             if (method == "fill" && call->arguments.size() == 1 && (list == SyntaxKind::CallExpression || list == SyntaxKind::NewExpression))
             {
-                integerPlacesOf(call->arguments[0], place + "[]", places);
+                integerPlacesOf(call->arguments[0], place + "[]", places, numbers);
             }
             else if (method == "from" && call->arguments.size() == 2 && list == SyntaxKind::Identifier &&
                      MLIRHelper::getName(list.as<Identifier>()) == "Array" && call->arguments[1] == SyntaxKind::ArrowFunction)
@@ -5174,7 +5232,7 @@ class MLIRGenImpl
                 Node made = call->arguments[1].as<ArrowFunction>()->body;
                 if (made && made != SyntaxKind::Block)
                 {
-                    integerPlacesOf(made.as<Expression>(), place + "[]", places);
+                    integerPlacesOf(made.as<Expression>(), place + "[]", places, numbers);
                 }
             }
         }
@@ -5185,7 +5243,7 @@ class MLIRGenImpl
                 if (property == SyntaxKind::PropertyAssignment)
                 {
                     auto assignment = property.as<PropertyAssignment>();
-                    integerPlacesOf(assignment->initializer, place + "." + MLIRHelper::getName(assignment->name), places);
+                    integerPlacesOf(assignment->initializer, place + "." + MLIRHelper::getName(assignment->name), places, numbers);
                 }
             }
         }
@@ -5198,12 +5256,15 @@ class MLIRGenImpl
         if (definingOp && !variable->integerPlaces.empty())
         {
             llvm::SmallVector<mlir::Attribute> places;
-            for (auto &place : variable->integerPlaces)
+            llvm::SmallVector<mlir::Attribute> keys;
+            for (auto &[place, key, placeOfKey] : variable->integerPlaces)
             {
                 places.push_back(builder.getStringAttr(place));
+                keys.push_back(builder.getArrayAttr({builder.getStringAttr(key), builder.getStringAttr(placeOfKey)}));
             }
 
             definingOp->setAttr(INTEGER_LITERAL_PLACES_ATTR_NAME, builder.getArrayAttr(places));
+            definingOp->setAttr(INTEGER_LITERAL_KEY_ATTR_NAME, builder.getArrayAttr(keys));
         }
 
         return value;
@@ -5270,50 +5331,84 @@ class MLIRGenImpl
         return false;
     }
 
-    // Storing a fraction into a variable whose type was inferred from an integer literal drops the
-    // fraction without a word: `let s = 0; s += 1.5` leaves 1, `let a = 0; a += values[i]` sums
-    // whole parts, where TypeScript keeps them. The inference stays (integer literals are s32);
-    // this says what happened and how to get a number. So does an element of `const t = [0, 0]`, a field of
-    // `const o = { n: 0 }` and what is pushed (`inPlace` "[]": `place` is the list). `place` is the read of what is stored into.
-    void warnIfIntegerLiteralVariableTruncates(mlir::Location location, mlir::Value place, mlir::Type destType,
-                                               mlir::Value value, std::string inPlace = {})
+    // Storing a `number` into a place whose type came from a whole number (`let s = 0; s += v`) would drop the fraction.
+    // (USER RULING 2026-12-31) Where the values are known the storage follows them: the place is noted, and the file is
+    // generated again with a `number` there (mlirGenOfSource). Where the declaration can't be made one - other files read
+    // it, or its type is given by something else than what is written - the first use has chosen the type, and storing a
+    // wider one is an error. So is an element of `const t = [0, 0]`, a field of `const o = { n: 0 }` and what is pushed
+    // (`inPlace` "[]": `place` is the list). `place` is the read of what is stored into.
+    mlir::LogicalResult checkStoredInWholeNumber(mlir::Location location, mlir::Value place, mlir::Type destType,
+                                                 mlir::Value value, const GenContext &genContext, std::string inPlace = {})
     {
-        if (!isa<mlir::IntegerType>(destType))
+        // (the compiler's own helpers and the library's generics are not the program's to declare)
+        if (!isa<mlir::IntegerType, mlir::IndexType>(destType) || isGeneratingDefaultLib() || isInHelperSource(location, genContext))
         {
-            return;
+            return mlir::success();
         }
 
         auto valueType = mth.stripLiteralType(value.getType());
-        if (!isa<mlir_ts::NumberType>(valueType) && !isa<mlir::FloatType>(valueType))
+        if (auto integerType = dyn_cast<mlir::IntegerType>(valueType))
         {
-            return;
+            // `x = 5000000000`
+            if (!isa<mlir::IntegerType>(destType) || integerType.getWidth() <= destType.getIntOrFloatBitWidth())
+            {
+                return mlir::success();
+            }
         }
-
         // a whole number loses nothing
-        if (isWholeNumber(value))
+        else if ((!isa<mlir_ts::NumberType>(valueType) && !isa<mlir::FloatType>(valueType)) || isWholeNumber(value))
         {
-            return;
+            return mlir::success();
         }
 
         // back to the variable, or to the class field, the place is in
-        auto inferred = false;
-        for (auto depth = 0; depth < 32 && !inferred; depth++)
+        SmallVector<std::pair<std::string, std::string>, 1> found;
+        std::string key;
+        std::string named;
+        for (auto depth = 0;; depth++)
         {
             auto *definingOp = place.getDefiningOp();
-            if (!definingOp)
+            if (!definingOp || depth == 32)
             {
-                return;
+                return mlir::success();
             }
 
             if (auto places = definingOp->getAttrOfType<mlir::ArrayAttr>(INTEGER_LITERAL_PLACES_ATTR_NAME))
             {
-                inferred = llvm::any_of(places, [&](mlir::Attribute attr) { return mlir::cast<mlir::StringAttr>(attr).getValue() == inPlace; });
-                if (!inferred)
+                // (more than one of `c = x ? a : b`)
+                auto keys = definingOp->getAttrOfType<mlir::ArrayAttr>(INTEGER_LITERAL_KEY_ATTR_NAME);
+                for (auto [attr, ofPlace] : llvm::zip(places, keys))
                 {
-                    return;
+                    if (mlir::cast<mlir::StringAttr>(attr).getValue() == inPlace)
+                    {
+                        auto keyAndPlace = mlir::cast<mlir::ArrayAttr>(ofPlace);
+                        found.push_back({mlir::cast<mlir::StringAttr>(keyAndPlace[0]).str(), mlir::cast<mlir::StringAttr>(keyAndPlace[1]).str()});
+                    }
+                }
+
+                if (found.empty())
+                {
+                    return mlir::success();
+                }
+
+                break;
+            }
+
+            // (of a type a `typeof cfg` gave)
+            for (auto &ofType : typeQueriedPlaces.lookup(place.getType()))
+            {
+                if (ofType.place == inPlace)
+                {
+                    found.push_back({ofType.key, ofType.placeOfKey});
                 }
             }
-            else if (auto loadOp = mlir::dyn_cast<mlir_ts::LoadOp>(definingOp))
+
+            if (!found.empty())
+            {
+                break;
+            }
+
+            if (auto loadOp = mlir::dyn_cast<mlir_ts::LoadOp>(definingOp))
             {
                 place = loadOp.getReference();
             }
@@ -5325,18 +5420,11 @@ class MLIRGenImpl
             else if (auto propertyRefOp = mlir::dyn_cast<mlir_ts::PropertyRefOp>(definingOp))
             {
                 // a class field typed by its initializer (`safe = 2`): `this.safe -= dt` (GitHub #1144 item 1)
-                if (auto fieldName = fieldInferredFromIntegerLiteral(propertyRefOp, inPlace); !fieldName.empty())
+                if (auto fieldName = fieldInferredFromIntegerLiteral(propertyRefOp, inPlace, &key); !fieldName.empty())
                 {
-                    if (!inPlace.empty())
-                    {
-                        break;
-                    }
-
-                    emitWarning(location) << TSLANG_CODE(20552) << "a '" << to_print(valueType) << "' is stored in the '" << to_print(destType)
-                                          << "' field '" << fieldName << "', so any fraction is dropped: the field's type was "
-                                          << "inferred from an integer literal. Declare it 'number' (e.g. `" << fieldName
-                                          << ": number = ...`) to keep fractions";
-                    return;
+                    named = fieldName.str();
+                    found.push_back({key, inPlace});
+                    break;
                 }
 
                 // a field of an object literal
@@ -5355,13 +5443,13 @@ class MLIRGenImpl
                 if (!isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(objectType) || mlir::failed(mth.getFields(objectType, fields, true)) ||
                     (size_t)propertyRefOp.getPosition() >= fields.size())
                 {
-                    return;
+                    return mlir::success();
                 }
 
                 auto fieldId = dyn_cast_or_null<mlir::StringAttr>(fields[propertyRefOp.getPosition()].id);
                 if (!fieldId)
                 {
-                    return;
+                    return mlir::success();
                 }
 
                 inPlace = ("." + fieldId.getValue() + inPlace).str();
@@ -5369,23 +5457,118 @@ class MLIRGenImpl
             }
             else
             {
-                return;
+                return mlir::success();
             }
         }
 
-        if (!inPlace.empty())
+        // (a place made a number already, and still not one, is not asked for again)
+        auto noted = false;
+        for (auto &place : found)
         {
-            auto ofList = StringRef(inPlace).ends_with("]");
-            emitWarning(location) << TSLANG_CODE(20553) << "a '" << to_print(valueType) << "' is stored in a '" << to_print(destType)
-                                  << "', so any fraction is dropped: the type of the " << (ofList ? "list's elements" : "object's field")
-                                  << " was inferred from an integer literal. Write the type (e.g. `"
-                                  << (ofList ? "const a: number[] = [0, 0]" : "const o: { n: number } = { n: 0 }") << "`) to keep fractions";
-            return;
+            noted |= !place.first.empty() && wholeNumberPlaces && !wholeNumberPlacesAreFinal && wholeNumberPlaces->insert(place).second;
         }
 
-        emitWarning(location) << TSLANG_CODE(20553) << "a '" << to_print(valueType) << "' is stored in a '" << to_print(destType)
-                              << "', so any fraction is dropped: the variable's type was inferred from an integer literal. "
-                              << "Declare it 'number' (e.g. `let s: number = 0`) to keep fractions";
+        // (a wider integer known only at run time, `start = start + this.length` where lengths are counted in 64 bits,
+        // WebAssembly: no fraction to lose. The library's `slice(start = 0)` did not compile there)
+        auto stored = value;
+        while (auto castOp = stored.getDefiningOp<mlir_ts::CastOp>())
+        {
+            stored = castOp.getIn();
+        }
+
+        if (noted || (isa<mlir::IntegerType>(valueType) && !stored.getDefiningOp<mlir_ts::ConstantOp>()))
+        {
+            return mlir::success();
+        }
+
+        auto error = emitError(location) << TSLANG_CODE(20904) << "a '" << to_print(valueType) << "' can't be stored in ";
+        if (!named.empty() && inPlace.empty())
+        {
+            error << "the '" << to_print(destType) << "' field '" << named << "': its type came from a whole number. Declare it 'number' (e.g. `"
+                  << named << ": number = ...`), or store a whole number";
+        }
+        else if (!inPlace.empty())
+        {
+            auto ofList = StringRef(inPlace).ends_with("]");
+            error << "a '" << to_print(destType) << "': the type of the " << (ofList ? "list's elements" : "object's field")
+                  << " came from a whole number. Write the type (e.g. `"
+                  << (ofList ? "const a: number[] = [0, 0]" : "const o: { n: number } = { n: 0 }") << "`), or store a whole number";
+        }
+        else
+        {
+            error << "a '" << to_print(destType) << "': the variable's type came from a whole number. "
+                  << "Declare it 'number' (e.g. `let s: number = 0`), or store a whole number";
+        }
+
+        return mlir::failure();
+    }
+
+    // Of the places of a value those in its part `part` ("[]", ".n"), as that one's
+    static std::vector<VariableDeclarationDOM::IntegerPlace> placesWithin(const std::vector<VariableDeclarationDOM::IntegerPlace> &places,
+                                                                          StringRef part)
+    {
+        std::vector<VariableDeclarationDOM::IntegerPlace> within;
+        for (auto &place : places)
+        {
+            StringRef rest(place.place);
+            // (".n" is not ".name")
+            if (rest.consume_front(part) && (rest.empty() || rest.front() == '.' || rest.front() == '['))
+            {
+                within.push_back({rest.str(), place.key, place.placeOfKey});
+            }
+        }
+
+        return within;
+    }
+
+    // The places of whole numbers in a value written so, each with its declaration: `key`'s for the literals in it, and for
+    // a variable or a field named in it (`const b = a`, `const r = g[1]`, `{ l: a }`) that one's, whose value it is
+    std::vector<VariableDeclarationDOM::IntegerPlace> integerPlacesOfValue(Node value, const std::string &key, bool ofWhole = true, int depth = 0);
+
+    // Names a declaration whose type a whole number gave, for its file generated again with a `number` there
+    // (checkStoredInWholeNumber). None where another file may read the declaration, which would not know: in a file that
+    // exports, what is not in a block of its own
+    std::string wholeNumberKey(Node declaration)
+    {
+        if (!wholeNumberPlaces || !sourceFile || (number)declaration->pos <= 0)
+        {
+            return {};
+        }
+
+        auto &uses = usesOfSourceFile();
+        if (!uses.declarations.contains(declaration.operator->()))
+        {
+            return {};
+        }
+
+        if (uses.isModule || convertWideToUTF8(sourceFile->fileName) != wholeNumberFile)
+        {
+            if (!uses.elementsInBlock.contains(declaration.operator->())
+                && (declaration != SyntaxKind::VariableDeclaration || !isInBlock(declaration)))
+            {
+                return {};
+            }
+        }
+
+        return convertWideToUTF8(sourceFile->fileName) + ":" + std::to_string((number)declaration->pos);
+    }
+
+    // The declaration's places a `number` is stored into (checkStoredInWholeNumber) are given one: its type, or the
+    // literals that gave the integers, `[0, 0]` as `[0.0, 0.0]`
+    void makeNumbers(Node declaration, Expression initializer, TypeNode &type, const GenContext &genContext)
+    {
+        auto places = writtenNumberPlaces(declaration, genContext);
+
+        if (places.count(std::string()))
+        {
+            NodeFactory nf(NodeFactoryFlags::None);
+            type = nf.createToken(SyntaxKind::NumberKeyword);
+        }
+        else if (!places.empty())
+        {
+            std::vector<std::string> found;
+            integerPlacesOf(initializer, std::string(), found, &places);
+        }
     }
 
     // The value a `let` of this union starts as when it is declared without one: "" for a string member, else the
@@ -7344,7 +7527,9 @@ class MLIRGenImpl
     // ...and the `const` that is being declared a `typeof x` (VariableDeclarationDOM::holdsTypeOf)
     std::string declaredTypeOf;
     // the variable being declared, and the places in its initializer that integer literals type
-    std::pair<std::string, std::vector<std::string>> declaredIntegerPlaces;
+    std::pair<std::string, std::vector<VariableDeclarationDOM::IntegerPlace>> declaredIntegerPlaces;
+    // ...and its declaration (wholeNumberKey)
+    std::pair<std::string, std::string> declaredPlacesKey;
     bool readingRejectionReason = false;
     bool isRejectedPromise(StringRef name)
     {
@@ -7395,12 +7580,32 @@ class MLIRGenImpl
         std::vector<std::pair<std::string, Node>> elementsWritten;
         // `export { C }`: any class of the file may be seen by others
         bool exportsNames = false;
+        // its variables, parameters and class fields: a declaration of a helper's source, generated while this file is, is none
+        llvm::DenseSet<const void *> declarations;
+        // the names of patterns declared in a block (`let { x } = o`)
+        llvm::DenseSet<const void *> elementsInBlock;
+        // has it an `export` of any kind?
+        bool isModule = false;
         // the function a `return` is of
         llvm::DenseMap<const void *, Node> returnOf;
         // a value in an object literal: its property, and the literal
         llvm::DenseMap<const void *, std::pair<Node, Node>> propertyOf;
         // the variables, functions and classes of a name, in the order of the file
         llvm::StringMap<SmallVector<Node, 1>> declared;
+        // the calls, `f(v)`, `new C(v)`; and of each parameter its function, its place in the arguments and, for a constructor,
+        // its class's name
+        std::vector<Node> calls;
+        llvm::DenseMap<const void *, std::tuple<Node, size_t, std::string>> parameterOf;
+        // what is written to a variable of a name, or under `.n` to a field of one, `x = v`, `x += v`, `x.t[i] = v`, `x.push(v)`:
+        // the name's use, what is written and where in the value the name has (addWrite)
+        struct Write
+        {
+            Node target;
+            Node value;
+            SyntaxKind operatorToken;
+            std::string place;
+        };
+        llvm::StringMap<SmallVector<Write, 1>> writesOf;
         // the variables, parameters and functions of a name, and the block each is seen in
         struct Binding
         {
@@ -7425,6 +7630,21 @@ class MLIRGenImpl
     static void addAsyncNames(Node node, SourceFileUses &uses);
     static bool isLiteralOfNumbers(ts::ArrayLiteralExpression arrayLiteral);
     mlir::Type fieldListType(mlir::Type type, PropertyDeclaration field);
+    Node declarationOf(Node used);
+    bool isInBlock(Node declaration);
+    std::set<std::string> writtenNumberPlaces(Node declaration, const GenContext &genContext);
+    void forEachArgumentOf(Node parameter, llvm::function_ref<void(Node)> visit);
+    static void addWrite(Node target, Node value, SyntaxKind operatorToken, std::string place, SourceFileUses &uses);
+    // the functions with a parameter whose type its default gave, a whole number (`function f(a = 1)`): how many parameters,
+    // and which are such
+    // (how many parameters it has, and of each such one its index and name)
+    llvm::StringMap<std::pair<size_t, SmallVector<std::pair<size_t, std::string>, 1>>> integerParameters;
+    // the places of whole numbers of the variables a `typeof v` names, by its type: `(c: typeof cfg) => { c.rate = 0.5; }`
+    llvm::DenseMap<mlir::Type, std::vector<VariableDeclarationDOM::IntegerPlace>> typeQueriedPlaces;
+    mlir::LogicalResult warnGivenToIntegers(mlir::Location location, mlir::Value callee, ArrayRef<mlir::Type> inputs,
+                                                 ArrayRef<mlir::Value> operands);
+    // (the declarations writtenNumberPlaces is being asked about)
+    llvm::DenseSet<const void *> writtenNumberAsked;
     void numberPathsOfType(mlir::Type type, const std::string &path, std::set<std::string> &paths, unsigned depth);
     void numberPaths(Node value, const GenContext &genContext, std::set<std::string> &paths, unsigned depth);
     static void addNumberName(Node name, Node type, SourceFileUses &uses);
@@ -16667,7 +16887,10 @@ class MLIRGenImpl
                 }
             }
 
-            warnIfIntegerLiteralVariableTruncates(location, loadOp, destType, savingValue);
+            if (mlir::failed(checkStoredInWholeNumber(location, loadOp, destType, savingValue, genContext)))
+            {
+                return mlir::failure();
+            }
 
             syncSavingValue(destType);
             if (!savingValue)
@@ -23131,6 +23354,11 @@ class MLIRGenImpl
         if (isa_and_nonnull<mlir_ts::NeverType>(mth.getReturnTypeFromFuncRef(calledFuncType)))
         {
             calledNever = true;
+        }
+
+        if (mlir::failed(warnGivenToIntegers(location, funcRefValue, calledFuncType.getInputs(), operands)))
+        {
+            return mlir::failure();
         }
 
         if (mlir::failed(mlirGenPrepareCallOperands(location, operands, calledFuncType.getInputs(), calledFuncType.isVarArg(),
