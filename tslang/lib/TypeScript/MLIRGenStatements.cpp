@@ -2015,6 +2015,145 @@ namespace mlirgen
         return placed(nf.createIfStatement(condition->condition, write(condition->whenTrue), write(condition->whenFalse))).as<Statement>();
     }
 
+    // Under -mm=own, a step to what the target's object holds, its value not used: `h = h ? h.next : null`, `h = h?.next`,
+    // `h = h?.next ?? null` and `h = h && h.next` are `if (h) h = h.next; else h = null;`. The step is a write of its own, which
+    // moves the field out of the object it frees; a value merged from the ways into it is a borrow, which is not stored
+    // (#2866). Null where it is not that.
+    Statement MLIRGenImpl::stepAssignedByCondition(Expression expression, const GenContext &genContext)
+    {
+        if (compileOptions.memoryModel != MemoryModelOwn || expression != SyntaxKind::BinaryExpression
+            || (SyntaxKind)expression.as<BinaryExpression>()->operatorToken != SyntaxKind::EqualsToken)
+        {
+            return {};
+        }
+
+        auto assignment = expression.as<BinaryExpression>();
+        auto target = assignment->left;
+        auto isPlace = target == SyntaxKind::Identifier;
+        if (target == SyntaxKind::PropertyAccessExpression)
+        {
+            auto object = target.as<PropertyAccessExpression>()->expression;
+            isPlace = object == SyntaxKind::ThisKeyword || object == SyntaxKind::Identifier;
+        }
+
+        auto nodes = 0u;
+        auto value = stripParentheses(assignment->right);
+        if (!isPlace || !isPlainShort(value, nodes, 50))
+        {
+            return {};
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        auto placed = [&](auto node) {
+            node->pos = expression->pos;
+            node->_end = expression->_end;
+            return node;
+        };
+        // `h.next` of the target `h`, or `h?.next` where `optional`
+        auto isStep = [&](Expression step, bool optional) {
+            step = stripParentheses(step);
+            if (step != SyntaxKind::PropertyAccessExpression)
+            {
+                return false;
+            }
+
+            auto access = step.as<PropertyAccessExpression>();
+            return static_cast<bool>(access->questionDotToken) == optional && access->name == SyntaxKind::Identifier &&
+                   isSamePlaceExpression(access->expression, target);
+        };
+        auto plainStep = [&](Expression step) -> Expression {
+            auto access = stripParentheses(step).as<PropertyAccessExpression>();
+            return placed(nf.createPropertyAccessExpression(target, access->name));
+        };
+
+        Expression condition, whenTrue, whenFalse;
+        if (value == SyntaxKind::ConditionalExpression)
+        {
+            auto conditional = value.as<ConditionalExpression>();
+            if (!isStep(conditional->whenTrue, false) && !isStep(conditional->whenFalse, false))
+            {
+                return {};
+            }
+
+            // (a call there may give the target's object, or the target, another value)
+            auto calls = false;
+            VisitorAST visitor([&](Node node) {
+                calls |= node == SyntaxKind::CallExpression || node == SyntaxKind::NewExpression;
+            });
+            visitor.visit(conditional->condition);
+            if (calls)
+            {
+                return {};
+            }
+
+            condition = conditional->condition;
+            whenTrue = conditional->whenTrue;
+            whenFalse = conditional->whenFalse;
+        }
+        else if (isStep(value, true))
+        {
+            condition = target;
+            whenTrue = plainStep(value);
+            whenFalse = placed(nf.createIdentifier(S(UNDEFINED_NAME)));
+        }
+        else if (value == SyntaxKind::BinaryExpression)
+        {
+            auto binary = value.as<BinaryExpression>();
+            auto operatorToken = (SyntaxKind)binary->operatorToken;
+            if (operatorToken == SyntaxKind::QuestionQuestionToken && isStep(binary->left, true)
+                && stripParentheses(binary->right) == SyntaxKind::NullKeyword)
+            {
+                condition = target;
+                whenTrue = plainStep(binary->left);
+                whenFalse = binary->right;
+            }
+            else if (operatorToken == SyntaxKind::AmpersandAmpersandToken && isSamePlaceExpression(binary->left, target)
+                     && isStep(binary->right, false))
+            {
+                condition = target;
+                whenTrue = binary->right;
+            }
+        }
+
+        if (!condition)
+        {
+            return {};
+        }
+
+        // a place, no getter's result, of an object, null or undefined; and a step that is undefined is no `null` of `??`
+        auto isObject = [&](mlir::Value read) {
+            auto load = read.getDefiningOp<mlir_ts::LoadOp>();
+            return load && isa<mlir_ts::RefType>(load.getReference().getType());
+        };
+        auto isObjectPlace = false;
+        evaluate(target, [&](mlir::Value place) {
+            auto type = isObject(place) ? mth.stripOptionalType(place.getType()) : mlir::Type();
+            auto unionType = dyn_cast_or_null<mlir_ts::UnionType>(type);
+            auto isOneObject = [](mlir::Type each) { return isa<mlir_ts::ClassType, mlir_ts::InterfaceType, mlir_ts::ObjectType>(each); };
+            isObjectPlace = type && (unionType ? llvm::count_if(unionType.getTypes(), isOneObject) == 1 : isOneObject(type));
+        }, genContext);
+        if (!isObjectPlace)
+        {
+            return {};
+        }
+
+        if (value == SyntaxKind::BinaryExpression && (SyntaxKind)value.as<BinaryExpression>()->operatorToken == SyntaxKind::QuestionQuestionToken)
+        {
+            auto mayBeUndefined = true;
+            evaluate(whenTrue, [&](mlir::Value step) { mayBeUndefined = isa<mlir_ts::OptionalType>(step.getType()); }, genContext);
+            if (mayBeUndefined)
+            {
+                return {};
+            }
+        }
+
+        auto write = [&](Expression branch) {
+            return placed(nf.createExpressionStatement(
+                placed(nf.createBinaryExpression(target, nf.createToken(SyntaxKind::EqualsToken), branch)))).template as<Statement>();
+        };
+        return placed(nf.createIfStatement(condition, write(whenTrue), whenFalse ? write(whenFalse) : Statement(undefined))).as<Statement>();
+    }
+
     mlir::LogicalResult MLIRGenImpl::mlirGen(ExpressionStatement expressionStatementAST, const GenContext &genContext)
     {
         if (auto separated = separatedYield(expressionStatementAST))
@@ -2052,6 +2191,11 @@ namespace mlirgen
         if (auto written = textAssignedByCondition(expression, genContext))
         {
             return mlirGen(written, genContext);
+        }
+
+        if (auto step = stepAssignedByCondition(expression, genContext))
+        {
+            return mlirGen(step, genContext);
         }
 
         MLIRValueGuard<bool> calledNeverGuard(calledNever, false);

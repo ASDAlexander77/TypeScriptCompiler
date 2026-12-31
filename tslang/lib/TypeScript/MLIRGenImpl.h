@@ -3885,6 +3885,7 @@ class MLIRGenImpl
     mlir::LogicalResult mlirGen(ExpressionStatement expressionStatementAST, const GenContext &genContext);
 
     Statement textAssignedByCondition(Expression expression, const GenContext &genContext);
+    Statement stepAssignedByCondition(Expression expression, const GenContext &genContext);
 
     Expression plusOverCondition(BinaryExpression root, const GenContext &genContext);
 

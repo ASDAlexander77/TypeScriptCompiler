@@ -3465,15 +3465,14 @@ namespace own_inference
             return {propertyRefOp.getObjectRef(), static_cast<int64_t>(propertyRefOp.getPosition())};
         }
 
-        // (not one the object may be without: its place is then none; nor one that may be a class's back-reference, which
-        // cannot be told through the interface)
+        // (not one that may be a class's back-reference, which cannot be told through the interface)
         auto mayBeBackReference = [&]() {
             auto module = ref.getDefiningOp()->getParentOfType<mlir::ModuleOp>();
             auto entries = module ? module->getAttrOfType<mlir::ArrayAttr>(OWN_BACK_REFERENCE_FIELDS_ATTR_NAME) : mlir::ArrayAttr();
             return entries && !entries.empty();
         };
         if (auto interfaceRefOp = ref.getDefiningOp<mlir_ts::InterfaceSymbolRefOp>();
-            interfaceRefOp && isInterfaceField(ref) && !interfaceRefOp.getOptional().value_or(false) && !mayBeBackReference())
+            interfaceRefOp && isInterfaceField(ref) && !mayBeBackReference())
         {
             return {interfaceRefOp.getInterfaceVal(), static_cast<int64_t>(interfaceRefOp.getIndex())};
         }
@@ -3602,7 +3601,13 @@ namespace own_inference
             object = builder.create<mlir_ts::ExtractInterfaceThisOp>(location, mlir_ts::OpaqueType::get(builder.getContext()), object);
         }
 
-        builder.create<mlir_ts::TakeOutOfFieldOp>(location, object, field);
+        auto takeOp = builder.create<mlir_ts::TakeOutOfFieldOp>(location, object, field);
+        // a field the object may be without: its place is then none
+        if (auto interfaceRefOp = field.getDefiningOp<mlir_ts::InterfaceSymbolRefOp>();
+            interfaceRefOp && interfaceRefOp.getOptional().value_or(false))
+        {
+            takeOp->setAttr(OWN_FIELD_MAY_BE_MISSING_ATTR_NAME, builder.getUnitAttr());
+        }
     }
 
     // ...or null, or missing (`l?: T`)
@@ -3622,6 +3627,97 @@ namespace own_inference
         auto types = unionType.getTypes();
         return llvm::all_of(types, [](mlir::Type member) { return isObjectBlock(member) || mlir::isa<mlir_ts::NullType>(member); }) &&
                llvm::count_if(types, [](mlir::Type member) { return isObjectBlock(member); }) == 1;
+    }
+
+    static bool onlyLiteralsWrittenBetween(mlir::Operation *first, mlir::Operation *second, mlir::Value local);
+
+    // The branch before a store into an interface's optional field, which throws where the object is without the field: the
+    // first operation of the way that goes on. Null for any other branch.
+    static mlir::Operation *pastOptionalFieldCheck(mlir::Operation *op)
+    {
+        auto condBrOp = mlir::dyn_cast<mlir::cf::CondBranchOp>(op);
+        if (!condBrOp || condBrOp.getTrueDestOperands().size() + condBrOp.getFalseDestOperands().size() > 0)
+        {
+            return nullptr;
+        }
+
+        auto throws = llvm::any_of(*condBrOp.getTrueDest(), [](mlir::Operation &each) {
+            auto callee = each.getAttrOfType<mlir::FlatSymbolRefAttr>("callee");
+            return callee && callee.getValue() == ".optional_field.no_place";
+        });
+        auto *goesOn = condBrOp.getFalseDest();
+        return throws && goesOn != condBrOp.getTrueDest() ? &goesOn->front() : nullptr;
+    }
+
+    // A local that is given its own values only: made here, holding no object, or a step from the object it holds (`h = h.next`).
+    // One given another's (`let p = this.head`, a parameter's own copy) borrows what it walks.
+    static bool onlyGivenItsOwn(mlir_ts::VariableOp local)
+    {
+        if (local.getCaptured().value_or(false) || !isOwningVariable(local))
+        {
+            return false;
+        }
+
+        // a value made here and given to the local alone: not one a `const` names too (`const a = new L(); let q = a;`), nor
+        // one stored elsewhere as well (`h = this.h = new L()`)
+        auto isMovedIn = [](mlir::Value value) {
+            auto root = value;
+            auto named = false;
+            while (auto *def = root.getDefiningOp())
+            {
+                named |= def->hasAttr(OWNED_RESULT_NAMED_ATTR_NAME) || def->hasAttr(OWNED_RESULT_NAMED_CALL_ATTR_NAME);
+                if (!isView(def))
+                {
+                    break;
+                }
+
+                root = def->getOperand(0);
+            }
+
+            if (named || !root.getDefiningOp() || !isFresh(root))
+            {
+                return false;
+            }
+
+            // the one that takes it, after every other use of it but its release
+            mlir::Operation *taker = nullptr;
+            auto takers = 0;
+            llvm::SmallVector<mlir::Operation *> others;
+            forEachUse(root, [&](mlir::Operation *user, mlir::Value used) {
+                auto userStoreOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
+                if ((userStoreOp && userStoreOp.getValue() == used) || mlir::isa<mlir_ts::VariableOp>(user))
+                {
+                    taker = user;
+                    takers++;
+                }
+                else if (!mlir::isa<mlir_ts::ReleaseOp, mlir_ts::DebugVariableOp>(user))
+                {
+                    others.push_back(user);
+                }
+            });
+            if (takers != 1)
+            {
+                return false;
+            }
+
+            mlir::DominanceInfo dominance(taker->getParentOfType<mlir_ts::FuncOp>());
+            return llvm::all_of(others, [&](mlir::Operation *other) { return dominance.properlyDominates(other, taker); });
+        };
+        auto isOwn = [&](mlir::Value value) {
+            if (!value || holdsNoBlock(value) || isMovedIn(value))
+            {
+                return true;
+            }
+
+            auto stepOp = value.getDefiningOp<mlir_ts::LoadOp>();
+            auto field = objectFieldOf(stepOp ? stepOp.getReference() : mlir::Value());
+            auto held = field ? rootOf(field.object).getDefiningOp<mlir_ts::LoadOp>() : mlir_ts::LoadOp();
+            return held && held.getReference() == local.getResult();
+        };
+        return isOwn(local.getInitializer()) && llvm::all_of(local->getUsers(), [&](mlir::Operation *user) {
+                   auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
+                   return !storeOp || (storeOp.getReference() == local.getResult() && isOwn(storeOp.getValue()));
+               });
     }
 
     bool OwnershipInferencePass::splicedFieldTakeOf(mlir::Operation *read, FieldTake &take)
@@ -3665,10 +3761,16 @@ namespace own_inference
         }
 
         // the store's place, released right before it: a field of a class object that owns what it
-        // holds, so that the release frees the object read from
+        // holds, so that the release frees the object read from - or a local that owns it (`h = h.next`, #2866)
         auto place = objectFieldOf(storeOp.getReference());
         auto release = mlir::dyn_cast_or_null<mlir_ts::ReleaseSlotOp>(storeOp->getPrevNode());
-        if (!place || !release || release.getSlot() != storeOp.getReference() || isBackReferenceField(storeOp.getReference()) ||
+        auto local = storeOp.getReference().getDefiningOp<mlir_ts::VariableOp>();
+        if (local && !onlyGivenItsOwn(local))
+        {
+            return false;
+        }
+
+        if ((!place && !local) || !release || release.getSlot() != storeOp.getReference() || isBackReferenceField(storeOp.getReference()) ||
             isBorrowingField(storeOp.getReference()))
         {
             return false;
@@ -3678,9 +3780,17 @@ namespace own_inference
         // (the borrow check of that read sees to it that the place still holds it here)
         auto held = rootOf(field.object).getDefiningOp<mlir_ts::LoadOp>();
         auto heldPlace = objectFieldOf(held ? held.getReference() : mlir::Value());
-        if (!heldPlace || isHandle(held.getResult()) || !heldPlace.sameFieldAs(place) ||
-            held.getReference().getType() != storeOp.getReference().getType() ||
-            !sameObjectInBlock(rootOf(heldPlace.object), rootOf(place.object)))
+        if (local)
+        {
+            if (!held || isHandle(held.getResult()) || held.getReference() != storeOp.getReference() ||
+                held->getBlock() != storeOp->getBlock() || !onlyLiteralsWrittenBetween(held, release, storeOp.getReference()))
+            {
+                return false;
+            }
+        }
+        else if (!heldPlace || isHandle(held.getResult()) || !heldPlace.sameFieldAs(place) ||
+                 held.getReference().getType() != storeOp.getReference().getType() ||
+                 !sameObjectInBlock(rootOf(heldPlace.object), rootOf(place.object)))
         {
             return false;
         }
@@ -3927,8 +4037,17 @@ namespace own_inference
             return false;
         }
 
-        for (auto *op = kept->getNextNode(); op; op = op->getNextNode())
+        mlir::Operation *next = nullptr;
+        for (auto *op = kept->getNextNode(); op; op = next)
         {
+            // (`t.l = insert(t.l, v)` of an optional field: where the object is without it, nothing was taken)
+            next = pastOptionalFieldCheck(op);
+            if (next)
+            {
+                continue;
+            }
+
+            next = op->getNextNode();
             if (auto releaseSlotOp = mlir::dyn_cast<mlir_ts::ReleaseSlotOp>(op))
             {
                 auto place = objectFieldOf(releaseSlotOp.getSlot());
@@ -3947,6 +4066,14 @@ namespace own_inference
                 take.field = fieldRef;
                 take.release = op;
                 return true;
+            }
+
+            // (is the optional field there?)
+            if (mlir::isa<mlir_ts::InterfaceSymbolRefOp, mlir_ts::NullOp, mlir_ts::LogicalBinaryOp, mlir_ts::DialectCastOp>(op) ||
+                (mlir::isa<mlir_ts::CastOp>(op) && mlir::isa<mlir_ts::OpaqueType>(op->getResult(0).getType()) &&
+                 mlir::isa<mlir_ts::RefType, mlir_ts::NullType>(op->getOperand(0).getType())))
+            {
+                continue;
             }
 
             // (the element the result goes to)

@@ -1495,6 +1495,21 @@ class TakeOutOfFieldOpLowering : public TsLlvmPattern<mlir_ts::TakeOutOfFieldOp>
                 return mlir::success();
             }
 
+            // an interface's optional field, which the object may be without: nothing is taken then
+            if (op->hasAttr(OWN_FIELD_MAY_BE_MISSING_ATTR_NAME))
+            {
+                auto loc = op->getLoc();
+                auto *currentBlock = rewriter.getInsertionBlock();
+                auto *continuationBlock = rewriter.splitBlock(currentBlock, rewriter.getInsertionPoint());
+                auto *takeBlock = rewriter.createBlock(continuationBlock);
+                rewriter.setInsertionPointToEnd(currentBlock);
+                auto noPlace = rewriter.create<LLVM::ZeroOp>(loc, transformed.getField().getType());
+                auto isMissing = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, transformed.getField(), noPlace);
+                rewriter.create<LLVM::CondBrOp>(loc, isMissing, continuationBlock, takeBlock);
+                rewriter.setInsertionPointToEnd(takeBlock);
+                rewriter.setInsertionPoint(rewriter.create<LLVM::BrOp>(loc, ValueRange{}, continuationBlock));
+            }
+
             orl.emitTakeOutOfField(transformed.getObject(), transformed.getField(), fieldType);
         }
 

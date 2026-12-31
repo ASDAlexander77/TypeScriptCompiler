@@ -82,6 +82,8 @@ namespace mlir_ts = mlir::typescript;
 // On a call that never throws: the names of the fields its callee, and the functions it calls, use, "[]" for an array's
 // elements (OwnershipSignaturePass::computeNoThrow).
 #define OWN_USED_PLACES_ATTR_NAME "__own_used_places"
+// On a ts.TakeOutOfField of an interface's optional field: the object may be without it, and its place is then null
+#define OWN_FIELD_MAY_BE_MISSING_ATTR_NAME "__own_field_may_be_missing"
 // Beside it, for each used field that may hold an object: [its name, the type of the object it is in].
 #define OWN_USED_OWNERS_ATTR_NAME "__own_used_owners"
 // Beside them: one of those functions reaches objects by another way than its arguments - a global, captured variables. A
