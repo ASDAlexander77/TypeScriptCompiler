@@ -1329,6 +1329,15 @@ class OwnershipSignaturePass : public mlir::PassWrapper<OwnershipSignaturePass, 
     // is resolved to functions of this module that never throw. Marks the calls (OWN_NO_THROW_ATTR_NAME).
     void computeNoThrow();
 
+    // What a function uses that its arguments do not say, with the functions it calls (OWN_READS_OUTSIDE_ATTR_NAME)
+    struct OutsideReads
+    {
+        bool reachesObjects = false;
+        llvm::StringSet<> places;
+    };
+
+    static OutsideReads outsideReadsOf(mlir::ModuleOp module, mlir_ts::FuncOp funcOp);
+
     // the functions computeNoThrow finds
     llvm::DenseSet<mlir::Operation *> noThrow;
 

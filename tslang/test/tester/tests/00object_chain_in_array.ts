@@ -32,6 +32,30 @@ class HashMap {
 
 const table: (Entry | null)[] = [null, null];
 
+// ...and given to a constructor, or a function, whose result replaces it
+let made = 0;
+class Node1 {
+    next: Node1 | null;
+    constructor(public val: number, next: Node1 | null) { this.next = next; made++; }
+}
+
+class Tree {
+    left: Tree | null = null;
+    constructor(public val: number) {}
+}
+
+function insert(t: Tree | null, val: number): Tree {
+    if (!t) return new Tree(val);
+    t.left = insert(t.left, val);
+    return t;
+}
+
+function sum(n: Node1 | null): number {
+    let s = 0;
+    while (n) { s = s * 10 + n.val; n = n.next; }
+    return s;
+}
+
 function addGlobal(i: number, val: number) { table[i] = { key: "g" + val, val, next: table[i] }; }
 
 function add(b: (Entry | null)[], i: number, val: number) { b[i] = { key: "k" + val, val, next: b[i] }; }
@@ -58,6 +82,14 @@ function main() {
         const g: (Entry | null)[][] = [[null], [null, null]];
         for (let i = 0; i < 5; i++) g[1][i % 2] = { key: "m" + i, val: i, next: g[1][i % 2] };
         assert(text(g[0][0]) == "" && text(g[1][0]) == "m4 m2 m0 " && text(g[1][1]) == "m3 m1 ");
+
+        const c: (Node1 | null)[] = [null, null];
+        for (let i = 1; i < 6; i++) c[i % 2] = new Node1(i, c[i % 2]);
+        assert(sum(c[0]) == 42 && sum(c[1]) == 531 && made == 5 * (k + 1));
+
+        const trees: (Tree | null)[] = [null, null];
+        for (let i = 0; i < 6; i++) trees[i % 2] = insert(trees[i % 2], i);
+        assert(trees[0]!.left!.left!.val == 4 && trees[1]!.val == 1);
 
         table[0] = null;
         addGlobal(0, 1); addGlobal(0, 2);

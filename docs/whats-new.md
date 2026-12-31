@@ -12,7 +12,8 @@
 - A function that declares a class, a function or an object with methods of its own can read a static field of a class
   declared further down in the file, or ask `instanceof` of one: it was an error, "redefinition of symbol", or crashed the
   compiler (#2839).
-- `-mm=own`: an array's element may be moved into the literal that replaces it, `b[i] = { key, val, next: b[i] }`, as the insert of a hash map does (#2860).
+- `-mm=own`: an array's element may be moved into the literal, or given to the constructor or function, that replaces it: `b[i] = { key, val, next: b[i] }`, `b[i] = new Entry(key, val, b[i])`, as the insert of a hash map does (#2860).
+- `-mm=own`: a field given to a call that refills it (`l.head = push(l.head)`) was read as `null` by the called function when that function read it again through a global. Such a call is an error now (#2865).
 - `-mm=own`: two elements or fields can be swapped through a local, `const t = a[i]; a[i] = a[j]; a[j] = t;`, as by `[a[i], a[j]] = [a[j], a[i]]` (#2859).
 - `-mm=own`: a local moved and refilled in a loop may be moved on some paths only after it: `for (...) { rows.push(row); row = []; } if (row.length) rows.push(row);` (#2861).
 - `-mm=own`: a list of an object type can be changed while it is walked, `while (p.next) { if (p.next.v === v) { p.next = p.next.next; return; } p = p.next; }`, as one of a class (#2858).

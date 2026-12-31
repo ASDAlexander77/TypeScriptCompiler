@@ -3846,11 +3846,14 @@ namespace own_inference
         // a field of a class object that owns what it holds: not a string, which is copied where it is
         // kept (spec 22), nor a handle, which is counted, nor a field a back-reference or a borrow is
         // stored into
+        // ...or an array's element (`b[i] = new E(k, v, b[i])`, #2860)
         auto loadOp = mlir::dyn_cast<mlir_ts::LoadOp>(read);
         auto fieldRef = loadOp ? loadOp.getReference() : mlir::Value();
         auto field = objectFieldOf(fieldRef);
-        if (!field || isBackReferenceField(fieldRef) || isBorrowingField(fieldRef) || isCopyableValueAt(read, loadOp.getType()) ||
-            isHandle(loadOp.getResult()))
+        auto elementRefOp = fieldRef ? fieldRef.getDefiningOp<mlir_ts::ElementRefOp>() : mlir_ts::ElementRefOp();
+        auto isElement = elementRefOp && mlir::isa<mlir_ts::ArrayType>(elementRefOp.getArray().getType());
+        if ((!field && !isElement) || isBackReferenceField(fieldRef) || isBorrowingField(fieldRef) ||
+            isCopyableValueAt(read, loadOp.getType()) || isHandle(loadOp.getResult()))
         {
             return false;
         }
@@ -3868,7 +3871,8 @@ namespace own_inference
             return mlir::isa<mlir_ts::RetainOp, mlir_ts::ReleaseOp>(op) && op->getOperand(0) == loadOp.getResult() &&
                    op->getBlock() == read->getBlock();
         };
-        if (!kept || !isCall(kept) || !callNoThrow(kept) || mlir::isa<mlir_ts::InvokeOp, mlir_ts::InvokeHybridOp>(kept) ||
+        // ...nor one that may read the place by another way, a global that holds the object: it would find it empty (#2865).
+        if (!kept || !isCall(kept) || !callNoThrow(kept) || callMayReadPlace(kept, fieldRef) || mlir::isa<mlir_ts::InvokeOp, mlir_ts::InvokeHybridOp>(kept) ||
             kept->getBlock() != read->getBlock() || !read->isBeforeInBlock(kept) || !isKeptArgument(kept, loadOp.getResult()) ||
             llvm::count_if(loadOp->getUses(), [&](mlir::OpOperand &use) { return !isCountOfRead(use.getOwner()); }) != 1)
         {
@@ -3924,10 +3928,12 @@ namespace own_inference
             {
                 auto place = objectFieldOf(releaseSlotOp.getSlot());
                 auto storeOp = mlir::dyn_cast_or_null<mlir_ts::StoreOp>(op->getNextNode());
-                if (!place || !storeOp || storeOp.getReference() != releaseSlotOp.getSlot() ||
-                    rootOf(storeOp.getValue()) != callResult || !place.sameFieldAs(field) ||
-                    releaseSlotOp.getSlot().getType() != fieldRef.getType() ||
-                    !sameObjectInBlock(rootOf(place.object), rootOf(field.object)))
+                auto samePlace = isElement ? sameReadInBlock(releaseSlotOp.getSlot(), fieldRef)
+                                           : place && place.sameFieldAs(field) &&
+                                                 releaseSlotOp.getSlot().getType() == fieldRef.getType() &&
+                                                 sameObjectInBlock(rootOf(place.object), rootOf(field.object));
+                if (!samePlace || !storeOp || storeOp.getReference() != releaseSlotOp.getSlot() ||
+                    rootOf(storeOp.getValue()) != callResult)
                 {
                     return false;
                 }
@@ -3936,6 +3942,12 @@ namespace own_inference
                 take.field = fieldRef;
                 take.release = op;
                 return true;
+            }
+
+            // (the element the result goes to)
+            if (isElement && mlir::isa<mlir_ts::ElementRefOp>(op))
+            {
+                continue;
             }
 
             auto viewOfResult = isView(op) && rootOf(op->getResult(0)) == callResult;

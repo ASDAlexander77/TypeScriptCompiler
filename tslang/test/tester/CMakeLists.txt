@@ -14085,6 +14085,11 @@ add_test(NAME test-compile-own-closure-given-moved-error
          COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/own_closure_given_moved_error.ts")
 set_tests_properties(test-compile-own-closure-given-moved-error PROPERTIES PASS_REGULAR_EXPRESSION "own_closure_given_moved_error[.]ts:8:38: error: 'cap' is used here after its value was moved"
                                                                           FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed|bound_func")
+# ...a field emptied for a call whose callee reads it through a global (#2865)
+add_test(NAME test-compile-own-field-read-by-global-error
+         COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/own_field_read_by_global_error.ts")
+set_tests_properties(test-compile-own-field-read-by-global-error PROPERTIES PASS_REGULAR_EXPRESSION "own_field_read_by_global_error[.]ts:8:[0-9]+: error: a value that borrows 'l[.]h'"
+                                                                            FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
 # ...a class refused for what it is given: the reason is printed first (#2852)
 add_test(NAME test-compile-own-shared-elements-reason-error
          COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/own_shared_elements_reason_error.ts")

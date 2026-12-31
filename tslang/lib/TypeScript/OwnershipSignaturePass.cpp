@@ -2837,6 +2837,48 @@ namespace own_signature
         }
     }
 
+    OwnershipSignaturePass::OutsideReads OwnershipSignaturePass::outsideReadsOf(mlir::ModuleOp module, mlir_ts::FuncOp funcOp)
+    {
+        OutsideReads reads;
+        // a closure's capture box
+        reads.reachesObjects = llvm::any_of(funcOp.getBody().getArgumentTypes(),
+                                            llvm::IsaPred<mlir_ts::RefType, mlir_ts::OpaqueType>);
+        funcOp->walk([&](mlir::Operation *op) {
+            if (auto addressOfOp = mlir::dyn_cast<mlir_ts::AddressOfOp>(op))
+            {
+                auto globalOp = mlir::dyn_cast_or_null<mlir_ts::GlobalOp>(
+                    mlir::SymbolTable::lookupSymbolIn(module, addressOfOp.getGlobalNameAttr()));
+                // a number or a text leads to no object
+                reads.reachesObjects |= globalOp && own_facts::ownsHeap(op->getLoc(), globalOp.getType()) &&
+                                        typeMayHold(module, globalOp.getType(), mlir::NoneType::get(module.getContext()));
+            }
+
+            if (mlir::isa<mlir_ts::PropertyRefOp, mlir_ts::InterfaceSymbolRefOp>(op))
+            {
+                reads.places.insert(placeIdName(op->getResult(0)));
+            }
+
+            // an object read as a whole (`{ ...o }`)
+            if (auto loadOp = mlir::dyn_cast<mlir_ts::LoadOp>(op))
+            {
+                if (mlir::isa<mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::ClassStorageType, mlir_ts::ObjectStorageType>(
+                        loadOp.getType()))
+                {
+                    for (auto &field : fieldsOfStorage(loadOp.getType()))
+                    {
+                        reads.places.insert(fieldIdName(field.id));
+                    }
+                }
+            }
+
+            if (llvm::any_of(op->getOperandTypes(), llvm::IsaPred<mlir_ts::ArrayType>))
+            {
+                reads.places.insert("[]");
+            }
+        });
+        return reads;
+    }
+
     void OwnershipSignaturePass::computeNoThrow()
     {
         llvm::DenseMap<mlir::Operation *, llvm::SmallVector<Call *>> callsIn;
@@ -2889,15 +2931,62 @@ namespace own_signature
             }
         }
 
+        // what those functions reach by themselves and through the functions they call, all known here
+        auto module = getOperation();
+        llvm::DenseMap<mlir::Operation *, OutsideReads> outside;
+        for (auto *funcOp : noThrow)
+        {
+            outside[funcOp] = outsideReadsOf(module, mlir::cast<mlir_ts::FuncOp>(funcOp));
+        }
+
+        auto addReads = [](OutsideReads &reads, const OutsideReads &more) {
+            auto changed = more.reachesObjects && !reads.reachesObjects;
+            reads.reachesObjects |= more.reachesObjects;
+            for (auto &place : more.places)
+            {
+                changed |= reads.places.insert(place.getKey()).second;
+            }
+
+            return changed;
+        };
+        for (auto changed = true; changed;)
+        {
+            changed = false;
+            for (auto &[funcOp, reads] : outside)
+            {
+                for (auto *call : callsIn.lookup(funcOp))
+                {
+                    for (auto callee : call->callees.funcs)
+                    {
+                        // (no entry is added here, which would move the others)
+                        auto found = outside.find(callee);
+                        changed |= callee != funcOp && found != outside.end() && addReads(reads, found->second);
+                    }
+                }
+            }
+        }
+
         for (auto &call : calls)
         {
-            if (callNeverThrows(call.callees))
-            {
-                call.op->setAttr(OWN_NO_THROW_ATTR_NAME, mlir::UnitAttr::get(&getContext()));
-            }
-            else
+            call.op->removeAttr(OWN_READS_OUTSIDE_ATTR_NAME);
+            if (!callNeverThrows(call.callees))
             {
                 call.op->removeAttr(OWN_NO_THROW_ATTR_NAME);
+                continue;
+            }
+
+            call.op->setAttr(OWN_NO_THROW_ATTR_NAME, mlir::UnitAttr::get(&getContext()));
+            OutsideReads reads;
+            for (auto callee : call.callees.funcs)
+            {
+                addReads(reads, outside.find(callee)->second);
+            }
+
+            if (reads.reachesObjects && !reads.places.empty())
+            {
+                llvm::SmallVector<llvm::StringRef> places(reads.places.keys());
+                llvm::sort(places);
+                call.op->setAttr(OWN_READS_OUTSIDE_ATTR_NAME, mlir::Builder(&getContext()).getStrArrayAttr(places));
             }
         }
     }
