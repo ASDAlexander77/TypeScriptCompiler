@@ -904,7 +904,8 @@ struct ClassInfo
     llvm::StringMap<bool> declaredFields;
     // the instance fields whose type was inferred from an integer literal (`safe = 2`, `n = SIZE`): an
     // s32, so a fraction stored in one is dropped - warned of as for a `let` (GitHub #1144 item 1)
-    llvm::StringSet<> fieldsFromIntegerLiterals;
+    // (each with its declaration, MLIRGenImpl::wholeNumberKey)
+    llvm::StringMap<std::string> fieldsFromIntegerLiterals;
 
     // Is `name` readonly where it is declared nearest to this class: is there a declaration, and does it
     // say `readonly`? Nothing when no class up the chain declares it.

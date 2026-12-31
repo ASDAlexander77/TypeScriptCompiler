@@ -70,7 +70,15 @@ class VariableDeclarationDOM
 
     // no type written, and integer literals to infer it from: where they are in the value. "" is the variable itself
     // (`let s = 0`), "[]" the elements of a list, ".n" a field of an object literal, ".t[]" the elements of a list in one
-    std::vector<std::string> integerPlaces;
+    // Each with the declaration that has the integer, and its place there, for a file generated again with a `number` in it
+    // (MLIRGenImpl::wholeNumberKey): of `const b = a;` and `const r = g[1];` those of `a` and `g`
+    struct IntegerPlace
+    {
+        std::string place;
+        std::string key;
+        std::string placeOfKey;
+    };
+    std::vector<IntegerPlace> integerPlaces;
 
     VariableDeclarationDOM(StringRef name, mlir::Type type, mlir::Location loc, Expression initValue = undefined)
         : name(name), type(type), loc(loc), initValue(initValue), captured(false), ignoreCapturing(false), _using(false),

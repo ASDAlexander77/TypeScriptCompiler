@@ -653,7 +653,9 @@ namespace mlirgen
         varDecl->holdsTypeOf = !declaredTypeOf.empty() && declaredTypeOf == variableDeclarationInfo.variableName;
         if (variableDeclarationInfo.inferredFromIntegerLiteral)
         {
-            varDecl->integerPlaces.push_back(std::string());
+            varDecl->integerPlaces.push_back({std::string(),
+                                              declaredPlacesKey.first == variableDeclarationInfo.variableName ? declaredPlacesKey.second : std::string(),
+                                              std::string()});
         }
         else if (declaredIntegerPlaces.first == variableDeclarationInfo.variableName)
         {
@@ -2628,6 +2630,15 @@ namespace mlirgen
         auto isConstVariable = varClass.type == VariableType::Const || varClass.type == VariableType::ConstRef
             || (item->internalFlags & InternalFlags::ForceConst) == InternalFlags::ForceConst
             || (item->internalFlags & InternalFlags::ForceConstRef) == InternalFlags::ForceConstRef;
+        // `let total = 0` a `number` is written into is one, as if it said so (USER RULING 2026-12-31)
+        std::pair<std::string, std::string> placesKey;
+        if (!item->type && item->initializer && item->name == SyntaxKind::Identifier)
+        {
+            makeNumbers(item, item->initializer, item->type, genContext);
+            placesKey = {MLIRHelper::getName(item->name.as<Identifier>()), wholeNumberKey(item)};
+        }
+
+        MLIRValueGuard<std::pair<std::string, std::string>> placesKeyGuard(declaredPlacesKey, placesKey);
         // (a variable declared inside the initializer has its own, or none)
         MLIRValueGuard<WrittenFunction> functionGuard(declaredConstFunction, isConstVariable ? writtenFunctionOf(item) : WrittenFunction());
         MLIRValueGuard<std::string> rejectedGuard(declaredRejectedPromise, rejectedPromises.contains(item.operator->())
@@ -2636,17 +2647,20 @@ namespace mlirgen
             isConstVariable && item->initializer && item->name == SyntaxKind::Identifier
                     && stripParentheses(item->initializer) == SyntaxKind::TypeOfExpression
                 ? MLIRHelper::getName(item->name.as<Identifier>()) : std::string());
-        std::pair<std::string, std::vector<std::string>> integerPlaces;
-        if (!item->type && item->initializer && item->name == SyntaxKind::Identifier &&
-            (stripParentheses(item->initializer) == SyntaxKind::ArrayLiteralExpression ||
-             stripParentheses(item->initializer) == SyntaxKind::ObjectLiteralExpression ||
-             stripParentheses(item->initializer) == SyntaxKind::CallExpression))
+        std::pair<std::string, std::vector<VariableDeclarationDOM::IntegerPlace>> integerPlaces;
+        // (`for (const row of rows)`: an element of `rows`)
+        Node elementOf = sourceFile ? usesOfSourceFile().elementOf.lookup(item.operator->()) : Node();
+        if (!item->type && (!!item->initializer || !!elementOf) && item->name == SyntaxKind::Identifier)
         {
             integerPlaces.first = MLIRHelper::getName(item->name.as<Identifier>());
-            integerPlacesOf(item->initializer, std::string(), integerPlaces.second);
+            integerPlaces.second = integerPlacesOfValue(elementOf ? elementOf : Node(item->initializer), wholeNumberKey(item));
+            if (elementOf)
+            {
+                integerPlaces.second = placesWithin(integerPlaces.second, "[]");
+            }
         }
 
-        MLIRValueGuard<std::pair<std::string, std::vector<std::string>>> placesGuard(declaredIntegerPlaces, integerPlaces);
+        MLIRValueGuard<std::pair<std::string, std::vector<VariableDeclarationDOM::IntegerPlace>>> placesGuard(declaredIntegerPlaces, integerPlaces);
         // (asked before the variable is declared: in `let x = x0` the name of another one)
         auto wideningLiterals = [&]() -> unsigned {
             return !item->type && item->initializer && item->name == SyntaxKind::Identifier

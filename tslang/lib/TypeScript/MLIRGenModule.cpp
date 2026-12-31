@@ -2437,6 +2437,11 @@ namespace mlirgen
         mainCalledByFile = hasGlobalCode(module->statements) && callsMainAtTopLevel(module->statements);
         if (mlir::succeeded(mlirDiscoverAllDependencies(module, includeFiles)))
         {
+            if (wholeNumberPlaces && wholeNumberPlaces->size() > wholeNumberPlacesKnown)
+            {
+                return nullptr;
+            }
+
             stage = Stages::SourceGeneration;
             compileOptions.generateDebugInfo = storeDebugInfo;
             if (mlir::succeeded(mlirCodeGenModule(module, includeFiles)))

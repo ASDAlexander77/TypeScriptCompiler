@@ -29,6 +29,9 @@ public:
     SourceMgrDiagnosticHandlerEx(llvm::SourceMgr &mgr, mlir::MLIRContext *ctx, llvm::raw_ostream &os);
     void emit(mlir::Diagnostic &diag);
 
+    // not null: the messages are kept here, for a file that may be generated again (mlirGenOfSource)
+    mlir::SmallVector<mlir::Diagnostic> *held = nullptr;
+
     // not null: a message it has is not printed again
     std::shared_ptr<SaidDiagnostics> said;
 };

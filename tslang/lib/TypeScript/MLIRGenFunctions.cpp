@@ -229,6 +229,11 @@ namespace mlirgen
         // a tag's strings, which have a `raw` (templateStringsArray)
         for (auto parameter : parametersContextAST->parameters)
         {
+            if (parameter->initializer && !parameter->type)
+            {
+                makeNumbers(parameter, parameter->initializer, parameter->type, genContext);
+            }
+
             if (parameter->name == SyntaxKind::Identifier && parameter->type && parameter->type == SyntaxKind::TypeReference)
             {
                 auto typeName = parameter->type.as<TypeReferenceNode>()->typeName;
@@ -1104,6 +1109,35 @@ namespace mlirgen
                 functionNames[fullName] = writtenName;
             }
         }
+        // `function f(a = 1)`, whose `a` is an integer: a call that gives it a fraction is an error (checkGivenToWholeNumbers)
+        if (!isGeneratingDefaultLib())
+        {
+            SmallVector<size_t, 1> ofWholeNumbers;
+            for (auto [index, param] : llvm::enumerate(funcProto->getParams()))
+            {
+                Node written = param->getInitValue();
+                auto value = written;
+                if (value && value == SyntaxKind::PrefixUnaryExpression)
+                {
+                    value = value.as<PrefixUnaryExpression>()->operand;
+                }
+
+                if (value && value == SyntaxKind::NumericLiteral && param->getType() && mth.stripOptionalType(param->getType()).isSignedInteger(32)
+                    && llvm::any_of(functionLikeDeclarationBaseAST->parameters, [&](auto parameter) {
+                           return !parameter->type && parameter->initializer
+                               && Node(parameter->initializer).operator->() == written.operator->();
+                       }))
+                {
+                    ofWholeNumbers.push_back(index);
+                }
+            }
+
+            if (!ofWholeNumbers.empty())
+            {
+                wholeNumberParameters[fullName] = {funcProto->getParams().size(), ofWholeNumbers};
+            }
+        }
+
         // (what a call of it gives is a promise, of an `any` as well: `a().then(f)`, mlirGenPropertyAccessExpressionLogic)
         if (hasModifier(functionLikeDeclarationBaseAST, SyntaxKind::AsyncKeyword))
         {

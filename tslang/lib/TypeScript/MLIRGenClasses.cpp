@@ -4495,6 +4495,12 @@ namespace mlirgen
         // and an arrow reading it be kept as returning void
         auto readsThis = !propertyDeclaration->type && propertyDeclaration->initializer &&
                          !readsOnlyTypedFields(propertyDeclaration->initializer, {}, {});
+        // (before the initializer is typed)
+        if (propertyDeclaration->initializer && !propertyDeclaration->type)
+        {
+            makeNumbers(propertyDeclaration, propertyDeclaration->initializer, propertyDeclaration->type, genContext);
+        }
+
         auto fromIntegerLiteral = false;
         auto [type, init] = readsThis ? std::pair<mlir::Type, bool>{mlir::Type(), true}
                                       : mlirGenClassDataFieldType(location, propertyDeclaration, genContext, &fromIntegerLiteral);
@@ -4526,7 +4532,8 @@ namespace mlirgen
 
         if (fromIntegerLiteral && !isAccessor)
         {
-            newClassPtr->fieldsFromIntegerLiterals.insert(MLIRHelper::getName(propertyDeclaration->name));
+            newClassPtr->fieldsFromIntegerLiterals.try_emplace(MLIRHelper::getName(propertyDeclaration->name),
+                                                               wholeNumberKey(propertyDeclaration));
         }
         // (`t = [0, 0]`: its elements, as `t[]`)
         else if (!isAccessor && !propertyDeclaration->type && propertyDeclaration->initializer)
@@ -4535,7 +4542,7 @@ namespace mlirgen
             integerPlacesOf(propertyDeclaration->initializer, MLIRHelper::getName(propertyDeclaration->name), places);
             for (auto &place : places)
             {
-                newClassPtr->fieldsFromIntegerLiterals.insert(place);
+                newClassPtr->fieldsFromIntegerLiterals.try_emplace(place, wholeNumberKey(propertyDeclaration));
             }
         }
 
@@ -5185,6 +5192,18 @@ namespace mlirgen
         // instance field reading the class's own static): the static's global made then is the one it has.
         // So has another instantiation of a generic class, whose global the field is: registered already,
         // even when this module (a pass's own, which only finds types) does not hold it.
+        std::pair<std::string, std::string> placesKey;
+        std::pair<std::string, std::vector<VariableDeclarationDOM::IntegerPlace>> integerPlaces;
+        if (propertyDeclaration->initializer && !propertyDeclaration->type)
+        {
+            makeNumbers(propertyDeclaration, propertyDeclaration->initializer, propertyDeclaration->type, genContext);
+            placesKey = {fullClassStaticFieldName.str(), wholeNumberKey(propertyDeclaration)};
+            integerPlaces.first = placesKey.first;
+            integerPlaces.second = integerPlacesOfValue(propertyDeclaration->initializer, placesKey.second);
+        }
+
+        MLIRValueGuard<std::pair<std::string, std::string>> placesKeyGuard(declaredPlacesKey, placesKey);
+        MLIRValueGuard<std::pair<std::string, std::vector<VariableDeclarationDOM::IntegerPlace>>> placesGuard(declaredIntegerPlaces, integerPlaces);
         mlir::Type existingType;
         if (auto existingGlobal = lookupModuleSymbol<mlir_ts::GlobalOp>(fullClassStaticFieldName);
             existingGlobal && fullNameGlobalsMap.count(fullClassStaticFieldName))

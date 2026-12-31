@@ -563,8 +563,6 @@ In the text, `…` stands for the parts of the message made at compile time (nam
 | 20549 | error | variable '…' can't be 'void' type | MLIRGenImpl.h |
 | 20550 | error | variable '…' can't be 'never' type without an initializer | MLIRGenImpl.h |
 | 20551 | error | variable '…' can't hold the enum '…' itself: use 'const', or its members | MLIRGenImpl.h |
-| 20552 | warning | a '…' is stored in the '…' field '…', so any fraction is dropped: the field's type was …inferred from an integer literal. Declare it 'number' (e.g. `…: number = ...`) to keep fractions | MLIRGenImpl.h |
-| 20553 | warning | a '…' is stored in a '…', so any fraction is dropped: the variable's type was inferred from an integer literal. …Declare it 'number' (e.g. `let s: number = 0`) to keep fractions | MLIRGenImpl.h |
 | 20554 | error | variable '…' is referencing generic type.… use 'const' instead of 'let'… | MLIRGenImpl.h |
 | 20555 | error | the type of '…' can't be resolved from its value | MLIRGenImpl.h |
 | 20556 | error | variable '…' is referencing generic type. | MLIRGenImpl.h |
@@ -909,3 +907,5 @@ In the text, `…` stands for the parts of the message made at compile time (nam
 | 20899 | warning | the C function may put its own text in this variable, which is no 'string' (it has no length): declare the variable 'Ref<char>' and the parameter 'Ref<Ref<char>>' | MLIRGenImpl.h |
 | 20900 | error | the function can end without a 'return', which gives undefined, and its type '…' does not include undefined: add a 'return' or a 'throw' at its end, or '\| undefined' to the type | MLIRGenFunctions.cpp |
 | 20901 | error | '…' is marked @gpu and @npu, so a call does not say which runs it: mark it @kernel, and call gpuLaunch or npuLaunch | MLIRGenExpressions.cpp |
+| 20904 | error | a '…' can't be stored in …: its type came from a whole number. Declare it 'number' (e.g. `let s: number = 0`), or store a whole number | MLIRGenImpl.h |
+| 20905 | error | a '…' can't be given for a parameter whose type came from a whole number, its default. Declare it 'number' (e.g. `scale: number = 1`), or give a whole number | MLIRGenExpressions.cpp |

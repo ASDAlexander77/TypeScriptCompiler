@@ -5,7 +5,8 @@ print("totals");
 export const weights = [3, 4, 5];
 
 export class Counter {
-    // (add warns: its type is an integer)
+    // (a warning: its type is any)
+    public note;
     sum = 0;
 
     add(value: number): void {

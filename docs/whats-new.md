@@ -1,5 +1,9 @@
 # What's new
 
+- A `number` stored where a whole number gave the type keeps its fraction: `let s = 0; s += 0.5`, `const o = { n: 0 }; o.n = 0.5`, `const a = [1, 2];
+  a.push(2.5)`, `let n = xs.length; n = 0.5`, `f(2.5)` of `function f(a = 1)`, and the same through another name, `const b = a; b[0] = 0.5`. The fraction
+  was dropped, with a warning (20552, 20553) or with none. What goes in chooses the type now; what only whole numbers go into stays a 32-bit integer.
+  An exported declaration that its own file's text leaves an integer refuses a `number`, with an error (20904, 20905): write the type there (#2911).
 - An object of whole numbers replaced by one with fractions keeps them: `let o = { n: 1 }; o = { n: 0.5 }` gave 0, as did `best = e` in a loop over a
   list, `c[0] = { n: 0.5 }`, and a class field `pos = { x: 0, y: 0 }` replaced, or changed by a function it is given to. Its fields are
   `number`s there, as in TypeScript; an object no `number` is found for stays one of 32-bit integers (#2909).
