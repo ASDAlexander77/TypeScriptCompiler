@@ -1160,6 +1160,19 @@ class OwnershipSignaturePass : public mlir::PassWrapper<OwnershipSignaturePass, 
 
     llvm::DenseMap<mlir::Operation *, RecordBox> recordBoxes;
 
+    // A function that returns a literal of a parameter (`cons(v, next) { return { v, next }; }`) lends it: the caller may go
+    // on with what it gave. Not where a caller puts the result into the place the argument was read from, `l.head = cons(v,
+    // l.head)`: the old value cannot stay there, so the literal keeps the parameter, for every caller (#2858). Nor where
+    // the function that returns the literal, or such a call's result, has no one answer for what its result borrows (`if
+    // (v == 2) return { v, next: null }; return { v, next };`, `return cons(v, cons(v + 1, next))`). Each is an error
+    // while the parameter is lent, so no program that compiles is made otherwise.
+    llvm::DenseSet<std::pair<mlir::Operation *, int32_t>> literalKeeps;
+
+    // finds such calls by the facts as they are; true where there is a new one, and the facts are to be computed again
+    bool findLiteralKeeps();
+    // Is `value` a parameter as it was given, which literalKeeps names?
+    bool isKeptByLiteral(mlir::Value value);
+
     void classifyRecordBoxes();
     void giveBorrowingRecordsTheirVTables(mlir::ModuleOp module);
     // the arguments each call's callees may capture into a closure (OWN_CAPTURED_ARGS_ATTR_NAME, #1373)
@@ -1329,11 +1342,13 @@ class OwnershipSignaturePass : public mlir::PassWrapper<OwnershipSignaturePass, 
     // is resolved to functions of this module that never throw. Marks the calls (OWN_NO_THROW_ATTR_NAME).
     void computeNoThrow();
 
-    // What a function uses that its arguments do not say, with the functions it calls (OWN_READS_OUTSIDE_ATTR_NAME)
+    // What a function uses that its arguments do not say, with the functions it calls (OWN_USED_PLACES_ATTR_NAME)
     struct OutsideReads
     {
         bool reachesObjects = false;
         llvm::StringSet<> places;
+        // the fields that may hold an object, with the type of the object each is in
+        llvm::SetVector<std::pair<mlir::StringAttr, mlir::Type>> owners;
     };
 
     static OutsideReads outsideReadsOf(mlir::ModuleOp module, mlir_ts::FuncOp funcOp);

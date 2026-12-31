@@ -71,6 +71,115 @@ namespace own_signature
         return reaches;
     }
 
+    bool OwnershipSignaturePass::isKeptByLiteral(mlir::Value value)
+    {
+        auto root = rootOf(value);
+        auto funcOp = root.getParentRegion()->getParentOfType<mlir_ts::FuncOp>();
+        if (!funcOp || isMemberThis(value))
+        {
+            return false;
+        }
+
+        if (auto argument = mlir::dyn_cast<mlir::BlockArgument>(root))
+        {
+            return argument.getOwner()->isEntryBlock() && literalKeeps.contains({funcOp, static_cast<int32_t>(argument.getArgNumber())});
+        }
+
+        auto loadOp = root.getDefiningOp<mlir_ts::LoadOp>();
+        auto varOp = loadOp ? loadOp.getReference().getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
+        int index = -1;
+        return varOp && isParameterSlot(varOp, index) && literalKeeps.contains({funcOp, index}) &&
+               llvm::none_of(varOp->getUsers(), [&](mlir::Operation *user) {
+                   auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
+                   return storeOp && storeOp.getReference() == varOp.getResult();
+               });
+    }
+
+    bool OwnershipSignaturePass::findLiteralKeeps()
+    {
+        // one local, or one field by its name, or an element: a result that borrows is an error in any of them
+        auto samePlace = [](mlir::Value read, mlir::Value written) {
+            if (read == written)
+            {
+                return mlir::isa_and_nonnull<mlir_ts::VariableOp>(read.getDefiningOp());
+            }
+
+            auto name = placeIdName(read);
+            return !name.empty() && name == placeIdName(written) && read.getType() == written.getType();
+        };
+
+        auto found = false;
+        auto lendsNoRecord = [&](mlir::Operation *op) {
+            auto funcOp = op->getParentOfType<mlir_ts::FuncOp>();
+            auto facts = funcOp ? factsLocal.find(funcOp) : factsLocal.end();
+            return facts != factsLocal.end() && !facts->second.record && !declaresCallerFacts(funcOp);
+        };
+        for (auto &[boxOp, box] : recordBoxes)
+        {
+            if (box.params.empty() || box.unboxed || !lendsNoRecord(boxOp) ||
+                llvm::none_of(boxOp->getUsers(), [&](mlir::Operation *user) {
+                    return mlir::isa<mlir_ts::CastOp>(user) && llvm::any_of(user->getUsers(), [&](mlir::Operation *viewUser) {
+                               return mlir::isa<mlir_ts::NewInterfaceOp>(viewUser) && reachesResult(viewUser->getResult(0));
+                           });
+                }))
+            {
+                continue;
+            }
+
+            for (auto param : box.params)
+            {
+                found |= literalKeeps.insert({boxOp->getParentOfType<mlir_ts::FuncOp>(), param}).second;
+            }
+        }
+
+        for (auto &call : calls)
+        {
+            if (!call.callees.known || call.callees.imported || !isRecordResult(call.op) || call.op->getNumResults() != 1)
+            {
+                continue;
+            }
+
+            // ...or gives it a parameter its own caller gave up (`cons2(v, next) { return cons(v, cons(v + 1, next)); }`)
+            auto args = callArgs(call.op);
+            auto borrowed = resultBorrowsAll(call.op);
+            for (auto index : borrowed)
+            {
+                if (static_cast<size_t>(index) >= args.size() || holdsNoBlock(args[index]))
+                {
+                    continue;
+                }
+
+                auto loadOp = rootOf(args[index]).getDefiningOp<mlir_ts::LoadOp>();
+                auto refilled = isKeptByLiteral(args[index]) ||
+                                (lendsNoRecord(call.op) && reachesResult(call.op->getResult(0)));
+                if (loadOp && !refilled)
+                {
+                    forEachUse(call.op->getResult(0), [&](mlir::Operation *user, mlir::Value used) {
+                        auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
+                        refilled |= storeOp && storeOp.getValue() == used && samePlace(loadOp.getReference(), storeOp.getReference());
+                    });
+                }
+
+                if (!refilled)
+                {
+                    continue;
+                }
+
+                // every parameter the literal holds: one that owned some of its fields and lent others could not be returned
+                for (auto [position, funcOp] : llvm::enumerate(call.callees.funcs))
+                {
+                    auto shift = call.callees.viaCallback && position < call.callees.shifts.size() ? call.callees.shifts[position] : 0;
+                    for (auto each : borrowed)
+                    {
+                        found |= literalKeeps.insert({funcOp, each + shift}).second;
+                    }
+                }
+            }
+        }
+
+        return found;
+    }
+
     void OwnershipSignaturePass::classifyRecordBoxes()
     {
         recordBoxes.clear();
@@ -650,6 +759,12 @@ namespace own_signature
                     // (`this.head = { v, next: this.head }`: moved out of the field, takeFieldsIntoLiterals)
                     if (auto loadOp = value.getDefiningOp<mlir_ts::LoadOp>();
                         loadOp && own_inference::OwnershipInferencePass::literalRefillOf(loadOp))
+                    {
+                        owns = true;
+                        continue;
+                    }
+
+                    if (isKeptByLiteral(value))
                     {
                         owns = true;
                         continue;

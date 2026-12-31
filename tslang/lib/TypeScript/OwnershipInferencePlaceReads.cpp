@@ -3872,7 +3872,7 @@ namespace own_inference
                    op->getBlock() == read->getBlock();
         };
         // ...nor one that may read the place by another way, a global that holds the object: it would find it empty (#2865).
-        if (!kept || !isCall(kept) || !callNoThrow(kept) || callMayReadPlace(kept, fieldRef) || mlir::isa<mlir_ts::InvokeOp, mlir_ts::InvokeHybridOp>(kept) ||
+        if (!kept || !isCall(kept) || !callNoThrow(kept) || callMayReadPlaceOutside(kept, fieldRef) || mlir::isa<mlir_ts::InvokeOp, mlir_ts::InvokeHybridOp>(kept) ||
             kept->getBlock() != read->getBlock() || !read->isBeforeInBlock(kept) || !isKeptArgument(kept, loadOp.getResult()) ||
             llvm::count_if(loadOp->getUses(), [&](mlir::OpOperand &use) { return !isCountOfRead(use.getOwner()); }) != 1)
         {
@@ -3880,8 +3880,9 @@ namespace own_inference
         }
 
         // Its other arguments hold nothing the callee could reach the value by: values with no block,
-        // and the object a `new` made for a constructor. Not the object the field is in (`this.wrap(
-        // this.head)`), nor another read of the field (`f(t.l, t.l.r)`).
+        // and the object a `new` made for a constructor. A class object, the one the field is in too, where the callee
+        // reaches nothing by it (`this.root = this.insert(this.root, v)`, `t.l = this.insert(t.l, v)`): what it frees and
+        // reads is under the value itself, which holds none of its owners. Not another read of the field (`f(t.l, t.l.r)`).
         for (auto arg : callArgs(kept))
         {
             if (arg == loadOp.getResult() || holdsNoBlock(arg) || isCopyableValueAt(kept, arg.getType()))
@@ -3890,7 +3891,8 @@ namespace own_inference
             }
 
             auto *def = rootOf(arg).getDefiningOp();
-            if (!mlir::isa_and_nonnull<mlir_ts::NewOp>(def))
+            if (!mlir::isa_and_nonnull<mlir_ts::NewOp>(def) &&
+                !(callReachesNothingBy(kept, arg) && !isKeptArgument(kept, arg) && resultBorrowsAll(kept).empty()))
             {
                 return false;
             }
@@ -3902,6 +3904,9 @@ namespace own_inference
         {
             if (!mlir::isa<mlir_ts::LoadOp, mlir_ts::PropertyRefOp, mlir_ts::InterfaceSymbolRefOp, mlir_ts::ConstantOp>(op) && !isView(op) &&
                 !(mlir::isa<mlir_ts::RetainOp>(op) && isCountOfRead(op)) &&
+                // (`node(v, t.root, null)`: the null made an empty union)
+                !mlir::isa<mlir_ts::NullOp, mlir_ts::UndefOp>(op) &&
+                !(mlir::isa<mlir_ts::CastOp>(op) && holdsNoBlock(op->getOperand(0)) && holdsNoBlock(op->getResult(0))) &&
                 // (`add(l.head, 1)`: the literal made a number)
                 !isNumberOrTextMade(op) && !isCountOfText(op))
             {

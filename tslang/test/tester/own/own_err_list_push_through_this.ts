@@ -1,4 +1,4 @@
-// The head given to a method of the list itself: the callee reaches the field it is given through
+// The head given to a method of the list itself: the callee reads the field it is given through
 // `this` as well.
 class T {
     l: T | null = null;
@@ -7,7 +7,7 @@ class T {
 
 class L {
     h: T | null = null;
-    wrap(a: T | null): T { const n = new T(5); n.l = a; return n; }
+    wrap(a: T | null): T { const n = new T(this.h ? 6 : 5); n.l = a; return n; }
     push() { this.h = this.wrap(this.h); }
 }
 

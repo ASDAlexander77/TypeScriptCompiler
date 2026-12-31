@@ -79,10 +79,14 @@ namespace mlir_ts = mlir::typescript;
 // The callee never throws: no `throw` in its body or in any function it calls, every call it makes
 // resolved to functions of this module (OwnershipSignaturePass::computeNoThrow).
 #define OWN_NO_THROW_ATTR_NAME "__own_no_throw"
-// On a call that never throws whose callee, or a function it calls, reaches objects by another way than its arguments - a
-// global, captured variables: the names of the fields those functions use, "[]" for an array's elements
-// (OwnershipSignaturePass::computeNoThrow). One of them may be read there, so it is not emptied for the call (#2865).
-#define OWN_READS_OUTSIDE_ATTR_NAME "__own_reads_outside"
+// On a call that never throws: the names of the fields its callee, and the functions it calls, use, "[]" for an array's
+// elements (OwnershipSignaturePass::computeNoThrow).
+#define OWN_USED_PLACES_ATTR_NAME "__own_used_places"
+// Beside it, for each used field that may hold an object: [its name, the type of the object it is in].
+#define OWN_USED_OWNERS_ATTR_NAME "__own_used_owners"
+// Beside them: one of those functions reaches objects by another way than its arguments - a global, captured variables. A
+// place it uses may be read there, so it is not emptied for the call (#2865).
+#define OWN_REACHES_OUTSIDE_ATTR_NAME "__own_reaches_outside"
 // The callee destroys nothing its caller can reach but the old values of the places it overwrites:
 // [position, slot type] pairs - a field's position (OWN_INTERFACE_FIELD_POSITION for a field reached
 // through an interface), -1 for an element - judged as those stores would be if they were the
@@ -310,7 +314,7 @@ inline llvm::ArrayRef<mlir_ts::FieldInfo> fieldsOfStorage(mlir::Type type)
         .Default([](mlir::Type) { return llvm::ArrayRef<mlir_ts::FieldInfo>(); });
 }
 
-// The name of the place a reference is of, as OWN_READS_OUTSIDE_ATTR_NAME names it: "[]" for an element, empty for a place
+// The name of the place a reference is of, as OWN_USED_PLACES_ATTR_NAME names it: "[]" for an element, empty for a place
 // without a name
 inline llvm::StringRef placeIdName(mlir::Value ref)
 {
@@ -330,14 +334,65 @@ inline llvm::StringRef placeIdName(mlir::Value ref)
     return mlir::isa_and_nonnull<mlir_ts::ElementRefOp>(def) ? llvm::StringRef("[]") : llvm::StringRef();
 }
 
-// May the callee read the place `ref` is of by another way than its arguments (OWN_READS_OUTSIDE_ATTR_NAME)?
-inline bool callMayReadPlace(mlir::Operation *call, mlir::Value ref)
+// May the callee use a place of the name `ref` has, of whatever object it reaches?
+inline bool callMayUsePlace(mlir::Operation *call, mlir::Value ref)
 {
-    auto names = call->getAttrOfType<mlir::ArrayAttr>(OWN_READS_OUTSIDE_ATTR_NAME);
+    auto names = call->getAttrOfType<mlir::ArrayAttr>(OWN_USED_PLACES_ATTR_NAME);
     auto name = placeIdName(ref);
-    return names && (name.empty() || llvm::any_of(names.getAsRange<mlir::StringAttr>(), [&](mlir::StringAttr each) {
+    return !names || (name.empty() || llvm::any_of(names.getAsRange<mlir::StringAttr>(), [&](mlir::StringAttr each) {
                          return each.getValue().empty() || each.getValue() == name;
                      }));
+}
+
+inline mlir::Type storageOfObject(mlir::Type type)
+{
+    if (auto refType = mlir::dyn_cast<mlir_ts::RefType>(type))
+    {
+        type = refType.getElementType();
+    }
+
+    auto classType = mlir::dyn_cast<mlir_ts::ClassType>(type);
+    return classType ? classType.getStorageType() : type;
+}
+
+// Is `inner` the storage `outer`, or a base class's in it?
+inline bool storageHolds(mlir::Type outer, mlir::Type inner)
+{
+    return outer == inner || (mlir::isa<mlir_ts::ClassStorageType>(outer) &&
+                              llvm::any_of(fieldsOfStorage(outer), [&](const mlir_ts::FieldInfo &field) {
+                                  return mlir::isa<mlir_ts::ClassStorageType>(field.type) && storageHolds(field.type, inner);
+                              }));
+}
+
+inline bool storageHasField(mlir::Type storage, llvm::StringRef name)
+{
+    return llvm::any_of(fieldsOfStorage(storage), [&](const mlir_ts::FieldInfo &field) {
+        return fieldIdName(field.id) == name ||
+               (mlir::isa<mlir_ts::ClassStorageType>(field.type) && storageHasField(field.type, name));
+    });
+}
+
+// Does the callee reach no object by the class object `arg`: neither it nor a function it calls uses a field that may hold
+// one, of the class, a base or a subclass of it? What it reads, writes and frees is then under its other arguments. (A field
+// used through an interface or an object type is told by its name.)
+inline bool callReachesNothingBy(mlir::Operation *call, mlir::Value arg)
+{
+    auto owners = call->getAttrOfType<mlir::ArrayAttr>(OWN_USED_OWNERS_ATTR_NAME);
+    auto storage = mlir::isa<mlir_ts::ClassType>(arg.getType()) ? storageOfObject(arg.getType()) : mlir::Type();
+    return owners && storage && !call->hasAttr(OWN_REACHES_OUTSIDE_ATTR_NAME) &&
+           llvm::none_of(owners.getAsRange<mlir::ArrayAttr>(), [&](mlir::ArrayAttr used) {
+               auto name = mlir::cast<mlir::StringAttr>(used[0]).getValue();
+               auto owner = mlir::cast<mlir::TypeAttr>(used[1]).getValue();
+               return name.empty() || (mlir::isa<mlir_ts::ClassStorageType>(owner)
+                                           ? storageHolds(owner, storage) || storageHolds(storage, owner)
+                                           : storageHasField(storage, name));
+           });
+}
+
+// ...by another way than its arguments (OWN_REACHES_OUTSIDE_ATTR_NAME)?
+inline bool callMayReadPlaceOutside(mlir::Operation *call, mlir::Value ref)
+{
+    return call->hasAttr(OWN_REACHES_OUTSIDE_ATTR_NAME) && callMayUsePlace(call, ref);
 }
 
 // The places a call's callees may overwrite (OWN_DROP_FIELDS_ATTR_NAME), when that is all they

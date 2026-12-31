@@ -12,6 +12,8 @@
 - A function that declares a class, a function or an object with methods of its own can read a static field of a class
   declared further down in the file, or ask `instanceof` of one: it was an error, "redefinition of symbol", or crashed the
   compiler (#2839).
+- `-mm=own`: a function that returns a literal of its parameter, `function cons(v, next) { return { v, next }; }`, may be given what its result replaces: `list = cons(v, list)`, `l.head = cons(v, l.head)`, also through another function, an arrow function or a method (#2858).
+- `-mm=own`: a method may be given a field its result replaces and `this` with it: `this.root = this.insert(this.root, v)`, `t.left = this.insert(t.left, v)`. Refused where the method uses a field of `this` that holds an object (#2858).
 - `-mm=own`: an array's element may be moved into the literal, or given to the constructor or function, that replaces it: `b[i] = { key, val, next: b[i] }`, `b[i] = new Entry(key, val, b[i])`, as the insert of a hash map does (#2860).
 - `-mm=own`: a field given to a call that refills it (`l.head = push(l.head)`) was read as `null` by the called function when that function read it again through a global. Such a call is an error now (#2865).
 - `-mm=own`: two elements or fields can be swapped through a local, `const t = a[i]; a[i] = a[j]; a[j] = t;`, as by `[a[i], a[j]] = [a[j], a[i]]` (#2859).
