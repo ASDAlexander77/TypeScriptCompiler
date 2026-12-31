@@ -30,6 +30,7 @@ extern cl::opt<enum Action> emitAction;
 extern cl::list<std::string> libs;
 extern cl::list<std::string> objs;
 extern cl::list<std::string> ownFacts;
+extern cl::opt<bool> jitNative;
 
 llvm::Triple getLinkTargetTriple();
 std::string getTargetStaticLibName(llvm::StringRef);
@@ -224,14 +225,14 @@ void readBorrowFacts(CompileOptions &compileOptions)
 // them on the module). Only under own, and only from the files --own-facts names: the objects of
 // the modules this one imports, which the build links with it - so, like a library's borrow facts,
 // they describe the code that runs. A file that is missing (with a warning) or holds none gives no
-// facts.
+// facts. False, with the error said, when the program needs a default library that is not built.
 void addOwnFactsOfObject(std::string &facts, std::vector<std::string> &files, const std::string &objectFile);
 
-void readOwnFacts(CompileOptions &compileOptions)
+bool readOwnFacts(CompileOptions &compileOptions)
 {
     if (compileOptions.memoryModel != MemoryModelOwn)
     {
-        return;
+        return true;
     }
 
     // and the default library's: its own build is the one every own program links (statically: its
@@ -253,6 +254,22 @@ void readOwnFacts(CompileOptions &compileOptions)
         }
     }
 
+    // The default library this program is linked with or loads has to be there: exe.cpp and jit.cpp say so after the
+    // compile, which without its facts failed first, with errors inside lib.generics.ts (#2845)
+    auto isBuilt = [&](const std::string &file) {
+        auto runsOrLinks = (emitAction == Action::RunJIT && !jitNative) || emitAction == Action::BuildExe;
+        auto dir = llvm::sys::path::parent_path(file);
+        if (!runsOrLinks || dir.empty() || llvm::sys::fs::is_directory(dir))
+        {
+            return true;
+        }
+
+        llvm::WithColor::error(llvm::errs(), "tslang")
+            << "no default library built for -mm=own" << (compileOptions.generateDebugInfo ? " with debug information (--di)" : "")
+            << ": " << dir << " does not exist. Build it (see the default-lib build scripts), or compile with --no-default-lib.\n";
+        return false;
+    };
+
     std::string jitDefaultLib;
     if (!compileOptions.noDefaultLib)
     {
@@ -261,11 +278,22 @@ void readOwnFacts(CompileOptions &compileOptions)
             // the JIT is host-only, and loads this file (jit.cpp, prepareJitProcess)
             jitDefaultLib = getDefaultLibBinary(/*shared=*/true, compileOptions,
                                                 llvm::Triple(llvm::Triple::normalize(llvm::sys::getDefaultTargetTriple())));
+            if (!isBuilt(jitDefaultLib))
+            {
+                return false;
+            }
+
             files.push_back(jitDefaultLib);
         }
         else
         {
-            files.push_back(staticDefaultLibFactsFile(getDefaultLibBinary(/*shared=*/false, compileOptions, getLinkTargetTriple())));
+            auto defaultLib = getDefaultLibBinary(/*shared=*/false, compileOptions, getLinkTargetTriple());
+            if (!isBuilt(defaultLib))
+            {
+                return false;
+            }
+
+            files.push_back(staticDefaultLibFactsFile(defaultLib));
         }
     }
 
@@ -278,6 +306,8 @@ void readOwnFacts(CompileOptions &compileOptions)
 
         addOwnFactsOfObject(compileOptions.importedOwnFacts, compileOptions.importedOwnFactsFiles, file);
     }
+
+    return true;
 }
 
 // The own facts an object says (its SHARED_LIB_OWN_OBJECT_FACTS texts), appended to `facts`, and the file to `files`

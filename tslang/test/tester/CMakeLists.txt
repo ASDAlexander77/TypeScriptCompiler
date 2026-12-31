@@ -4927,6 +4927,12 @@ if (WIN32)
                      "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/alias-guards-defaultlib.cmake")
     set_tests_properties(test-alias-guard-defaultlib PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    # -mm=own with a default library that is not built for it: said before the compile (#2845)
+    add_test(NAME test-own-library-not-built
+             COMMAND ${CMAKE_COMMAND}
+                     "-DTSLANG=$<TARGET_FILE:tslang>"
+                     "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/own-library-not-built"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/own-library-not-built.cmake")
     # -mm=own: a library generic that makes a container the own rules refuse is refused at the program's call (#2025)
     add_test(NAME test-own-library-call-errors
              COMMAND ${CMAKE_COMMAND}
