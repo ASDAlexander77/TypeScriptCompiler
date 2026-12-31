@@ -1,5 +1,9 @@
 # What's new
 
+- A string keeps room for its hash after its text, 4 bytes, and the default library stores it there at the first lookup: a `Map`, a `Set` or an object
+  with string keys finds a key it has seen before without reading it all. `Map.get` takes 13-45% less time in the kernels measured, as fast as Node
+  under `-mm=gc`. A string that just filled its block of memory takes 16 bytes more, and a character appended costs about a nanosecond more. A library or DLL
+  compiled by an earlier compiler has to be compiled again (#2564).
 - A `const`, `let` or caught error of an inner block hides the function, class, enum or namespace of its name, and only in its block:
   `function f() {} { const f = 5; print(f); }` read the function, and after `class A {} { const A = 5; }` a function's `new A()` did not
   compile. A destructured name, `const { f } = o`, and a generic function's name given to a call do so too (#2915).
