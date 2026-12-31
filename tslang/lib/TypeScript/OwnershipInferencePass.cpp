@@ -6137,6 +6137,29 @@ namespace own_inference
 
     void OwnershipInferencePass::keepCountedOps(llvm::SetVector<mlir::Operation *> &toErase)
     {
+        // a literal counted whole: its record's count is of each string it was given, and a copy made for it would have two
+        for (auto *record : fn.literalsCountedWhole)
+        {
+            for (auto *user : record->getUsers())
+            {
+                if (!mlir::isa<mlir_ts::PropertyRefOp>(user))
+                {
+                    continue;
+                }
+
+                for (auto *fieldUser : user->getUsers())
+                {
+                    auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(fieldUser);
+                    auto copyOp = storeOp ? storeOp.getValue().getDefiningOp<mlir_ts::StringCopyOp>() : mlir_ts::StringCopyOp();
+                    if (copyOp && copyOp->hasOneUse())
+                    {
+                        storeOp->replaceUsesOfWith(copyOp->getResult(0), copyOp->getOperand(0));
+                        toErase.insert(copyOp);
+                    }
+                }
+            }
+        }
+
         if (fn.countedValues.empty())
         {
             return;
@@ -6187,7 +6210,9 @@ namespace own_inference
             }
 
             auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
-            if (!storeOp || storeOp.getValue() != used || !literalFieldStore(storeOp))
+            if (!storeOp || storeOp.getValue() != used || !literalFieldStore(storeOp) ||
+                fn.literalsCountedWhole.contains(
+                    storeOp.getReference().getDefiningOp<mlir_ts::PropertyRefOp>().getObjectRef().getDefiningOp()))
             {
                 return;
             }

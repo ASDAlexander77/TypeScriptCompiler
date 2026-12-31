@@ -77,9 +77,9 @@ holds exactly as much as `-mm=none` — that is, reference counting reclaims non
 - **Trees and lists with no back-references** — the common case.
 - **Strings**, and arrays of them. A string never points at another heap object, so no cycle
   involving one can exist.
-- **Self-recursive functions.** A named recursive function is not a cycle — it holds no
-  reference to itself at run time. (A self-referential *arrow function* would be, but the
-  compiler does not currently accept one.)
+- **Self-recursive functions.** A function that calls itself or names itself is not a cycle, a
+  `const` arrow (`const go = (n: number) => { ... go(n - 1); }`) included: its name in its body is
+  the closure that runs. One held by a `let` or by a field of an object it captures is a cycle.
 
 ### What to do about it
 

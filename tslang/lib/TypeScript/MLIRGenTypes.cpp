@@ -169,18 +169,7 @@ namespace mlirgen
         }
         else if (kind == SyntaxKind::MappedType)
         {
-            // an object type as `{ ... }` is: a reference to the object (`Partial<T>`; it was a value, and `const q = p` of
-            // one a copy, #2197). A value still under -mm=own, which moves a returned `{ ...fields }` of one
-            auto type = getMappedType(typeReferenceAST.as<MappedTypeNode>(), genContext);
-            if (auto tupleType = dyn_cast_or_null<mlir_ts::TupleType>(type);
-                tupleType && objectTypesAreReferences && compileOptions.memoryModel != MemoryModelOwn && !tupleType.getFields().empty()
-                && !isIteratorResultShape(tupleType.getFields()) && !hasConstructSignature(tupleType.getFields())
-                && llvm::all_of(tupleType.getFields(), [](auto &field) { return isa_and_nonnull<mlir::StringAttr>(field.id); }))
-            {
-                return getObjectType(type);
-            }
-
-            return type;
+            return mappedTypeAsObject(getMappedType(typeReferenceAST.as<MappedTypeNode>(), genContext));
         }
         else if (kind == SyntaxKind::TemplateLiteralType)
         {
@@ -2025,11 +2014,11 @@ namespace mlirgen
             case EmbeddedType::Extract:
                 return ExtractTypes(location, firstType, secondType);
             case EmbeddedType::Pick:
-                return PickTypes(firstType, secondType);
+                return mappedTypeAsObject(PickTypes(firstType, secondType));
             case EmbeddedType::Omit:
-                return OmitTypes(firstType, secondType);
+                return mappedTypeAsObject(OmitTypes(firstType, secondType));
             case EmbeddedType::Record:
-                return RecordType(location, firstType, secondType, genContext);
+                return mappedTypeAsObject(RecordType(location, firstType, secondType, genContext));
             default:
                 return mlir::Type();
         }
@@ -2185,6 +2174,19 @@ namespace mlirgen
         return resultType;
     }
 
+    mlir::Type MLIRGenImpl::mappedTypeAsObject(mlir::Type type)
+    {
+        auto tupleType = dyn_cast_or_null<mlir_ts::TupleType>(type);
+        if (tupleType && objectTypesAreReferences && !tupleType.getFields().empty()
+            && !isIteratorResultShape(tupleType.getFields()) && !hasConstructSignature(tupleType.getFields())
+            && llvm::all_of(tupleType.getFields(), [](auto &field) { return isa_and_nonnull<mlir::StringAttr>(field.id); }))
+        {
+            return getObjectType(type);
+        }
+
+        return type;
+    }
+
     mlir::Type MLIRGenImpl::RecordType(mlir::Location location, mlir::Type keys, mlir::Type valueType,
                                        const GenContext &genContext)
     {
@@ -2218,7 +2220,7 @@ namespace mlirgen
 
         if (auto unionType = dyn_cast<mlir_ts::UnionType>(keys))
         {
-            for (auto keyType : unionType.getTypes())
+            for (auto keyType : membersAsWritten(unionType))
             {
                 addTypeProcessKey(keyType);
             }
@@ -2260,7 +2262,7 @@ namespace mlirgen
             SmallVector<mlir::Type> pickedTypes;
             for (auto subType : unionType)
             {
-                pickedTypes.push_back(PickTypes(subType, keys));
+                pickedTypes.push_back(mappedTypeAsObject(PickTypes(subType, keys)));
             }
 
             return getUnionType(pickedTypes);
@@ -2287,7 +2289,7 @@ namespace mlirgen
 
             if (auto unionType = dyn_cast<mlir_ts::UnionType>(keys))
             {
-                for (auto keyType : unionType.getTypes())
+                for (auto keyType : membersAsWritten(unionType))
                 {
                     pickTypesProcessKey(keyType);
                 }
@@ -2794,7 +2796,7 @@ namespace mlirgen
             LLVM_DEBUG(llvm::dbgs() << "\n!! check type: " << checkType << " original: " << originalCheckType << " \n";);
 
             SmallVector<mlir::Type> results;
-            for (auto subType : unionType.getTypes())
+            for (auto subType : membersAsWritten(unionType))
             {
                 auto resSubType = processConditionalForType(conditionalTypeNode, subType, extendsType, originalCheckType, condTypeGenContext);
                 if (!resSubType)
@@ -2809,7 +2811,7 @@ namespace mlirgen
             }            
 
             // (a union of none is never: it was the empty tuple, `[]`)
-            return results.empty() ? mlir::Type(getNeverType()) : getUnionType(results);
+            return results.empty() ? mlir::Type(getNeverType()) : rememberKeysAsWritten(getUnionType(results), results);
         }
 
         return processConditionalForType(conditionalTypeNode, checkType, extendsType, mlir::Type(), condTypeGenContext);
@@ -2827,7 +2829,24 @@ namespace mlirgen
             return mlir::Type();
         }
 
-        return getKeyOf(location, type, genContext);
+        // its keys in the order T has its members
+        auto keys = getKeyOf(location, type, genContext);
+        SmallVector<mlir_ts::FieldInfo> members;
+        if (isa_and_nonnull<mlir_ts::UnionType>(keys) && mlir::succeeded(mth.getFields(type, members, true)))
+        {
+            SmallVector<mlir::Type> written;
+            for (auto &member : members)
+            {
+                if (auto name = dyn_cast_or_null<mlir::StringAttr>(member.id))
+                {
+                    written.push_back(mlir_ts::LiteralType::get(name, getStringType()));
+                }
+            }
+
+            return rememberKeysAsWritten(keys, written);
+        }
+
+        return keys;
     }
 
     mlir::Type MLIRGenImpl::getKeyOf(mlir::Location location, mlir::Type type, const GenContext &genContext)
@@ -3289,7 +3308,7 @@ namespace mlirgen
             return types.front();
         }
 
-        return getUnionType(types);
+        return rememberKeysAsWritten(getUnionType(types), types);
     }
 
     void MLIRGenImpl::getTemplateLiteralSpan(SmallVector<mlir::Type> &types, const std::string &head,
@@ -3352,7 +3371,7 @@ namespace mlirgen
                                      NodeArray<TemplateLiteralTypeSpan> &spans, int spanIndex,
                                      const GenContext &genContext)
     {
-        for (auto unionTypeItem : mlir::cast<mlir_ts::UnionType>(unionType).getTypes())
+        for (auto unionTypeItem : membersAsWritten(mlir::cast<mlir_ts::UnionType>(unionType)))
         {
             if (auto unionType = dyn_cast<mlir_ts::UnionType>(unionTypeItem))
             {
@@ -3667,7 +3686,7 @@ namespace mlirgen
             // (typeArgumentsTooLong). Past MaxMappedTypeMembers, counting the fields of the object types it holds,
             // it is TS2589 here.
             size_t members = 0;
-            for (auto typeParamItem : unionType.getTypes())
+            for (auto typeParamItem : membersAsWritten(unionType))
             {
                 auto before = fields.size();
                 processKeyItem(fields, typeParamItem);
@@ -4994,7 +5013,7 @@ namespace mlirgen
             return mth.getUnionTypeMergeTypes(loc(unionTypeNode), mergedContext, false, false);
         }
 
-        return mth.getUnionTypeMergeTypes(loc(unionTypeNode), unionContext, false, false);
+        return rememberKeysAsWritten(mth.getUnionTypeMergeTypes(loc(unionTypeNode), unionContext, false, false), itemTypes);
     }
 
     mlir::Type MLIRGenImpl::getUnionType(mlir::Location location, mlir::Type type1, mlir::Type type2)

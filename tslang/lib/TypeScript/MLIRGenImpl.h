@@ -1840,6 +1840,44 @@ class MLIRGenImpl
 
     std::optional<mlir::Value> functionOfBlock(mlir::Location location, StringRef name, const GenContext &genContext);
 
+    // How a function names itself in its body
+    struct SelfMentions
+    {
+        // called, by the function itself
+        bool called = false;
+        // read as a value: given to a call, stored, compared
+        bool value = false;
+        // read by a function in it
+        bool inner = false;
+        // the name is another's there (a parameter, a local), assigned, constructed or has a member read of it
+        bool other = false;
+        // the places it is read as a value, in the function itself and in those in it; and whether one of them may run again
+        int values = 0;
+        bool repeated = false;
+
+        bool any() const
+        {
+            return called || value || inner || other;
+        }
+    };
+
+    bool namesOnlyItself(VariableDeclaration item, VariableClass varClass, mlir::Type writtenType);
+
+    static void addMentionsOf(Node node, const std::string &name, SelfMentions &mentions);
+
+    static SelfMentions selfMentionsOf(FunctionLikeDeclarationBase function, const std::string &name);
+
+    // `function onTick() { c++; } on(onTick); off(onTick);`: a nested function read as a value in more than one place is
+    // one closure, as in JavaScript: `const onTick = function onTick() { ... }`. A closure was made at each place, and none of
+    // them was equal to another (#2828)
+    static void functionsReadAsValuesAsConsts(NodeArray<Statement> &statements);
+
+    // The `const` arrows that name themselves, and the type the variable has (declareSelf)
+    llvm::DenseMap<const void *, std::pair<std::string, mlir::Type>> selfNamedArrows;
+
+    mlir::LogicalResult declareSelf(mlir::Location location, FunctionLikeDeclarationBase function, mlir_ts::FuncOp funcOp,
+                                    FunctionPrototypeDOM::TypePtr funcProto, const GenContext &genContext);
+
     // set by an `if` whose test is true in this instance of a generic function, and whose branch leaves
     bool instanceNeverGoesOn = false;
 
@@ -33860,6 +33898,10 @@ class MLIRGenImpl
 
     mlir::Type ExtractTypes(mlir::Location location, mlir::Type type, mlir::Type extract);
 
+    // a mapped type's fields as an object type, as `{ ... }` is: a reference to the object (`Partial<T>`; it was a value, and
+    // `const q = p` of one a copy, #2197, #2825). Any other type as it is
+    mlir::Type mappedTypeAsObject(mlir::Type type);
+
     mlir::Type RecordType(mlir::Location location, mlir::Type keys, mlir::Type valueType, const GenContext &genContext);
 
     mlir::Type PickTypes(mlir::Type type, mlir::Type keys);
@@ -34698,7 +34740,7 @@ class MLIRGenImpl
 
         SmallVector<char> out;
         llvm::raw_svector_ostream ss(out);        
-        MLIRDeclarationPrinter dp(ss, classSpecializationNamer(), recursiveAliasNamer());
+        MLIRDeclarationPrinter dp(ss, classSpecializationNamer(), recursiveAliasNamer(), membersAsWrittenGiver());
         dp.objectTypesAreReferences = objectTypesAreReferences;
         dp.printTypeDeclaration(name, elementNamespace, type);
 
@@ -34721,7 +34763,7 @@ class MLIRGenImpl
 
         SmallVector<char> out;
         llvm::raw_svector_ostream ss(out);
-        MLIRDeclarationPrinter dp(ss, classSpecializationNamer(), recursiveAliasNamer());
+        MLIRDeclarationPrinter dp(ss, classSpecializationNamer(), recursiveAliasNamer(), membersAsWrittenGiver());
         dp.objectTypesAreReferences = objectTypesAreReferences;
         dp.print(interfaceInfo);
 
@@ -34756,7 +34798,7 @@ class MLIRGenImpl
 
         SmallVector<char> out;
         llvm::raw_svector_ostream ss(out);
-        MLIRDeclarationPrinter dp(ss, classSpecializationNamer(), recursiveAliasNamer());
+        MLIRDeclarationPrinter dp(ss, classSpecializationNamer(), recursiveAliasNamer(), membersAsWrittenGiver());
         dp.objectTypesAreReferences = objectTypesAreReferences;
         dp.printGenericClass(interfaceInfo->elementNamespace, declText);
 
@@ -34777,7 +34819,7 @@ class MLIRGenImpl
 
         SmallVector<char> out;
         llvm::raw_svector_ostream ss(out);        
-        MLIRDeclarationPrinter dp(ss, classSpecializationNamer(), recursiveAliasNamer());
+        MLIRDeclarationPrinter dp(ss, classSpecializationNamer(), recursiveAliasNamer(), membersAsWrittenGiver());
         dp.objectTypesAreReferences = objectTypesAreReferences;
         dp.printEnum(name, elementNamespace, enumType.getValues());
 
@@ -34793,7 +34835,7 @@ class MLIRGenImpl
 
         SmallVector<char> out;
         llvm::raw_svector_ostream ss(out);
-        MLIRDeclarationPrinter dp(ss, classSpecializationNamer(), recursiveAliasNamer());
+        MLIRDeclarationPrinter dp(ss, classSpecializationNamer(), recursiveAliasNamer(), membersAsWrittenGiver());
         dp.objectTypesAreReferences = objectTypesAreReferences;
         dp.printVariableDeclaration(name, elementNamespace, type, isConst, dllName);
 
@@ -34810,7 +34852,7 @@ class MLIRGenImpl
 
         SmallVector<char> out;
         llvm::raw_svector_ostream ss(out);
-        MLIRDeclarationPrinter dp(ss, classSpecializationNamer(), recursiveAliasNamer());
+        MLIRDeclarationPrinter dp(ss, classSpecializationNamer(), recursiveAliasNamer(), membersAsWrittenGiver());
         dp.objectTypesAreReferences = objectTypesAreReferences;
         auto marker = [&](StringRef name) {
             auto attr = funcOp ? funcOp->getAttrOfType<mlir::DenseI32ArrayAttr>(name) : mlir::DenseI32ArrayAttr();
@@ -34883,6 +34925,64 @@ class MLIRGenImpl
             auto name = alias ? alias.getName().getValue() : StringRef();
             return name.ends_with(RECURSIVE_ALIAS_ELEMENT_SUFFIX) ? std::string() : name.str();
         };
+    }
+
+    // A union's members are sorted, so that `A | B` and `B | A` are one type (sortUnionMembers): the order the keys of one were
+    // first written in is kept beside it, by the union. `Record<"on" | "off", number>` has its fields in that order, as the
+    // object made for it has them in JavaScript (JSON.stringify, Object.keys and `for...in` gave them sorted).
+    llvm::DenseMap<mlir::Type, SmallVector<mlir::Type>> keysAsWritten;
+
+    // (a copy: what is made of a member may add an order to the map)
+    SmallVector<mlir::Type> membersAsWritten(mlir_ts::UnionType unionType)
+    {
+        auto found = keysAsWritten.find(unionType);
+        return found != keysAsWritten.end() ? found->second : SmallVector<mlir::Type>(unionType.getTypes());
+    }
+
+    // see MLIRPrinter::getMembersAsWritten
+    MLIRDeclarationPrinter::MembersAsWrittenFn membersAsWrittenGiver()
+    {
+        return [this](mlir_ts::UnionType unionType) { return membersAsWritten(unionType); };
+    }
+
+    // the type made of a union written with these members: of literals alone, their order is kept - the first one, as every
+    // spelling of the union is one type, and what is made of it has one layout
+    mlir::Type rememberKeysAsWritten(mlir::Type type, ArrayRef<mlir::Type> written)
+    {
+        auto unionType = dyn_cast_or_null<mlir_ts::UnionType>(type ? mth.stripOptionalType(type) : type);
+        if (!unionType || keysAsWritten.count(unionType)
+            || !llvm::all_of(unionType.getTypes(), [](mlir::Type member) { return isa<mlir_ts::LiteralType>(member); }))
+        {
+            return type;
+        }
+
+        llvm::DenseSet<mlir::Type> members(unionType.getTypes().begin(), unionType.getTypes().end());
+        SmallVector<mlir::Type> order;
+        auto add = [&](mlir::Type member) {
+            if (members.erase(member))
+            {
+                order.push_back(member);
+            }
+        };
+        for (auto item : written)
+        {
+            auto member = mth.stripOptionalType(item);
+            if (auto itemUnion = dyn_cast<mlir_ts::UnionType>(member))
+            {
+                llvm::for_each(membersAsWritten(itemUnion), add);
+            }
+            else
+            {
+                add(member);
+            }
+        }
+
+        if (members.empty())
+        {
+            keysAsWritten.try_emplace(unionType, std::move(order));
+        }
+
+        return type;
     }
 
     // `type J = number | J[]` that a declaration names: declared with it, exported or not - a declaration has only its name
@@ -34969,7 +35069,7 @@ class MLIRGenImpl
 
         SmallVector<char> out;
         llvm::raw_svector_ostream ss(out);
-        MLIRDeclarationPrinter dp(ss, classSpecializationNamer(), recursiveAliasNamer());
+        MLIRDeclarationPrinter dp(ss, classSpecializationNamer(), recursiveAliasNamer(), membersAsWrittenGiver());
         dp.objectTypesAreReferences = objectTypesAreReferences;
         dp.print(newClassPtr);
 
@@ -35015,7 +35115,7 @@ class MLIRGenImpl
 
         SmallVector<char> out;
         llvm::raw_svector_ostream ss(out);
-        MLIRDeclarationPrinter dp(ss, classSpecializationNamer(), recursiveAliasNamer());
+        MLIRDeclarationPrinter dp(ss, classSpecializationNamer(), recursiveAliasNamer(), membersAsWrittenGiver());
         dp.objectTypesAreReferences = objectTypesAreReferences;
         dp.printGenericClass(genericFunctionInfo->elementNamespace, declText);
 
@@ -35060,7 +35160,7 @@ class MLIRGenImpl
 
         SmallVector<char> out;
         llvm::raw_svector_ostream ss(out);
-        MLIRDeclarationPrinter dp(ss, classSpecializationNamer(), recursiveAliasNamer());
+        MLIRDeclarationPrinter dp(ss, classSpecializationNamer(), recursiveAliasNamer(), membersAsWrittenGiver());
         dp.objectTypesAreReferences = objectTypesAreReferences;
         dp.printGenericClass(genericClassInfo->elementNamespace, declText);
 
@@ -35101,7 +35201,7 @@ class MLIRGenImpl
 
         SmallVector<char> out;
         llvm::raw_svector_ostream ss(out);
-        MLIRDeclarationPrinter dp(ss, classSpecializationNamer(), recursiveAliasNamer());
+        MLIRDeclarationPrinter dp(ss, classSpecializationNamer(), recursiveAliasNamer(), membersAsWrittenGiver());
         dp.objectTypesAreReferences = objectTypesAreReferences;
         dp.printGenericClass(genericInterfaceInfo->elementNamespace, declText);
 
@@ -35131,7 +35231,7 @@ class MLIRGenImpl
 
         SmallVector<char> out;
         llvm::raw_svector_ostream ss(out);
-        MLIRDeclarationPrinter dp(ss, classSpecializationNamer(), recursiveAliasNamer());
+        MLIRDeclarationPrinter dp(ss, classSpecializationNamer(), recursiveAliasNamer(), membersAsWrittenGiver());
         dp.objectTypesAreReferences = objectTypesAreReferences;
         dp.printGenericClass(elementNamespace, declText);
 

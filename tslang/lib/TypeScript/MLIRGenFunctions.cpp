@@ -4584,6 +4584,323 @@ namespace mlirgen
         return mlir::failure();
     }
 
+    void MLIRGenImpl::addMentionsOf(Node root, const std::string &name, SelfMentions &mentions)
+    {
+        auto isName = [&](Node node) {
+            return node && node == SyntaxKind::Identifier && MLIRHelper::getName(node.as<Identifier>()) == name;
+        };
+
+        auto depth = 0;
+        auto loops = 0;
+        ts::FuncT<> visit;
+        ts::ArrayFuncT<> visitArray;
+        visitArray = [&](NodeArray<Node> array) -> Node {
+            for (auto node : array)
+            {
+                visit(node);
+            }
+
+            return undefined;
+        };
+        visit = [&](Node node) -> Node {
+            if (!node)
+            {
+                return undefined;
+            }
+
+            auto isFunction = false;
+            auto isLoop = false;
+            switch ((SyntaxKind)node)
+            {
+            case SyntaxKind::Identifier:
+                if (isName(node))
+                {
+                    (depth > 0 ? mentions.inner : mentions.value) = true;
+                    mentions.values++;
+                    mentions.repeated |= depth > 0 || loops > 0;
+                }
+
+                return undefined;
+            case SyntaxKind::TypeQuery:
+            case SyntaxKind::TypeReference:
+                return undefined;
+            case SyntaxKind::CallExpression:
+            {
+                auto call = node.as<CallExpression>();
+                if (isName(call->expression))
+                {
+                    (depth > 0 ? mentions.inner : mentions.called) = true;
+                    for (auto argument : call->arguments)
+                    {
+                        visit(argument);
+                    }
+
+                    return undefined;
+                }
+
+                break;
+            }
+            case SyntaxKind::PropertyAccessExpression:
+                mentions.other |= isName(node.as<PropertyAccessExpression>()->expression);
+                visit(node.as<PropertyAccessExpression>()->expression);
+                return undefined;
+            case SyntaxKind::ElementAccessExpression:
+                mentions.other |= isName(node.as<ElementAccessExpression>()->expression);
+                break;
+            case SyntaxKind::NewExpression:
+                mentions.other |= isName(node.as<NewExpression>()->expression);
+                break;
+            case SyntaxKind::PropertyAssignment:
+                if (node.as<PropertyAssignment>()->name == SyntaxKind::ComputedPropertyName)
+                {
+                    visit(node.as<PropertyAssignment>()->name);
+                }
+
+                visit(node.as<PropertyAssignment>()->initializer);
+                return undefined;
+            case SyntaxKind::BinaryExpression:
+                // (`0 + 1 + ... + 999` is as deep on its left as it is long)
+                while (node == SyntaxKind::BinaryExpression)
+                {
+                    auto binary = node.as<BinaryExpression>();
+                    mentions.other |= isName(binary->left) && binary->operatorToken == SyntaxKind::EqualsToken;
+                    visit(binary->right);
+                    node = binary->left;
+                }
+
+                visit(node);
+                return undefined;
+            case SyntaxKind::Parameter:
+                mentions.other |= isName(node.as<ParameterDeclaration>()->name);
+                break;
+            case SyntaxKind::VariableDeclaration:
+                mentions.other |= isName(node.as<VariableDeclaration>()->name);
+                break;
+            case SyntaxKind::BindingElement:
+                mentions.other |= isName(node.as<BindingElement>()->name);
+                break;
+            case SyntaxKind::ClassDeclaration:
+            case SyntaxKind::ClassExpression:
+                // (a member of a class captures by rules of its own)
+                if (closureNames(node, name))
+                {
+                    mentions.other = true;
+                }
+
+                return undefined;
+            case SyntaxKind::FunctionDeclaration:
+            case SyntaxKind::FunctionExpression:
+                mentions.other |= isName(node.as<FunctionLikeDeclarationBase>()->name);
+                isFunction = true;
+                break;
+            case SyntaxKind::ArrowFunction:
+            case SyntaxKind::MethodDeclaration:
+            case SyntaxKind::GetAccessor:
+            case SyntaxKind::SetAccessor:
+                isFunction = true;
+                break;
+            case SyntaxKind::ForStatement:
+            case SyntaxKind::ForInStatement:
+            case SyntaxKind::ForOfStatement:
+            case SyntaxKind::WhileStatement:
+            case SyntaxKind::DoStatement:
+                isLoop = true;
+                break;
+            default:
+                break;
+            }
+
+            depth += isFunction;
+            loops += isLoop;
+            ts::forEachChild(node, visit, visitArray);
+            loops -= isLoop;
+            depth -= isFunction;
+            return undefined;
+        };
+
+        visit(root);
+    }
+
+    MLIRGenImpl::SelfMentions MLIRGenImpl::selfMentionsOf(FunctionLikeDeclarationBase function, const std::string &name)
+    {
+        SelfMentions mentions;
+        for (auto parameter : function->parameters)
+        {
+            mentions.other |= parameter->name != SyntaxKind::Identifier || MLIRHelper::getName(parameter->name.as<Identifier>()) == name;
+            // (a default value is made before the body)
+            if (parameter->initializer)
+            {
+                SelfMentions ofDefault;
+                addMentionsOf(parameter->initializer, name, ofDefault);
+                mentions.other |= ofDefault.any();
+            }
+        }
+
+        addMentionsOf(function->body, name, mentions);
+        return mentions;
+    }
+
+    void MLIRGenImpl::functionsReadAsValuesAsConsts(NodeArray<Statement> &statements)
+    {
+        for (size_t index = 0; index < statements.size(); index++)
+        {
+            if (statements[index] != SyntaxKind::FunctionDeclaration || statements[index]->modifiers.size() > 0)
+            {
+                continue;
+            }
+
+            auto function = statements[index].as<FunctionDeclaration>();
+            if (!function->body || !function->name || function->asteriskToken || function->typeParameters.size() > 0
+                || function->internalFlags != InternalFlags::None
+                || llvm::any_of(function->parameters, [](auto parameter) {
+                       return parameter->name != SyntaxKind::Identifier || MLIRHelper::getName(parameter->name.template as<Identifier>()) == THIS_NAME;
+                   }))
+            {
+                continue;
+            }
+
+            // (a function is known before its place, a `const` is not; another function of the block is made before it)
+            auto name = MLIRHelper::getName(function->name.as<Identifier>());
+            SelfMentions before, after;
+            for (size_t other = 0; other < statements.size(); other++)
+            {
+                if (other != index)
+                {
+                    addMentionsOf(statements[other], name,
+                                  other < index || statements[other] == SyntaxKind::FunctionDeclaration ? before : after);
+                }
+            }
+
+            auto own = selfMentionsOf(function, name);
+            if (before.any() || after.other || own.other || after.values == 0 || !(after.values > 1 || after.repeated || own.values > 0))
+            {
+                continue;
+            }
+
+            NodeFactory nf(NodeFactoryFlags::None);
+            auto expression = nf.createFunctionExpression(undefined, undefined, function->name.as<Identifier>(), undefined,
+                                                          function->parameters, function->type, function->body.as<ts::Block>());
+            expression->pos = function->pos;
+            expression->_end = function->_end;
+            auto declaration = nf.createVariableDeclaration(function->name.as<Identifier>(), undefined, undefined, expression);
+            declaration->pos = function->pos;
+            declaration->_end = function->_end;
+            NodeArray<VariableDeclaration> declarations;
+            declarations.push_back(declaration);
+            auto statement = nf.createVariableStatement(undefined, nf.createVariableDeclarationList(declarations, NodeFlags::Const));
+            statement->pos = function->pos;
+            statement->_end = function->_end;
+            statement->parent = function->parent;
+            statements[index] = statement;
+        }
+    }
+
+    // A function's own name in its body is the closure that runs: its captures are the box it was given. It was the
+    // variable that holds it, captured - which under rc is a cycle nothing gives back (`const go = n => go(n - 1)`,
+    // #2826) - or, of a nested function, a closure made anew, not equal to the one that runs (#2828); a function in the
+    // body did not know what the outer one captures (#2829), and one whose type was still to be found was not known at
+    // all as a value (`setTimeout(tick, 1)` in `tick`, #2827).
+    mlir::LogicalResult MLIRGenImpl::declareSelf(mlir::Location location, FunctionLikeDeclarationBase function,
+                                                 mlir_ts::FuncOp funcOp, FunctionPrototypeDOM::TypePtr funcProto,
+                                                 const GenContext &genContext)
+    {
+        SyntaxKind kind = function;
+        if (kind != SyntaxKind::FunctionDeclaration && kind != SyntaxKind::FunctionExpression && kind != SyntaxKind::ArrowFunction)
+        {
+            return mlir::success();
+        }
+
+        std::string name;
+        mlir::Type type;
+        if (auto arrow = selfNamedArrows.find(function.operator->()); arrow != selfNamedArrows.end())
+        {
+            std::tie(name, type) = arrow->second;
+        }
+        else
+        {
+            auto flags = function->internalFlags;
+            if (!function->name || function->name != SyntaxKind::Identifier || function->asteriskToken || funcProto->getIsGeneric()
+                || function->typeParameters.size() > 0 || !genContext.typeParamsWithArgs.empty()
+                || (flags & (InternalFlags::GeneratorWrapper | InternalFlags::GeneratorNext | InternalFlags::VarsInObjectContext))
+                       != InternalFlags::None
+                || (genContext.thisType && isa<mlir_ts::ObjectType>(genContext.thisType)) || genContext.capturesInClass)
+            {
+                return mlir::success();
+            }
+
+            name = MLIRHelper::getName(function->name.as<Identifier>());
+            auto mentions = selfMentionsOf(function, name);
+            // (one of the module's own is known by its name, once its type is: only one read as a value whose type is not
+            // written is not)
+            // (under -mm=own the closure is made anew from what it borrows, as before: one it is given is no second owner of the box)
+            if (compileOptions.memoryModel == MemoryModelOwn && !mentions.inner && !genContext.dummyRun)
+            {
+                return mlir::success();
+            }
+
+            auto nested = !lexicalFuncOps.empty() || kind == SyntaxKind::FunctionExpression
+                || (currentNamespace->parentNamespace && currentNamespace->parentNamespace->isFunctionNamespace);
+            // (one that only calls itself calls it with the box it was given, not with a new one for each call; what it captures
+            // is found without this)
+            auto callsWithItsBox = mentions.called && !mentions.value && !mentions.inner && nested && !genContext.dummyRun
+                && genContext.capturedVars && compileOptions.memoryModel != MemoryModelOwn;
+            if (mentions.other
+                || !(mentions.value && (nested || !function->type)) && !(mentions.inner && nested) && !callsWithItsBox)
+            {
+                return mlir::success();
+            }
+        }
+
+        auto captured = genContext.capturedVars ? symbolTable.lookup(CAPTURED_NAME).first : mlir::Value();
+        auto isProvisional = false;
+        if (!type)
+        {
+            auto result = funcProto->getReturnType();
+            if (!result || mth.isNoneType(result))
+            {
+                // nothing returned: void; else what the discovery finds with `any` here, and then again with that
+                auto returnsValue = function->body != SyntaxKind::Block;
+                FilterVisitorSkipFuncsAST<ReturnStatement> returns(SyntaxKind::ReturnStatement, [&](auto returnStatement) {
+                    returnsValue |= !!returnStatement->expression;
+                });
+                returns.visit(function->body);
+                isProvisional = returnsValue && genContext.dummyRun;
+                result = isProvisional ? mlir::Type(getAnyType()) : mlir::Type(getVoidType());
+            }
+
+            SmallVector<mlir::Type> inputs(funcOp.getFunctionType().getInputs());
+            if (captured)
+            {
+                inputs.erase(inputs.begin());
+            }
+
+            type = mlir_ts::HybridFunctionType::get(builder.getContext(), inputs, {result}, funcProto->isMultiArgs());
+        }
+
+        mlir::Value self;
+        if (genContext.dummyRun)
+        {
+            self = builder.create<mlir_ts::UndefOp>(location, type);
+        }
+        else
+        {
+            auto funcType = funcOp.getFunctionType();
+            mlir::Value value = builder.create<mlir_ts::SymbolRefOp>(
+                location, funcType, mlir::FlatSymbolRefAttr::get(builder.getContext(), funcOp.getName()));
+            if (captured)
+            {
+                value = builder.create<mlir_ts::CreateBoundFunctionOp>(location, getBoundFunctionType(funcType), captured, value);
+            }
+
+            CAST(self, location, type, value, genContext);
+        }
+
+        auto selfVariable = std::make_shared<VariableDeclarationDOM>(StringRef(name).copy(stringAllocator), type, location);
+        selfVariable->setProvisionalSelf(isProvisional);
+        DECLARE(selfVariable, self);
+        return mlir::success();
+    }
+
     mlir::LogicalResult MLIRGenImpl::mlirGenFunctionBody(FunctionLikeDeclarationBase functionLikeDeclarationBaseAST,
                                             StringRef name, mlir_ts::FuncOp funcOp, FunctionPrototypeDOM::TypePtr funcProto,
                                             const GenContext &genContext)
@@ -4791,6 +5108,11 @@ namespace mlirgen
                     param->setCaptureByValue();
                 }
             }
+        }
+
+        if (failed(declareSelf(location, functionLikeDeclarationBaseAST, funcOp, funcProto, funcGenContext)))
+        {
+            return mlir::failure();
         }
 
         // allocate function parameters as variable

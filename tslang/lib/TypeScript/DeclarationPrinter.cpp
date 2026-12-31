@@ -31,6 +31,7 @@ namespace typescript
         mp.quoteNonIdentifierFieldNames = true;
         mp.getClassSpecialization = getClassSpecialization;
         mp.getRecursiveAliasName = getRecursiveAliasName;
+        mp.getMembersAsWritten = getMembersAsWritten;
         if (declaredAlias.empty())
         {
             mp.printType<raw_ostream>(os, type);

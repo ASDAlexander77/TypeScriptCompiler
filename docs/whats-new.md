@@ -1,5 +1,16 @@
 # What's new
 
+- **A function that names itself in its body names the closure that runs.** A nested function given to a call from its own body
+  (`function tick() { ...; setTimeout(tick, 1); }`) did not compile without a written return type (#2827), and one called from an
+  arrow in it (`setTimeout(() => tick(), 1)`) was an internal error (#2829; under `-mm=own` it is a plain refusal). Under `-mm=rc` a
+  `const` arrow that calls itself was never freed, nor what it captures (#2826). Recursion through such a function no longer
+  makes its captures again for each call: 2 times faster and more.
+- **A nested function is equal to itself** (#2828): `bus.on(onTick); bus.off(onTick)` took nothing off when `onTick` captures a variable.
+- **The fields of a `Record`, `Partial`, `Pick`, `Omit` or `{ [k in K]: T }` are in the order the keys were written in** (#2824):
+  `const r: Record<"on" | "off", number> = { on: 1, off: 2 }` was `{"off":2,"on":1}` to `JSON.stringify`, `Object.keys` and `for...in`.
+- **Under `-mm=own` such a type is an object, as every other object type is** (#2825): a write to one by a closure or by a key was lost
+  with no error, and one to a parameter was refused. The same without the default library in every model. `--own-fallback=count` takes
+  an object literal of values read out of a parameter (`{ ...todo }`, `{ a: h.inner }`), which it refused.
 - **A field made `null` or `undefined` in an object literal is of the type the object is given to** (#2818): `const node = { v, next:
   null }; this.head = node` made a copy, so a list built that way lost its elements, and `const st = { user: null }; login(st)`
   left `st.user` null.

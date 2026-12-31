@@ -42,6 +42,7 @@ class VariableDeclarationDOM
     // a `const` declared before its initializer is given (a function in it reads the const): a variable that
     // is assigned once, by the declaration, and refuses any other assignment
     bool constAssignedOnce = false;
+    bool provisionalSelf = false;
     // a `const` with no type written: the kinds of literal its initializer chooses from (MLIRGenImpl::LiteralKinds),
     // which a `let` given the const widens (#1763)
     unsigned wideningLiterals = 0;
@@ -171,6 +172,17 @@ class VariableDeclarationDOM
     void setWideningLiterals(unsigned value)
     {
         wideningLiterals = value;
+    }
+
+    // a function's own name while its type is being found
+    bool getProvisionalSelf() const
+    {
+        return provisionalSelf;
+    }
+
+    void setProvisionalSelf(bool value)
+    {
+        provisionalSelf = value;
     }
 
     bool getConstAssignedOnce() const

@@ -9,6 +9,8 @@
 #   for it, and knows which fields a function of it overwrites.
 # - export-equals (#2822): what a module says `export =` of, an importer compiled again beside the cached module knows; and
 #   a program importing a JSON file is not compiled again by every run.
+# - key-order (#2824): the fields of a mapped type over a module's union are in the order the module wrote it in, in an
+#   importer compiled again beside the cached module too: the two lay the object out alike.
 
 cmake_minimum_required(VERSION 3.17.3)
 
@@ -59,6 +61,23 @@ if(CASE STREQUAL "export-equals")
         endif()
         file(APPEND "${WORK_DIR}/m.ts" "// changed\n")
         run("${model}, changed" "x 3 y 3 4 j 2 j|" -mm=${model} m.ts)
+    endforeach()
+elseif(CASE STREQUAL "key-order")
+    file(WRITE "${WORK_DIR}/b.ts"
+        "export type S = \"on\" | \"off\";\nexport type R = Record<S, number>;\n"
+        "export function make(): R { return { on: 1, off: 2 }; }\nexport function up(r: R) { r.on += 10; }\n"
+        "export let g: Record<\"z\" | \"b\", string> = { z: \"1\", b: \"2\" };\n")
+    file(WRITE "${WORK_DIR}/m.ts"
+        "import { make, up, g, R, S } from \"./b\";\n"
+        "function main() { const r = make(); up(r); const t: Record<S, number> = { on: 5, off: 6 }; up(t); const q: R = t;\n"
+        "print(r.on, r.off, t.on, q.off, g.z, g.b); let k = \"\"; for (const n in t) { k += n; } print(k); }\n")
+    foreach(model none rc own)
+        file(REMOVE_RECURSE "${WORK_DIR}/cache")
+        run("${model}, first" "11 2 15 6 1 2|onoff|" -mm=${model} m.ts)
+        file(APPEND "${WORK_DIR}/m.ts" "// changed\n")
+        run("${model}, the importer changed" "11 2 15 6 1 2|onoff|" -mm=${model} m.ts)
+        file(APPEND "${WORK_DIR}/b.ts" "// changed\n")
+        run("${model}, the module changed" "11 2 15 6 1 2|onoff|" -mm=${model} m.ts)
     endforeach()
 elseif(CASE STREQUAL "direct")
     file(WRITE "${WORK_DIR}/c.ts" "print(\"c runs\");\nexport const z = 1;\n")

@@ -2880,6 +2880,21 @@ namespace mlirgen
                 return mlir::failure();
             }
 
+            // a `const` arrow's name in its body is the arrow that runs, not this variable (declareSelf)
+            if (namesOnlyItself(item, varClass, writtenType))
+            {
+                selfNamedArrows[item->initializer.operator->()] = {MLIRHelper::getName(item->name), writtenType};
+                auto declared = processDeclaration(item, valClassItem, initFunc, genContext, true);
+                selfNamedArrows.erase(item->initializer.operator->());
+                if (mlir::failed(declared))
+                {
+                    return mlir::failure();
+                }
+
+                narrowByInitializer(location, item, genContext);
+                return mlir::success();
+            }
+
             auto declareOnly = [&](mlir::Location, const GenContext &) {
                 return std::make_tuple(writtenType, mlir::Value(), TypeProvided::Yes);
             };
@@ -3550,6 +3565,34 @@ namespace mlirgen
         }
 
         return getTupleType(fields);
+    }
+
+    // Is it a `const` whose initializer is a function that names it in its body (declareSelf)? Not one the function is adapted to
+    // the type of (its own would be another function), and not under -mm=own, where the variable owns the closure
+    bool MLIRGenImpl::namesOnlyItself(VariableDeclaration item, VariableClass varClass, mlir::Type writtenType)
+    {
+        if (varClass.type != VariableType::Const || compileOptions.memoryModel == MemoryModelOwn
+            || !isa_and_nonnull<mlir_ts::HybridFunctionType>(writtenType)
+            || (item->initializer != SyntaxKind::ArrowFunction && item->initializer != SyntaxKind::FunctionExpression))
+        {
+            return false;
+        }
+
+        auto function = item->initializer.as<FunctionLikeDeclarationBase>();
+        if (function->asteriskToken || (function == SyntaxKind::FunctionExpression && function->name))
+        {
+            return false;
+        }
+
+        if (item->type
+            && (item->type != SyntaxKind::FunctionType || function->type
+                || item->type.as<FunctionTypeNode>()->parameters.size() != function->parameters.size()
+                || llvm::any_of(function->parameters, [](auto parameter) { return (bool)parameter->type || (bool)parameter->initializer; })))
+        {
+            return false;
+        }
+
+        return !selfMentionsOf(function, MLIRHelper::getName(item->name)).other;
     }
 
     // The type of a local's initializer that has a function reading the local (#1468), when its signature gives it
@@ -4705,6 +4748,10 @@ namespace mlirgen
             lowerLocalExpandoProperties(body.as<ts::Block>()->statements);
             // (an arrow read so is the local function it stands for first, #1871)
             forwardArrowsAsFunctions(body.as<ts::Block>()->statements);
+            if (compileOptions.memoryModel != MemoryModelOwn)
+            {
+                functionsReadAsValuesAsConsts(body.as<ts::Block>()->statements);
+            }
 
             auto &statements = body.as<ts::Block>()->statements;
 
@@ -5369,6 +5416,13 @@ namespace mlirgen
             //LLVM_DEBUG(dbgs() << "\n!! resolveIdentifierAsVariable: " << name << " type: " << value.second->getType() <<  " value: " << value.first;);
 
             auto valueRegion = value.first.getParentRegion();
+
+            // (what reads it is discovered again, when its type is known)
+            if (value.second->getProvisionalSelf() && genContext.passResult)
+            {
+                genContext.passResult->hasUnresolvedCall = true;
+                genContext.passResult->hasUnresolvedReturn = true;
+            }
 
             // a local of a function this one is not declared in - the caller a generic is instantiated
             // from - is no name here: the name is the module's (lexicalFuncOps, TSLANG_ISSUES 30)

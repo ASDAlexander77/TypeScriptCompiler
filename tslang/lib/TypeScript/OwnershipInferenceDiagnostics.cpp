@@ -347,6 +347,87 @@ namespace own_inference
         return varOp && fn.uninitializedLets.contains(varOp.getOperation());
     }
 
+    bool OwnershipInferencePass::readOfParamPlaceUntil(mlir::Value value, mlir_ts::VariableOp record, mlir::Operation *retain)
+    {
+        auto read = value.getDefiningOp<mlir_ts::LoadOp>();
+        if (!read || read->getBlock() != retain->getBlock() || !read->isBeforeInBlock(retain))
+        {
+            return false;
+        }
+
+        // the object the place is in, up to the parameter
+        mlir::Value place = read.getReference();
+        auto parts = 0;
+        for (;; ++parts)
+        {
+            auto propertyRefOp = place.getDefiningOp<mlir_ts::PropertyRefOp>();
+            auto elementRefOp = place.getDefiningOp<mlir_ts::ElementRefOp>();
+            if (!propertyRefOp && !elementRefOp)
+            {
+                break;
+            }
+
+            auto holder = rootOf(propertyRefOp ? propertyRefOp->getOperand(0) : elementRefOp->getOperand(0));
+            auto holderRead = holder.getDefiningOp<mlir_ts::LoadOp>();
+            place = holderRead ? holderRead.getReference() : holder;
+        }
+
+        auto varOp = place.getDefiningOp<mlir_ts::VariableOp>();
+        auto argument = varOp ? mlir::dyn_cast_or_null<mlir::BlockArgument>(varOp.getInitializer()) : mlir::BlockArgument();
+        auto isParam = place.getDefiningOp<mlir_ts::ParamOp>() ||
+                       (argument && argument.getOwner()->isEntryBlock() && !varOp.getCaptured().value_or(false));
+        if (parts == 0 || !isParam || borrowedParam(value) < 0)
+        {
+            return false;
+        }
+
+        // a local that keeps a read for the rest of the function, with a count of its own (the ts.Retain in front of the
+        // store, right before what the local held is released): what it gives back is that count, not the place's
+        auto holdsWithOwnCount = [&](mlir::Value slot) {
+            auto holder = slot.getDefiningOp<mlir_ts::VariableOp>();
+            return holder && !holder.getCaptured().value_or(false) && llvm::all_of(holder->getUsers(), [&](mlir::Operation *user) {
+                auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
+                if (!storeOp || storeOp.getReference() != slot)
+                {
+                    return mlir::isa<mlir_ts::ReleaseSlotOp, mlir_ts::LoadOp>(user);
+                }
+
+                auto *before = storeOp->getPrevNode();
+                before = mlir::isa_and_nonnull<mlir_ts::ReleaseSlotOp>(before) ? before->getPrevNode() : before;
+                auto count = mlir::dyn_cast_or_null<mlir_ts::RetainOp>(before);
+                return count && count->getOperand(0) == storeOp.getValue();
+            });
+        };
+        for (auto *between = read->getNextNode(); between && between != retain; between = between->getNextNode())
+        {
+            auto changes = false;
+            between->walk([&](mlir::Operation *inner) {
+                // (a field of the literal is given its value, after what it held - nothing yet - is released)
+                auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(inner);
+                auto releaseSlotOp = mlir::dyn_cast<mlir_ts::ReleaseSlotOp>(inner);
+                if (storeOp || releaseSlotOp)
+                {
+                    auto slot = storeOp ? storeOp.getReference() : releaseSlotOp.getSlot();
+                    auto refOp = slot.getDefiningOp<mlir_ts::PropertyRefOp>();
+                    changes |= !(refOp && refOp->getOperand(0) == record.getResult()) && !holdsWithOwnCount(slot);
+                    return;
+                }
+
+                changes |= isCall(inner) || !mlir::isa<mlir_ts::LoadOp, mlir_ts::PropertyRefOp, mlir_ts::ElementRefOp, mlir_ts::ConstantOp,
+                                                       mlir_ts::VariableOp, mlir_ts::CastOp, mlir_ts::NewOp, mlir_ts::NullOp,
+                                                       mlir_ts::UndefOp, mlir_ts::OptionalValueOp,
+                                                       mlir_ts::OptionalUndefOp, mlir_ts::DeconstructTupleOp, mlir_ts::RetainOp,
+                                                       mlir_ts::StringCopyOp>(inner);
+            });
+            if (changes)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     bool OwnershipInferencePass::countsLiteralOfParams(mlir::Operation *retain)
     {
         auto read = rootOf(retainedValue(retain)).getDefiningOp<mlir_ts::LoadOp>();
@@ -359,6 +440,8 @@ namespace own_inference
 
         // each field's value: stored once, by a store into the literal's field, of a parameter's value or a constant
         auto stores = 0;
+        auto paramItself = false;
+        auto partOfParam = false;
         for (auto *user : record->getUsers())
         {
             if (user == read.getOperation())
@@ -386,16 +469,22 @@ namespace own_inference
                 }
 
                 // (a field of a value tuple taken apart, `{ ...fields }` of a `Partial<T>`: a part of that tuple)
+                // (a string copied for this field alone: the record's count is of the string itself, and the copy goes -
+                // keepCountedOps)
                 auto value = storeOp.getValue();
+                if (auto copyOp = value.getDefiningOp<mlir_ts::StringCopyOp>(); copyOp && value.hasOneUse())
+                {
+                    value = copyOp->getOperand(0);
+                }
+
                 auto root = rootOf(value);
                 while (auto deconstructOp = root.getDefiningOp<mlir_ts::DeconstructTupleOp>())
                 {
                     root = rootOf(deconstructOp->getOperand(0));
                 }
 
-                // ...the parameter itself, read from its slot: not a value read out of it (`h.inner`, `a[0]`, a call's
-                // result that borrows it), whose store the fallback for a stored borrow counts already - the whole
-                // record's count would be a second one, never given back
+                // ...the parameter itself, read from its slot, or a value read out of it (`h.inner`, `a[0]`): the store of
+                // such a one takes no count of its own then (literalsCountedWhole). Not a call's result that borrows it
                 auto read = root.getDefiningOp<mlir_ts::LoadOp>();
                 auto slot = read ? read.getReference() : mlir::Value();
                 auto varOp = slot ? slot.getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
@@ -403,16 +492,29 @@ namespace own_inference
                                                                 : mlir::BlockArgument();
                 auto isParam = (slot && slot.getDefiningOp<mlir_ts::ParamOp>()) ||
                                (argument && argument.getOwner()->isEntryBlock() && !varOp.getCaptured().value_or(false));
-                if (ownsHeap(value) && !isConstantData(value) && (!isParam || borrowedParam(root) < 0))
+                if (ownsHeap(value) && !isConstantData(value))
                 {
-                    return false;
+                    if (isParam && borrowedParam(root) >= 0)
+                    {
+                        paramItself = true;
+                    }
+                    else if (readOfParamPlaceUntil(root, record, retain))
+                    {
+                        partOfParam = true;
+                    }
+                    else
+                    {
+                        return false;
+                    }
                 }
 
                 ++stores;
             }
         }
 
-        return stores > 0;
+        // (`{ ...p, whole: p }`: the callers give up an argument the literal keeps, so its count is there already - with a
+        // part of a parameter beside it, the record's count would be one too many)
+        return stores > 0 && !(paramItself && partOfParam);
     }
 
     void OwnershipInferencePass::reportSecondReference(mlir::Operation *op, mlir::Value value)
@@ -481,6 +583,8 @@ namespace own_inference
         // nothing is counted twice (own fallback returned records design)
         if (countsFallback && mlir::isa<mlir_ts::RetainOp>(op) && countsLiteralOfParams(op))
         {
+            fn.literalsCountedWhole.insert(
+                rootOf(retainedValue(op)).getDefiningOp<mlir_ts::LoadOp>().getReference().getDefiningOp());
             setAttrTracked(op, OWN_COUNTED_ATTR_NAME);
             if (!dryRun)
             {
