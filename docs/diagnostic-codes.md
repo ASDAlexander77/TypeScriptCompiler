@@ -909,3 +909,4 @@ In the text, `…` stands for the parts of the message made at compile time (nam
 | 20901 | error | '…' is marked @gpu and @npu, so a call does not say which runs it: mark it @kernel, and call gpuLaunch or npuLaunch | MLIRGenExpressions.cpp |
 | 20904 | error | a '…' can't be stored in …: its type came from a whole number. Declare it 'number' (e.g. `let s: number = 0`), or store a whole number | MLIRGenImpl.h |
 | 20905 | warning | a '…' is given for the parameter '…', an integer, so any fraction is dropped. Declare it 'number' (e.g. `…: number`) to keep it, or give a whole number | MLIRGenExpressions.cpp |
+| 20906 | error | an object literal can have only the fields of its type, and '…' is not a field of '…' | MLIRGenExpressions.cpp |

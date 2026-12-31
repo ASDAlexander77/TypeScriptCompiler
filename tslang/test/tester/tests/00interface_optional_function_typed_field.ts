@@ -77,7 +77,8 @@ function main() {
     assert(!isSet({}));
 
     // the bound value keeps the literal's `this`
-    assert(maybe({ v: 40, fn() { return this.v + 2; } }) == 42);
+    const withV = { v: 40, fn(): int { return this.v + 2; } };
+    assert(maybe(withV) == 42);
 
     // a class whose method fills the field, and one that lacks it
     assert(maybe(new WithFn(7)) == 7);

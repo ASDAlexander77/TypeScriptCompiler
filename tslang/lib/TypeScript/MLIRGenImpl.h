@@ -6990,6 +6990,10 @@ class MLIRGenImpl
                 }
 
                 LLVM_DEBUG(dbgs() << "\n!! variable receiverType " << type << "\n");
+                if (item->type && mlir::failed(checkKnownFields(initializer, type, genContext)))
+                {
+                    return {mlir::Type(), mlir::Value(), TypeProvided::No};
+                }
             }
 
             genContextWithTypeReceiver.destructuringPattern = destructuringPatternOf(item->name, initializer);
@@ -9369,6 +9373,7 @@ class MLIRGenImpl
         {
             // `m: Map<string, number> = new Map()`: a Map of what the parameter's type says (#2365)
             GenContext defaultGenContext(genContext);
+            EXIT_IF_FAILED(checkKnownFields(defaultExpr, dataType, genContext))
             // (...and of a literal, one chosen too, `o: T = { run: (a) => a + 1 }`: its arrow took an any, #2901)
             if (stripParentheses(defaultExpr) == SyntaxKind::NewExpression
                 || (yieldsExpression(defaultExpr, [](Expression yielded) { return yielded == SyntaxKind::ObjectLiteralExpression; })
@@ -17403,6 +17408,7 @@ class MLIRGenImpl
         }
 
         rightExprGenContext.receiverType = receiverType;
+        EXIT_IF_FAILED(checkKnownFields(rightExpression, receiverType, genContext))
 
         auto result2 = mlirGen(rightExpression, rightExprGenContext);
         EXIT_IF_FAILED_OR_NO_VALUE(result2)
@@ -22839,9 +22845,26 @@ class MLIRGenImpl
                                              SmallVector<mlir::Type> &receivers, ArrayRef<mlir::Type> constraints,
                                              const GenContext &genContext);
     mlir::Type constraintOfGenericParameter(mlir::Value funcResult, size_t index, const GenContext &genContext,
-                                            NodeArray<Expression> arguments = undefined, mlir::Type *plainType = nullptr);
+                                            NodeArray<Expression> arguments = undefined, mlir::Type *plainType = nullptr,
+                                            bool *isMapped = nullptr);
     void plainParameterReceivers(mlir::Value funcResult, NodeArray<Expression> arguments,
                                  SmallVector<mlir::Type> &receivers, const GenContext &genContext);
+
+    enum class HasField { Yes, No, Any, NoObject };
+    HasField fieldOfType(mlir::Type type, mlir::Attribute name, const GenContext &genContext, int depth = 0);
+    bool isEmptyObjectType(mlir::Type type);
+    bool isMadeOfGenericClass(mlir::Type constructorType);
+    bool checkKnownFieldsNow(mlir::Location location, const GenContext &genContext);
+    mlir::LogicalResult checkKnownFields(Expression expression, mlir::Type type, const GenContext &genContext);
+    mlir::LogicalResult checkKnownFieldsOfLiteral(ObjectLiteralExpression objectLiteral, mlir::Type type, const GenContext &genContext);
+    mlir::LogicalResult checkKnownFieldsOfReturns(FunctionLikeDeclarationBase functionAST, const GenContext &genContext);
+
+    // the literals given for a parameter of a mapped type over a type parameter (`o: { [K in keyof T]?: string }`), by the
+    // value made of each: what the type is is known where the call is made (mlirGenCallFunction)
+    llvm::DenseMap<mlir::Value, Expression> literalsGivenToMapped;
+
+    // the arguments of a `new C(...)` with no type arguments written: where C is generic they are what its own are inferred from
+    llvm::DenseSet<const void *> givenToNewWithoutTypes;
     void constraintArgumentReceivers(mlir::Value funcResult, NodeArray<Expression> arguments,
                                      SmallVector<mlir::Type> &receivers, const GenContext &genContext);
 
@@ -23419,6 +23442,16 @@ class MLIRGenImpl
         if (mlir::failed(warnGivenToIntegers(location, funcRefValue, calledFuncType.getInputs(), operands)))
         {
             return mlir::failure();
+        }
+
+        for (size_t index = 0; !literalsGivenToMapped.empty() && index < operands.size() && index < calledFuncType.getNumInputs(); index++)
+        {
+            auto literal = literalsGivenToMapped.find(operands[index]);
+            if (literal != literalsGivenToMapped.end()
+                && mlir::failed(checkKnownFields(literal->second, calledFuncType.getInput(index), genContext)))
+            {
+                return mlir::failure();
+            }
         }
 
         if (mlir::failed(mlirGenPrepareCallOperands(location, operands, calledFuncType.getInputs(), calledFuncType.isVarArg(),
@@ -24839,6 +24872,27 @@ class MLIRGenImpl
 
         for (auto it = arguments.begin(); it != arguments.end(); ++it)
         {
+            // (those of a call whose type parameters are inferred: where its receivers are found, mlirGenCallExpressionBody)
+            if (!noReceiverTypesForGenericCall)
+            {
+                auto index = static_cast<size_t>(std::distance(arguments.begin(), it));
+                auto given = index < argumentReceivers.size() ? argumentReceivers[index] : mlir::Type();
+                auto rest = operandsProcessingInfo.isVarArg();
+                for (auto argument = it; argument != arguments.end(); ++argument)
+                {
+                    if (givenToNewWithoutTypes.contains((*argument).operator->()) && isMadeOfGenericClass(funcType))
+                    {
+                        break;
+                    }
+
+                    EXIT_IF_FAILED(checkKnownFields(*argument, given ? given : operandsProcessingInfo.getReceiverType(), genContext))
+                    if (!rest || *argument == SyntaxKind::SpreadElement)
+                    {
+                        break;
+                    }
+                }
+            }
+
             if (operandsProcessingInfo.isVarArg())
             {
                 auto proccessedArgs = std::distance(arguments.begin(), it);
@@ -39267,6 +39321,25 @@ class MLIRGenImpl
     // generated within it (its lambdas and nested generics, which redeclare what they capture), see
     // no local of any other function (resolveIdentifierAsVariable).
     bool isolateGeneratedBodies = false;
+
+    // A generic made while one field's copy of a `for...in` body is generated is no part of that body, unless declared in it:
+    // its object literals and arrows are named as anywhere else. Named for the key, the type of what `Map<string, int>`'s
+    // `values()` gives was one where the class was made and another where it was used (#2924)
+    struct NoFieldCopyScope
+    {
+        NoFieldCopyScope(MLIRGenImpl &owner, bool isolated)
+            : copyName(MLIRHelper::anonymousNameCopy), inCopy(owner.inForInFieldCopy)
+        {
+            if (isolated)
+            {
+                MLIRHelper::anonymousNameCopy.clear();
+                owner.inForInFieldCopy = false;
+            }
+        }
+
+        MLIRValueGuard<std::string> copyName;
+        MLIRValueGuard<bool> inCopy;
+    };
     SmallVector<mlir_ts::FuncOp> lexicalFuncOps;
 
     // Generic instantiations nested in one another: `interface I<T> { n: I<T[]> }` makes I<Foo>, I<Foo[]>,

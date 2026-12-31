@@ -1,5 +1,10 @@
 # What's new
 
+- An object literal with a field its type has not is an error at that field, as in TypeScript: `f({ a: "x", c: "typo" })` of `f(o: { a?: string; b?: string })`
+  dropped `c`, and a mistyped name with it. It is said where a type is written for the literal: a variable, a parameter, a function's result, an
+  assignment, `satisfies`; not after `as`, for a spread `...{ c: 1 }`, or where the type is found from the literal (#2921).
+- `Map<string, int>`, or another generic class, first used by a function called from a `for (const k in v)` over a type parameter compiles: it was "'ts.Call' op
+  result type mismatch" inside the class (#2924).
 - An assignment to `[o.x, o.y]` calls no getter of what it only writes, and those it reads once each: `[o.x, o.y] = [o.y, o.x]` called each getter
   three times (#2920).
 - A `const`, `let` or caught error of an inner block hides the function, class, enum or namespace of its name, and only in its block:

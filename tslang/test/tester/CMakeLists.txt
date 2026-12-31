@@ -8452,6 +8452,24 @@ add_test(NAME test-compile-integer-literal-truncation-quiet
 set_tests_properties(test-compile-integer-literal-truncation-quiet
                      PROPERTIES FAIL_REGULAR_EXPRESSION "warning:|error:|Stack dump|Assertion failed")
 
+# An object literal with a field its type has not: an error at the field (#2921; it was dropped). What takes one: 00literal_fields_accepted.ts
+foreach(unknown_field "declared|2:22:.*'z' is not a field" "argument|2:19:.*'c' is not a field" "mapped|3:19:.*'c' is not a field"
+                      "mapped_over_parameter|2:35:.*'c' is not a field" "plain_of_generic|3:20:.*'z' is not a field" "nested|2:67:.*'z' is not a field"
+                      "interface_base|3:28:.*'z' is not a field of 'J'" "tagged_union|2:33:.*'y' is not a field" "returned|2:59:.*'z' is not a field"
+                      "assigned|3:13:.*'z' is not a field" "pushed|3:16:.*'z' is not a field" "constructed|3:21:.*'z' is not a field"
+                      "satisfied|2:19:.*'z' is not a field" "defaulted|2:27:.*'z' is not a field")
+    string(REPLACE "|" ";" unknown_field_parts "${unknown_field}")
+    list(GET unknown_field_parts 0 unknown_field_name)
+    list(GET unknown_field_parts 1 unknown_field_says)
+    add_test(NAME test-compile-unknown-field-${unknown_field_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=none
+                     "${PROJECT_SOURCE_DIR}/test/tester/unknown-field/${unknown_field_name}.ts"
+                     -o "${CMAKE_CURRENT_BINARY_DIR}/unknown-field-${unknown_field_name}.obj")
+    set_tests_properties(test-compile-unknown-field-${unknown_field_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "${unknown_field_name}\\.ts:${unknown_field_says}"
+                                    FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+endforeach()
+
 # A type predicate whose constraint fails (the DefaultLib's `__is<V extends T, T>` / `__is_any`)
 # folds to `false` without a warning; a real constraint violation warns once, not also from the
 # inference pass ("Type 1 ..." beside "Type s32 ...").
@@ -14238,7 +14256,7 @@ foreach(mm gc rc own none)
 endforeach()
 # an object given for an interface with an optional union member (#2832), and one with a default named by a generic (#2831),
 # and a generic class used above a class its body names (#2837)
-foreach(round_test 00tree_changed_in_place 00taken_and_returned 00returned_two_ways_out 00class_default_in_prototype 00list_head_taken 00local_into_literal 00tree_optional_fields 00moved_in_some_arms 00list_step 00function_makes_node 00object_chain_in_array 00swap_through_local 00moved_then_on_some_paths 00object_list_walked 00object_list_by_literal 00object_tree_by_insert 00union_chosen_literal 00text_swapped 00interface_optional_union_given_object 00interface_default_in_generic 00generic_names_later_class 00function_declares_and_reads_later 00any_narrowed_twice 00union_text_or_other 00element_written_by_call 00await_in_branches 00literal_beside_numbers 00integer_list_given_on 00typeof_in_const 00getters_called 00nothing_on_the_right 00undefined_fields_are_keys 00reference_names_later_class 00generic_beside_generic_default 00interface_function_undefined 00getter_made_unread)
+foreach(round_test 00tree_changed_in_place 00taken_and_returned 00returned_two_ways_out 00class_default_in_prototype 00list_head_taken 00local_into_literal 00tree_optional_fields 00moved_in_some_arms 00list_step 00function_makes_node 00object_chain_in_array 00swap_through_local 00moved_then_on_some_paths 00object_list_walked 00object_list_by_literal 00object_tree_by_insert 00union_chosen_literal 00text_swapped 00interface_optional_union_given_object 00interface_default_in_generic 00generic_names_later_class 00function_declares_and_reads_later 00any_narrowed_twice 00union_text_or_other 00element_written_by_call 00await_in_branches 00literal_beside_numbers 00integer_list_given_on 00typeof_in_const 00getters_called 00nothing_on_the_right 00undefined_fields_are_keys 00reference_names_later_class 00generic_beside_generic_default 00interface_function_undefined 00getter_made_unread 00literal_fields_accepted)
 foreach(mm gc rc own none)
     tslang_add_test(NAME test-jit-${round_test}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${round_test}.ts")
     tslang_add_test(NAME test-compile-${round_test}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${round_test}.ts")
@@ -14252,7 +14270,7 @@ foreach(mm gc rc none own)
     tslang_add_test(NAME test-compile-${round_test}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${round_test}.ts")
 endforeach()
 endforeach()
-foreach(round_test 00swap_of_getters 00names_of_blocks 00using_of_call 00interface_table_generic 00same_text_twice 00getter_narrowed_once 00any_cast_to_function 00number_storage_chosen 00integer_parameter_given 00field_list_of_numbers 00field_list_kept_integers 00list_assigned_unwritten_result 00object_of_integers_replaced 00chosen_function_members 00chosen_literals 00chosen_literals_object_type 00narrowed_in_closure 00texts_and_kinds_widened 00element_written_by_replacing_call)
+foreach(round_test 00swap_of_getters 00names_of_blocks 00using_of_call 00interface_table_generic 00same_text_twice 00getter_narrowed_once 00any_cast_to_function 00number_storage_chosen 00integer_parameter_given 00field_list_of_numbers 00field_list_kept_integers 00list_assigned_unwritten_result 00object_of_integers_replaced 00chosen_function_members 00chosen_literals 00chosen_literals_object_type 00narrowed_in_closure 00texts_and_kinds_widened 00element_written_by_replacing_call 00generic_first_in_for_in)
 foreach(mm gc rc none)
     tslang_add_test(NAME test-jit-${round_test}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${round_test}.ts")
     tslang_add_test(NAME test-compile-${round_test}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${round_test}.ts")

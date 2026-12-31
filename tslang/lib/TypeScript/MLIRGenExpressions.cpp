@@ -162,6 +162,11 @@ namespace mlirgen
                     innerGenContext.receiverFuncType = satisfiedType;
                 }
             }
+            else if (yieldsExpression(inner, [](Expression yielded) {
+                         return yielded == SyntaxKind::ObjectLiteralExpression || yielded == SyntaxKind::ArrayLiteralExpression; }))
+            {
+                EXIT_IF_FAILED(checkKnownFields(inner, getType(satisfiesAST->type, genContext), genContext))
+            }
 
             return mlirGen(satisfiesAST->expression, innerGenContext);
         }
@@ -9697,6 +9702,7 @@ namespace mlirgen
 
         SmallVector<mlir::Type> argumentReceivers;
         SmallVector<mlir::Type> constraintReceivers;
+        SmallVector<size_t> mappedArguments;
         if (noReceiverTypesForGenericCall)
         {
             // (an object literal finds the call it is given to from it: collectFieldsNumberAtUse)
@@ -9728,6 +9734,18 @@ namespace mlirgen
                                                 constraintReceivers, genContext);
             functionArgumentsTypeLiterals(funcResult, callExpression->arguments, argumentReceivers, genContext);
             plainParameterReceivers(funcResult, callExpression->arguments, argumentReceivers, genContext);
+            // (a parameter whose type a type parameter is inferred from takes any field)
+            for (auto [index, argument] : enumerate(callExpression->arguments))
+            {
+                mlir::Type plainType;
+                auto isMapped = false;
+                constraintOfGenericParameter(funcResult, index, genContext, callExpression->arguments, &plainType, &isMapped);
+                EXIT_IF_FAILED(checkKnownFields(argument, plainType, genContext))
+                if (isMapped)
+                {
+                    mappedArguments.push_back(index);
+                }
+            }
         }
 
         // `fs.push(() => i)`, `fs.unshift(...)` of a `(() => number)[]`: a function written as the item takes its
@@ -9821,6 +9839,18 @@ namespace mlirgen
                                          noReceiverTypesForGenericCall, argumentReceivers, constraintReceivers)))
         {
             return mlir::failure();
+        }
+
+        auto outerLiteralsGivenToMapped = std::move(literalsGivenToMapped);
+        literalsGivenToMapped.clear();
+        auto restoreLiteralsGivenToMapped =
+            llvm::make_scope_exit([&]() { literalsGivenToMapped = std::move(outerLiteralsGivenToMapped); });
+        for (auto index : mappedArguments)
+        {
+            if (operands.size() == callExpression->arguments.size() && operands[index])
+            {
+                literalsGivenToMapped[operands[index]] = callExpression->arguments[index];
+            }
         }
 
         // `xs.fill(v)` changes xs: a number given to a list of integers is stored as one, as an assignment of an element
@@ -10060,7 +10090,7 @@ namespace mlirgen
     // n: number }>(m: M)`), or no type: `index` is the parameter's place among the declared ones. One that names another
     // type parameter (`M extends { c: (x: T) => void }`) has the type the call's other `arguments` give it (#1515).
     mlir::Type MLIRGenImpl::constraintOfGenericParameter(mlir::Value funcResult, size_t index, const GenContext &genContext,
-                                                         NodeArray<Expression> arguments, mlir::Type *plainType)
+                                                         NodeArray<Expression> arguments, mlir::Type *plainType, bool *isMapped)
     {
         // a function, or a method of a class
         StringRef funcName;
@@ -10098,6 +10128,11 @@ namespace mlirgen
                                      : mlir_ts::NamedGenericType();
         if (!genericType)
         {
+            if (isMapped)
+            {
+                *isMapped = paramType && isa<mlir_ts::MappedType>(mth.stripOptionalType(paramType));
+            }
+
             // no type parameter in it (plainParameterReceivers)
             if (plainType)
             {
@@ -10246,6 +10281,418 @@ namespace mlirgen
                 }
             }
         }
+    }
+
+    // `{ b: 1 }` for `{ a?: number }`: an object literal has only the fields of the type it is given to, as TypeScript has it
+    // (TS2353): the field was dropped, and a mistyped name lost with it (#2921). A literal only, and where a type is written for
+    // it: not what is asserted (`as`), not what a function returns whose result is not written, nor what a type parameter
+    // is inferred from.
+
+    // `{}`, `object`: any object
+    bool MLIRGenImpl::isEmptyObjectType(mlir::Type type)
+    {
+        if (auto tupleType = dyn_cast<mlir_ts::TupleType>(type))
+        {
+            return tupleType.getFields().empty();
+        }
+
+        if (auto constTupleType = dyn_cast<mlir_ts::ConstTupleType>(type))
+        {
+            return constTupleType.getFields().empty();
+        }
+
+        return false;
+    }
+
+    // the constructor of a generic class's instance
+    bool MLIRGenImpl::isMadeOfGenericClass(mlir::Type constructorType)
+    {
+        auto parameters = constructorType ? mth.getParamsFromFuncRef(constructorType) : mlir::ArrayRef<mlir::Type>();
+        auto classType = parameters.empty() ? mlir_ts::ClassType() : dyn_cast_or_null<mlir_ts::ClassType>(parameters.front());
+        auto info = classType ? getClassInfoByFullName(classType.getName().getValue()) : ClassInfo::TypePtr();
+        return info && !info->typeParamsWithArgs.empty();
+    }
+
+    // whether an object of the type may have the field. Any: the type takes every name, or it is not known what it takes;
+    // NoObject: no object literal is of the type (`string` of `P | string`)
+    MLIRGenImpl::HasField MLIRGenImpl::fieldOfType(mlir::Type typeIn, mlir::Attribute name, const GenContext &genContext, int depth)
+    {
+        if (!typeIn || depth > 16)
+        {
+            return HasField::Any;
+        }
+
+        auto type = objectTypesAsTuples(mth.stripOptionalType(MLIRTypeHelper::stripValueType(typeIn)));
+        if (mth.isGenericType(type) || isEmptyObjectType(type))
+        {
+            return HasField::Any;
+        }
+
+        auto ofFields = [&](ArrayRef<mlir_ts::FieldInfo> fields) {
+            for (auto &field : fields)
+            {
+                if (!field.id)
+                {
+                    // (`[number, string]`)
+                    return HasField::NoObject;
+                }
+
+                if (field.id == name)
+                {
+                    return HasField::Yes;
+                }
+            }
+
+            return HasField::No;
+        };
+        if (auto tupleType = dyn_cast<mlir_ts::TupleType>(type))
+        {
+            return ofFields(tupleType.getFields());
+        }
+
+        if (auto constTupleType = dyn_cast<mlir_ts::ConstTupleType>(type))
+        {
+            return ofFields(constTupleType.getFields());
+        }
+
+        auto nameAttr = dyn_cast_or_null<mlir::StringAttr>(name);
+        auto isNamed = [&](auto &member) { return nameAttr && nameAttr.getValue() == member.name; };
+        if (auto interfaceType = dyn_cast<mlir_ts::InterfaceType>(type))
+        {
+            auto info = getInterfaceInfoByFullName(interfaceType.getName().getValue());
+            if (!info || !info->indexes.empty()
+                || (info->fields.empty() && info->methods.empty() && info->accessors.empty() && info->extends.empty()))
+            {
+                return HasField::Any;
+            }
+
+            if (info->getFieldIndex(name) >= 0 || llvm::any_of(info->methods, isNamed) || llvm::any_of(info->accessors, isNamed))
+            {
+                return HasField::Yes;
+            }
+
+            auto ownMembers = !info->fields.empty() || !info->methods.empty() || !info->accessors.empty();
+            for (auto &extent : info->extends)
+            {
+                auto inherited = fieldOfType(std::get<1>(extent)->interfaceType, name, genContext, depth + 1);
+                // (`interface E extends Empty { a: number }`)
+                auto &base = std::get<1>(extent);
+                auto isEmptyBase = base->fields.empty() && base->methods.empty() && base->accessors.empty()
+                    && base->extends.empty() && base->indexes.empty();
+                if (inherited == HasField::Yes || (inherited == HasField::Any && !(ownMembers && isEmptyBase)))
+                {
+                    return inherited;
+                }
+            }
+
+            return HasField::No;
+        }
+
+        if (auto classType = dyn_cast<mlir_ts::ClassType>(type))
+        {
+            auto info = getClassInfoByFullName(classType.getName().getValue());
+            if (!info || !info->indexes.empty() || dictionaryClassInfoOf(type, genContext)
+                || (info->methods.empty() && info->accessors.empty() && info->baseClasses.empty()))
+            {
+                return HasField::Any;
+            }
+
+            auto storageType = dyn_cast<mlir_ts::ClassStorageType>(classType.getStorageType());
+            if (!storageType || storageType.size() == 0 || storageType.getIndex(name) >= 0
+                || llvm::any_of(info->methods, isNamed) || llvm::any_of(info->accessors, isNamed))
+            {
+                return storageType && storageType.size() > 0 ? HasField::Yes : HasField::Any;
+            }
+
+            for (auto &base : info->baseClasses)
+            {
+                auto inherited = fieldOfType(base->classType, name, genContext, depth + 1);
+                if (inherited == HasField::Yes || inherited == HasField::Any)
+                {
+                    return inherited;
+                }
+            }
+
+            return HasField::No;
+        }
+
+        if (auto unionType = dyn_cast<mlir_ts::UnionType>(type))
+        {
+            auto result = HasField::NoObject;
+            for (auto member : unionType.getTypes())
+            {
+                auto ofMember = fieldOfType(member, name, genContext, depth + 1);
+                if (ofMember == HasField::Any || ofMember == HasField::Yes)
+                {
+                    return ofMember;
+                }
+
+                result = ofMember == HasField::No ? ofMember : result;
+            }
+
+            return result;
+        }
+
+        if (isa<mlir_ts::NullType, mlir_ts::UndefinedType, mlir_ts::NumberType, mlir_ts::StringType, mlir_ts::BooleanType, mlir_ts::LiteralType,
+                mlir_ts::BigIntType, mlir_ts::CharType, mlir_ts::ArrayType, mlir_ts::ConstArrayType, mlir_ts::NeverType, mlir_ts::VoidType,
+                mlir::IntegerType, mlir::FloatType, mlir::IndexType>(type)
+            || mth.isAnyFunctionType(type))
+        {
+            return HasField::NoObject;
+        }
+
+        return HasField::Any;
+    }
+
+    // (said once, where the code is made; and not of what the compiler writes itself)
+    bool MLIRGenImpl::checkKnownFieldsNow(mlir::Location location, const GenContext &genContext)
+    {
+        return !genContext.dummyRun && !genContext.allowPartialResolve && !isInHelperSource(location, genContext);
+    }
+
+    mlir::LogicalResult MLIRGenImpl::checkKnownFieldsOfLiteral(ObjectLiteralExpression objectLiteral, mlir::Type type, const GenContext &genContext)
+    {
+        auto fieldName = [&](Node name) -> mlir::Attribute {
+            if (name == SyntaxKind::ComputedPropertyName)
+            {
+                auto expression = name.as<ComputedPropertyName>()->expression;
+                return expression == SyntaxKind::StringLiteral ? TupleFieldName(expression, genContext) : mlir::Attribute();
+            }
+
+            return name == SyntaxKind::Identifier || name == SyntaxKind::StringLiteral || name == SyntaxKind::NumericLiteral
+                       ? TupleFieldName(name, genContext) : mlir::Attribute();
+        };
+
+        // (the object a generator is, which the compiler writes: `.step`)
+        for (auto item : objectLiteral->properties)
+        {
+            if (item == SyntaxKind::PropertyAssignment && item.as<PropertyAssignment>()->name == SyntaxKind::Identifier
+                && StringRef(MLIRHelper::getName(item.as<PropertyAssignment>()->name.as<Identifier>())).starts_with("."))
+            {
+                return mlir::success();
+            }
+        }
+
+        // the member of a union its literal fields name (`{ kind: "a", ... }`), or else any that may have the field
+        if (auto unionType = dyn_cast<mlir_ts::UnionType>(objectTypesAsTuples(type)))
+        {
+            if (auto member = unionMemberNamedByLiteral(unionType, objectLiteral, genContext))
+            {
+                auto isNamed = llvm::any_of(objectLiteral->properties, [&](ObjectLiteralElementLike item) {
+                    auto name = item == SyntaxKind::PropertyAssignment ? fieldName(item.as<PropertyAssignment>()->name) : mlir::Attribute();
+                    auto memberField = name ? getTypeByFieldNameFromReceiverType(name, member) : mlir::Type();
+                    return memberField && isLiteralOrUnionOfThem(mth.stripOptionalType(memberField));
+                });
+                type = isNamed ? member : type;
+            }
+        }
+
+        for (auto item : objectLiteral->properties)
+        {
+            Node name = item == SyntaxKind::PropertyAssignment ? item.as<PropertyAssignment>()->name.as<Node>()
+                        : item == SyntaxKind::ShorthandPropertyAssignment ? item.as<ShorthandPropertyAssignment>()->name.as<Node>()
+                        : item == SyntaxKind::MethodDeclaration ? item.as<MethodDeclaration>()->name.as<Node>()
+                        : item == SyntaxKind::GetAccessor ? item.as<GetAccessorDeclaration>()->name.as<Node>()
+                        : item == SyntaxKind::SetAccessor ? item.as<SetAccessorDeclaration>()->name.as<Node>()
+                                                           : Node();
+            auto id = name ? fieldName(name) : mlir::Attribute();
+            if (!id)
+            {
+                continue;
+            }
+
+            if (fieldOfType(type, id, genContext) == HasField::No)
+            {
+                auto nameAttr = dyn_cast<mlir::StringAttr>(id);
+                if (nameAttr && nameAttr.getValue() == "__proto__")
+                {
+                    continue;
+                }
+
+                auto diag = emitError(loc(name)) << TSLANG_CODE(20906) << "an object literal can have only the fields of its type, and '";
+                if (nameAttr)
+                {
+                    diag << nameAttr.getValue();
+                }
+                else
+                {
+                    diag << id;
+                }
+
+                diag << "' is not a field of '" << to_print(type) << "'";
+                return mlir::failure();
+            }
+
+            if (item == SyntaxKind::PropertyAssignment)
+            {
+                auto valueType = getTypeByFieldNameFromReceiverType(id, objectTypesAsTuples(mth.stripOptionalType(type)));
+                if (!valueType && isa<mlir_ts::ClassType>(mth.stripOptionalType(type)))
+                {
+                    valueType = dictionaryValueTypeOf(type, genContext);
+                }
+
+                EXIT_IF_FAILED(checkKnownFields(item.as<PropertyAssignment>()->initializer, valueType, genContext))
+            }
+        }
+
+        return mlir::success();
+    }
+
+    // of every literal the expression may give, and those in them
+    mlir::LogicalResult MLIRGenImpl::checkKnownFields(Expression expression, mlir::Type typeIn, const GenContext &genContext)
+    {
+        if (!typeIn || !expression)
+        {
+            return mlir::success();
+        }
+
+        expression = stripParentheses(expression);
+        if (expression == SyntaxKind::ConditionalExpression)
+        {
+            auto conditional = expression.as<ConditionalExpression>();
+            EXIT_IF_FAILED(checkKnownFields(conditional->whenTrue, typeIn, genContext))
+            return checkKnownFields(conditional->whenFalse, typeIn, genContext);
+        }
+
+        if (expression == SyntaxKind::BinaryExpression)
+        {
+            auto binary = expression.as<BinaryExpression>();
+            switch ((SyntaxKind)binary->operatorToken)
+            {
+            case SyntaxKind::QuestionQuestionToken:
+            case SyntaxKind::BarBarToken:
+                EXIT_IF_FAILED(checkKnownFields(binary->left, typeIn, genContext))
+                return checkKnownFields(binary->right, typeIn, genContext);
+            case SyntaxKind::AmpersandAmpersandToken:
+            case SyntaxKind::CommaToken:
+                return checkKnownFields(binary->right, typeIn, genContext);
+            default:
+                return mlir::success();
+            }
+        }
+
+        if ((expression != SyntaxKind::ObjectLiteralExpression && expression != SyntaxKind::ArrayLiteralExpression)
+            || !checkKnownFieldsNow(loc(expression), genContext))
+        {
+            return mlir::success();
+        }
+
+        auto type = mth.stripOptionalType(typeIn);
+        if (mth.isGenericType(type))
+        {
+            return mlir::success();
+        }
+
+        if (expression == SyntaxKind::ObjectLiteralExpression)
+        {
+            return checkKnownFieldsOfLiteral(expression.as<ObjectLiteralExpression>(), type, genContext);
+        }
+
+        // the one list of a union (`P | P[]`)
+        if (auto unionType = dyn_cast<mlir_ts::UnionType>(type))
+        {
+            mlir::Type only;
+            for (auto member : unionType.getTypes())
+            {
+                if (isa<mlir_ts::ArrayType, mlir_ts::TupleType>(member))
+                {
+                    if (only)
+                    {
+                        return mlir::success();
+                    }
+
+                    only = member;
+                }
+            }
+
+            type = only;
+        }
+
+        auto arrayType = dyn_cast_or_null<mlir_ts::ArrayType>(type);
+        auto tupleType = dyn_cast_or_null<mlir_ts::TupleType>(type);
+        for (auto [index, element] : enumerate(expression.as<ArrayLiteralExpression>()->elements))
+        {
+            if (element == SyntaxKind::SpreadElement)
+            {
+                if (tupleType)
+                {
+                    break;
+                }
+
+                continue;
+            }
+
+            auto elementType = arrayType ? arrayType.getElementType()
+                : tupleType && index < tupleType.size() && !tupleType.getFieldInfo(index).id && !tupleType.getFieldInfo(index).isRest
+                    ? tupleType.getFieldInfo(index).type : mlir::Type();
+            EXIT_IF_FAILED(checkKnownFields(element, elementType, genContext))
+        }
+
+        return mlir::success();
+    }
+
+    // what a function with a written result returns, or yields: `Promise<T>` of an async one is its T
+    mlir::LogicalResult MLIRGenImpl::checkKnownFieldsOfReturns(FunctionLikeDeclarationBase functionAST, const GenContext &genContext)
+    {
+        if (!functionAST->type || !functionAST->body || !checkKnownFieldsNow(loc(functionAST), genContext))
+        {
+            return mlir::success();
+        }
+
+        TypeNode typeNode = functionAST->type;
+        auto isGenerator = !!functionAST->asteriskToken;
+        if (isGenerator || hasModifier(functionAST, SyntaxKind::AsyncKeyword))
+        {
+            if (typeNode != SyntaxKind::TypeReference || typeNode.as<TypeReferenceNode>()->typeArguments.size() == 0)
+            {
+                return mlir::success();
+            }
+
+            typeNode = typeNode.as<TypeReferenceNode>()->typeArguments[0];
+        }
+
+        SmallVector<Expression> given;
+        if (functionAST->body != SyntaxKind::Block)
+        {
+            given.push_back(functionAST->body.as<Expression>());
+        }
+        else if (isGenerator)
+        {
+            FilterVisitorSkipFuncsAST<YieldExpression> yields(SyntaxKind::YieldExpression, [&](auto yielded) {
+                if (yielded->expression && !yielded->asteriskToken)
+                {
+                    given.push_back(yielded->expression);
+                }
+            });
+            yields.visit(functionAST->body);
+        }
+        else
+        {
+            FilterVisitorSkipFuncsAST<ReturnStatement> returns(SyntaxKind::ReturnStatement, [&](auto returned) {
+                if (returned->expression)
+                {
+                    given.push_back(returned->expression);
+                }
+            });
+            returns.visit(functionAST->body);
+        }
+
+        llvm::erase_if(given, [&](Expression expression) {
+            return !yieldsExpression(expression, [](Expression yielded) {
+                return yielded == SyntaxKind::ObjectLiteralExpression || yielded == SyntaxKind::ArrayLiteralExpression; });
+        });
+        if (given.empty())
+        {
+            return mlir::success();
+        }
+
+        auto type = getType(typeNode, genContext);
+        for (auto expression : given)
+        {
+            EXIT_IF_FAILED(checkKnownFields(expression, type, genContext))
+        }
+
+        return mlir::success();
     }
 
     // A parameter of a generic function whose type names no type parameter (`options: Options`): a literal is made for that
@@ -10923,6 +11370,13 @@ namespace mlirgen
     {
         llvm::SaveAndRestore<bool> notLiteralElements(castsLiteralElements, false);
         auto location = loc(newExpression);
+        if (newExpression->typeArguments.size() == 0)
+        {
+            for (auto argument : newExpression->arguments)
+            {
+                givenToNewWithoutTypes.insert(argument.operator->());
+            }
+        }
 
         // 3 cases, name, index access, method call
         mlir::Type type;

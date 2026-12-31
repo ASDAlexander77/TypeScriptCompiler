@@ -3553,6 +3553,11 @@ namespace mlirgen
         FunctionLikeDeclarationBase functionLikeDeclarationBaseAST, const GenContext &genContext)
     {
         auto location = loc(functionLikeDeclarationBaseAST);
+        if (mlir::failed(checkKnownFieldsOfReturns(functionLikeDeclarationBaseAST, genContext)))
+        {
+            return {mlir::failure(), mlir_ts::FuncOp(), "", false};
+        }
+
         auto wrapperDecl = buildGeneratorWrapperDeclaration(functionLikeDeclarationBaseAST, location, &genContext);
         return mlirGenFunctionLikeDeclaration(wrapperDecl, genContext);
     }
@@ -5289,6 +5294,10 @@ namespace mlirgen
             }
 
             markNewTargets(functionLikeDeclarationBaseAST);
+            if (failed(checkKnownFieldsOfReturns(functionLikeDeclarationBaseAST, funcGenContext)))
+            {
+                return mlir::failure();
+            }
 
             // we need it to skip lexical block
             functionLikeDeclarationBaseAST->body->parent = functionLikeDeclarationBaseAST->body;

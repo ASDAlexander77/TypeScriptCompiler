@@ -16,7 +16,8 @@ function main() {
     assert(o.a == 10)
     assert(o.b == "asd")
 
-    o = { s: "xxx", a: 20, b: "sss", c: "ddd" };
+    const wider = { s: "xxx", a: 20, b: "sss", c: "ddd" };
+    o = wider;
 
     assert(o.a == 20)
     assert(o.b == "sss")
