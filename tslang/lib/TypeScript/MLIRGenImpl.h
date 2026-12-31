@@ -10424,6 +10424,7 @@ class MLIRGenImpl
     void markTested(Expression expr, TestedAs as = TestedAs::Any);
     bool runsCode(Node node);
     void markTestedCondition(Expression condition);
+    bool checksReads();
     void markElementAsked(Expression expr);
     ValueOrLogicalResult mlirGenElementRead(ElementAccessExpression elementAccessExpression, mlir::Value object, mlir::Value index,
                                             const GenContext &genContext);

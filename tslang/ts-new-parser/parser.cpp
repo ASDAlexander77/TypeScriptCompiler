@@ -420,6 +420,7 @@ struct Parser
             parseDiagnostics.push_back(createDetachedDiagnostic(fileName, sourceText, pos, end, diagnostic));
         };
         processPragmasIntoFields(sourceFile, reportPragmaDiagnostic);
+        reportCheckReadsValues(sourceFile);
 
         copy(sourceFile->commentDirectives, scanner.getCommentDirectives());
         sourceFile->nodeCount = nodeCount;
@@ -8906,6 +8907,31 @@ struct Parser
         }
     }
 
+    // `// @check-reads flase` would otherwise leave the file as nobody asked for
+    auto reportCheckReadsValues(SourceFile context) -> void
+    {
+        auto pragma = context->pragmas.find(S("check-reads"));
+        if (pragma == context->pragmas.end())
+        {
+            return;
+        }
+
+        for (auto &_args : pragma->second)
+        {
+            auto option = _args.find(S("option"));
+            if (option == _args.end() || option->second._arg.value == S("true") || option->second._arg.value == S("false"))
+            {
+                continue;
+            }
+
+            auto range = option->second.range;
+            auto start = range->pos.pos;
+            parseDiagnostics.push_back(createDetachedDiagnostic(
+                fileName, sourceText, start, range->_end - start,
+                DiagnosticMessage(Diagnostics::Argument_for_0_option_must_be_Colon_1), string(S("@check-reads")), string(S("true, false"))));
+        }
+    }
+
     /*@internal*/
     auto processPragmasIntoFields(SourceFile context, PragmaDiagnosticReporter reportDiagnostic) -> void
     {
@@ -8925,7 +8951,7 @@ struct Parser
                 {S("ts-nocheck"), 4}, {S("ts-check"), 5},        {S("jsx"), 6},
                 {S("jsxfrag"), 7},    {S("jsximportsource"), 8}, {S("jsxruntime"), 9},
                 // my addon
-                {S("strict-null"), 10}};
+                {S("strict-null"), 10}, {S("check-reads"), 11}};
 
             /*JSDocTag*/ Node tag;
             auto index = lookupOrDefault(cases, key);
@@ -8968,10 +8994,10 @@ struct Parser
             case 7:
             case 8:
             case 9:
-                return; // Accessed directly
             case 10:
-                // nothing todo
-                return;        
+            case 11:
+                // Accessed directly (not a `return`: the pragmas come by name, so a `reference` is after these)
+                break;
             default:
                 Debug::fail<void>(S("Unhandled pragma kind")); // Can this be made into an assertNever in the future?
             }

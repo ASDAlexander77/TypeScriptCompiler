@@ -119,6 +119,7 @@ An array element is read without a check by default. `--check-reads` ([running.m
 outside the array. Measured on Windows with `-mm=gc --opt --opt_level=3`: half of 39 small everyday programs (sorting,
 grouping, parsing, maps) took under 1% longer; all of them together 4%, the slowest, a grouping, 1.6x. A loop that only does
 arithmetic over a `number[]` may no longer be vectorized, and took up to 6 times as long. Typed arrays do not change.
+`// @check-reads false` at the top of a file leaves that file's reads unchecked in a program compiled with the option.
 
 ## The CPU a program is compiled for
 

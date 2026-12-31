@@ -6489,6 +6489,37 @@ add_test(NAME test-compile-exe-imports
                  "-DOPT=${async_without_collector_opt}"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/exe-imports.cmake")
 
+# `// @check-reads true` or `false`: what a file says of its own reads goes before the option - see check-reads-pragma.cmake
+foreach(check_reads_mm gc rc none own)
+    add_test(NAME test-check-reads-pragma-${check_reads_mm}
+             COMMAND ${CMAKE_COMMAND}
+                     "-DTSLANG=$<TARGET_FILE:tslang>"
+                     "-DTESTS_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
+                     "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/check-reads-pragma-${check_reads_mm}"
+                     "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
+                     "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                     "-DRUNTIME=$<TARGET_FILE:TypeScriptRuntime>"
+                     "-DMM=${check_reads_mm}"
+                     "-DOPT=${async_without_collector_opt}"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/check-reads-pragma.cmake")
+    set_tests_properties(test-check-reads-pragma-${check_reads_mm} PROPERTIES TIMEOUT 300)
+endforeach()
+add_test(NAME test-check-reads-pragma-stops
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --di --no-default-lib --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${CMAKE_CURRENT_SOURCE_DIR}/check-reads/past_end.ts")
+set_tests_properties(test-check-reads-pragma-stops
+                     PROPERTIES PASS_REGULAR_EXPRESSION "printed before.*past_end\\.ts:3: assertion failed: Invalid array index: an element read"
+                                FAIL_REGULAR_EXPRESSION "Stack dump|PLEASE submit|not reached")
+add_test(NAME test-jit-jsx-pragma-reference
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --no-default-lib --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${CMAKE_CURRENT_SOURCE_DIR}/check-reads/jsx_reference.tsx")
+set_tests_properties(test-jit-jsx-pragma-reference PROPERTIES PASS_REGULAR_EXPRESSION "a 2[\r\n]+done[.]" FAIL_REGULAR_EXPRESSION "error:|Stack dump")
+add_test(NAME test-check-reads-pragma-bad-value
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib "${CMAKE_CURRENT_SOURCE_DIR}/check-reads/bad_value.ts")
+set_tests_properties(test-check-reads-pragma-bad-value
+                     PROPERTIES PASS_REGULAR_EXPRESSION "bad_value\\.ts:1:1: error: .*Argument for '@check-reads' option must be: true, false"
+                                FAIL_REGULAR_EXPRESSION "Stack dump|PLEASE submit")
+
 # an object read by key in another module than its class's has its class's keys, by every route that sees the whole
 # program (#2624; -mm=own refuses a key known at run time) - see read-elsewhere.cmake
 foreach(mm gc rc none)
@@ -13109,6 +13140,27 @@ foreach(checked_reads_mm gc rc none own)
         set_tests_properties(test-${checked_reads_mode}-${checked_reads_mm}-defaultlib-${checked_reads_name} PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
     endforeach()
 endforeach()
+endforeach()
+# ...asked for by the file, without the option
+foreach(check_reads_mm gc rc none own)
+    foreach(check_reads_mode jit compile)
+        set(check_reads_test test-${check_reads_mode}-${check_reads_mm}-defaultlib-check-reads-pragma)
+        add_test(NAME ${check_reads_test}
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DMODE=${check_reads_mode}"
+                         "-DMM=${check_reads_mm}"
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DTSLANG_BIN=${CMAKE_BINARY_DIR}/bin"
+                         "-DTEST=${CMAKE_CURRENT_SOURCE_DIR}/check-reads/range_error.ts"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/check-reads-pragma-${check_reads_mm}-${check_reads_mode}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DLLVM_LIB=${defaultlib_collector_llvm_lib}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         "-DOPT=${defaultlib_collector_opt}"
+                         "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
+        set_tests_properties(${check_reads_test} PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    endforeach()
 endforeach()
 # The same site is a stack site where nothing counts, and a heap site where a Shared count would see it.
 foreach(stack_case "gc|stack" "none|stack" "rc|heap: shared-handle" "own|heap: shared-handle")

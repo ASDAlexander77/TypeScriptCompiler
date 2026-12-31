@@ -3495,7 +3495,7 @@ namespace mlirgen
     {
         auto location = loc(elementAccessExpression);
         // (`rows[i]?.[j]` is `T | undefined` anyway)
-        auto isAsked = compileOptions.checkReads
+        auto isAsked = checksReads()
             && (elementAccessExpression->questionDotToken
                 || elementsAsked.contains(static_cast<const void *>(Node(elementAccessExpression).operator->())));
         // (`number[] | undefined`: there, as mlirGenElementAccess takes it)
