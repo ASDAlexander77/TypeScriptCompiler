@@ -7715,6 +7715,17 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
 
     std::optional<ValueOrLogicalResult> MLIRGenImpl::castFromSourceSpecialCases(mlir::Location location, mlir::Type type, mlir::Value value, mlir::Type valueType, const GenContext &genContext)
     {
+        // the text of a union's literal member (`"s" | number`) read as a string: the member read as one. Read as the
+        // literal and cast, -mm=own took the text for another value than the union's (#2842)
+        if (auto literalType = dyn_cast<mlir_ts::LiteralType>(valueType);
+            literalType && isa<mlir_ts::StringType>(type) && literalType.getElementType() == type)
+        {
+            if (auto memberOp = value.getDefiningOp<mlir_ts::GetValueFromUnionOp>())
+            {
+                return V(builder.create<mlir_ts::GetValueFromUnionOp>(location, type, memberOp.getIn()));
+            }
+        }
+
         // union type to <basic type>
         if (auto unionType = dyn_cast<mlir_ts::UnionType>(valueType))
         {
@@ -7729,8 +7740,12 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 // its result was a new value that -mm=own took for one stored (TSLANG 45)
                 if (auto resUnionType = dyn_cast<mlir_ts::UnionType>(type))
                 {
+                    // (a literal's type is held and tagged as the type it is of: `"s" | number` given to a `string | number`
+                    // went through a generated function that asked for each member, and -mm=own refused what it gave, #2842)
                     auto resTypes = resUnionType.getTypes();
-                    if (llvm::all_of(unionType.getTypes(), [&](mlir::Type member) { return llvm::is_contained(resTypes, member); }))
+                    if (llvm::all_of(unionType.getTypes(), [&](mlir::Type member) {
+                            return llvm::is_contained(resTypes, member) || llvm::is_contained(resTypes, mth.stripLiteralType(member));
+                        }))
                     {
                         return std::nullopt;
                     }
