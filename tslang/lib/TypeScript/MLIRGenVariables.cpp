@@ -6411,15 +6411,14 @@ namespace mlirgen
         if (getGlobalsMap().count(name))
         {
             auto value = getGlobalsMap().lookup(name);
-            // (a block's local of the module's code, read by the module's code out of its block: no name, #1924. A
-            // function or a class declared in the block reads it so, InModuleBlock)
-            if (value->getModuleBlockLocal() && !genContext.moduleDiscovery && genContext.funcOp
-                && genContext.funcOp == genContext.rootStatementsFuncOp)
+            // (a block's local of the module's code, read by the module's code out of its block: no name, #1924, or what else
+            // has it, `class A {} { const A = 5; } new A()`. A function or a class declared in the block reads it so,
+            // InModuleBlock)
+            if (!value->getModuleBlockLocal() || genContext.moduleDiscovery || !genContext.funcOp
+                || genContext.funcOp != genContext.rootStatementsFuncOp)
             {
-                return mlir::Value();
+                return globalVariableAccess(location, value, false, genContext);
             }
-
-            return globalVariableAccess(location, value, false, genContext);
         }
 
         // check if we have enum
@@ -6594,6 +6593,16 @@ namespace mlirgen
             if (found == block.outer.end())
             {
                 continue;
+            }
+
+            // (a variable of a block in it, in the pass over the module's declarations: `{ function f(a: number) {} { const f =
+            // (q: number[]) => q[0]; f([5]); } }` gave the array to the outer `f`, #2915)
+            for (auto index = block.shadowedBefore; index < shadowedInDiscovery.size(); index++)
+            {
+                if (shadowedInDiscovery[index].name == name)
+                {
+                    return std::nullopt;
+                }
             }
 
             // (a variable or a parameter in the block, or in a function of it)

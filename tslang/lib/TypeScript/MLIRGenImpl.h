@@ -1022,54 +1022,6 @@ class MLIRGenImpl
         return false;
     }
 
-    // Whether every top-level `using` this block declares initializes directly from
-    // `new SomeClass(...)`.
-    //
-    // Disposing a class instance through the synthesized TryOp is verified working; disposing
-    // an object literal (`{ [Symbol.dispose]() {...} }`) is not - dropping this check alone
-    // and compiling `using r = loggy(); throw 1;` fails the build, so the gap is in disposing
-    // that shape rather than in the wrapping. What actually needs disposing is a semantic fact
-    // (the initializer's resolved type), not available before generation - see
-    // blockDeclaresUsing for why the check has to run before that. `new X(...)` is the
-    // syntactic proxy, and it costs nothing to check.
-    bool blockUsingInitializersAreAllNewExpr(ts::Block blockAST, int skipStatements = 0)
-    {
-        return blockUsingInitializersAreAllNewExpr(blockAST->statements, skipStatements);
-    }
-
-    bool blockUsingInitializersAreAllNewExpr(const NodeArray<Statement> &statements, int skipStatements = 0)
-    {
-        auto index = 0;
-        for (auto statement : statements)
-        {
-            if (index++ < skipStatements)
-            {
-                continue;
-            }
-
-            if ((SyntaxKind)statement != SyntaxKind::VariableStatement)
-            {
-                continue;
-            }
-
-            auto variableStatementAST = statement.as<VariableStatement>();
-            if ((variableStatementAST->declarationList->flags & NodeFlags::Using) != NodeFlags::Using)
-            {
-                continue;
-            }
-
-            for (auto &declaration : variableStatementAST->declarationList->declarations)
-            {
-                if (!declaration->initializer || (SyntaxKind)declaration->initializer != SyntaxKind::NewExpression)
-                {
-                    return false;
-                }
-            }
-        }
-
-        return true;
-    }
-
     // Whether any `catch` clause nested anywhere inside this block names a type.
     //
     // On the Itanium path a typed catch cannot be dispatched by the personality routine alone:
@@ -1878,6 +1830,8 @@ class MLIRGenImpl
     {
         NamespaceInfo::TypePtr nameSpace;
         llvm::StringMap<mlir::Value> outer;
+        // how many of shadowedInDiscovery were there where the block began: the ones after are of blocks in it
+        size_t shadowedBefore = 0;
     };
 
     SmallVector<BlockFunctionNames> blockFunctions;
@@ -2012,6 +1966,7 @@ class MLIRGenImpl
 
         BlockFunctionNames blockFunctionNames;
         blockFunctionNames.nameSpace = currentNamespace;
+        blockFunctionNames.shadowedBefore = shadowedInDiscovery.size();
         for (auto statement : blockAST->statements)
         {
             if (statement == SyntaxKind::FunctionDeclaration && statement.as<FunctionDeclaration>()->body)

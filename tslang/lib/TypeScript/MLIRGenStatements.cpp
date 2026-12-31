@@ -1258,18 +1258,11 @@ namespace mlirgen
         // gives back the block's scope and the scopes between it and that body
         // (mlirGenReleaseOwnedOnUnwind). Outside any TryOp nothing would run it.
         //
-        // The two remaining conditions each guard against a real, still-open bug the wrapping
-        // would otherwise hit (see their comments). blockUsingInitializersAreAllNewExpr is
-        // about disposing a `using`, so it only has a say when there is one - but it keeps its
-        // veto in that case even if the typed-catch reason would have wrapped anyway, since
-        // what it guards against is the disposal, not the wrapping. A block that qualifies on
-        // neither count keeps the plain path below unchanged: no TryOp, no personality
-        // attribute, same IR as before this check existed.
+        // A block that qualifies on neither count keeps the plain path below: no TryOp, no personality attribute.
         auto declaresUsing = blockDeclaresUsing(blockAST, skipStatements);
-        auto usingIsDisposable = !declaresUsing || blockUsingInitializersAreAllNewExpr(blockAST, skipStatements);
         auto rethrowNeedsCleanup = !compileOptions.isWindows && blockHasTypedCatch(blockAST, skipStatements);
         auto localsNeedCleanup = isInsideUnwindCleanupScope(genContext) && blockDeclaresLocals(blockAST, skipStatements);
-        if (usingIsDisposable && (declaresUsing || rethrowNeedsCleanup || localsNeedCleanup))
+        if (declaresUsing || rethrowNeedsCleanup || localsNeedCleanup)
         {
             return mlirGenBlockWithUnwindCleanup(blockAST, genContext, skipStatements);
         }
@@ -5727,18 +5720,16 @@ namespace mlirgen
         // without one, an exception after a case's `using` was stored reached the cleanup of an
         // enclosing scope, which knows nothing of the switch's locals.
         auto declaresUsing = false;
-        auto usingIsDisposable = true;
         auto hasTypedCatch = false;
         for (auto &clause : clauses)
         {
             moveClosuresAfterWhatTheyRead(clause->statements);
             declaresUsing |= blockDeclaresUsing(clause->statements);
-            usingIsDisposable &= blockUsingInitializersAreAllNewExpr(clause->statements);
             hasTypedCatch |= !compileOptions.isWindows && blockHasTypedCatch(clause->statements);
         }
 
         mlir_ts::TryOp tryOp;
-        if (usingIsDisposable && (declaresUsing || hasTypedCatch))
+        if (declaresUsing || hasTypedCatch)
         {
             if (genContext.funcOp)
             {
