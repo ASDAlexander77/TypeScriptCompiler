@@ -1,7 +1,7 @@
 # A type of the default library names an instance of a generic class whose body names what the library declares further on
 # (`data?: string | Uint8Array` in generics/lib.generics.ts, whose TypedArray names ArrayBuffer, #2812). The instance was made
 # there, half, and no program compiled, not even one that uses none of it. The library here is a few lines, with nothing
-# built: the program is compiled to LLVM IR.
+# built: the program is compiled to LLVM IR. The same of a class of the library (#2834).
 #
 #   cmake -DTSLANG=<tslang> -DWORK_DIR=<dir> -P library-class-order.cmake
 
@@ -41,7 +41,9 @@ foreach(types
         "interface Init { data?: string | Holder<u8>; }"
         "interface Of<T> { d: T; h?: Holder<T>; } interface Init { data?: string | Holder<u8>; of?: Of<u8>; }"
         "interface Base { b?: Holder<u8>; } interface Init extends Base { data?: string | Holder<u8>; m?(h: Holder<u8>): Holder<int>; }"
-        "interface Init { data?: string | Holder<u8>; list?: Holder<u8>[]; f?: (h: Holder<number>) => void; }")
+        "interface Init { data?: string | Holder<u8>; list?: Holder<u8>[]; f?: (h: Holder<number>) => void; }"
+        # a class of the library lays its fields out where it is (#2834)
+        "class Uses { h: Holder<u8> | null = null; b: string | Bytes = \"\"; o?: Holder<int>; l: Holder<u8>[] = []; m(p: Holder<u8>): u8 { return p.get(0); } } interface Init { data?: string | Uses; }")
     file(WRITE "${WORK_DIR}/defaultlib/generics/lib.generics.ts" "${holder}${types}\n")
     foreach(program nothing made_at_top made_in_function given)
         foreach(mm gc own)

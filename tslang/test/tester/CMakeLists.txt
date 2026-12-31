@@ -4643,6 +4643,7 @@ set_tests_properties(test-compile-argument-string-to-number-error PROPERTIES PAS
                                                                            FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
 # ...and so is one returned where the function returns the other (a function, a method, an arrow's body)
 set(return_string_number_cases
+    "generic_field_wrong_body_error|generic_field_wrong_body_error[.]ts:3:18: error: can't resolve name: nope"
     "return_string_from_number_error|return_string_from_number_error[.]ts:4:5: error: type '\"s\"' is not assignable to type 'number'"
     "return_number_from_string_error|return_number_from_string_error[.]ts:4:9: error: type '5' is not assignable to type 'string'"
     "return_arrow_body_string_error|return_arrow_body_string_error[.]ts:3:29: error: type '\"s\"' is not assignable to type 'number'")
@@ -14134,8 +14135,9 @@ foreach(mm gc rc own none)
     tslang_add_test(NAME test-jit-00mapped_type_key_order-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00mapped_type_key_order.ts")
     tslang_add_test(NAME test-compile-00mapped_type_key_order-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00mapped_type_key_order.ts")
 endforeach()
-# an object given for an interface with an optional union member (#2832), and one with a default named by a generic (#2831)
-foreach(round_test 00interface_optional_union_given_object 00interface_default_in_generic)
+# an object given for an interface with an optional union member (#2832), and one with a default named by a generic (#2831),
+# and a generic class used above a class its body names (#2837)
+foreach(round_test 00interface_optional_union_given_object 00interface_default_in_generic 00generic_names_later_class)
 foreach(mm gc rc own none)
     tslang_add_test(NAME test-jit-${round_test}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${round_test}.ts")
     tslang_add_test(NAME test-compile-${round_test}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${round_test}.ts")
