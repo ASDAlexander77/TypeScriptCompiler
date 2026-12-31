@@ -13,6 +13,7 @@ internals.ts                    # inline_asm with x86 instructions
 fetch.ts                        # (default library) fetch(): the host has no network, so the request throws
 http_server.ts                  # (default library) http.Server and fetch(): the host has no sockets to listen on
 fs_watch.ts                     # (default library) fs.watch waits for the system's notifications on the calling thread: the host has none to wait for
+until_stopped.ts                # (default library) stops waits for programs, servers and signals: there are none; Emscripten's wrapper takes all threads for one
 json.ts none                    # (default library) builds a 100000-character string a character at a time: -mm=none frees none of the ~5 GB, more than a wasm memory holds
 00weak_field.ts rc              # @weak fields are an error under rc by design (own spec 93), as WeakRef is
 regexp_property_escapes.ts wasm32,wasm64 # (default library) \p{...}: the host matches with JavaScript's RegExp over the text's bytes, which has no property escapes for UTF-8

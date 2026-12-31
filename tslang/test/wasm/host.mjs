@@ -1058,6 +1058,7 @@ export function createHost(options = {})
 
     let result = "";
     let resultBytes = new Uint8Array(0);
+    let stopDepth = 0;
     let entries = [];
     const setResult = (bytes) => { resultBytes = typeof bytes === "string" ? utf8Encoder.encode(bytes) : bytes; return resultBytes.length; };
     const fsFail = (e, op, path, dest) =>
@@ -1594,6 +1595,15 @@ export function createHost(options = {})
         // (os.homedir asks the variable itself: this is the system's word, for when there is none)
         tslang_os_homedir: () => { try { return setResult(node ? node.os.userInfo().homedir : "/"); } catch (e) { return fsFail(e, "uv_os_homedir", ""); } },
         tslang_os_hostname: () => setResult(node ? node.os.hostname() : "localhost"),
+        // process.untilStopped (the library's wrappers/stop.cpp), which every wait asks: Ctrl+C ends Node here, and nothing
+        // else asks the program to stop, so no wait is ended. 1, or 0 within another one
+        tslang_stop_begin: (fail) => (stopDepth++ === 0 ? 1 : 0),
+        tslang_stop_end: () => { stopDepth--; return 0; },
+        tslang_stop_end_wait: () => {},
+        tslang_stop_pending: () => 0,
+        tslang_stop_watched: () => 0,
+        tslang_stop_requested: () => 0,
+        tslang_stop_request: () => {},
         tslang_process_exit: (code) => { throw new ExitSignal(code); },
         tslang_fs_read_file: (path) =>
         {
