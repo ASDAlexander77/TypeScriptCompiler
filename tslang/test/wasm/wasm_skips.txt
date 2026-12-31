@@ -14,6 +14,7 @@ fetch.ts                        # (default library) fetch(): the host has no net
 http_server.ts                  # (default library) http.Server and fetch(): the host has no sockets to listen on
 fs_watch.ts                     # (default library) fs.watch waits for the system's notifications on the calling thread: the host has none to wait for
 until_stopped.ts                # (default library) stops waits for programs, servers and signals: there are none; Emscripten's wrapper takes all threads for one
+console_time.ts wasm32,wasm64,emscripten # (default library) one thread ends the timer of another: each has a host of its own (wasm32, wasm64), a standalone program has one thread (em++ -pthread: emscripten-pthread)
 json.ts none                    # (default library) builds a 100000-character string a character at a time: -mm=none frees none of the ~5 GB, more than a wasm memory holds
 00weak_field.ts rc              # @weak fields are an error under rc by design (own spec 93), as WeakRef is
 regexp_property_escapes.ts wasm32,wasm64 # (default library) \p{...}: the host matches with JavaScript's RegExp over the text's bytes, which has no property escapes for UTF-8
@@ -22,6 +23,7 @@ regexp_property_escapes.ts wasm32,wasm64 # (default library) \p{...}: the host m
 # (--triple=emscripten-pthread) it has threads and Node's file system
 thread_spawn.ts emscripten      # (default library) starts threads: a standalone program cannot start a thread (em++ -pthread: emscripten-pthread)
 thread_move.ts emscripten       # (default library) starts threads: a standalone program cannot start a thread (em++ -pthread: emscripten-pthread)
+json_stringify_threads.ts emscripten # (default library) starts threads: a standalone program cannot start a thread (em++ -pthread: emscripten-pthread)
 worker_echo.ts emscripten       # (default library) Worker is a thread: a standalone program cannot start a thread (em++ -pthread: emscripten-pthread)
 worker_errors.ts emscripten     # (default library) Worker is a thread: a standalone program cannot start a thread (em++ -pthread: emscripten-pthread)
 worker_objects.ts emscripten    # (default library) Worker is a thread: a standalone program cannot start a thread (em++ -pthread: emscripten-pthread)

@@ -3872,6 +3872,11 @@ add_test(NAME test-string-equal-lengths-ir
                  "-DMODELS=gc,rc,none,own"
                  "-DSHAPES=same|must|load i128,same|must|load i256,same|must|load i64"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
+# a string keeps room for its hash; a literal's is found by the compiler (#2564)
+foreach(string_hash_mm gc rc none own)
+    tslang_add_test(NAME test-jit-00string_hash_slot-${string_hash_mm} COMMAND test-runner -jit -mm=${string_hash_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_hash_slot.ts")
+    tslang_add_test(NAME test-compile-00string_hash_slot-${string_hash_mm} COMMAND test-runner -mm=${string_hash_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_hash_slot.ts")
+endforeach()
 # a const of a negative number with a fraction keeps its minus (#2579)
 foreach(negative_const_mm gc rc none own)
     tslang_add_test(NAME test-jit-00negative_fraction_const-${negative_const_mm} COMMAND test-runner -jit -mm=${negative_const_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00negative_fraction_const.ts")
