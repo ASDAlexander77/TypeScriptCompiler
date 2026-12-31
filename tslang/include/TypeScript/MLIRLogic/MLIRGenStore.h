@@ -123,6 +123,13 @@ struct VariableClass
     bool writtenOnce = false;
     // the source says `const`, whatever kind of variable it is made (a const whose field a function writes is a `let`)
     bool declaredConst = false;
+    // a name of a `let` or `const` pattern, made a `var` for the function that fills it: its block's all the same
+    bool blockScoped = false;
+
+    bool isOfBlock() const
+    {
+        return type != VariableType::Var || blockScoped;
+    }
     // an exported module `const`, stored as a `let` (a global other modules read): never assigned, so it keeps the
     // string literal type it is given (`export const KA = "a"` is `"a"`, as in TypeScript)
     bool exportedConst = false;

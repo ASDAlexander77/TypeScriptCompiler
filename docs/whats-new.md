@@ -1,5 +1,12 @@
 # What's new
 
+- A `const`, `let` or caught error of an inner block hides the function, class, enum or namespace of its name, and only in its block:
+  `function f() {} { const f = 5; print(f); }` read the function, and after `class A {} { const A = 5; }` a function's `new A()` did not
+  compile. A destructured name, `const { f } = o`, and a generic function's name given to a call do so too (#2915).
+- `using r = make()` is disposed when an error passes through its block: only `using r = new R()` was. `using r = null` is allowed, and disposes
+  nothing (#2912). `-mm=own` takes `using r = make()` inside a `try`, which it refused (#2908).
+- The same object literal given for an interface in a generic class of a namespace and in the program compiles: it was an internal error, "redefinition
+  of symbol named '...vtbl'" (#2913).
 - A `number` stored where a whole number gave the type keeps its fraction: `let s = 0; s += 0.5`, `const o = { n: 0 }; o.n = 0.5`, `const a = [1, 2];
   a.push(2.5)`, `let n = xs.length; n = 0.5`, and the same through another name, `const b = a; b[0] = 0.5`. The fraction
   was dropped, with a warning (20552, 20553) or with none. What goes in chooses the type now; what only whole numbers go into stays a 32-bit integer.

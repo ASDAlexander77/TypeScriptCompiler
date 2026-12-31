@@ -1836,6 +1836,12 @@ class MLIRGenImpl
 
     SmallVector<BlockFunctionNames> blockFunctions;
 
+    // a variable of a block the pass over the module's declarations is in now
+    bool isShadowedInDiscovery(StringRef name)
+    {
+        return llvm::any_of(shadowedInDiscovery, [&](auto &shadowed) { return shadowed.name == name && shadowed.globals == &getGlobalsMap(); });
+    }
+
     std::optional<mlir::Value> functionOfBlock(mlir::Location location, StringRef name, const GenContext &genContext);
 
     // How a function names itself in its body
@@ -3787,12 +3793,39 @@ class MLIRGenImpl
         MLIRLocationGuard anchorGuard(generatedNodesAnchor);
         generatedNodesAnchor = stripMetadata(varDecl->getLoc());
 
+        // `using r = find();` of an `R | null`: nothing to dispose where it is null or undefined, as in JavaScript
+        auto dispose = [&]() -> mlir::LogicalResult {
+            auto refType = dyn_cast<mlir_ts::RefType>(varValue.getType());
+            auto valueType = refType ? refType.getElementType() : varValue.getType();
+            auto disposedType = getNonNullishType(valueType);
+            if (disposedType == valueType)
+            {
+                auto callResult = mlirGenCallThisMethod(location, varValue, SYMBOL_DISPOSE, undefined, {}, genContext);
+                EXIT_IF_FAILED(callResult);
+                return mlir::success();
+            }
+
+            mlir::Value value = refType ? V(builder.create<mlir_ts::LoadOp>(location, valueType, varValue)) : varValue;
+            auto isNullish = mlirGenIsNullish(location, value, genContext);
+            if (!isNullish)
+            {
+                return mlir::failure();
+            }
+
+            auto ifOp = builder.create<mlir_ts::IfOp>(location, isNullish, /*withElseRegion=*/true);
+            mlir::OpBuilder::InsertionGuard insertGuard(builder);
+            builder.setInsertionPointToStart(&ifOp.getElseRegion().front());
+            auto disposed = cast(location, disposedType, value, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(disposed);
+            auto callResult = mlirGenCallThisMethod(location, V(disposed), SYMBOL_DISPOSE, undefined, {}, genContext);
+            EXIT_IF_FAILED(callResult);
+            return mlir::success();
+        };
+
         auto disposeGuard = varDecl->getDisposeGuard();
         if (!disposeGuard)
         {
-            auto callResult = mlirGenCallThisMethod(location, varValue, SYMBOL_DISPOSE, undefined, {}, genContext);
-            EXIT_IF_FAILED(callResult);
-            return mlir::success();
+            return dispose();
         }
 
         auto isLive = builder.create<mlir_ts::LoadOp>(location, getBooleanType(), disposeGuard);
@@ -3804,10 +3837,7 @@ class MLIRGenImpl
         auto notLive = builder.create<mlir_ts::ConstantOp>(location, getBooleanType(), builder.getBoolAttr(false));
         builder.create<mlir_ts::StoreOp>(location, notLive, disposeGuard);
 
-        auto callResult = mlirGenCallThisMethod(location, varValue, SYMBOL_DISPOSE, undefined, {}, genContext);
-        EXIT_IF_FAILED(callResult);
-
-        return mlir::success();
+        return dispose();
     }
 
     mlir::LogicalResult mlirGenDisposable(mlir::Location location, DisposeDepth disposeDepth, std::string loopLabel, const GenContext* genContext)
@@ -6082,17 +6112,6 @@ class MLIRGenImpl
             // {
             //     storeOp->setAttr(INVARIANT_ATTR_NAME, builder.getBoolAttr(true));
             // }
-
-            // Armed after the store, never before it: everything between the guard's own
-            // declaration and this point is the initializer, and an exception thrown there -
-            // out of the constructor, most of all - has to reach a cleanup that disposes
-            // nothing.
-            if (variableDeclarationInfo.disposeGuard)
-            {
-                auto live =
-                    builder.create<mlir_ts::ConstantOp>(location, getBooleanType(), builder.getBoolAttr(true));
-                builder.create<mlir_ts::StoreOp>(location, live, variableDeclarationInfo.disposeGuard);
-            }
         }
 
         return mlir::success();
@@ -24433,7 +24452,8 @@ class MLIRGenImpl
         }
 
         auto name = MLIRHelper::getName(expression.as<Identifier>());
-        if (name.empty() || symbolTable.lookup(name).first)
+        if (name.empty() || symbolTable.lookup(name).first
+            || llvm::any_of(shadowedInDiscovery, [&](auto &shadowed) { return shadowed.name == name; }))
         {
             return undefined;
         }
@@ -39069,6 +39089,8 @@ class MLIRGenImpl
     // a generic class's shared static field -> its declaration, past the scope of fullNameGlobalsMap it was put in
     // (a dry run's): mlirGenClassStaticFieldMember finds its global in the module and names it again
     llvm::StringMap<VariableDeclarationDOM::TypePtr> sharedGenericStaticDeclarations;
+    // ...and an object literal's table of an interface (mlirGenCreateInterfaceVTableForObject)
+    llvm::StringMap<VariableDeclarationDOM::TypePtr> objectVTableDeclarations;
 
     llvm::ScopedHashTable<StringRef, mlir::LLVM::DIScopeAttr> debugScope;
 

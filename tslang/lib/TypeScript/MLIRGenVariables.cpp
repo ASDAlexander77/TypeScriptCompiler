@@ -342,7 +342,7 @@ namespace mlirgen
             // (one of a block, `{ let q = 1; }`, is marked: generated, the name after the block is no global the
             // module defines - its use read a global never made, an LLVM error instead of "can't resolve name", #1924)
             if ((genContext.parentBlockContext || genContext.declaringCatchVariable)
-                && variableDeclarationInfo.varClass.type != VariableType::Var)
+                && variableDeclarationInfo.varClass.isOfBlock())
             {
                 variableDeclaration->setModuleBlockLocal();
 
@@ -361,7 +361,7 @@ namespace mlirgen
             }
 
             // (a file's variable of the name is itself again after the block: the functions read it, #2760)
-            if (discoveryScopes > 0 && variableDeclarationInfo.varClass.type != VariableType::Var)
+            if (discoveryScopes > 0 && variableDeclarationInfo.varClass.isOfBlock())
             {
                 auto &globals = getGlobalsMap();
                 auto shadowed = globals.find(variableDeclarationInfo.variableName);
@@ -635,6 +635,15 @@ namespace mlirgen
         //LLVM_DEBUG(variableDeclarationInfo.printDebugInfo(););
 
         takeOwnershipOfLocal(location, variableDeclarationInfo, genContext);
+
+        // A `using` is armed after its store: an exception thrown in the initializer - out of the constructor, most of
+        // all - has to reach a cleanup that disposes nothing. And after its reference is taken: a move is told by the
+        // two together (slotDeclarationStore, `using r = make()` was "a value takes a second reference", #2908)
+        if (variableDeclarationInfo.disposeGuard && variableDeclarationInfo.initial)
+        {
+            auto live = builder.create<mlir_ts::ConstantOp>(location, getBooleanType(), builder.getBoolAttr(true));
+            builder.create<mlir_ts::StoreOp>(location, live, variableDeclarationInfo.disposeGuard);
+        }
 
         auto varDecl = variableDeclarationInfo.createVariableDeclaration(location, genContext);
 
@@ -2927,6 +2936,7 @@ namespace mlirgen
 
                 // create global construct
                 valClassItem = VariableType::Var;
+                valClassItem.blockScoped = varClass.isOfBlock();
 
                 auto funcType = getFunctionType({}, {}, false);
 
@@ -6361,8 +6371,7 @@ namespace mlirgen
     mlir::Value MLIRGenImpl::resolveOwnIdentifier(mlir::Location location, StringRef name, const GenContext &genContext)
     {
         // a variable of a block the pass over the module's declarations is in, over a function of the file (#2760)
-        if (llvm::any_of(shadowedInDiscovery, [&](auto &shadowed) { return shadowed.name == name && shadowed.globals == &getGlobalsMap(); })
-            && getGlobalsMap().count(name))
+        if (isShadowedInDiscovery(name) && getGlobalsMap().count(name))
         {
             return globalVariableAccess(location, getGlobalsMap().lookup(name), false, genContext);
         }
@@ -6411,11 +6420,23 @@ namespace mlirgen
         if (getGlobalsMap().count(name))
         {
             auto value = getGlobalsMap().lookup(name);
-            // (a block's local of the module's code, read by the module's code out of its block: no name, #1924, or what else
-            // has it, `class A {} { const A = 5; } new A()`. A function or a class declared in the block reads it so,
-            // InModuleBlock)
-            if (!value->getModuleBlockLocal() || genContext.moduleDiscovery || !genContext.funcOp
-                || genContext.funcOp != genContext.rootStatementsFuncOp)
+            // (a block's local of the module's code, left by the pass over the module's declarations: in the block it is in the
+            // symbol table. Read out of the block there is no name, #1924, or what else has it - known yet or not, as an
+            // enum is not where a function above it is generated: `class A {} { const A = 5; } new A()`)
+            // (getGlobalsMap is the file's in a function too, the other maps are each namespace's own)
+            auto isNamedElsewhere = [&]() {
+                for (auto around = currentNamespace; around; around = around->parentNamespace)
+                {
+                    if (around->enumsMap.count(name) || around->classesMap.count(name) || around->namespacesMap.count(name)
+                        || around->genericClassesMap.count(name) || around->importEqualsMap.count(name))
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+            };
+            if (!value->getModuleBlockLocal() || (genContext.moduleDiscovery && (isShadowedInDiscovery(name) || !isNamedElsewhere())))
             {
                 return globalVariableAccess(location, value, false, genContext);
             }

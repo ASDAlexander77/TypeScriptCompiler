@@ -258,9 +258,24 @@ namespace mlirgen
             return existValue;
         }
 
-        if (mlir::succeeded(
+        // made in this module by a generic's instantiation inside a dry run, whose scope of fullNameGlobalsMap is gone: the
+        // global is here, so is its name again ("redefinition of symbol named 'Options.<hash>..vtbl'", #2913)
+        auto kept = objectVTableDeclarations.find(fullObjectInterfaceVTableFieldName);
+        auto isKept = kept != objectVTableDeclarations.end()
+            && lookupModuleSymbol<mlir_ts::GlobalOp>(fullObjectInterfaceVTableFieldName);
+        if (isKept)
+        {
+            fullNameGlobalsMap.insert(kept->getKey(), kept->getValue());
+        }
+
+        if (isKept || mlir::succeeded(
                 mlirGenObjectVirtualTableDefinitionForInterface(location, objectType, newInterfacePtr, genContext)))
         {
+            if (auto declaration = fullNameGlobalsMap.lookup(fullObjectInterfaceVTableFieldName); declaration && !isKept)
+            {
+                objectVTableDeclarations[fullObjectInterfaceVTableFieldName] = declaration;
+            }
+
             auto globalVTableRefValue = resolveFullNameIdentifier(location, fullObjectInterfaceVTableFieldName, true, genContext);
 
             // we need to update methods references in VTable with functions from object;
