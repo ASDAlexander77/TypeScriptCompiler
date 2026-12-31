@@ -1176,7 +1176,7 @@ namespace mlirgen
             MLIRNamespaceGuard nsGuard(currentNamespace);
             currentNamespace = functionGenericTypeInfo->elementNamespace;
 
-            SourceFileScope sourceFileScope(*this, functionGenericTypeInfo->sourceFile, functionGenericTypeInfo->fileName);
+            SourceFileScope sourceFileScope(*this, functionGenericTypeInfo->sourceFile, functionGenericTypeInfo->fileName, functionGenericTypeInfo->writtenIn);
             // the generic sees the locals of no function it is not declared in (TSLANG_ISSUES 30)
             MLIRValueGuard<bool> isolateGuard(isolateGeneratedBodies);
             isolateGeneratedBodies = !functionGenericTypeInfo->declaredInFunction;
@@ -1454,7 +1454,7 @@ namespace mlirgen
             MLIRNamespaceGuard nsGuard(currentNamespace);
             currentNamespace = functionGenericTypeInfo->elementNamespace;
             
-            SourceFileScope sourceFileScope(*this, functionGenericTypeInfo->sourceFile, functionGenericTypeInfo->fileName);
+            SourceFileScope sourceFileScope(*this, functionGenericTypeInfo->sourceFile, functionGenericTypeInfo->fileName, functionGenericTypeInfo->writtenIn);
             // the generic sees the locals of no function it is not declared in (TSLANG_ISSUES 30)
             MLIRValueGuard<bool> isolateGuard(isolateGeneratedBodies);
             isolateGeneratedBodies = !functionGenericTypeInfo->declaredInFunction;
@@ -2141,7 +2141,7 @@ namespace mlirgen
         MLIRNamespaceGuard ng(currentNamespace);
         currentNamespace = functionGenericTypeInfo->elementNamespace;
 
-        SourceFileScope sourceFileScope(*this, functionGenericTypeInfo->sourceFile, functionGenericTypeInfo->fileName);
+        SourceFileScope sourceFileScope(*this, functionGenericTypeInfo->sourceFile, functionGenericTypeInfo->fileName, functionGenericTypeInfo->writtenIn);
         // the generic sees the locals of no function it is not declared in (TSLANG_ISSUES 30)
         MLIRValueGuard<bool> isolateGuard(isolateGeneratedBodies);
         isolateGeneratedBodies = !functionGenericTypeInfo->declaredInFunction;
@@ -2218,7 +2218,7 @@ namespace mlirgen
             MLIRNamespaceGuard ng(currentNamespace);
             currentNamespace = functionGenericTypeInfo->elementNamespace;
 
-            SourceFileScope sourceFileScope(*this, functionGenericTypeInfo->sourceFile, functionGenericTypeInfo->fileName);
+            SourceFileScope sourceFileScope(*this, functionGenericTypeInfo->sourceFile, functionGenericTypeInfo->fileName, functionGenericTypeInfo->writtenIn);
             // the generic sees the locals of no function it is not declared in (TSLANG_ISSUES 30)
             MLIRValueGuard<bool> isolateGuard(isolateGeneratedBodies);
             isolateGeneratedBodies = !functionGenericTypeInfo->declaredInFunction;
@@ -2689,7 +2689,7 @@ namespace mlirgen
             MLIRNamespaceGuard ng(currentNamespace);
             currentNamespace = genericClassInfo->elementNamespace;
 
-            SourceFileScope sourceFileScope(*this, genericClassInfo->sourceFile, genericClassInfo->fileName);
+            SourceFileScope sourceFileScope(*this, genericClassInfo->sourceFile, genericClassInfo->fileName, genericClassInfo->writtenIn);
             // the generic sees the locals of no function it is not declared in (TSLANG_ISSUES 30)
             MLIRValueGuard<bool> isolateGuard(isolateGeneratedBodies);
             isolateGeneratedBodies = !genericClassInfo->declaredInFunction;
@@ -2803,7 +2803,7 @@ namespace mlirgen
             MLIRNamespaceGuard ng(currentNamespace);
             currentNamespace = genericClassInfo->elementNamespace;
 
-            SourceFileScope sourceFileScope(*this, genericClassInfo->sourceFile, genericClassInfo->fileName);
+            SourceFileScope sourceFileScope(*this, genericClassInfo->sourceFile, genericClassInfo->fileName, genericClassInfo->writtenIn);
             // the generic sees the locals of no function it is not declared in (TSLANG_ISSUES 30)
             MLIRValueGuard<bool> isolateGuard(isolateGeneratedBodies);
             isolateGeneratedBodies = !genericClassInfo->declaredInFunction;
@@ -3284,7 +3284,7 @@ namespace mlirgen
         MLIRNamespaceGuard ng(currentNamespace);
         currentNamespace = genericClassInfo->elementNamespace;
 
-        SourceFileScope sourceFileScope(*this, genericClassInfo->sourceFile, genericClassInfo->fileName);
+        SourceFileScope sourceFileScope(*this, genericClassInfo->sourceFile, genericClassInfo->fileName, genericClassInfo->writtenIn);
         // the generic sees the locals of no function it is not declared in (TSLANG_ISSUES 30)
         MLIRValueGuard<bool> isolateGuard(isolateGeneratedBodies);
         isolateGeneratedBodies = !genericClassInfo->declaredInFunction;

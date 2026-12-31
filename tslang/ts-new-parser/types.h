@@ -122,7 +122,11 @@ namespace ts
         {S("strict-null"), {
             {{ S("option") }},
             PragmaKindFlags::SingleLine
-        }},        
+        }},
+        {S("check-reads"), {
+            {{ S("option") }},
+            PragmaKindFlags::SingleLine
+        }},
     };
 
 } // namespace ts

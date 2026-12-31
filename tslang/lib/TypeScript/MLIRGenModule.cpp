@@ -3151,6 +3151,11 @@ namespace mlirgen
         }
 
         auto declText = genericDeclExports.str();
+        // the importer compiles their code from this text, and checks its reads as this file says (checksReads)
+        if (auto checks = checkReadsOfFile(sourceFile))
+        {
+            declText = std::string("// @check-reads ") + (*checks ? "true" : "false") + "\n" + declText;
+        }
 
         LLVM_DEBUG(llvm::dbgs() << "\n!! export generic class declaration: \n" << declText << "\n";);
 

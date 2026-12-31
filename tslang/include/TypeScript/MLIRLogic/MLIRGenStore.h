@@ -44,6 +44,8 @@ struct GenericFunctionInfo
     mlir_ts::ClassType thisClassType;
 
     SourceFile sourceFile;
+    // the text its code is in: not sourceFile for one declared from the text a module's object keeps
+    SourceFile writtenIn;
     StringRef fileName;
 
     // the instances being generated, by full name: a call of one of them from its own body (or from an
@@ -1648,6 +1650,8 @@ struct GenericClassInfo
     ClassLikeDeclaration classDeclaration;
 
     SourceFile sourceFile;
+    // the text its code is in: not sourceFile for one declared from the text a module's object keeps
+    SourceFile writtenIn;
     StringRef fileName;
 
     // see GenericFunctionInfo::declaredInFunction
