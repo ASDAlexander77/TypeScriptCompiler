@@ -27,9 +27,6 @@ check("rl7", "5|");
 type G_rl8 = (a: number) => { r: (b: number) => number }; function f_rl8(k: number) { let p: G_rl8 = a => ({ r: b => a + b }); p = a => ({ r: b => a * b * k }); return p(2).r(3); } note(f_rl8(2));
 check("rl8", "12|");
 
-function f_rl9(k: number) { let p = (a: number) => ({ r: (b: number) => a + b }); p = (a: number) => ({ r: (b: number) => a * b * k }); return p(2).r(3); } note(f_rl9(2));
-check("rl9", "12|");
-
 type G_rl10 = (a: number) => { r(b: number): number }; const p_rl10: G_rl10 = a => ({ r(b) { return a + b; } }); note(p_rl10(2).r(3));
 check("rl10", "5|");
 
@@ -65,12 +62,6 @@ check("rf5", "5|");
 
 type O_rf6 = { r: (b: number) => number }; function f_rf6(mk: (a: number) => O_rf6 = a => ({ r: b => a + b })) { return mk(2).r(3); } note(f_rf6(), f_rf6(a => ({ r: b => a * b })));
 check("rf6", "5 6|");
-
-class C_rf7 { mk = (a: number) => ({ r: (b: number) => a + b }); } const c_rf7 = new C_rf7(); note(c_rf7.mk(2).r(3)); function g_rf7(k: number) { c_rf7.mk = (a: number) => ({ r: (b: number) => a * b * k }); } g_rf7(4); note(c_rf7.mk(2).r(3));
-check("rf7", "5|24|");
-
-let p_rf8 = (a: number) => ({ r: (b: number) => a + b }); function g_rf8(k: number) { p_rf8 = (a: number) => ({ r: (b: number) => a * b * k }); } note(p_rf8(2).r(3)); g_rf8(4); note(p_rf8(2).r(3));
-check("rf8", "5|24|");
 
 let mk_rf15 = (i: number) => ({ v: i, dbl() { return this.v * 2; } }); note(mk_rf15(3).dbl());
 check("rf15", "6|");

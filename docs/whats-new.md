@@ -7,6 +7,8 @@
   the other (#2958).
 - A callback may take more than it is given: `each([1, 2], (v: number | string) => ...)`, `show(dogs, (a: Animal) => ...)`. The first gave wrong values, the
   second did not compile (#2950, #2956).
+- `pick([{ id: 1, n: "a" }], 1)` of `pick<T extends { id: number }>(xs: T[], id: number)`: the numbers of a literal in a list, in a list of lists, in a field of
+  another literal or given to a rest parameter are `number`, as the constraint says. They were whole numbers, and the call read wrong values (#2963).
 - The code of a namespace, and the static fields of its classes, run where the namespace is written, among the file's own statements (#2948, #2960).
 - The statements of an imported file run among its variables, in the order of the file: `const xs = [1]; xs.push(2); export const n = xs.length;` gave 1 (#2952).
 - An arrow function given to a field, a static field or a parameter of a function type is typed by it, in a list and beside `null` too (#2949, #2953). One that

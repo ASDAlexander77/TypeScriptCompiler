@@ -113,6 +113,13 @@ namespace mlirgen
     // integers given for a `number` make numbers of them, as before
     bool MLIRGenImpl::givenFitsCallbackParameter(mlir::Type given, mlir::Type taken)
     {
+        // (a literal given where its own type is taken says nothing new: T kept as the literal `0`, the callback was made again
+        // for it at each level of `m(0, x => m(1, y => ...))`, twice as often with each)
+        return mth.stripLiteralType(given) != mth.stripLiteralType(taken) && givenFits(given, taken);
+    }
+
+    bool MLIRGenImpl::givenFits(mlir::Type given, mlir::Type taken)
+    {
         given = mth.stripLiteralType(given);
         taken = mth.stripLiteralType(taken);
         if (given == taken)
@@ -122,13 +129,13 @@ namespace mlirgen
 
         if (auto givenUnion = dyn_cast<mlir_ts::UnionType>(given))
         {
-            return llvm::all_of(givenUnion.getTypes(), [&](mlir::Type type) { return givenFitsCallbackParameter(type, taken); });
+            return llvm::all_of(givenUnion.getTypes(), [&](mlir::Type type) { return givenFits(type, taken); });
         }
 
         if (auto takenUnion = dyn_cast<mlir_ts::UnionType>(taken))
         {
             return llvm::any_of(takenUnion.getTypes(), [&](mlir::Type type) {
-                return givenFitsCallbackParameter(given, type)
+                return givenFits(given, type)
                     || (isa<mlir_ts::NumberType>(type) && mth.isNumericType(given) && given != getBooleanType());
             });
         }
@@ -137,7 +144,7 @@ namespace mlirgen
         if (auto takenOptional = dyn_cast<mlir_ts::OptionalType>(taken))
         {
             auto givenOptional = dyn_cast<mlir_ts::OptionalType>(given);
-            return givenFitsCallbackParameter(givenOptional ? givenOptional.getElementType() : given, takenOptional.getElementType());
+            return givenFits(givenOptional ? givenOptional.getElementType() : given, takenOptional.getElementType());
         }
 
         if (mth.isAnyFunctionType(given) && mth.isAnyFunctionType(taken))

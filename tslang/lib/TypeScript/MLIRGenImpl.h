@@ -4114,6 +4114,7 @@ class MLIRGenImpl
     // ...and by the arguments of the call so far
     llvm::StringSet<> typeParamsFromCallbacks;
     bool givenFitsCallbackParameter(mlir::Type given, mlir::Type taken);
+    bool givenFits(mlir::Type given, mlir::Type taken);
 
     bool tryInferNamedGeneric(mlir::Location location, mlir::Type templateType, mlir::Type concreteType,
                               StringMap<mlir::Type> &results, const GenContext &genContext);
@@ -7813,6 +7814,9 @@ class MLIRGenImpl
         llvm::DenseMap<const void *, Node> returnOf;
         // a value in an object literal: its property, and the literal
         llvm::DenseMap<const void *, std::pair<Node, Node>> propertyOf;
+        // the call an argument is of, and what the functions asked about return, by their bodies
+        llvm::DenseMap<const void *, Node> argumentOf;
+        mutable llvm::DenseMap<const void *, llvm::DenseSet<const void *>> returnedIn;
         // the variables, functions and classes of a name, in the order of the file
         llvm::StringMap<SmallVector<Node, 1>> declared;
         // the calls, `f(v)`, `new C(v)`; and of each parameter its function, its place in the arguments and, for a constructor,
@@ -23390,7 +23394,7 @@ class MLIRGenImpl
                                              const GenContext &genContext);
     mlir::Type constraintOfGenericParameter(mlir::Value funcResult, size_t index, const GenContext &genContext,
                                             NodeArray<Expression> arguments = undefined, mlir::Type *plainType = nullptr,
-                                            bool *isMapped = nullptr);
+                                            bool *isMapped = nullptr, bool ofRest = false);
     void plainParameterReceivers(mlir::Value funcResult, NodeArray<Expression> arguments,
                                  SmallVector<mlir::Type> &receivers, const GenContext &genContext);
 
