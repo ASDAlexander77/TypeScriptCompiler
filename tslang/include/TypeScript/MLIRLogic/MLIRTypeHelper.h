@@ -811,9 +811,10 @@ class MLIRTypeHelper
     }
 
     // TODO: can be static;
+    // (none of a type not known yet: a variable declared further down, #3030)
     mlir::Type stripOptionalType(mlir::Type type)
     {
-        if (auto optType = dyn_cast<mlir_ts::OptionalType>(type))
+        if (auto optType = dyn_cast_or_null<mlir_ts::OptionalType>(type))
         {
             return optType.getElementType();
         }

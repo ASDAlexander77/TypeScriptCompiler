@@ -11,6 +11,7 @@
 - A method with type parameters of its own can be abstract, and can be called through a base class or a generic interface: `abstract map<U>(f: (v: T) => U): Opt<U>`. The
   object's own class answers; the base class's method was called (#3004, #3022).
 - Classes and interfaces declared in a function too (#3029).
+- `a.list.push(TABLE[i])` of a list that is a field, with `const TABLE = [2.0, 0.5]` of the module, compiles again; the compiler crashed since alpha176 (#3030).
 - A generator of a declared type, declared in a function, can use the function's variables; the program crashed (#3028).
 - A type parameter is found through the interface a generic class implements, `comp(new Ob(20))` of `comp<A>(a: R<A>)` (#3005). `const o: Opt<number> = new Some(2)` is
   made for a `number`; it was made for an integer and gave wrong values (#3021).
