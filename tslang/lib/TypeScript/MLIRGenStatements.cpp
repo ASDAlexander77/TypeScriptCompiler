@@ -1417,6 +1417,45 @@ namespace mlirgen
 
     static bool statementAlwaysExits(Statement statement);
 
+    static void pushChildren(Node node, llvm::SmallVectorImpl<Node> &work);
+
+    // a `break` out of the loop `body` is of: its own, or one that names `label`
+    static bool breaksOutOf(Node body, StringRef label, bool isLoop = true)
+    {
+        llvm::SmallVector<std::pair<Node, bool>> work{{body, !isLoop}};
+        while (!work.empty())
+        {
+            auto [node, inInner] = work.pop_back_val();
+            if (!node)
+            {
+                continue;
+            }
+
+            if (node == SyntaxKind::BreakStatement)
+            {
+                auto breakLabel = node.as<BreakStatement>()->label;
+                if (breakLabel ? MLIRHelper::getName(breakLabel) == label : !inInner)
+                {
+                    return true;
+                }
+
+                continue;
+            }
+
+            auto inner = inInner || node == SyntaxKind::SwitchStatement || node == SyntaxKind::WhileStatement
+                         || node == SyntaxKind::DoStatement || node == SyntaxKind::ForStatement || node == SyntaxKind::ForInStatement
+                         || node == SyntaxKind::ForOfStatement;
+            llvm::SmallVector<Node> children;
+            pushChildren(node, children);
+            for (auto child : children)
+            {
+                work.push_back({child, inner});
+            }
+        }
+
+        return false;
+    }
+
     mlir::LogicalResult MLIRGenImpl::mlirGen(Statement statementAST, const GenContext &genContext)
     {
         // what the compiler makes for this statement is reported where the statement is; a
@@ -1583,8 +1622,21 @@ namespace mlirgen
         }
         else if (kind == SyntaxKind::TryStatement)
         {
+            auto end = writtenByBlock(statementAST, genContext);
+            MLIRValueGuard<EndOfBlock *> endGuard(endOfBlock);
+            endOfBlock = &end;
             EXIT_IF_FAILED(mlirGen(statementAST.as<TryStatement>(), genContext))
+            if (!statementAlwaysExits(statementAST))
+            {
+                narrowAfter(statementAST, genContext);
+            }
+
             widenWrittenNames(loc(statementAST), {Node(statementAST)}, genContext);
+            if (!statementAlwaysExits(statementAST))
+            {
+                narrowToEndOfBlock(loc(statementAST), end, genContext);
+            }
+
             return mlir::success();
         }
         else if (kind == SyntaxKind::TypeAliasDeclaration)
@@ -1594,10 +1646,15 @@ namespace mlirgen
         }
         else if (kind == SyntaxKind::Block)
         {
+            auto end = writtenByBlock(statementAST, genContext);
+            MLIRValueGuard<EndOfBlock *> endGuard(endOfBlock);
+            endOfBlock = &end;
             EXIT_IF_FAILED(mlirGen(statementAST.as<ts::Block>(), genContext))
             if (!statementAlwaysExits(statementAST))
             {
+                narrowAfter(statementAST, genContext);
                 widenWrittenNames(loc(statementAST), {Node(statementAST)}, genContext);
+                narrowToEndOfBlock(loc(statementAST), end, genContext);
             }
 
             return mlir::success();
@@ -2630,7 +2687,7 @@ namespace mlirgen
     // After an `if` with no else whose branch gave `name` a value of `thenType` (assignedOnceInBranch): the variable is
     // what the test's being false leaves it or `thenType`, narrowed to that when it is narrower than its type here.
     void MLIRGenImpl::mergedAfterIf(mlir::Location location, StringRef name, mlir::Type thenType,
-                                    const ElseSafeCases &elseSafeCases, const GenContext &genContext)
+                                    const ElseSafeCases &elseSafeCases, const GenContext &genContext, bool always)
     {
         auto current = resolveIdentifier(location, name, genContext);
         if (!current)
@@ -2688,8 +2745,13 @@ namespace mlirgen
             }
         };
 
-        add(falseType);
-        add(thenType);
+        if (!always)
+        {
+            add(falseType);
+        }
+
+        auto givenType = knownAfterAssignment(unionType, thenType);
+        add(givenType ? givenType : thenType);
 
         auto unionMembers = unionType.getTypes();
         if (members.empty() || llvm::any_of(members, [&](mlir::Type member) { return !llvm::is_contained(unionMembers, member); }))
@@ -2886,6 +2948,35 @@ namespace mlirgen
         auto mergeCandidates = !hasElse && !thenExits && !alwaysExits && !literalValue.has_value() && genContext.funcOp
             ? assignedOnceInBranch(ifStatementAST->thenStatement) : llvm::SmallVector<std::pair<std::string, Expression>>();
         llvm::SmallVector<std::pair<std::string, mlir::Type>> thenEndTypes;
+
+        // `if (c) v = "a"; else v = "bc";`: what each branch that comes to its end leaves in what they write (#2941)
+        llvm::StringMap<llvm::SmallVector<mlir::Type>> endTypes;
+        auto endingBranches = 0u;
+        auto joinsBranches = hasElse && !elseAfter && !literalValue.has_value() && genContext.funcOp && !genContext.allocateVarsInContextThis;
+        if (joinsBranches)
+        {
+            for (auto branch : {ifStatementAST->thenStatement, ifStatementAST->elseStatement})
+            {
+                for (auto &name : namesWrittenBy(branch))
+                {
+                    endTypes.try_emplace(name);
+                }
+            }
+        }
+
+        auto noteEndOf = [&](Statement branch) {
+            if (joinsBranches && !statementAlwaysExits(branch))
+            {
+                endingBranches++;
+                for (auto &entry : endTypes)
+                {
+                    if (auto type = narrowedTypeOf(entry.getKey()))
+                    {
+                        entry.getValue().push_back(type);
+                    }
+                }
+            }
+        };
         {
             SymbolTableScopeT varScope(symbolTable);
             SafeTypesMapScopeT safeTypesMapScope(safeTypesMap);
@@ -2909,6 +3000,7 @@ namespace mlirgen
 
                 auto result = mlirGenBranchStatement(ifStatementAST->thenStatement, genContext);
                 EXIT_IF_FAILED(result)
+                noteEndOf(ifStatementAST->thenStatement);
             }
         }
 
@@ -2926,6 +3018,7 @@ namespace mlirgen
 
                 auto result = mlirGenBranchStatement(ifStatementAST->elseStatement, genContext);
                 EXIT_IF_FAILED(result)
+                noteEndOf(ifStatementAST->elseStatement);
             }
         }
 
@@ -2941,6 +3034,28 @@ namespace mlirgen
             }
         }
         widenWrittenNames(location, joining, genContext);
+
+        for (auto &entry : endTypes)
+        {
+            llvm::SmallVector<mlir::Type> types;
+            for (auto type : entry.getValue())
+            {
+                auto unionType = dyn_cast<mlir_ts::UnionType>(type);
+                for (auto member : unionType ? unionType.getTypes() : llvm::ArrayRef<mlir::Type>(type))
+                {
+                    if (!llvm::is_contained(types, member))
+                    {
+                        types.push_back(member);
+                    }
+                }
+            }
+
+            if (endingBranches > 0 && entry.getValue().size() == endingBranches
+                && !(types.size() == 1 && isa<mlir_ts::NullType, mlir_ts::UndefinedType>(types.front())))
+            {
+                mergedAfterIf(location, entry.getKey(), types.size() == 1 ? types.front() : getUnionType(types), {}, genContext, true);
+            }
+        }
 
         for (auto &[name, thenType] : thenEndTypes)
         {
@@ -3818,7 +3933,9 @@ namespace mlirgen
                     break;
                 }
 
-                add(mth.wideStorageType(writtenType));
+                // (an integer is the union's number)
+                auto givenType = knownAfterAssignment(declaredUnion, writtenType);
+                add(givenType ? givenType : mth.wideStorageType(writtenType));
             }
 
             mlir::Type loopType = declaredType;
@@ -3889,47 +4006,10 @@ namespace mlirgen
         return mlirGenScopeExit(location, DisposeDepth::CurrentScope, {}, &branchContext);
     }
 
-    // a `break` out of the loop `body` is of: its own, or one that names `loopLabel`
-    static bool breaksOutOfLoop(Node body, StringRef loopLabel)
-    {
-        llvm::SmallVector<std::pair<Node, bool>> work{{body, false}};
-        while (!work.empty())
-        {
-            auto [node, inInner] = work.pop_back_val();
-            if (!node)
-            {
-                continue;
-            }
-
-            if (node == SyntaxKind::BreakStatement)
-            {
-                auto breakLabel = node.as<BreakStatement>()->label;
-                if (breakLabel ? MLIRHelper::getName(breakLabel) == loopLabel : !inInner)
-                {
-                    return true;
-                }
-
-                continue;
-            }
-
-            auto inner = inInner || node == SyntaxKind::SwitchStatement || node == SyntaxKind::WhileStatement
-                         || node == SyntaxKind::DoStatement || node == SyntaxKind::ForStatement || node == SyntaxKind::ForInStatement
-                         || node == SyntaxKind::ForOfStatement;
-            llvm::SmallVector<Node> children;
-            pushChildren(node, children);
-            for (auto child : children)
-            {
-                work.push_back({child, inner});
-            }
-        }
-
-        return false;
-    }
-
     void MLIRGenImpl::narrowAfterLoop(Expression condition, Node initializer, Statement body, StringRef loopLabel,
                                       const GenContext &genContext)
     {
-        if (!condition || condition == SyntaxKind::TrueKeyword || breaksOutOfLoop(body, loopLabel))
+        if (!condition || condition == SyntaxKind::TrueKeyword || breaksOutOf(body, loopLabel))
         {
             return;
         }
@@ -3953,6 +4033,109 @@ namespace mlirgen
         }
 
         checkSafeCast(negated(condition), mlir::Value(), nullptr, genContext);
+    }
+
+    std::vector<std::string> MLIRGenImpl::namesWrittenBy(Node node)
+    {
+        std::vector<std::string> names;
+        for (auto &[name, write] : loopWritesOf(node)->writes)
+        {
+            names.push_back(name);
+        }
+
+        return names;
+    }
+
+    // The variables from outside it that a block, or a `try` without a `catch`, writes: it came to its end, so each is what it
+    // is known to be there (#2941)
+    MLIRGenImpl::EndOfBlock MLIRGenImpl::writtenByBlock(Statement statement, const GenContext &genContext)
+    {
+        auto tryStatement = statement == SyntaxKind::TryStatement ? statement.as<TryStatement>() : TryStatement();
+        auto block = tryStatement ? tryStatement->tryBlock : statement.as<ts::Block>();
+        EndOfBlock end;
+        // (a `finally` may store another)
+        if (!genContext.funcOp || genContext.allocateVarsInContextThis
+            || (tryStatement && (tryStatement->catchClause
+                                 || (tryStatement->finallyBlock && !loopWritesOf(tryStatement->finallyBlock)->writes.empty()))))
+        {
+            return end;
+        }
+
+        end.block = static_cast<const void *>(block.operator->());
+        auto writes = loopWritesOf(block);
+        for (auto &[name, write] : writes->writes)
+        {
+            if (!writes->declared.contains(name) && llvm::none_of(end.types, [&](auto &known) { return known.first == name; }))
+            {
+                end.types.push_back({name, mlir::Type()});
+            }
+        }
+
+        return end;
+    }
+
+    void MLIRGenImpl::narrowToEndOfBlock(mlir::Location location, const EndOfBlock &end, const GenContext &genContext)
+    {
+        for (auto &[name, type] : end.types)
+        {
+            if (type && !isa<mlir_ts::NullType, mlir_ts::UndefinedType>(type))
+            {
+                mergedAfterIf(location, name, type, {}, genContext, true);
+            }
+        }
+    }
+
+    // What follows a statement that came to its end: an `if` in it that leaves it otherwise had a false condition (#2937, #2938).
+    // (the names it writes are widened after this)
+    void MLIRGenImpl::narrowAfter(Statement statement, const GenContext &genContext, llvm::StringSet<> declared)
+    {
+        auto kind = (SyntaxKind)statement;
+        if (kind == SyntaxKind::IfStatement)
+        {
+            auto ifStatement = statement.as<IfStatement>();
+            auto ofBlock = false;
+            collectNames(ifStatement->expression, [&](StringRef name) { ofBlock |= declared.contains(name); });
+            if (!ofBlock && !ifStatement->elseStatement && statementAlwaysExits(ifStatement->thenStatement))
+            {
+                checkSafeCast(negated(ifStatement->expression), mlir::Value(), nullptr, genContext);
+            }
+        }
+        else if (kind == SyntaxKind::LabeledStatement)
+        {
+            // (`$fin...` is the compiler's: its `break`s are not written)
+            auto labelled = statement.as<LabeledStatement>();
+            auto name = MLIRHelper::getName(labelled->label);
+            if (!StringRef(name).starts_with("$fin") && !breaksOutOf(labelled->statement, name, false))
+            {
+                narrowAfter(labelled->statement, genContext, declared);
+            }
+        }
+        else if (kind == SyntaxKind::TryStatement)
+        {
+            if (!statement.as<TryStatement>()->catchClause)
+            {
+                narrowAfter(statement.as<TryStatement>()->tryBlock, genContext, declared);
+            }
+        }
+        else if (kind == SyntaxKind::Block)
+        {
+            auto block = statement.as<ts::Block>();
+            for (auto inner : block->statements)
+            {
+                if (inner == SyntaxKind::VariableStatement)
+                {
+                    for (auto declaration : inner.as<VariableStatement>()->declarationList->declarations)
+                    {
+                        collectNames(declaration->name, [&](StringRef name) { declared.insert(name); });
+                    }
+                }
+            }
+
+            for (auto inner : block->statements)
+            {
+                narrowAfter(inner, genContext, declared);
+            }
+        }
     }
 
     mlir::LogicalResult MLIRGenImpl::mlirGen(DoStatement doStatementAST, const GenContext &genContext)
@@ -5593,7 +5776,10 @@ namespace mlirgen
             }
         }
 
-        auto labelOp = builder.create<mlir_ts::LabelOp>(location, builder.getStringAttr(label));
+        auto ownLabel = label;
+        // (not the label of the first loop in it, whose `break` of this one then left that loop alone, #2935)
+        label = "";
+        auto labelOp = builder.create<mlir_ts::LabelOp>(location, builder.getStringAttr(ownLabel));
 
         // add merge block
         labelOp.addMergeBlock();
@@ -5608,7 +5794,7 @@ namespace mlirgen
         // own lists.
         GenContext labelledContext(genContext);
         labelledContext.parentBlockContext = &genContext;
-        labelledContext.labelledScopeLabel = label;
+        labelledContext.labelledScopeLabel = ownLabel;
         labelledContext.isLoopBodyScope = false;
         labelledContext.isSwitchScope = false;
         endSwitchHoisting(labelledContext);
@@ -5620,6 +5806,12 @@ namespace mlirgen
         auto ownedVars = std::make_unique<SmallVector<mlir::Value>>();
         labelledContext.ownedVars = ownedVars.get();
 
+        // (what is narrowed in it is a value of its region)
+        std::optional<SymbolTableScopeT> varScope;
+        std::optional<SafeTypesMapScopeT> safeTypesMapScope;
+        varScope.emplace(symbolTable);
+        safeTypesMapScope.emplace(safeTypesMap);
+
         auto res = mlirGen(labeledStatementAST->statement, labelledContext);
         if (mlir::succeeded(res))
         {
@@ -5627,6 +5819,12 @@ namespace mlirgen
         }
 
         builder.setInsertionPointAfter(labelOp);
+        safeTypesMapScope.reset();
+        varScope.reset();
+        if (mlir::succeeded(res) && !statementAlwaysExits(labeledStatementAST))
+        {
+            narrowAfter(labeledStatementAST, genContext);
+        }
 
         return res;
     }

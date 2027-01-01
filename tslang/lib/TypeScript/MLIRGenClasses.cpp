@@ -4145,6 +4145,7 @@ namespace mlirgen
         // implements an interface's `type: "bar"`), as a parameter property's is
         if (init && !typeProvided)
         {
+            type = widenLiterals(loc(propertyDeclaration), type, wideningLiteralsOf(propertyDeclaration->initializer));
             type = mth.characterAsString(mth.wideStorageType(type));
 
             type = fieldListType(type, propertyDeclaration);
@@ -5285,6 +5286,11 @@ namespace mlirgen
                     propertyDeclaration->initializer,
                     [&](mlir::Value val) {
                         typeInit = val.getType();
+                        if (!propertyDeclaration->type)
+                        {
+                            typeInit = widenLiterals(location, typeInit, wideningLiteralsOf(propertyDeclaration->initializer));
+                        }
+
                         typeInit = mth.wideStorageType(typeInit);
                         isConst = isConstValue(val);
 

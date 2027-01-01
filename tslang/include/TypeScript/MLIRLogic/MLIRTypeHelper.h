@@ -5569,6 +5569,59 @@ class MLIRTypeHelper
     // A function's inferred return type is the union of what it returns: `return "a"` with `return undefined` is
     // string | undefined, as in TypeScript. mergeType absorbs undefined and null into the other type, as an
     // initializer would; here they are kept, and so per field of a returned tuple ({value, done} of a generator).
+    // two types, one a union, whose members are numbers - `number`, an integer, a literal of one - or not: the numbers as one
+    // type, an int where each is, beside the others (null, undefined, a string). None where either has no number, or where
+    // mergeType does as well
+    mlir::Type mergeNumbers(mlir::Location location, mlir::Type left, mlir::Type right)
+    {
+        if (left == right || (!isa<mlir_ts::UnionType>(left) && !isa<mlir_ts::UnionType>(right)))
+        {
+            return mlir::Type();
+        }
+
+        auto intType = mlir::IntegerType::get(context, 32, mlir::IntegerType::Signed);
+        auto allInts = true;
+        SmallVector<mlir::Type> others;
+        SmallPtrSet<mlir::Type, 4> numbers;
+        auto addOf = [&](mlir::Type type) {
+            auto hasNumber = false;
+            auto add = [&](mlir::Type member) {
+                auto number = stripLiteralType(member);
+                // (a boolean is not one; a byte or an f32 that is written keeps its type)
+                auto wideInteger = dyn_cast<mlir::IntegerType>(number);
+                if (isa<mlir_ts::NumberType>(number) || number == intType || (wideInteger && wideInteger.getWidth() >= 32))
+                {
+                    hasNumber = true;
+                    allInts &= number == intType;
+                    numbers.insert(member);
+                }
+                else if (!llvm::is_contained(others, member))
+                {
+                    others.push_back(member);
+                }
+            };
+            if (auto unionType = dyn_cast<mlir_ts::UnionType>(type))
+            {
+                llvm::for_each(unionType.getTypes(), add);
+            }
+            else
+            {
+                add(type);
+            }
+
+            return hasNumber;
+        };
+        auto leftHas = addOf(left);
+        auto rightHas = addOf(right);
+        if (!leftHas || !rightHas || numbers.size() < 2)
+        {
+            return mlir::Type();
+        }
+
+        others.insert(others.begin(), allInts ? mlir::Type(intType) : mlir::Type(mlir_ts::NumberType::get(context)));
+        return others.size() == 1 ? others.front() : getUnionType(others);
+    }
+
     mlir::Type mergeReturnType(mlir::Location location, mlir::Type existType, mlir::Type currentType, bool& merged)
     {
         merged = false;
