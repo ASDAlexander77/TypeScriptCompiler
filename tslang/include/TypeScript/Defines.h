@@ -493,6 +493,11 @@
 // and no offset into an object reaches 1 GB either.
 #define INTERFACE_ACCESSOR_CELL_TAG(sizeBits, isWasm) \
     ((isWasm) && (sizeBits) == 32 ? (1ULL << 30) : (1ULL << ((sizeBits) - 1)))
+// ...and of an optional field (`name?: T` of `get name()`), whose cell's getter gives, and its setter takes, an optional<T>
+// (#3025). On wasm32 two bits, as bit 30 alone is INTERFACE_OPTIONAL_STORAGE_TAG there. A missing member's slot, -1, has
+// them too: a read of such a slot finds no address, as of a missing member, and tells the two apart only then
+#define INTERFACE_OPTIONAL_ACCESSOR_CELL_TAG(sizeBits, isWasm) \
+    ((isWasm) && (sizeBits) == 32 ? (3ULL << 29) : (1ULL << ((sizeBits) - 1)))
 // on an InterfaceSymbolRefOp of a `v?: T` field that is stored to: true sets the flag of a tagged slot's
 // field, false (a store of undefined) clears it
 #define INTERFACE_OPTIONAL_WRITE_ATTR "__optional_write"

@@ -25,6 +25,10 @@
 - A generic interface whose methods take classes declared further down has those methods (a visitor), and what a class implements says what a type parameter is (#3040).
 - `q[k] ??= isList ? [] : {}` of an `any` keeps the list (#3041).
 - `-mm=rc`: an object made in a branch and seen there as its base class, `a ?? (new Derived() as Base)`, is no longer freed at the end of the branch (#3044).
+- A class is given as an interface that extends `Iterable<T>` with members of its own, `interface Col<T> extends Iterable<T> { size: number }`, by its `[Symbol.iterator]`; the interface is iterated, spread and given where an `Iterable<T>` is wanted (#3024).
+- Accessors fill an interface's field that may be missing, `name?: string`, and an interface with such a field can be seen as its `unknown` version (#3025).
+- An interface of one call signature that names itself through a union or an array, `interface F { (a: number | F): number | F }`, is one type everywhere, and is a function to `typeof` (#3042).
+- A getter fills an interface's field when it gives a whole number for a `number`, one member of a union, or a subclass (#3043).
 - A generator of a declared type, declared in a function, can use the function's variables; the program crashed (#3028).
 - A type parameter is found through the interface a generic class implements, `comp(new Ob(20))` of `comp<A>(a: R<A>)` (#3005). `const o: Opt<number> = new Some(2)` is
   made for a `number`; it was made for an integer and gave wrong values (#3021).
