@@ -5120,6 +5120,9 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 if (auto classInfo = getClassInfoByFullName(classType.getName().getValue());
                     classInfo && !value.getDefiningOp<mlir_ts::ClassRefOp>()
                     && classInfo->getImplementIndex(interfaceType.getName().getValue()) < 0 && iteratorElementType(interfaceType)
+                    // (not one that has more, `interface Col<T> extends Iterable<T> { size: number }`: what iterates it has no `size`)
+                    && (interfaceInfo->extends.empty() || (interfaceInfo->fields.empty() && interfaceInfo->methods.empty()
+                                                           && interfaceInfo->accessors.empty()))
                     && withScopeHasProperty(classType, SYMBOL_ITERATOR))
                 {
                     if (auto iterated = castIterableToIterator(location, value, classType, interfaceType, genContext))

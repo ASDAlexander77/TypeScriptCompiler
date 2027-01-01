@@ -27201,6 +27201,18 @@ class MLIRGenImpl
             return mlirGenBooleanValue(location, isNotEquals);
         }
 
+        // `const [a, b] = "x".split("."); b === undefined`: a string, or an object, that is not there is its null pointer, and the
+        // type says no null could be in it (#3016)
+        if (isa<mlir_ts::UndefinedType>(nullishType) && isa<mlir_ts::StringType, mlir_ts::ClassType, mlir_ts::ObjectType>(otherType)
+            && !otherValue.getDefiningOp<mlir_ts::ClassRefOp>())
+        {
+            auto nullValue = builder.create<mlir_ts::NullOp>(location, getNullType());
+            return V(builder.create<mlir_ts::LogicalBinaryOp>(
+                location, getBooleanType(),
+                builder.getI32IntegerAttr((int)(isNotEquals ? SyntaxKind::ExclamationEqualsEqualsToken : SyntaxKind::EqualsEqualsEqualsToken)),
+                otherValue, nullValue));
+        }
+
         // a method of a primitive read as a value (`(1.5).toLocaleString === undefined`) is always there; made, it
         // reached the lowering, which makes no such value ("failed to legalize ts.CreateExtensionFunction", #2081)
         if (auto makeOp = otherValue.getDefiningOp<mlir_ts::CreateExtensionFunctionOp>())
@@ -28506,9 +28518,9 @@ class MLIRGenImpl
 
         // an iterable that is not an iterator itself (`[...set]`, `[...map.keys()]` of one that gives an iterable): its
         // `[Symbol.iterator]()`, spread as the iterator it gives, as `for...of` reads it. It was "can't estimate
-        // element of array"
+        // element of array". (A `next` of its own that is no iterator's, `next(): T | undefined` of a queue, is nothing, #3003)
         if (!isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(type)
-            && !evaluateProperty(location, itemValue, ITERATOR_NEXT, genContext)
+            && !hasIterator(location, itemValue, genContext)
             && evaluateProperty(location, itemValue, SYMBOL_ITERATOR, genContext))
         {
             if (auto iteratorResult = mlirGenCallThisMethod(location, itemValue, SYMBOL_ITERATOR, undefined, undefined, genContext))
