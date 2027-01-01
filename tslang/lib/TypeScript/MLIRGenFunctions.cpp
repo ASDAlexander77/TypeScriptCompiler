@@ -660,7 +660,13 @@ namespace mlirgen
 
             // `p: E[K]` of a member that is void (`{ logout: void }`): given `undefined`, or nothing (#2247). Not a parameter
             // written `void`
-            if (isa<mlir_ts::VoidType>(type) && arg->type && arg->type != SyntaxKind::VoidKeyword)
+            // (`next(value?: TNext)` of a `Generator<T, void, void>` too, #3007)
+            if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(type);
+                optionalType && isa<mlir_ts::VoidType>(optionalType.getElementType()) && arg->type && arg->type != SyntaxKind::VoidKeyword)
+            {
+                type = getOptionalType(getUndefinedType());
+            }
+            else if (isa<mlir_ts::VoidType>(type) && arg->type && arg->type != SyntaxKind::VoidKeyword)
             {
                 type = getUndefinedType();
             }
@@ -3676,6 +3682,50 @@ namespace mlirgen
         if (mlir::failed(checkKnownFieldsOfReturns(functionLikeDeclarationBaseAST, genContext)))
         {
             return {mlir::failure(), mlir_ts::FuncOp(), "", false};
+        }
+
+        // `new Seq(function* () { yield 1; })` of a parameter `() => Iterable<T>`: what it gives is said there, as for one
+        // that says it itself (#3013)
+        // (a literal's member is made once, and converted)
+        auto givenInfo = InterfaceInfo::TypePtr();
+        Node holder = functionLikeDeclarationBaseAST->parent;
+        auto isMember = holder && (holder == SyntaxKind::PropertyAssignment || holder == SyntaxKind::ObjectLiteralExpression);
+        for (auto given : {genContext.receiverFuncType, genContext.receiverType})
+        {
+            given = given ? mth.stripOptionalType(given) : given;
+            auto givenResult = !givenInfo && !isMember && !functionLikeDeclarationBaseAST->type && given && mth.isAnyFunctionType(given)
+                ? mth.getReturnTypeFromFuncRef(given) : mlir::Type();
+            auto givenInterface = givenResult ? dyn_cast<mlir_ts::InterfaceType>(mth.stripOptionalType(givenResult)) : mlir_ts::InterfaceType();
+            if (givenInterface && !mth.isGenericType(givenInterface))
+            {
+                givenInfo = getInterfaceInfoByFullName(givenInterface.getName().getValue());
+            }
+        }
+
+        auto originName = givenInfo && givenInfo->originInterfaceType ? givenInfo->originInterfaceType.getName().getValue() : StringRef();
+        if (llvm::is_contained({"Generator", "Iterator", "Iterable", "IterableIterator"}, originName) && !givenInfo->typeArgs.empty()
+            && llvm::none_of(givenInfo->typeArgs, [&](mlir::Type typeArg) { return !typeArg || mth.isGenericType(typeArg); }))
+        {
+            NodeFactory nf(NodeFactoryFlags::None);
+            GenContext typedGenContext(genContext);
+            NodeArray<TypeNode> typeArguments;
+            for (auto [index, typeArg] : llvm::enumerate(givenInfo->typeArgs))
+            {
+                auto alias = ".GENERATOR_ARG" + std::to_string(index);
+                typedGenContext.typeAliasMap.insert_or_assign(alias, typeArg);
+                typeArguments.push_back(nf.createTypeReferenceNode(nf.createIdentifier(stows(alias)).as<Node>()));
+            }
+
+            // (not kept in the tree: a generic function's body is generated for other types too. Its names are from its
+            // place, which is another than the one it was made for without a type, where a type parameter is inferred from it)
+            functionLikeDeclarationBaseAST->pos = functionLikeDeclarationBaseAST->pos + 1;
+            functionLikeDeclarationBaseAST->type = nf.createTypeReferenceNode(nf.createIdentifier(stows(originName.str())), typeArguments);
+            auto restoreType = llvm::make_scope_exit([&] {
+                functionLikeDeclarationBaseAST->type = undefined;
+                functionLikeDeclarationBaseAST->pos = functionLikeDeclarationBaseAST->pos - 1;
+            });
+            auto typedDecl = buildGeneratorWrapperDeclaration(functionLikeDeclarationBaseAST, loc(functionLikeDeclarationBaseAST), &typedGenContext);
+            return mlirGenFunctionLikeDeclaration(typedDecl, typedGenContext);
         }
 
         auto wrapperDecl = buildGeneratorWrapperDeclaration(functionLikeDeclarationBaseAST, location, &genContext);

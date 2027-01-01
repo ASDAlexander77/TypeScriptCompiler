@@ -3147,7 +3147,8 @@ namespace mlirgen
     mlir::Type MLIRGenImpl::getIndexedAccessType(mlir::Location location, mlir::Type type, mlir::Type indexType, const GenContext &genContext)
     {
         // in case of Generic Methods but not specialized yet
-        if (auto namedGenericType = dyn_cast<mlir_ts::NamedGenericType>(type))
+        // (`Routes[K]["result"]`: of a K not known yet, #3015)
+        if (isa<mlir_ts::NamedGenericType>(type) || (isa<mlir_ts::IndexAccessType>(type) && mth.isGenericType(type)))
         {
             return getIndexAccessType(type, indexType);
         }
@@ -4870,6 +4871,12 @@ namespace mlirgen
                 if (!type)
                 {
                     return mlir::Type();
+                }
+
+                // (`next: (value?: TNext) => ...` of a TNext that is void: given nothing, as a function's own is, #3007)
+                if (isa<mlir_ts::VoidType>(type) && paramItem->type != SyntaxKind::VoidKeyword)
+                {
+                    type = getUndefinedType();
                 }
 
                 if (paramItem->questionToken)

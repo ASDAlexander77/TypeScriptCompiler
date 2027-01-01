@@ -8413,7 +8413,8 @@ genContext);
                         return (index >= 0 && !base->staticGenericMethods[index].isStatic) || baseHasGeneric(base);
                     });
                 };
-                if (!classMethodMemberInfo.isStatic && baseHasGeneric(classMethodMemberInfo.newClassPtr))
+                if (!classMethodMemberInfo.isStatic && !dispatchedMethods.contains(Node(classMethodMemberInfo.classMember).operator->())
+                    && baseHasGeneric(classMethodMemberInfo.newClassPtr))
                 {
                     emitError(loc(classMethodMemberInfo.classMember)) << TSLANG_CODE(20440)
                         << "generic method '" << classMethodMemberInfo.methodName

@@ -361,14 +361,50 @@ namespace mlirgen
         }
 
         concreteType = MLIRTypeHelper::stripValueType(concreteType);
-        if (!isa<mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::ObjectStorageType>(concreteType))
-        {
-            return false;
-        }
-
         auto tempInterfaceInfo = getInterfaceInfoByFullName(tempInterface.getName().getValue());
         llvm::SmallVector<mlir_ts::FieldInfo> concreteFields;
-        if (!tempInterfaceInfo || mlir::failed(mth.getFields(concreteType, concreteFields)))
+        // `read(new Num(4))` of a `read<T>(from: Source<T>)`: by the class's members of the interface's names (#3005)
+        if (auto classType = dyn_cast<mlir_ts::ClassType>(concreteType))
+        {
+            llvm::StringSet<> found;
+            std::function<void(ClassInfo::TypePtr)> addMembers = [&](ClassInfo::TypePtr classInfo) {
+                if (!classInfo)
+                {
+                    return;
+                }
+
+                for (auto &method : classInfo->methods)
+                {
+                    if (!method.isStatic && method.funcType && found.insert(method.name).second)
+                    {
+                        concreteFields.push_back({builder.getStringAttr(method.name), method.funcType, false, mlir_ts::AccessLevel::Public});
+                    }
+                }
+
+                if (auto storageType = dyn_cast_or_null<mlir_ts::ClassStorageType>(classInfo->classType.getStorageType()))
+                {
+                    for (auto &field : storageType.getFields())
+                    {
+                        if (auto name = dyn_cast_or_null<mlir::StringAttr>(field.id); name && found.insert(name.getValue()).second)
+                        {
+                            concreteFields.push_back(field);
+                        }
+                    }
+                }
+
+                for (auto &base : classInfo->baseClasses)
+                {
+                    addMembers(base);
+                }
+            };
+            addMembers(tempInterfaceInfo ? getClassInfoByFullName(classType.getName().getValue()) : ClassInfo::TypePtr());
+            if (concreteFields.empty())
+            {
+                return false;
+            }
+        }
+        else if (!isa<mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::ObjectStorageType>(concreteType) || !tempInterfaceInfo
+                 || mlir::failed(mth.getFields(concreteType, concreteFields)))
         {
             return false;
         }
@@ -1833,7 +1869,9 @@ namespace mlirgen
             }
         }
 
-        inferType(location, paramType, argOp.getType(), inferredTypes, genericTypeGenContext);
+        // (`JSON.stringify(x)` of an `x: never`: a call never made, of a T no value is of, #3006)
+        inferType(location, paramType, isa<mlir_ts::NeverType>(argOp.getType()) ? mlir::Type(getAnyType()) : argOp.getType(),
+                  inferredTypes, genericTypeGenContext);
         keepElementOfArrayGiven(paramType, functionGenericTypeInfo, inferredTypes, genericTypeGenContext);
         if (mlir::failed(appendInferredTypes(location, functionGenericTypeInfo->typeParams, inferredTypes, anyNamedGenericType,
                                                 genericTypeGenContext, false, true)))

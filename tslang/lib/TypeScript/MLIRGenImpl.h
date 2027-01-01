@@ -394,6 +394,10 @@ class MLIRGenImpl
         std::optional<std::string> defaultExport;
         std::optional<std::string> exportEquals;
         std::vector<std::pair<std::string, std::string>> ambientModules;
+        // (dispatchGenericMethods, and the texts it parsed)
+        std::vector<const void *> dispatchedMethods;
+        std::vector<std::pair<std::string, std::string>> genericInterfaceMethods;
+        std::vector<SourceFile> sources;
     };
     ReadFacts *readFacts = nullptr;
 
@@ -16479,6 +16483,8 @@ class MLIRGenImpl
 
     // `start` is what a fold starts from: a callback of the call is given it, and gives the next (`xs.reduce(f, start)`)
     bool startsFold(CallExpression call, Expression start, const GenContext &genContext);
+    void typeArgumentsForReceiver(StringRef name, NodeArray<HeritageClause> heritageClauses, StringRef receiverOrigin,
+                                  ArrayRef<mlir::Type> receiverArgs, llvm::StringMap<mlir::Type> &typeArguments, unsigned depth);
 
     // calls of `filter`, `find` and `findLast` whose result is converted already (mlirGenFilterByPredicate)
     llvm::DenseSet<const void *> narrowedFilterCalls;
@@ -23296,6 +23302,13 @@ class MLIRGenImpl
 
         return value;
     }
+
+    // the methods a base class's of that name calls (dispatchGenericMethods), and the functions a generic interface's methods
+    // with type parameters of their own are called as, by `Interface.method`
+    void dispatchGenericMethods(SourceFile sourceFile);
+    llvm::DenseSet<const void *> dispatchedMethods;
+    llvm::StringMap<std::string> genericInterfaceMethods;
+    std::optional<ValueOrLogicalResult> mlirGenCallOfGenericInterfaceMethod(CallExpression callExpression, const GenContext &genContext);
 
     // the interface methods a call is yet to be made through that are generic, erased to `any`
     // (InterfaceMethodInfo::genericSignature): the call unboxes its result (mlirGenCallExpression)
