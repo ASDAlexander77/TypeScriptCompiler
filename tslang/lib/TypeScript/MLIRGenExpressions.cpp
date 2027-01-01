@@ -7757,7 +7757,9 @@ namespace mlirgen
         // `Array.from(t)`, `xs.concat(t)` of a tuple: `Array.from([...t])`, and so `f(t)` of a `readonly T[]` parameter below.
         // For this call only
         auto writtenArguments = callExpression->arguments;
-        auto restoreArguments = llvm::make_scope_exit([&]() { callExpression->arguments = writtenArguments; });
+        NodeArray<Expression> givenArguments;
+        auto restoreArguments = llvm::make_scope_exit([&]() {
+            putBackWritten(callExpression->arguments, writtenArguments, givenArguments); });
         if (writtenArguments.size() > 0 && onlyReadsArrays(callExpression->expression, false, genContext))
         {
             NodeArray<Expression> arrays;
@@ -7768,6 +7770,7 @@ namespace mlirgen
 
             arrays.pos = writtenArguments.pos;
             arrays._end = writtenArguments._end;
+            givenArguments = arrays;
             callExpression->arguments = arrays;
         }
 
@@ -9761,6 +9764,7 @@ namespace mlirgen
             {
                 if (auto arrays = tuplesAsReadonlyArrays(*parameters, callExpression->arguments, genContext))
                 {
+                    givenArguments = *arrays;
                     callExpression->arguments = *arrays;
                 }
             }
@@ -11624,7 +11628,10 @@ namespace mlirgen
                 notePairLiterals(newExpression->arguments[0]);
             }
 
-            auto argumentType = evaluate(newExpression->arguments[0], genContext);
+            // (a tuple, `new Uint8Array(t)`: the array of its elements, #2975)
+            auto argument = isTypedArray && onlyReadsArrays(typeExpression, true, genContext)
+                ? tupleAsReadonlyArray(newExpression->arguments[0], genContext) : Expression(newExpression->arguments[0]);
+            auto argumentType = evaluate(argument, genContext);
             auto isIterable = [&]() -> bool {
                 if (auto classType = dyn_cast<mlir_ts::ClassType>(argumentType))
                 {
@@ -11640,11 +11647,16 @@ namespace mlirgen
             // (an array of other elements too, `new Uint8Array(numbers)`: `Uint8Array.from`, which converts each)
             auto arrayType = argumentType ? dyn_cast<mlir_ts::ArrayType>(argumentType) : mlir_ts::ArrayType();
             auto iterable = isTypedArray && argumentType && isIterable();
-            if (iterable || (isTypedArray && arrayType && newExpression->arguments[0] != SyntaxKind::ArrayLiteralExpression
-                             && isa<mlir_ts::NumberType, mlir::IntegerType, mlir::FloatType>(arrayType.getElementType())))
+            // (and a list with a spread, `new Uint8Array([...numbers])`, whose elements are of the type spread, #2985; a plain
+            // list is made with elements of the typed array's)
+            auto given = stripParentheses(argument);
+            auto isPlainList = given == SyntaxKind::ArrayLiteralExpression
+                && llvm::none_of(given.as<ArrayLiteralExpression>()->elements, [](auto item) { return item == SyntaxKind::SpreadElement; });
+            if (iterable || (isTypedArray && arrayType && !isPlainList
+                             && isa<mlir_ts::NumberType, mlir_ts::BigIntType, mlir::IntegerType, mlir::FloatType>(arrayType.getElementType())))
             {
                 NodeFactory nf(NodeFactoryFlags::None);
-                auto source = newExpression->arguments[0];
+                auto source = argument;
                 if (iterable)
                 {
                     NodeArray<Expression> spreadItems;
@@ -11653,9 +11665,34 @@ namespace mlirgen
                     arrayLiteral->pos = source->pos;
                     arrayLiteral->_end = source->_end;
                     source = arrayLiteral;
+                    arrayType = dyn_cast_or_null<mlir_ts::ArrayType>(evaluate(source, genContext));
                 }
 
                 NodeArray<Expression> arguments;
+                // `new BigInt64Array(bigints)`: each given as the integer the array keeps, `from` gives numbers
+                if (arrayType && isa<mlir_ts::BigIntType>(arrayType.getElementType()))
+                {
+                    auto placed = [&](auto node) {
+                        node->pos = source->pos;
+                        node->_end = source->_end;
+                        return node;
+                    };
+                    auto name = [&]() { return placed(nf.createIdentifier(S(".bigint"))); };
+                    NodeArray<ParameterDeclaration> parameters;
+                    parameters.push_back(placed(nf.createParameterDeclaration(undefined, undefined, name())));
+                    auto integer = placed(nf.createTypeReferenceNode(
+                        placed(nf.createIdentifier(StringRef(newClassName).starts_with("BigU") ? S("u64") : S("s64")))));
+                    NodeArray<Expression> mapArguments;
+                    mapArguments.push_back(placed(nf.createArrowFunction(undefined, undefined, parameters, undefined,
+                                                                         nf.createToken(SyntaxKind::EqualsGreaterThanToken),
+                                                                         placed(nf.createTypeAssertion(integer, name())))));
+                    arguments.push_back(placed(nf.createCallExpression(
+                        placed(nf.createPropertyAccessExpression(source, nf.createIdentifier(S("map")))), undefined, mapArguments)));
+                    auto made = placed(nf.createNewExpression(typeExpression, undefined, arguments));
+                    made->parent = newExpression->parent;
+                    return mlirGen(made.template as<NewExpression>(), genContext);
+                }
+
                 arguments.push_back(source);
                 auto call = nf.createCallExpression(nf.createPropertyAccessExpression(typeExpression, nf.createIdentifier(S("from"))),
                                                     undefined, arguments);
@@ -11927,7 +11964,9 @@ namespace mlirgen
         auto classOfType = dyn_cast<mlir_ts::ClassType>(value.getType());
         // (`new C(t)` as a call is)
         auto writtenArguments = newExpression->arguments;
-        auto restoreArguments = llvm::make_scope_exit([&]() { newExpression->arguments = writtenArguments; });
+        NodeArray<Expression> givenArguments;
+        auto restoreArguments = llvm::make_scope_exit([&]() {
+            putBackWritten(newExpression->arguments, writtenArguments, givenArguments); });
         if (classOfType && writtenArguments.size() > 0 && onlyReadsArrays(newExpression->expression, true, genContext))
         {
             NodeArray<Expression> arrays;
@@ -11938,6 +11977,7 @@ namespace mlirgen
 
             arrays.pos = writtenArguments.pos;
             arrays._end = writtenArguments._end;
+            givenArguments = arrays;
             newExpression->arguments = arrays;
         }
         else if (classOfType && writtenArguments.size() > 0)
@@ -11973,6 +12013,7 @@ namespace mlirgen
             if (auto arrays = parameters ? tuplesAsReadonlyArrays(*parameters, writtenArguments, genContext)
                                          : std::optional<NodeArray<Expression>>())
             {
+                givenArguments = *arrays;
                 newExpression->arguments = *arrays;
             }
         }
@@ -13978,6 +14019,37 @@ namespace mlirgen
         return array.as<Expression>();
     }
 
+    // is a function written in it?
+    bool MLIRGenImpl::makesFunction(Node node)
+    {
+        auto found = false;
+        std::function<Node(Node)> visitNode = [&](Node child) -> Node {
+            if (child == SyntaxKind::ArrowFunction || child == SyntaxKind::FunctionExpression)
+            {
+                found = true;
+            }
+
+            return found ? child : makesFunction(child) ? (found = true, child) : Node();
+        };
+        std::function<Node(NodeArray<Node>)> visitArray = [&](NodeArray<Node> nodes) -> Node {
+            for (auto child : nodes)
+            {
+                if (visitNode(child))
+                {
+                    return child;
+                }
+            }
+
+            return Node();
+        };
+        if (node)
+        {
+            ts::forEachChild(node, visitNode, visitArray);
+        }
+
+        return found;
+    }
+
     // `[...t]` of a tuple `t`, and anything else as it is
     Expression MLIRGenImpl::tupleAsReadonlyArray(Expression expression, const GenContext &genContext)
     {
@@ -13994,6 +14066,13 @@ namespace mlirgen
         case SyntaxKind::ConditionalExpression:
             break;
         default:
+            return expression;
+        }
+
+        // (not one with a function in it, `new Map(xs.map((x) => [x.id, x]))`: made now, before the function is known to give
+        // pairs, it is given a type for good)
+        if (makesFunction(value))
+        {
             return expression;
         }
 
@@ -17590,7 +17669,9 @@ namespace mlirgen
         // an object type (object-literal references) types the literal as its fields' tuple: the literal is built as
         // that tuple, and given to the object type it is cast to it (a union of them: tupleMemberFitting)
         auto writtenProperties = objectLiteral->properties;
-        auto restoreProperties = llvm::make_scope_exit([&]() { objectLiteral->properties = writtenProperties; });
+        NodeArray<ObjectLiteralElementLike> givenProperties;
+        auto restoreProperties = llvm::make_scope_exit([&]() {
+            putBackWritten(objectLiteral->properties, writtenProperties, givenProperties); });
         oli.receiverType = objectTypesAsTuples(genContext.receiverType);
         if (!oli.receiverType && genContext.receiverFuncType && !mth.isAnyFunctionType(genContext.receiverFuncType))
         {
@@ -17682,6 +17763,7 @@ namespace mlirgen
 
                 properties.pos = writtenProperties.pos;
                 properties._end = writtenProperties._end;
+                givenProperties = properties;
                 objectLiteral->properties = properties;
             }
 

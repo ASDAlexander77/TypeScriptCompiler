@@ -2078,7 +2078,10 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
                 continue;
             }
 
-            auto *leads = op && !mlir::isa<mlir_ts::InvokeOp>(op) ? op->getNextNode() : op;
+            // (an access of an interface's field in a `try`, by the edge behind it; any other value is there once it is made,
+            // whatever call comes next)
+            auto *edge = op ? op->getNextNode() : nullptr;
+            auto *leads = edge && mlir::isa<mlir_ts::AccessorUnwindEdgeOp>(edge) ? edge : op;
             if (auto *normalDest = leads ? normalDestOf(leads) : nullptr)
             {
                 if (!normalDest->hasOneUse() || normalDest->getNumArguments() > 0)

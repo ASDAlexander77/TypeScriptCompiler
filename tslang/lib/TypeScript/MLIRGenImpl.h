@@ -25229,8 +25229,26 @@ class MLIRGenImpl
     std::optional<ReadonlyArrayParameters> readonlyArrayParametersOfCallee(mlir::Value callee, Expression calleeExpression);
     bool isReadonlyArrayPlace(Expression place);
     bool isReadonlyArrayMember(StringRef name);
+    static bool makesFunction(Node node);
     bool onlyReadsArrays(Expression callee, bool isNew, const GenContext &genContext);
     Expression tupleAsReadonlyArray(Expression expression, const GenContext &genContext);
+    // What was given in place of what is written is taken out again; anything else done to the list meanwhile stays (a function
+    // a member was given by a choice is made once: `{ run: c ? (a) => a : undefined }`)
+    template <typename ListTy> static void putBackWritten(ListTy &items, ListTy &written, ListTy &given)
+    {
+        for (auto &item : items)
+        {
+            for (auto [was, is] : llvm::zip(written, given))
+            {
+                if (item.operator->() == is.operator->())
+                {
+                    item = was;
+                    break;
+                }
+            }
+        }
+    }
+
     Expression tupleAsReadonlyArray(Expression expression, TypeNode type, const GenContext &genContext);
     std::optional<NodeArray<Expression>> tuplesAsReadonlyArrays(const ReadonlyArrayParameters &parameters,
                                                                 NodeArray<Expression> arguments, const GenContext &genContext);

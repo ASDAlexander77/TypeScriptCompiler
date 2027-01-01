@@ -2,6 +2,7 @@
 
 - A tuple is taken where a `readonly T[]` is asked for, as an array of its elements: a parameter, a field, a result, a list of them. For a `T[]` it stays an error,
   which now says why and what to write, `[...t]` (#2975). The library's own functions that only read take one too: `new Set(t)`, `Promise.all(t)`, `xs.concat(t)`.
+- `new Uint8Array([...a])` and `new BigInt64Array(bigints)` of lists of numbers and of bigints: they did not compile (#2985).
 - `-mm=rc`, `-mm=own`: what a function holds is given back when the getter or the setter of an interface's field throws, and so is the value the setter was given.
   Each throw leaked them (#2982).
 - `-mm=rc`: a `const` joined with two or more texts, `g(s + "-" + i)`, leaked when `g` threw (#2983).
