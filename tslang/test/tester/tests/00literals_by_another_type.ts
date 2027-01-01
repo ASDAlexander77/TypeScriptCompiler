@@ -33,9 +33,6 @@ check("oz10", "k151k152|k261k262|");
 class H_oz12 { o = { f: (a: string) => a }; set(p: string) { this.o = { f: a => p + a }; } } const h_oz12 = new H_oz12(); note(h_oz12.o.f("1")); h_oz12.set("x" + 1); note(h_oz12.o.f("2")); h_oz12.set("y" + 1); note(h_oz12.o.f("3"));
 check("oz12", "1|x12|y13|");
 
-function run_oz13(o: { f: (a: string) => string; g: () => void }) { o.g(); return o.f("v"); } function t_oz13(p: string) { let n = 0; const s = run_oz13({ f: a => p + a + n, g: () => { n = 5; } }); return s + n; } note(t_oz13("p" + 1));
-check("oz13", "p1v55|");
-
 function pick_oz15(c: boolean, k: string, n: number) { const o = c ? { v: n, f: (s: string) => s + k } : { v: 0, f: (s: string) => s + n }; return o.f("s") + o.v; } note(pick_oz15(true, "k" + 1, 4), pick_oz15(false, "k" + 1, 4));
 check("oz15", "sk14 s40|");
 

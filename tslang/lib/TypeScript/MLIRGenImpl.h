@@ -15510,6 +15510,8 @@ class MLIRGenImpl
             && isUnionToldApartByTag(location, unionType);
     }
 
+    // the characters of the text a pattern takes apart: one past their end is undefined (processDeclarationArrayBindingPattern)
+    mlir::Value charactersOfText;
     // A string taken apart, `const [a, b] = "éx"`, is the array of its characters (`count` of them, all where it is negative), as
     // `for...of` walks them (#1777); so is the string of a union, `[...v]` of a `string | string[]`. Any other value is as it is (#2966)
     ValueOrLogicalResult textAsCharacters(mlir::Location location, mlir::Value value, int count, const GenContext &genContext)
@@ -19199,13 +19201,10 @@ class MLIRGenImpl
             return mlir::failure();
         }
 
-        // `[a, b] = "éx"`: its characters (#2966)
+        // `[a, b] = v` of a `string | string[]`: as a declaration takes it apart (#2966)
+        if (isTextOrNothing(rightExpressionValue.getType()) || isTextOrList(location, rightExpressionValue.getType()))
         {
-            auto takesRest = llvm::any_of(arrayLiteralExpression->elements, [](auto item) { return item == SyntaxKind::SpreadElement; });
-            auto characters = textAsCharacters(location, rightExpressionValue,
-                                               takesRest ? -1 : (int)arrayLiteralExpression->elements.size(), genContext);
-            EXIT_IF_FAILED_OR_NO_VALUE(characters)
-            rightExpressionValue = V(characters);
+            return mlirGenSaveLogicIterable(location, arrayLiteralExpression, rightExpressionValue, genContext);
         }
 
         // a union of tuples and arrays: a tuple of the elements the targets take, of the member it holds (#1642)
@@ -25108,7 +25107,10 @@ class MLIRGenImpl
     llvm::DenseMap<const void *, SmallVector<std::string>> templateRawTexts;
     // the literals that are a [key, value] pair, not an array of a union (notePairLiterals)
     llvm::DenseSet<const void *> pairLiterals;
-    void notePairLiterals(Expression entries);
+    void notePairLiterals(Expression entries, size_t size = 2);
+    void noteReturnedTupleLiteral(Expression callback, size_t size, bool inList = false);
+    void noteTupleLiteralsGiven(NodeArray<ParameterDeclaration> parameters, NodeArray<Expression> arguments);
+    GenericFunctionInfo::TypePtr genericFunctionOf(mlir::Value funcResult);
 
     // `print` or `console.log` given for a function of N parameters: `(a, b) => print(a, b)`. Neither is a function value: each
     // call makes text of its own arguments. Null for anything else, or where what asks is no function

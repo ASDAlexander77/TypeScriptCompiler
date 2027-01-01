@@ -26,6 +26,10 @@
   used with (#2968). Under `-mm=own` a static arrow function of one used with two types did not compile (#2961).
 - `-mm=own`: `cur = c ? inc : neg` of plain functions compiles in a file that exports, too (#2955).
 - `const h = c ? nope : g` with an unknown name is an error, not a crash of the compiler (#2969).
+- A private field `#c = 0` in which a fraction is stored is a `number`, as `c = 0` was already (#2971).
+- `new Map(list.map(x => [x.id, x]))` is a `Map` of the key's and the value's own types, as in TypeScript; it was one of their union, whose values could
+  not be used. So is what a callback gives for any `[K, V][]` or `() => [A, B]` parameter of a generic function or class. `[a, b] as const` is a tuple
+  under `-mm=own`, too (#2972).
 - `-mm=own`: a function can return an object literal with arrows that capture, as a declared type: `(a): O => ({ r: b => a + b })` (#2959).
 - `"b" in v` narrows `v` wherever it is written: after `!`, in `||` and `&&`, for a union of classes, and for a field or an element, `"b" in h.v`. So does a type
   predicate, `if (!isB(v))`. Each was "Interface member 'b' can't be found" (#2930).

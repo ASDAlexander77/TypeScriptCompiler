@@ -1136,8 +1136,9 @@ namespace mlirgen
                     // (without a default, an element past the end is undefined: a name bound to an element of a reference
                     // type is `T | undefined` - readsUndefinedPastEnd; it read as null. Not where a literal has the element,
                     // nor for an inner pattern, which reads the element on)
+                    // (so is a character past the end of a text)
                     auto createArrayOfInit = literalOf(init);
-                    if (!defaultValue && !isDotDotDot && bindsName && readsUndefinedPastEnd(valueType) &&
+                    if (!defaultValue && !isDotDotDot && bindsName && (readsUndefinedPastEnd(valueType) || init == charactersOfText) &&
                         !(createArrayOfInit && static_cast<unsigned>(index) < createArrayOfInit->getNumOperands()))
                     {
                         valueType = mlir_ts::OptionalType::get(valueType);
@@ -1341,6 +1342,7 @@ namespace mlirgen
         }
 
         // `const [a, b] = "éx"`: its characters (#2966)
+        MLIRValueGuard<mlir::Value> charactersGuard(charactersOfText, mlir::Value());
         {
             auto takesRest = llvm::any_of(arrayBindingPattern->elements, [](auto element) {
                 return element == SyntaxKind::BindingElement && !!element.template as<BindingElement>()->dotDotDotToken; });
@@ -1351,6 +1353,7 @@ namespace mlirgen
                 init = V(characters);
                 typeRef = init.getType();
                 type = typeRef;
+                charactersOfText = init;
             }
         }
 

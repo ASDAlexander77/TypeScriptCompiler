@@ -650,9 +650,7 @@ namespace mlirgen
         noReceiverGenContext.receiverType = typeInfo;
 
         // `[r.name, r] as const`: a tuple, as TypeScript types it; it was an array of a union (#1633)
-        // (not under -mm=own, which can't move a tuple that owns a new value out of the literal)
-        if (isConstAssertion(asExpressionAST) && asExpressionAST->expression == SyntaxKind::ArrayLiteralExpression
-            && compileOptions.memoryModel != MemoryModelOwn)
+        if (isConstAssertion(asExpressionAST) && asExpressionAST->expression == SyntaxKind::ArrayLiteralExpression)
         {
             noReceiverGenContext.arrayLiteralAsTuple = true;
         }
@@ -9760,6 +9758,11 @@ namespace mlirgen
                 }
             }
 
+            if (auto info = genericFunctionOf(funcResult); info && info->functionDeclaration)
+            {
+                noteTupleLiteralsGiven(info->functionDeclaration->parameters, callExpression->arguments);
+            }
+
             constraintArgumentReceivers(funcResult, callExpression->arguments, constraintReceivers, genContext);
             inferObjectLiteralArgumentReceivers(location, funcResult, callExpression->arguments, argumentReceivers,
                                                 constraintReceivers, genContext);
@@ -10117,14 +10120,9 @@ namespace mlirgen
                             [](ParameterDeclaration parameter) { return !parameter->type; });
     }
 
-    // The constraint of the type parameter a generic function's parameter is typed by (`{ n: number }` of `test<M extends {
-    // n: number }>(m: M)`), or no type: `index` is the parameter's place among the declared ones. One that names another
-    // type parameter (`M extends { c: (x: T) => void }`) has the type the call's other `arguments` give it (#1515).
-    mlir::Type MLIRGenImpl::constraintOfGenericParameter(mlir::Value funcResult, size_t index, const GenContext &genContext,
-                                                         NodeArray<Expression> arguments, mlir::Type *plainType, bool *isMapped,
-                                                         bool ofRest)
+    // the generic function, or method of a class, this names
+    GenericFunctionInfo::TypePtr MLIRGenImpl::genericFunctionOf(mlir::Value funcResult)
     {
-        // a function, or a method of a class
         StringRef funcName;
         if (auto symbolOp = funcResult.getDefiningOp<mlir_ts::SymbolRefOp>())
         {
@@ -10137,10 +10135,20 @@ namespace mlirgen
 
         if (funcName.empty() || !funcResult.getDefiningOp()->hasAttrOfType<mlir::BoolAttr>(GENERIC_ATTR_NAME))
         {
-            return mlir::Type();
+            return {};
         }
 
-        auto info = getGenericFunctionInfoByFullName(funcName);
+        return getGenericFunctionInfoByFullName(funcName);
+    }
+
+    // The constraint of the type parameter a generic function's parameter is typed by (`{ n: number }` of `test<M extends {
+    // n: number }>(m: M)`), or no type: `index` is the parameter's place among the declared ones. One that names another
+    // type parameter (`M extends { c: (x: T) => void }`) has the type the call's other `arguments` give it (#1515).
+    mlir::Type MLIRGenImpl::constraintOfGenericParameter(mlir::Value funcResult, size_t index, const GenContext &genContext,
+                                                         NodeArray<Expression> arguments, mlir::Type *plainType, bool *isMapped,
+                                                         bool ofRest)
+    {
+        auto info = genericFunctionOf(funcResult);
         if (!info || !info->funcOp || !info->functionDeclaration)
         {
             return mlir::Type();
@@ -11536,6 +11544,11 @@ namespace mlirgen
         if ((newClassName == "Set" || newClassName == "Map" || isTypedArray)
             && newExpression->arguments.size() == 1 && newExpression->arguments[0] != SyntaxKind::SpreadElement)
         {
+            if (newClassName == "Map" && newExpression->typeArguments.size() == 0)
+            {
+                notePairLiterals(newExpression->arguments[0]);
+            }
+
             auto argumentType = evaluate(newExpression->arguments[0], genContext);
             auto isIterable = [&]() -> bool {
                 if (auto classType = dyn_cast<mlir_ts::ClassType>(argumentType))
@@ -11867,6 +11880,14 @@ namespace mlirgen
 
                 if (genericClassInfo)
                 {
+                    for (auto member : genericClassInfo->classDeclaration->members)
+                    {
+                        if (member == SyntaxKind::Constructor)
+                        {
+                            noteTupleLiteralsGiven(member.as<ConstructorDeclaration>()->parameters, newExpression->arguments);
+                        }
+                    }
+
                     if (auto inferredClassType = inferClassTypeFromConstructorArguments(
                             location, genericClassInfo, newExpression->arguments, genContext))
                     {
@@ -13199,15 +13220,54 @@ namespace mlirgen
     // `Object.fromEntries(items.map(x => [x.id, x]))`: what the arrow gives is a pair, as TypeScript types it there. As an array
     // it was one of `string | X`, and so were the dictionary's values: no field of them could be read (#2288). Only of an
     // arrow with one such literal: pairs of different types have no common one
-    void MLIRGenImpl::notePairLiterals(Expression entries)
+    // (`size` of each: the elements of the tuple)
+    void MLIRGenImpl::notePairLiterals(Expression entries, size_t size)
     {
-        // (-mm=own can't move a tuple that owns a new value out of the literal, as for `as const`)
-        if (compileOptions.memoryModel == MemoryModelOwn)
+        entries = stripParentheses(entries);
+        // `[...xs.map(x => [x, 1])]`
+        if (entries == SyntaxKind::ArrayLiteralExpression)
         {
+            for (auto element : entries.as<ts::ArrayLiteralExpression>()->elements)
+            {
+                if (element == SyntaxKind::SpreadElement)
+                {
+                    notePairLiterals(element.as<SpreadElement>()->expression, size);
+                }
+            }
+
             return;
         }
 
-        entries = stripParentheses(entries);
+        // `mapTo(xs, x => [x, 1])` of the program's `mapTo<T, U>(xs: T[], f: (x: T) => U): U[]`
+        if (entries == SyntaxKind::CallExpression && entries.as<CallExpression>()->expression == SyntaxKind::Identifier)
+        {
+            auto call = entries.as<CallExpression>();
+            auto info = getGenericFunctionInfoByFullName(getFullNamespaceName(MLIRHelper::getName(call->expression.as<Identifier>())));
+            auto declaration = info ? info->functionDeclaration : FunctionLikeDeclarationBase();
+            auto nameOf = [](Node type) {
+                return type && type == SyntaxKind::TypeReference && type.as<TypeReferenceNode>()->typeName == SyntaxKind::Identifier
+                    ? MLIRHelper::getName(type.as<TypeReferenceNode>()->typeName.as<Identifier>()) : std::string();
+            };
+            auto element = declaration && declaration->type && declaration->type == SyntaxKind::ArrayType
+                ? nameOf(declaration->type.as<ArrayTypeNode>()->elementType) : std::string();
+            if (element.empty() || call->typeArguments.size() > 0
+                || llvm::none_of(info->typeParams, [&](auto &typeParam) { return typeParam->getName() == element; }))
+            {
+                return;
+            }
+
+            for (auto [parameter, argument] : llvm::zip(declaration->parameters, call->arguments))
+            {
+                if (parameter->type && parameter->type == SyntaxKind::FunctionType
+                    && nameOf(parameter->type.template as<FunctionTypeNode>()->type) == element)
+                {
+                    noteReturnedTupleLiteral(argument, size);
+                }
+            }
+
+            return;
+        }
+
         while (entries == SyntaxKind::CallExpression
                && entries.as<CallExpression>()->expression == SyntaxKind::PropertyAccessExpression)
         {
@@ -13220,12 +13280,28 @@ namespace mlirgen
                 continue;
             }
 
-            if (name != "map" || call->arguments.size() != 1 || call->arguments.front() != SyntaxKind::ArrowFunction)
+            if ((name == "map" || name == "flatMap") && call->arguments.size() == 1)
             {
-                return;
+                noteReturnedTupleLiteral(call->arguments.front(), size, name == "flatMap");
+            }
+            else if (name == "from" && call->arguments.size() == 2 && access->expression == SyntaxKind::Identifier
+                     && MLIRHelper::getName(access->expression.as<Identifier>()) == "Array")
+            {
+                noteReturnedTupleLiteral(call->arguments[1], size);
             }
 
-            auto arrow = call->arguments.front().as<ArrowFunction>();
+            return;
+        }
+    }
+
+    // `t => [t.id, t]` given for a function that gives a tuple of so many elements: its literal is one
+    // (`inList`: a list of them, `x => [[x, 1], [-x, 2]]` given to `flatMap`)
+    void MLIRGenImpl::noteReturnedTupleLiteral(Expression callback, size_t size, bool inList)
+    {
+        callback = stripParentheses(callback);
+        if (callback == SyntaxKind::ArrowFunction || callback == SyntaxKind::FunctionExpression)
+        {
+            auto arrow = callback.as<FunctionLikeDeclarationBase>();
             if (arrow->type)
             {
                 return;
@@ -13273,17 +13349,106 @@ namespace mlirgen
             returned = stripParentheses(returned);
             if (returned == SyntaxKind::ArrayLiteralExpression)
             {
-                auto literal = returned.as<ts::ArrayLiteralExpression>();
-                if (literal->elements.size() == 2
-                    && llvm::none_of(literal->elements, [](auto element) {
-                           return element == SyntaxKind::SpreadElement || element == SyntaxKind::OmittedExpression;
-                       }))
+                auto note = [&](ts::ArrayLiteralExpression literal) {
+                    if (literal->elements.size() == size
+                        && llvm::none_of(literal->elements, [](auto element) {
+                               return element == SyntaxKind::SpreadElement || element == SyntaxKind::OmittedExpression;
+                           }))
+                    {
+                        pairLiterals.insert(static_cast<const void *>(literal.operator->()));
+                    }
+                };
+                if (!inList)
                 {
-                    pairLiterals.insert(static_cast<const void *>(literal.operator->()));
+                    note(returned.as<ts::ArrayLiteralExpression>());
+                    return;
+                }
+
+                for (auto element : returned.as<ts::ArrayLiteralExpression>()->elements)
+                {
+                    if (element == SyntaxKind::ArrayLiteralExpression)
+                    {
+                        note(element.as<ts::ArrayLiteralExpression>());
+                    }
                 }
             }
+        }
+    }
 
-            return;
+    // The arguments of a call whose type parameters they give, by what the parameters declare: for `e: [K, V][]` the literal
+    // of `ts.map(t => [t.id, t])` is a [K, V], and for `f: () => [A, B]` the function's own, as TypeScript types them from
+    // the parameter. Each was an array of a union, and so was K, and V (#2972)
+    void MLIRGenImpl::noteTupleLiteralsGiven(NodeArray<ParameterDeclaration> parameters, NodeArray<Expression> arguments)
+    {
+        auto index = 0u;
+        for (auto parameter : parameters)
+        {
+            if (parameter->name == SyntaxKind::Identifier && MLIRHelper::getName(parameter->name.as<Identifier>()) == THIS_NAME)
+            {
+                continue;
+            }
+
+            if (index >= arguments.size() || parameter->dotDotDotToken || arguments[index] == SyntaxKind::SpreadElement)
+            {
+                return;
+            }
+
+            auto argument = arguments[index++];
+            auto isReadonly = [](TypeNode type) {
+                return type == SyntaxKind::TypeOperator && type.as<TypeOperatorNode>()->_operator == SyntaxKind::ReadonlyKeyword;
+            };
+            auto plain = [&](TypeNode type) {
+                while (type && (type == SyntaxKind::ParenthesizedType || isReadonly(type)))
+                {
+                    type = type == SyntaxKind::ParenthesizedType ? type.as<ParenthesizedTypeNode>()->type : type.as<TypeOperatorNode>()->type;
+                }
+
+                return type;
+            };
+            auto sizeOfTuple = [&](TypeNode type) -> size_t {
+                type = plain(type);
+                if (!type || type != SyntaxKind::TupleType)
+                {
+                    return 0;
+                }
+
+                auto elements = type.as<TupleTypeNode>()->elements;
+                return llvm::any_of(elements, [](auto element) {
+                           return element == SyntaxKind::RestType || element == SyntaxKind::OptionalType; }) ? 0 : elements.size();
+            };
+
+            auto type = plain(parameter->type);
+            if (!type)
+            {
+                continue;
+            }
+
+            if (type == SyntaxKind::FunctionType)
+            {
+                if (auto size = sizeOfTuple(type.as<FunctionTypeNode>()->type))
+                {
+                    noteReturnedTupleLiteral(argument, size);
+                }
+
+                continue;
+            }
+
+            TypeNode element;
+            if (type == SyntaxKind::ArrayType)
+            {
+                element = type.as<ArrayTypeNode>()->elementType;
+            }
+            else if (type == SyntaxKind::TypeReference && type.as<TypeReferenceNode>()->typeArguments.size() == 1
+                     && type.as<TypeReferenceNode>()->typeName == SyntaxKind::Identifier
+                     && llvm::is_contained({"Array", "ReadonlyArray", "Iterable"}, MLIRHelper::getName(type.as<TypeReferenceNode>()->typeName.as<Identifier>())))
+            {
+                element = type.as<TypeReferenceNode>()->typeArguments.front();
+            }
+
+            if (auto size = sizeOfTuple(element))
+            {
+                notePairLiterals(argument, size);
+            }
         }
     }
 
@@ -13319,7 +13484,23 @@ namespace mlirgen
             GenContext pairGenContext(genContext);
             pairGenContext.clearReceiverTypes();
             pairGenContext.arrayLiteralAsTuple = true;
-            return mlirGenArrayLiteral(arrayLiteral, pairGenContext);
+            auto result = mlirGenArrayLiteral(arrayLiteral, pairGenContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(result)
+            // (`[1, name]` is a [number, string], not a [1, string])
+            auto tupleType = dyn_cast<mlir_ts::TupleType>(V(result).getType());
+            if (!tupleType || llvm::none_of(tupleType.getFields(), [](auto &field) { return isa<mlir_ts::LiteralType>(field.type); }))
+            {
+                return result;
+            }
+
+            SmallVector<mlir_ts::FieldInfo> fields(tupleType.getFields());
+            for (auto &field : fields)
+            {
+                field.type = mth.stripLiteralType(field.type);
+            }
+
+            CAST_A(pair, location, getTupleType(fields), V(result), genContext);
+            return pair;
         }
 
         // the strings of a tagged template, given to a generic tag
@@ -15126,7 +15307,10 @@ namespace mlirgen
             initializer = field->initializer;
         }
 
-        if (!sourceFile || !name || type || name != SyntaxKind::Identifier || !initializer || isGeneratingDefaultLib())
+        // (a field's may be `#c` or `"c"`, which `this.#c = v` and `o.c = v` name as any other, #2971)
+        auto isName = name && (name == SyntaxKind::Identifier
+            || (declaration == SyntaxKind::PropertyDeclaration && (name == SyntaxKind::PrivateIdentifier || name == SyntaxKind::StringLiteral)));
+        if (!sourceFile || !isName || type || !initializer || isGeneratingDefaultLib())
         {
             return places;
         }

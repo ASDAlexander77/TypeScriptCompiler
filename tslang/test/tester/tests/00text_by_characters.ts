@@ -51,4 +51,49 @@ check("ua19", "éBC1|éqC2|ABC3|0 0|");
 function f_ua20(v: string | string[]) { const m = [...v, ..."é", "z"]; let t = ""; for (const x of m) t += x + "|"; return t; } note(f_ua20("ôé")); note(f_ua20(["ô", "é"])); function g_ua20(...x: string[]) { return x.length; } const w_ua20: string | string[] = "éé" as string | string[]; note(g_ua20(...w_ua20));
 check("ua20", "ô|é|é|z||ô|é|é|z||2|");
 
+const [ag1, bg1, cg1, dg1] = "abc"; note(ag1, bg1, cg1, dg1 === undefined);
+check("ug1", "a b c true|");
+
+const [ag2, bg2 = "B", cg2 = "C"] = "é"; note(ag2, bg2, cg2);
+check("ug2", "é B C|");
+
+let ag3_ug3 = "1", bg3 = "2", cg3 = "3"; [ag3_ug3, bg3] = "xy"; note(ag3_ug3, bg3, cg3);
+check("ug3", "x y 3|");
+
+function f_ug4(v: string | string[]) { const [ag4, bg4] = v; return ag4 + (bg4 === undefined ? "none" : bg4); } note(f_ug4("x"), f_ug4("xy"), f_ug4(["p", "q"]));
+check("ug4", "xnone xy pq|");
+
+const [ag5, ...rg5] = "abc"; note(ag5, rg5.length, rg5[0] + rg5[1]); const [xg5, yg5, ...zg5] = "a"; note(xg5, yg5 === undefined, zg5.length);
+check("ug5", "a 2 bc|a true 0|");
+
+function g_ug6([a, b]: string) { return a + (b ?? "-"); } note(g_ug6("q"), g_ug6("éx"));
+check("ug6", "q- éx|");
+
+const [[ag7, bg7], cg7] = ["xy", "z"]; note(ag7, bg7, cg7); for (const [kg7, vg7] of ["ab", "c"]) note(kg7, vg7 === undefined);
+check("ug7", "x y z|a false|c true|");
+
+let ag8_ug8: string | undefined = "1", bg8: string | undefined = "2"; [ag8_ug8, bg8] = "x"; note(ag8_ug8, bg8 === undefined);
+check("ug8", "x true|");
+
+const tg9_ug9 = "p" + 1; const [ag9, bg9, cg9] = tg9_ug9; note(ag9 + bg9, cg9 === undefined); function h_ug9(s: string) { const [xg9, yg9] = s; return yg9 ? xg9 + yg9 : xg9; } note(h_ug9("m"), h_ug9("mn"));
+check("ug9", "p1 true|m mn|");
+
+function f_uh1(v: string | string[]) { let a = "-", b = "-"; [a, b] = v; return a + b; } note(f_uh1("éx"), f_uh1(["p", "q"]), f_uh1("xyz"));
+check("uh1", "éx pq xy|");
+
+function f_uh2(v: string | null) { let a = "-", b = "-"; if (v) [a, b] = v; return a + b; } note(f_uh2("éx"), f_uh2(null));
+check("uh2", "éx --|");
+
+let ah3_uh3 = "-"; let rh3_uh3: string[] = []; [ah3_uh3, ...rh3_uh3] = "éxy"; note(ah3_uh3, rh3_uh3.length, rh3_uh3[1]);
+check("uh3", "é 2 y|");
+
+function f_uh4(v: string | string[]) { const [ah4, ...rh4] = v; return ah4.length + rh4.length; } note(f_uh4("xyz"), f_uh4(["pq"]));
+check("uh4", "3 2|");
+
+const [ah5, , ch5] = "xyz"; note(ah5.length, ch5, ah5 + ch5); let th5_uh5 = ah5; th5_uh5 += ch5; note(th5_uh5); const uh5_uh5: string = ah5; note(uh5_uh5);
+check("uh5", "1 z xz|xz|x|");
+
+const oh6_uh6 = { k: "ab" }; const { k: [xh6, yh6, zh6] } = oh6_uh6; note(xh6, yh6, zh6 === undefined); for (const [ph6, qh6] of ["ab", "é"] ) note(ph6, qh6 === undefined);
+check("uh6", "a b true|a false|é true|");
+
 print("done.");
