@@ -7799,15 +7799,16 @@ struct LoadOpLowering : public TsLlvmPattern<mlir_ts::LoadOp>
 
             auto createOptionalFunc = [&](OpBuilder &builder, Location location) -> mlir::Value {
                 auto dataValue = loadedValueFunc(builder, location);
-                if (isMissingValueMember)
-                {
-                    return dataValue;
-                }
 
-                // (an owned read, as the getter's is)
+                // (an owned read, as the getter's is; of a @value type that says itself that it is missing too)
                 if (interfaceSymbolRefOp)
                 {
                     retainOwnedInterfaceRead(loadOp, elementType, dataValue, rewriter);
+                }
+
+                if (isMissingValueMember)
+                {
+                    return dataValue;
                 }
 
                 // an interface's member the object has, set to `undefined` (`u.email = undefined`, `delete u.email`): the
