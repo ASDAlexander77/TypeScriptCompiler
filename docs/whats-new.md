@@ -1,5 +1,32 @@
 # What's new
 
+- What a test says of a name is known where an object of a union is made of it: `if (op === "push") return { op, v }`, the cases of a `switch`, and the field of
+  `top?.kind === "op"` (#2995, #3000). What follows `if (typeof cur !== "object" || Array.isArray(cur)) return;` is the object (#2998).
+- `xs.map((x) => ({ kind: "circle", r: x }))` given to a list of a union, of an interface or of tuples makes objects of that type (#2996), and so does a list of
+  object literals with optional fields and callbacks, given to `cols: Col<T>[]` (#2999). `[...js, { name: "z" }]` is a list of what `js` holds (#3017).
+- `xs.reduce((a, p) => ({ g: a.g + p.g }), { g: 0 })`, and one that starts from `[0, 0]`, keep fractions. They were cut to whole numbers (#2992).
+- `[] as string[]` joined with a `string | string[]`, `all.concat(x)`, takes the elements of a list. It took the list as one element (#3001).
+- `for (const k of ["a", "b"] as const)`: `k` is `"a" | "b"` (#2997). `new Map<1 | 2, T[]>()`, `Array<0 | 1>(3)`, and a filter of a list with `null` in it
+  compile (#2990, #2993, #2994).
+- A method with type parameters of its own can be abstract, and can be called through a base class or a generic interface: `abstract map<U>(f: (v: T) => U): Opt<U>`. The
+  object's own class answers; the base class's method was called (#3004, #3022).
+- A type parameter is found through the interface a generic class implements, `comp(new Ob(20))` of `comp<A>(a: R<A>)` (#3005). `const o: Opt<number> = new Some(2)` is
+  made for a `number`; it was made for an integer and gave wrong values (#3021).
+- A callback given before the value that says its type, `fold((a, x) => a + x, 0)`, is typed by it, and so is one that is the default of a parameter,
+  `key: (x: T) => number = (v) => 1` (#3009, #3010).
+- A function that gives an object can be given for one that gives an interface: `() => ({ user: "d", hits: ++n })` for a `() => S` (#2991).
+- `const off = this.on(k, () => off())` of a generic method, `Object.fromEntries(...)` in a generic arrow, `JSON.stringify(x)` of a `never`, and `R[K]["r"]` of a type
+  parameter `K` compile (#2989, #3006, #3008, #3015).
+- `Generator<K, number, void>` is a type, and a generator may return another type than it yields, where a loop or a spread takes what it yields. `next()` of such a
+  one is error 20707 (#3007). `new Seq(function* () { yield 1; })` finds the type of a generic class (#3013).
+- A class with a `next()` of its own that is iterable, and a class that implements an interface that extends `Iterable`, are taken for what they are (#3003).
+- A recursive type with functions, `type Val = number | Val[] | ((...args: Val[]) => Val)`, does not crash the compiler (#3012).
+- A `Schema<string>` can be given as a `Schema<unknown>`, and a `Record<string, unknown>` read as an object type; both crashed (#3014). Under `-mm=own` the first is an
+  error that says so. An `unknown[]` can be cast to a list of objects (#3002).
+- `r["a"] ??= []` of an `any`, and then writing elements and keys into it, works (#3011).
+- `const [a, b] = "x".split("."); b === undefined` is true (#3016).
+- An interface of a program may have the name of a class of the library, `interface Worker { name: string }`. It crashed the compiler (#3018).
+- `-mm=rc`: a reducer that returns an object of a list and its history compiles (#3019).
 - A tuple is taken where a `readonly T[]` is asked for, as an array of its elements: a parameter, a field, a result, a list of them. For a `T[]` it stays an error,
   which now says why and what to write, `[...t]` (#2975). The library's own functions that only read take one too: `new Set(t)`, `Promise.all(t)`, `xs.concat(t)`.
 - `new Uint8Array([...a])` and `new BigInt64Array(bigints)` of lists of numbers and of bigints: they did not compile (#2985).

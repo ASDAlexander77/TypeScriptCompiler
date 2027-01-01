@@ -2181,6 +2181,13 @@ namespace mlirgen
                 || kind == SyntaxKind::ConstructSignature || kind == SyntaxKind::CallSignature 
                 || kind == SyntaxKind::GetAccessor || kind == SyntaxKind::SetAccessor)
         {
+            // (called as a function that asks the object's class, dispatchGenericMethods: no slot is for it)
+            if (dispatchedMethods.contains(Node(interfaceMember).operator->()))
+            {
+                interfaceMember->processed = true;
+                return mlir::success();
+            }
+
             auto methodSignature = interfaceMember.as<MethodSignature>();
             auto isConditional = !!methodSignature->questionToken;
 

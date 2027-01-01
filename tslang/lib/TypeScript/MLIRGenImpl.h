@@ -394,6 +394,10 @@ class MLIRGenImpl
         std::optional<std::string> defaultExport;
         std::optional<std::string> exportEquals;
         std::vector<std::pair<std::string, std::string>> ambientModules;
+        // (dispatchGenericMethods, and the texts it parsed)
+        std::vector<const void *> dispatchedMethods;
+        std::vector<std::pair<std::string, std::string>> genericInterfaceMethods;
+        std::vector<SourceFile> sources;
     };
     ReadFacts *readFacts = nullptr;
 
@@ -4117,6 +4121,17 @@ class MLIRGenImpl
                    && llvm::any_of(unionType.getTypes(), [&](mlir::Type member) { return literalObjectFits(literalType, member); });
         }
 
+        // ...and a list of them (`pipe([{ n: 1 }], (xs: { n: number }[]) => xs.length)`, #3008)
+        auto elementOf = [](mlir::Type type) {
+            auto arrayType = dyn_cast<mlir_ts::ArrayType>(type);
+            auto constArrayType = dyn_cast<mlir_ts::ConstArrayType>(type);
+            return arrayType ? arrayType.getElementType() : constArrayType ? constArrayType.getElementType() : mlir::Type();
+        };
+        if (auto literalElement = elementOf(literalType), element = elementOf(type); literalElement && element)
+        {
+            return literalObjectFits(literalElement, element);
+        }
+
         auto literalTuple = dyn_cast<mlir_ts::TupleType>(mth.removeConstType(objectTypesAsTuples(literalType)));
         auto tuple = dyn_cast<mlir_ts::TupleType>(objectTypesAsTuples(type));
         if (!literalTuple || !tuple || literalTuple == tuple || literalTuple.size() != tuple.size())
@@ -4133,8 +4148,18 @@ class MLIRGenImpl
                 auto arrayType = dyn_cast<mlir_ts::ArrayType>(type);
                 return (constArrayType && constArrayType.getSize() == 0) || (arrayType && isa<mlir_ts::AnyType, mlir_ts::NeverType>(arrayType.getElementType()));
             };
+            // (`t: "a"` beside a `t: "a" | "b"`: the value is checked where the literal is given)
+            auto isTag = [](mlir::Type type) {
+                auto isText = [](mlir::Type member) {
+                    auto literal = dyn_cast<mlir_ts::LiteralType>(member);
+                    return literal && isa<mlir_ts::StringType>(literal.getElementType());
+                };
+                auto unionType = dyn_cast<mlir_ts::UnionType>(type);
+                return isText(type) || (unionType && llvm::all_of(unionType.getTypes(), isText));
+            };
             if (literalField.id != field.id
                 || !(from == to || (isa<mlir_ts::NumberType>(to) && isa<mlir::IntegerType, mlir::FloatType>(from))
+                     || (isa<mlir_ts::StringType>(from) && isTag(to))
                      || (isa<mlir_ts::ArrayType>(to) && emptyArray(from)) || literalObjectFits(literalField.type, to)))
             {
                 return false;
@@ -7239,7 +7264,9 @@ class MLIRGenImpl
             GenContext patternGenContext(genContext);
             patternGenContext.destructuringPattern = destructuringPatternOf(item->name, initializer);
             setReceiverOfFunctionType(patternGenContext, type);
-            auto initType = evaluate(initializer, patternGenContext);
+            // (a function for `k: (x: T) => number` of a T not known yet has nothing to be made by: what is written says the type, #3009)
+            auto isOfGenericFunction = type && mth.isAnyFunctionType(mth.stripOptionalType(type)) && mth.isGenericType(type);
+            auto initType = isOfGenericFunction ? mlir::Type() : evaluate(initializer, patternGenContext);
             // only when no type is written: one written but not resolved yet (`ps: P[] = []` with
             // class P declared further down) is left unresolved, so it is retried once P is known,
             // not typed by its initializer (`any[]` for `[]`) for good
@@ -8251,6 +8278,16 @@ class MLIRGenImpl
     // `let answer: "no" | "yes" = "maybe"`, or a `string` given to it: TypeScript rejects them (TS2322),
     // the values it allows being those literals only. A literal, or a union of literals, it allows
     // each of passes.
+    // The string literals a name is one of where it is read: in `if (op === "push") ...`, `case "load": case "store": ...`
+    // (#3000). None when no test around it says so, or the name
+    // is assigned in the file. `place`: the expression the name is in, of a name that knows no parent
+    SmallVector<mlir::Type> literalsTestedFor(Node name, Node place = Node());
+    // `{ op, value }` there, for a union of which `op` tells the members: each such name as the literals it is one of
+    ts::ObjectLiteralExpression withTestedLiterals(ts::ObjectLiteralExpression objectLiteral, const GenContext &genContext);
+    llvm::DenseMap<const void *, Node> literalsWithTested;
+    // what each node of a file is in, by the file (literalsTestedFor)
+    llvm::DenseMap<const void *, llvm::DenseMap<const void *, Node>> parentsInFile;
+
     bool isStringLiteralMismatch(mlir::Type valueType, mlir::Type destType)
     {
         llvm::SmallVector<mlir::Type> allowed;
@@ -9362,6 +9399,9 @@ class MLIRGenImpl
     // its scope
     void leaveInstantiatingCode(GenericClassInfo::TypePtr genericClassInfo, GenContext &genContext)
     {
+        // (nor is what the place wants the class's: `return (r: number): Box<B> => new Box<B>(b);` gave Box<string>'s constructor,
+        // made there, the arrow's result)
+        genContext.clearReceiverTypes();
         // ...nor are the fields a constructor it is instantiated in has still to set (`constructor(readonly rows: number,
         // private data = new Array<number>(rows))` set the array's `rows`, #1756)
         genContext.generatedStatements.clear();
@@ -9758,10 +9798,18 @@ class MLIRGenImpl
         /*auto *defValueBlock =*/builder.createBlock(&paramOptionalOp.getDefaultValueRegion());
 
         mlir::Value defaultValue;
-        if (defaultExpr)
+        // (the function read with its T not known yet, for its type: a callback for `k: (x: T) => number` can't be made then, #3009)
+        auto isOfGenericFunction = defaultExpr && mth.isAnyFunctionType(mth.stripOptionalType(dataType)) && mth.isGenericType(dataType);
+        if (isOfGenericFunction)
+        {
+            defaultValue = builder.create<mlir_ts::DefaultOp>(location, dataType);
+        }
+        else if (defaultExpr)
         {
             // `m: Map<string, number> = new Map()`: a Map of what the parameter's type says (#2365)
             GenContext defaultGenContext(genContext);
+            // (what is instantiated is the function, not the one its parameter starts with, `k: (x: T) => number = (v: T) => 1`, #3009)
+            defaultGenContext.instantiateSpecializedFunction = false;
             EXIT_IF_FAILED(checkKnownFields(defaultExpr, dataType, genContext))
             // (...and of a literal, one chosen too, `o: T = { run: (a) => a + 1 }`: its arrow took an any, #2901)
             if (stripParentheses(defaultExpr) == SyntaxKind::NewExpression
@@ -11484,7 +11532,16 @@ class MLIRGenImpl
     {
         auto optType = dyn_cast<mlir_ts::OptionalType>(type);
         auto unionType = optType ? dyn_cast<mlir_ts::UnionType>(optType.getElementType()) : mlir_ts::UnionType();
-        if (!unionType || !isTaggedMemberBesidesNull(location, unionType, excluded))
+        // (or without several: `typeof v === "object"` of a list and a dictionary, #2998)
+        auto excludedUnion = unionType ? dyn_cast<mlir_ts::UnionType>(excluded) : mlir_ts::UnionType();
+        auto isExcluded = [&](mlir::Type member) {
+            return member == excluded || (excludedUnion && llvm::is_contained(excludedUnion.getTypes(), member));
+        };
+        if (!unionType
+            || (excludedUnion ? llvm::all_of(unionType.getTypes(), isExcluded)
+                                    || !llvm::all_of(excludedUnion.getTypes(), [&](mlir::Type member) {
+                                           return isTaggedMemberBesidesNull(location, unionType, member); })
+                              : !isTaggedMemberBesidesNull(location, unionType, excluded)))
         {
             return mlir::Type();
         }
@@ -11492,7 +11549,7 @@ class MLIRGenImpl
         SmallVector<mlir::Type> rest;
         for (auto member : unionType.getTypes())
         {
-            if (member != excluded)
+            if (!isExcluded(member))
             {
                 rest.push_back(member);
             }
@@ -12769,7 +12826,8 @@ class MLIRGenImpl
                 return mlir::failure();
             }
 
-            auto typeOfObject = evaluate(objAccessExpression, genContext);
+            // (`top?.kind === "op"`: `top` is there, #2995)
+            auto typeOfObject = mth.stripOptionalType(evaluate(objAccessExpression, genContext));
 
             LLVM_DEBUG(llvm::dbgs() << "\n!! SafeCastCheck: " << typeOfObject << "");
 
@@ -13165,10 +13223,14 @@ class MLIRGenImpl
                             return isNarrowableReference(leftCase.expr) && isNarrowableReference(rightCase.expr)
                                 && print(leftCase.expr) == print(rightCase.expr);
                         });
-                        auto leftUnion = dyn_cast<mlir_ts::UnionType>(leftCase.safeType);
-                        auto rightUnion = same != rightCases.end() ? dyn_cast<mlir_ts::UnionType>(same->safeType) : mlir_ts::UnionType();
+                        // (of a value that may be undefined, `typeof v !== "object" || Array.isArray(v)`: the right one's may
+                        // be undefined still, #2998)
+                        auto leftUnion = dyn_cast<mlir_ts::UnionType>(mth.stripOptionalType(leftCase.safeType));
+                        auto rightUnion = same != rightCases.end() ? dyn_cast<mlir_ts::UnionType>(mth.stripOptionalType(same->safeType))
+                                                                   : mlir_ts::UnionType();
                         if (leftUnion && rightUnion && !leftCase.checkedByInstanceOf && !same->checkedByInstanceOf)
                         {
+                            auto isOptional = isa<mlir_ts::OptionalType>(leftCase.safeType) && isa<mlir_ts::OptionalType>(same->safeType);
                             SmallVector<mlir::Type> left;
                             for (auto member : leftUnion.getTypes())
                             {
@@ -13181,6 +13243,11 @@ class MLIRGenImpl
                             if (!left.empty())
                             {
                                 same->safeType = getUnionType(left);
+                                if (isOptional)
+                                {
+                                    same->safeType = mlir_ts::OptionalType::get(same->safeType);
+                                }
+
                                 continue;
                             }
                         }
@@ -15096,6 +15163,13 @@ class MLIRGenImpl
         if (right == SyntaxKind::ArrayLiteralExpression || right == SyntaxKind::ObjectLiteralExpression)
         {
             auto type = getNonNullishType(leftType);
+            // (`r[k] ??= {}` of an `any`, filled by key after: what `r[k] = {}` makes, #3011)
+            if (isa<mlir_ts::AnyType>(type) && right == SyntaxKind::ObjectLiteralExpression
+                && right.as<ObjectLiteralExpression>()->properties.empty())
+            {
+                rightGenContext.receiverType = type;
+            }
+
             // (`pair || []` of a `[string, number]`: no such pair)
             if (auto tupleType = dyn_cast<mlir_ts::TupleType>(type); tupleType && right == SyntaxKind::ArrayLiteralExpression)
             {
@@ -16443,6 +16517,15 @@ class MLIRGenImpl
             && !own_facts::isCopyableValue(type) && !MLIRTypeHelper::isSharedHandleType(type)
             && mth.ownsHeapMemory(location, type);
     }
+
+    // `xs.map((x) => ({ kind: "circle", r: x }))` where a `Shape[]` is expected: the callback's literal is made the shape, as
+    // TypeScript's inference from the return type has it. No value where the call is not one
+    std::optional<ValueOrLogicalResult> mlirGenCallGivingExpected(CallExpression callExpression, const GenContext &genContext);
+
+    // `start` is what a fold starts from: a callback of the call is given it, and gives the next (`xs.reduce(f, start)`)
+    bool startsFold(CallExpression call, Expression start, const GenContext &genContext);
+    void typeArgumentsForReceiver(StringRef name, NodeArray<HeritageClause> heritageClauses, StringRef receiverOrigin,
+                                  ArrayRef<mlir::Type> receiverArgs, llvm::StringMap<mlir::Type> &typeArguments, unsigned depth);
 
     // calls of `filter`, `find` and `findLast` whose result is converted already (mlirGenFilterByPredicate)
     llvm::DenseSet<const void *> narrowedFilterCalls;
@@ -23261,6 +23344,20 @@ class MLIRGenImpl
         return value;
     }
 
+    // the methods a base class's of that name calls (dispatchGenericMethods), and the functions a generic interface's methods
+    // with type parameters of their own are called as, by `Interface.method`
+    void dispatchGenericMethods(SourceFile sourceFile);
+    llvm::DenseSet<const void *> dispatchedMethods;
+    llvm::StringMap<std::string> genericInterfaceMethods;
+    // the generator types, by name, of generators that return a value of another type than they yield, and where next() of such
+    // a type is called
+    llvm::StringSet<> generatorsReturningOther;
+    llvm::StringMap<mlir::Location> nextCallsOfGenerators;
+    mlir::LogicalResult emitReturnedOfOtherType(mlir::Location location);
+    mlir::LogicalResult checkNextOfGenerator(mlir::Location location, Expression generator, const GenContext &genContext);
+    mlir::LogicalResult checkNextCallOfGenerator(CallExpression callExpression, const GenContext &genContext);
+    std::optional<ValueOrLogicalResult> mlirGenCallOfGenericInterfaceMethod(CallExpression callExpression, const GenContext &genContext);
+
     // the interface methods a call is yet to be made through that are generic, erased to `any`
     // (InterfaceMethodInfo::genericSignature): the call unboxes its result (mlirGenCallExpression)
     llvm::DenseMap<mlir::Operation *, SignatureDeclarationBase> erasedGenericCallees;
@@ -27114,6 +27211,18 @@ class MLIRGenImpl
             return mlirGenBooleanValue(location, isNotEquals);
         }
 
+        // `const [a, b] = "x".split("."); b === undefined`: a string, or an object, that is not there is its null pointer, and the
+        // type says no null could be in it (#3016)
+        if (isa<mlir_ts::UndefinedType>(nullishType) && isa<mlir_ts::StringType, mlir_ts::ClassType, mlir_ts::ObjectType>(otherType)
+            && !otherValue.getDefiningOp<mlir_ts::ClassRefOp>())
+        {
+            auto nullValue = builder.create<mlir_ts::NullOp>(location, getNullType());
+            return V(builder.create<mlir_ts::LogicalBinaryOp>(
+                location, getBooleanType(),
+                builder.getI32IntegerAttr((int)(isNotEquals ? SyntaxKind::ExclamationEqualsEqualsToken : SyntaxKind::EqualsEqualsEqualsToken)),
+                otherValue, nullValue));
+        }
+
         // a method of a primitive read as a value (`(1.5).toLocaleString === undefined`) is always there; made, it
         // reached the lowering, which makes no such value ("failed to legalize ts.CreateExtensionFunction", #2081)
         if (auto makeOp = otherValue.getDefiningOp<mlir_ts::CreateExtensionFunctionOp>())
@@ -28419,9 +28528,9 @@ class MLIRGenImpl
 
         // an iterable that is not an iterator itself (`[...set]`, `[...map.keys()]` of one that gives an iterable): its
         // `[Symbol.iterator]()`, spread as the iterator it gives, as `for...of` reads it. It was "can't estimate
-        // element of array"
+        // element of array". (A `next` of its own that is no iterator's, `next(): T | undefined` of a queue, is nothing, #3003)
         if (!isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(type)
-            && !evaluateProperty(location, itemValue, ITERATOR_NEXT, genContext)
+            && !hasIterator(location, itemValue, genContext)
             && evaluateProperty(location, itemValue, SYMBOL_ITERATOR, genContext))
         {
             if (auto iteratorResult = mlirGenCallThisMethod(location, itemValue, SYMBOL_ITERATOR, undefined, undefined, genContext))
@@ -35544,6 +35653,10 @@ class MLIRGenImpl
         mlir_ts::InterfaceType interfaceType, const GenContext &genContext);
     mlir::Type elementTypeOfIterated(mlir::Type type);
     bool returnTakesAny(mlir::Location location, mlir::Value iterator, const GenContext &genContext);
+    std::optional<ValueOrLogicalResult> castInterfaceByView(mlir::Location location, mlir::Value value,
+        const InterfaceInfo::TypePtr &srcInterfaceInfo, mlir_ts::InterfaceType srcInterfaceType,
+        const InterfaceInfo::TypePtr &interfaceInfo, mlir_ts::InterfaceType interfaceType, const GenContext &genContext);
+
     std::optional<ValueOrLogicalResult> castIteratorToIterator(mlir::Location location, mlir::Value value,
         mlir::Type srcType, mlir_ts::InterfaceType interfaceType, const GenContext &genContext);
     ValueOrLogicalResult castTupleToDictionary(mlir::Location location, mlir::Value value, mlir_ts::TupleType srcTupleType,
@@ -38008,6 +38121,7 @@ class MLIRGenImpl
     llvm::StringMap<bool> writtenDeclarations;
 
     // makes the module's namespace the current one; the root for a script
+    void renameInterfacesNamedAsLibraryClasses(SourceFile module);
     void enterModuleNamespace(SourceFile module);
 
     // the namespaces of what `specifier` names, once it is imported: one, or a library's several
@@ -40127,6 +40241,10 @@ class MLIRGenImpl
     llvm::StringSet<> typeAliasesInProgress;
     // those in the order they are expanded in, and the ones met as `J[]` inside themselves (recursiveAliasArrayElement)
     SmallVector<std::pair<std::string, TypeNode>> typeAliasStack;
+    // how many of them are around the function type being read
+    size_t typeAliasesAroundFunction = 0;
+    // whether one of them was named in it
+    bool aliasNamedInFunction = false;
     llvm::StringSet<> recursiveTypeAliases;
     // ...and as the values of a dictionary inside themselves (recursiveAliasDictionary)
     llvm::StringSet<> recursiveDictionaryAliases;

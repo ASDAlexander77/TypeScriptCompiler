@@ -3785,20 +3785,43 @@ namespace mlirgen
         if (initializer == SyntaxKind::CallExpression)
         {
             auto callExpression = initializer.as<CallExpression>();
-            if (callExpression->expression != SyntaxKind::Identifier || callExpression->typeArguments.size() > 0
+            auto callee = stripParentheses(callExpression->expression);
+            if ((callee != SyntaxKind::Identifier && callee != SyntaxKind::PropertyAccessExpression)
                 || !functionInInitializerReadsName(initializer, MLIRHelper::getName(item->name)))
             {
                 return mlir::Type();
             }
 
             auto calleeType = evaluate(callExpression->expression, genContext);
-            auto funcType = dyn_cast_or_null<mlir_ts::FunctionType>(calleeType);
-            if (!funcType || funcType.getNumResults() != 1 || mth.isGenericType(funcType))
+            if (calleeType && mth.isAnyFunctionType(calleeType) && !mth.isGenericType(calleeType) && callExpression->typeArguments.size() == 0)
+            {
+                auto results = mth.getReturnsFromFuncRef(calleeType);
+                return results.size() == 1 && !isa<mlir_ts::VoidType>(results.front()) ? results.front() : mlir::Type();
+            }
+
+            // `const off = this.on(kind, () => { off(); ... })` of a generic `on<K>`: what the call gives, the name being an `any`
+            // in it while that is found (#2989)
+            NodeFactory nf(NodeFactoryFlags::None);
+            auto placed = [&](auto node) {
+                node->pos = item->initializer->pos;
+                node->_end = item->initializer->_end;
+                return node;
+            };
+            NodeArray<ParameterDeclaration> parameters;
+            parameters.push_back(placed(nf.createParameterDeclaration(undefined, undefined, item->name, undefined,
+                                                                      nf.createToken(SyntaxKind::AnyKeyword).as<TypeNode>())));
+            auto giving = placed(nf.createArrowFunction(undefined, undefined, parameters, undefined,
+                                                        nf.createToken(SyntaxKind::EqualsGreaterThanToken), callExpression));
+            auto givingType = evaluate(giving.as<Expression>(), genContext);
+            if (!givingType || !mth.isAnyFunctionType(givingType))
             {
                 return mlir::Type();
             }
 
-            return funcType.getResult(0);
+            auto results = mth.getReturnsFromFuncRef(givingType);
+            return results.size() == 1 && results.front() && !isa<mlir_ts::VoidType, mlir_ts::NeverType>(results.front())
+                    && !mth.isNoneType(results.front()) && !mth.isGenericType(results.front())
+                ? results.front() : mlir::Type();
         }
 
         if (initializer != SyntaxKind::ArrowFunction && initializer != SyntaxKind::FunctionExpression)
@@ -6018,6 +6041,17 @@ namespace mlirgen
         auto fullName = getFullNamespaceName(name).str() + typeArguments.str();
         if (!typeAliasesInProgress.insert(fullName).second)
         {
+            // `type Val = number | Val[] | ((...args: Val[]) => Val)`: a function is a reference, which can hold what it is part
+            // of. What it takes and gives is an `any` there, as the type would have to name itself (#3012)
+            for (auto index = (size_t)0; index < std::min(typeAliasesAroundFunction, typeAliasStack.size()); index++)
+            {
+                if (typeAliasStack[index].first == fullName)
+                {
+                    aliasNamedInFunction = true;
+                    return getAnyType();
+                }
+            }
+
             reportingCircularTypeAlias = true;
             emitError(location) << TSLANG_CODE(20762) << "type alias '" << name
                                 << "' circularly references itself; use an interface or a class for a recursive type";

@@ -1,0 +1,17 @@
+x
+--
+{"op":"load","n":"x"}
+--
+{"op":"load","n":"load"}
+--
+{"op":"load","n":"load"}
+--
+{"op":"load","n":"load"}
+--
+{"op":"load","n":"load"}
+--
+{"op":"b","n":"b"}
+--
+{"op":"b","n":"b"}
+--
+done.

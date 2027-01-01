@@ -12,6 +12,30 @@ namespace ts
 // Visits `from` and every node under it, each before its own children and children first to last, as a recursion
 // would - but from a work list: a recursion took one level per level of a long `a + b + c ...` and overflowed the stack
 // at about 556 terms (GitHub #1439). `each` returns false to skip what is under the node.
+// `each` is given every node under `from` with the node it is in (the parser sets few parents)
+inline void visitWithParent(Node from, const std::function<void(Node, Node)> &each)
+{
+    // (a work list, as visitPreorder's)
+    std::vector<Node> work{from};
+    Node node;
+    FuncT<> collect = [&](Node child) -> Node {
+        if (child)
+        {
+            each(child, node);
+            work.push_back(child);
+        }
+
+        return undefined;
+    };
+
+    while (!work.empty())
+    {
+        node = work.back();
+        work.pop_back();
+        forEachChild(node, collect);
+    }
+}
+
 inline void visitPreorder(Node from, const std::function<bool(Node)> &each)
 {
     std::vector<Node> work;

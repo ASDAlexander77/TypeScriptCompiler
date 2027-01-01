@@ -2347,8 +2347,11 @@ namespace mlirgen
     mlir::LogicalResult MLIRGenImpl::mlirGen(ReturnStatement returnStatementAST, const GenContext &genContext)
     {
         auto location = loc(returnStatementAST);
-        markReturnedLiterals(returnStatementAST->expression);
-        markReturnedTuples(returnStatementAST->expression);
+        if (!(returnStatementAST->internalFlags & InternalFlags::GeneratorReturnOfOtherType))
+        {
+            markReturnedLiterals(returnStatementAST->expression);
+            markReturnedTuples(returnStatementAST->expression);
+        }
 
         // in a `try` whose `finally` yields: through it (mlirGenTryWithYieldingFinally)
         if (auto *yieldingFinally = yieldingFinallyOf(genContext))
@@ -2359,12 +2362,14 @@ namespace mlirgen
         // `return e` in a generator: {value: e, done: true}, and every next() after it is done (step -1)
         if (!!(returnStatementAST->internalFlags & InternalFlags::GeneratorReturn))
         {
-            if (!!(returnStatementAST->internalFlags & InternalFlags::GeneratorReturnOfOtherType))
+            // (of a TReturn other than T: computed, and dropped, as what runs the generator to its end does)
+            auto isOfOtherType = !!(returnStatementAST->internalFlags & InternalFlags::GeneratorReturnOfOtherType);
+            if (isOfOtherType)
             {
-                emitError(location) << TSLANG_CODE(20707) << "a value returned by a generator typed Generator<T, TReturn> with a TReturn other "
-                                       "than T is not supported: next() gives `{ value: T }` - return it as a T, or "
-                                       "yield it";
-                return mlir::failure();
+                GenContext droppedGenContext(genContext);
+                droppedGenContext.clearReceiverTypes();
+                auto dropped = mlirGen(returnStatementAST->expression, droppedGenContext);
+                EXIT_IF_FAILED(dropped)
             }
 
             NodeFactory nf(NodeFactoryFlags::None);
@@ -2380,7 +2385,7 @@ namespace mlirgen
             EXIT_IF_FAILED(finishResult)
 
             Expression value = returnStatementAST->expression;
-            if (!value)
+            if (!value || isOfOtherType)
             {
                 value = nf.createIdentifier(S(UNDEFINED_NAME));
             }
@@ -5996,6 +6001,247 @@ namespace mlirgen
 
         builder.create<mlir_ts::BreakOp>(location, builder.getStringAttr(label));
         return mlir::success();
+    }
+
+    SmallVector<mlir::Type> MLIRGenImpl::literalsTestedFor(Node name, Node place)
+    {
+        auto &parents = parentsInFile[sourceFile.operator->()];
+        if (sourceFile && parents.empty())
+        {
+            ts::visitWithParent(sourceFile, [&](Node node, Node parent) { parents[node.operator->()] = parent; });
+        }
+        auto parentOf = [&](Node node) { return parents.lookup(node.operator->()); };
+
+        SmallVector<mlir::Type> none;
+        if (!sourceFile || name != SyntaxKind::Identifier)
+        {
+            return none;
+        }
+
+        auto text = MLIRHelper::getName(name.as<Identifier>());
+        auto isName = [&](Node node) {
+            auto stripped = stripParentheses(node.as<Expression>());
+            return stripped == SyntaxKind::Identifier && MLIRHelper::getName(stripped.as<Identifier>()) == text;
+        };
+        auto literalOf = [&](Node node) -> mlir::Type {
+            auto stripped = stripParentheses(node.as<Expression>());
+            return stripped == SyntaxKind::StringLiteral || stripped == SyntaxKind::NoSubstitutionTemplateLiteral
+                ? mlir::Type(mlir_ts::LiteralType::get(
+                      builder.getStringAttr(convertWideToUTF8(stripped.as<ts::LiteralLikeNode>()->text)), getStringType()))
+                : mlir::Type();
+        };
+
+        // what a condition that holds says: `op === "a"`, `op === "a" || op === "b"`, either side of an `&&`
+        std::function<SmallVector<mlir::Type>(Node)> saidBy = [&](Node condition) -> SmallVector<mlir::Type> {
+            auto test = stripParentheses(condition.as<Expression>());
+            if (test != SyntaxKind::BinaryExpression)
+            {
+                return {};
+            }
+
+            auto binary = test.as<BinaryExpression>();
+            auto op = (SyntaxKind)binary->operatorToken;
+            if (op == SyntaxKind::AmpersandAmpersandToken)
+            {
+                auto left = saidBy(binary->left);
+                return left.empty() ? saidBy(binary->right) : left;
+            }
+
+            if (op == SyntaxKind::BarBarToken)
+            {
+                auto left = saidBy(binary->left);
+                auto right = saidBy(binary->right);
+                if (left.empty() || right.empty())
+                {
+                    return {};
+                }
+
+                llvm::append_range(left, right);
+                return left;
+            }
+
+            if (op != SyntaxKind::EqualsEqualsToken && op != SyntaxKind::EqualsEqualsEqualsToken)
+            {
+                return {};
+            }
+
+            auto literal = isName(binary->left) ? literalOf(binary->right) : isName(binary->right) ? literalOf(binary->left) : mlir::Type();
+            return literal ? SmallVector<mlir::Type>{literal} : SmallVector<mlir::Type>{};
+        };
+
+        SmallVector<mlir::Type> said;
+        Node tested;
+        Node child = place ? place : name;
+        for (Node node = parentOf(child); node && said.empty(); child = node, node = parentOf(node))
+        {
+            switch ((SyntaxKind)node)
+            {
+            case SyntaxKind::IfStatement:
+                if (child == node.as<IfStatement>()->thenStatement)
+                {
+                    tested = node.as<IfStatement>()->expression;
+                    said = saidBy(tested);
+                }
+
+                break;
+            case SyntaxKind::ConditionalExpression:
+                if (child == node.as<ConditionalExpression>()->whenTrue)
+                {
+                    tested = node.as<ConditionalExpression>()->condition;
+                    said = saidBy(tested);
+                }
+
+                break;
+            case SyntaxKind::BinaryExpression:
+                if ((SyntaxKind)node.as<BinaryExpression>()->operatorToken == SyntaxKind::AmpersandAmpersandToken
+                    && child == node.as<BinaryExpression>()->right)
+                {
+                    tested = node.as<BinaryExpression>()->left;
+                    said = saidBy(tested);
+                }
+
+                break;
+            case SyntaxKind::CaseClause: {
+                auto block = parentOf(node);
+                auto switchStatement = block ? parentOf(block) : Node();
+                if (!switchStatement || switchStatement != SyntaxKind::SwitchStatement
+                    || !isName(switchStatement.as<SwitchStatement>()->expression) || child == node.as<CaseClause>()->expression)
+                {
+                    break;
+                }
+
+                // (with the cases before it that run on into it)
+                tested = switchStatement.as<SwitchStatement>()->expression;
+                for (auto clause : switchStatement.as<SwitchStatement>()->caseBlock->clauses)
+                {
+                    auto isCase = (SyntaxKind)clause == SyntaxKind::CaseClause;
+                    auto literal = isCase ? literalOf(clause.as<CaseClause>()->expression) : mlir::Type();
+                    said.push_back(literal);
+                    if (Node(clause) == node)
+                    {
+                        break;
+                    }
+
+                    if (llvm::any_of(clause->statements, statementAlwaysExits))
+                    {
+                        said.clear();
+                    }
+                }
+
+                if (llvm::any_of(said, [](mlir::Type type) { return !type; }))
+                {
+                    return none;
+                }
+
+                break;
+            }
+            case SyntaxKind::FunctionDeclaration:
+            case SyntaxKind::FunctionExpression:
+            case SyntaxKind::ArrowFunction:
+            case SyntaxKind::MethodDeclaration:
+            case SyntaxKind::Constructor:
+            case SyntaxKind::GetAccessor:
+            case SyntaxKind::SetAccessor:
+            case SyntaxKind::ClassDeclaration:
+            case SyntaxKind::SourceFile:
+                return none;
+            default:
+                break;
+            }
+        }
+
+        if (said.empty())
+        {
+            return none;
+        }
+
+        // the same variable, and one nothing assigns
+        auto &uses = usesOfSourceFile();
+        if (uses.assigned.contains(text))
+        {
+            return none;
+        }
+
+        for (auto &binding : uses.bindings.lookup(text))
+        {
+            auto holds = [&](Node node) { return binding.begin <= node->pos && node->_end <= binding.end; };
+            if (holds(name) != holds(tested))
+            {
+                return none;
+            }
+        }
+
+        return said;
+    }
+
+    ts::ObjectLiteralExpression MLIRGenImpl::withTestedLiterals(ts::ObjectLiteralExpression objectLiteral, const GenContext &genContext)
+    {
+        auto receiver = genContext.receiverType ? mth.stripOptionalType(genContext.receiverType) : mlir::Type();
+        if (!receiver || !isa<mlir_ts::UnionType>(receiver))
+        {
+            return objectLiteral;
+        }
+
+        auto made = literalsWithTested.find(objectLiteral.operator->());
+        if (made != literalsWithTested.end())
+        {
+            return made->second.as<ts::ObjectLiteralExpression>();
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        NodeArray<ObjectLiteralElementLike> properties;
+        auto changed = false;
+        for (auto property : objectLiteral->properties)
+        {
+            Node value = property == SyntaxKind::ShorthandPropertyAssignment ? Node(property.as<ShorthandPropertyAssignment>()->name)
+                : property == SyntaxKind::PropertyAssignment ? Node(stripParentheses(property.as<PropertyAssignment>()->initializer)) : Node();
+            SmallVector<mlir::Type> literals;
+            if (value && value == SyntaxKind::Identifier)
+            {
+                literals = literalsTestedFor(value, objectLiteral);
+            }
+
+            if (literals.empty() || !isa_and_nonnull<mlir_ts::StringType>(evaluate(value.as<Expression>(), genContext)))
+            {
+                properties.push_back(property);
+                continue;
+            }
+
+            auto placed = [&](auto node) {
+                node->pos = value->pos;
+                node->_end = value->_end;
+                return node;
+            };
+            NodeArray<TypeNode> types;
+            for (auto literal : literals)
+            {
+                Node text = placed(nf.createStringLiteral(
+                    convertUTF8toWide(mlir::cast<mlir::StringAttr>(mlir::cast<mlir_ts::LiteralType>(literal).getValue()).getValue().str())));
+                types.push_back(placed(nf.createLiteralTypeNode(text)));
+            }
+
+            auto asserted = types.size() == 1
+                ? types.front().as<LiteralTypeNode>()->literal.as<Expression>()
+                : placed(nf.createAsExpression(value.as<Expression>(), placed(nf.createUnionTypeNode(types)))).template as<Expression>();
+            auto assignment = placed(nf.createPropertyAssignment(property.as<PropertyAssignment>()->name, asserted));
+            assignment->parent = objectLiteral;
+            asserted->parent = assignment;
+            properties.push_back(assignment);
+            changed = true;
+        }
+
+        if (!changed)
+        {
+            return objectLiteral;
+        }
+
+        auto literal = nf.createObjectLiteralExpression(properties, false);
+        literal->pos = objectLiteral->pos;
+        literal->_end = objectLiteral->_end;
+        literal->parent = objectLiteral->parent;
+        literal->internalFlags = objectLiteral->internalFlags;
+        literalsWithTested[objectLiteral.operator->()] = literal;
+        return literal;
     }
 
     mlir::LogicalResult MLIRGenImpl::mlirGen(SwitchStatement switchStatementAST, const GenContext &genContext)

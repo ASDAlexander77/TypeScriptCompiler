@@ -57,6 +57,8 @@ Write the type and all of them give Node's result: `let s: number = 0`, `{ n: nu
 - There are no holes and no `undefined` in a `number[]`: the new elements of `new Array<number>(3)`, or of
   `a[5] = 1` on an empty array, are `0`.
 - A typed array gives `0` past its end, not `undefined`.
+- `const [a, b] = list` of a shorter `string[]` or `number[]`: `b === undefined` is true for a text, but `b` prints as `null`, and a missing number is `0`. A default,
+  `[a, b = "x"]`, and `b ?? "x"` give what they say.
 - A class field `items = [3, 1]` with no type is an array of integers. Given where a `number[]` is expected it is copied, and
   what is pushed there is lost: write `items: number[] = [3, 1]`.
 - **A tuple is a value, not a reference.** `const q = p; q[0] = 9` does not change `p`. A write that would be lost
@@ -85,6 +87,10 @@ Write the type and all of them give Node's result: `let s: number = 0`, `{ n: nu
   `{ x: number } | { y: number }` (error 20907): add `{ x: number; y: number }` to the union. A union of *interfaces* takes
   it. There `"y" in v` of an object that has `y`, but not every member of the interface that names it, is a TypeError; and of an
   object made in another module, whose type is not known, `in` goes by the type it was given as.
+- An interface can be given as the same one of another type, `Box<string>` as `Box<unknown>`, but not one with an optional member (error 20361), and not under `-mm=own`.
+- A class whose interface extends `Iterable<T>` with members of its own can be looped over, but not given as that interface (error 20433).
+- **A generator that returns another type than it yields** can be looped over and spread, but `next()` of it is error 20707: its result has no place for the
+  other type.
 - **There are no prototypes.** `Object.getPrototypeOf`, `Object.create(proto)`, and adding methods to
   `Array.prototype` are compile errors.
 - **A key that `{ ... } as T` leaves out is there all the same**, unless it is optional: `{} as Record<"a" | "b", number>` prints as

@@ -3316,12 +3316,26 @@ namespace mlirgen
     // (castIterableToIterator), so there is nothing to see it by here (#1682).
     bool MLIRGenImpl::implementsByIterator(ClassLikeDeclaration classDeclarationAST, mlir_ts::InterfaceType interfaceType)
     {
-        auto name = interfaceType.getName().getValue();
-        if (!name.starts_with("Iterable") && !name.starts_with("AsyncIterable"))
+        // (an interface that extends one too, `interface Collection<T> extends Iterable<T> { size: number }`, #3003)
+        std::function<bool(StringRef)> isIterable = [&](StringRef name) {
+            if (name.starts_with("Iterable") || name.starts_with("AsyncIterable"))
+            {
+                return true;
+            }
+
+            auto interfaceInfo = getInterfaceInfoByFullName(name);
+            return interfaceInfo && llvm::any_of(interfaceInfo->extends, [&](auto &extent) { return isIterable(std::get<1>(extent)->fullName); });
+        };
+        if (!isIterable(interfaceType.getName().getValue()))
         {
             return false;
         }
 
+        // `next(): T | undefined` of a queue, beside its [Symbol.iterator](): no iterator's
+        auto isOfIterator = [](Node member) {
+            auto type = member == SyntaxKind::MethodDeclaration ? member.as<MethodDeclaration>()->type : TypeNode();
+            return !type || type == SyntaxKind::TypeReference || type == SyntaxKind::TypeLiteral;
+        };
         auto hasIterator = false;
         for (auto &classMember : classDeclarationAST->members)
         {
@@ -3339,7 +3353,7 @@ namespace mlirgen
                     hasIterator |= key == SYMBOL_ITERATOR || key == SYMBOL_ASYNC_ITERATOR;
                 }
             }
-            else if (MLIRHelper::getName(classMember->name) == "next")
+            else if (MLIRHelper::getName(classMember->name) == "next" && isOfIterator(classMember))
             {
                 return false;
             }
@@ -8413,7 +8427,8 @@ genContext);
                         return (index >= 0 && !base->staticGenericMethods[index].isStatic) || baseHasGeneric(base);
                     });
                 };
-                if (!classMethodMemberInfo.isStatic && baseHasGeneric(classMethodMemberInfo.newClassPtr))
+                if (!classMethodMemberInfo.isStatic && !dispatchedMethods.contains(Node(classMethodMemberInfo.classMember).operator->())
+                    && baseHasGeneric(classMethodMemberInfo.newClassPtr))
                 {
                     emitError(loc(classMethodMemberInfo.classMember)) << TSLANG_CODE(20440)
                         << "generic method '" << classMethodMemberInfo.methodName

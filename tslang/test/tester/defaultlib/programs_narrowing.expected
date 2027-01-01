@@ -1,0 +1,22 @@
+b 2 a-b
+a
+b
+a1,b1 true 1
+--
+{"op":"push","v":1}
+--
+{"op":"push","v":1}
+--
+x
+--
+loadx
+--
+loadx
+--
+{"op":"load","n":"x"}
+--
+{"op":"load","n":"load x"}
+--
+{"op":"push","v":1}
+--
+done.

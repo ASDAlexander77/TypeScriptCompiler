@@ -1,0 +1,24 @@
+// ...those -mm=own refuses: lists given the type of their place, folds from a literal (#2992-#2997, #3001)
+type H_t2a4 = { type: "leaf"; w: number; s: string } | { type: "branch"; w: number; l: H_t2a4 };
+const ps_t2a4: [string, number][] = [["a", 1]]; const a_t2a4: H_t2a4[] = ps_t2a4.map(([s, w]) => ({ type: "leaf", w, s })); console.log(a_t2a4.length, a_t2a4[0].w);
+console.log("--");
+type H_t2a5 = { type: "leaf"; w: number } | { type: "branch"; w: number; l: string };
+const a_t2a5: H_t2a5[] = [1.5, 2].map((w) => ({ type: "leaf", w })); console.log(a_t2a5.length, a_t2a5[0].w, a_t2a5[0].type);
+const b_t2a5: { k: "x" | "y"; n: number }[] = [1, 2].map((n) => ({ k: "x", n })); console.log(b_t2a5[0].k);
+console.log("--");
+type H_t2b1 = { type: "leaf"; w: number; s: string } | { type: "branch"; w: number; l: H_t2b1 };
+const ps_t2b1: [string, number][] = [["a", 1]]; const a_t2b1: H_t2b1[] = ps_t2b1.map<H_t2b1>(([s, w]) => ({ type: "leaf", w, s })); console.log(a_t2b1.length, a_t2b1[0].w);
+const b_t2b1 = [1, 2].map<H_t2b1>((w) => { if (w > 1) return { type: "leaf", w, s: "z" }; return { type: "branch", w, l: { type: "leaf", w, s: "b" } }; }); console.log(b_t2b1[1].type, b_t2b1[0].type);
+console.log("--");
+interface Nd_t2c2 { key: number; left: Nd_t2c2 | null } const n_t2c2: Nd_t2c2 = { key: 1, left: { key: 2, left: null } };
+const k_t2c2: Nd_t2c2[] = [n_t2c2.left, n_t2c2].filter((c): c is Nd_t2c2 => c !== null); console.log(k_t2c2.length, k_t2c2[0].key);
+console.log("--");
+interface J_t2c3 { name: string; n?: number } const js_t2c3: J_t2c3[] = [{ name: "a" }]; const k_t2c3: J_t2c3[] = [...js_t2c3, { name: "b", n: 2 }]; const m_t2c3 = [...js_t2c3, { name: "c" }]; const z_t2c3: J_t2c3[] = m_t2c3;
+k_t2c3[1].name = "q"; console.log(k_t2c3.map((j) => j.name + (j.n ?? "-")).join(), z_t2c3[1].name, z_t2c3.length);
+function g_t2c3(l: readonly J_t2c3[]) { let s = ""; for (const j of l) s += j.name; return s; } console.log(g_t2c3([...js_t2c3, { name: "w" }]), g_t2c3([{ name: "w" }, ...js_t2c3]));
+console.log("--");
+interface B_t2e1 { t: string } class K_t2e1 { v = 2; } const u_t2e1: unknown[] = [{ t: "x" }]; const b_t2e1 = u_t2e1 as B_t2e1[]; console.log(b_t2e1[0].t, b_t2e1.length);
+const n_t2e1: unknown = [1, 2.5]; console.log((n_t2e1 as number[]).map((x) => x + 1).join()); const w_t2e1: unknown[] = [1, 2]; console.log((w_t2e1 as number[])[1] + 1);
+const s_t2e1: unknown[] = ["a", "b"]; console.log((s_t2e1 as string[]).join("-")); const k_t2e1: unknown[] = [new K_t2e1()]; console.log((k_t2e1 as K_t2e1[])[0].v);
+console.log("--");
+console.log("done.");
