@@ -2828,6 +2828,7 @@ class OwnedReturnConsumptionPass
         llvm::SmallVector<std::pair<mlir::Operation *, mlir::Value>> held;
         // (a value read before two calls is held once, to its last use)
         llvm::DenseSet<std::pair<mlir::Operation *, const void *>> heldAcross;
+        BlockScan resumePoints;
         // #2492, rc: a value read out of a place before this call and used after it - `o.name + o.change()`,
         // `f(o.name, o.change())`, `[o.name, o.change()]`, `${o.name}${o.change()}` - where the call may give the
         // place a new value: the store frees the block the value is, and what uses it next reads freed memory.
@@ -3023,6 +3024,21 @@ class OwnedReturnConsumptionPass
                         block->back().getPrevNode())
                     {
                         last = block->back().getPrevNode();
+                    }
+
+                    // a generator resumes in the middle of its block, where nothing read before the `yield` is: held to the
+                    // `yield`, as a temporary is (releaseRangeEnd, #2977)
+                    if (auto *made = value.getDefiningOp(); made && made->getBlock() == block)
+                    {
+                        auto rangeEnd = resumePoints.releaseRangeEnd(made);
+                        if (rangeEnd != block->end() && !last->isBeforeInBlock(&*rangeEnd))
+                        {
+                            last = rangeEnd->getPrevNode();
+                            if (last == made)
+                            {
+                                return;
+                            }
+                        }
                     }
 
                     if (last->hasTrait<mlir::OpTrait::IsTerminator>() || !freed())
