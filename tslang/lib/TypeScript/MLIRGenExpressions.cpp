@@ -10229,7 +10229,14 @@ namespace mlirgen
             return false;
         }
 
+        // (`columns(rows, [{ title: "N", get: (x) => x.n }])` of `cols: Col<T>[]`: objects that have them, #2999)
         auto elements = expression.as<ArrayLiteralExpression>()->elements;
+        if (llvm::all_of(elements, [](Expression element) { return element == SyntaxKind::ObjectLiteralExpression; })
+            && llvm::any_of(elements, isContextSensitiveObjectLiteral))
+        {
+            return true;
+        }
+
         auto isFunction = [](Expression element) {
             return element == SyntaxKind::ArrowFunction || element == SyntaxKind::FunctionExpression;
         };
@@ -11092,45 +11099,10 @@ namespace mlirgen
         // what is tried here and fails is the call's to report
         auto savedErrorMessagesCount = genContext.postponedMessages->size();
 
-        StringMap<mlir::Type> inferredTypes;
-        for (auto [index, argument] : enumerate(arguments))
-        {
-            if (index >= declarationParams.size() || declarationParams[index]->dotDotDotToken)
-            {
-                break;
-            }
-
-            auto paramType = params[index + offset]->getType();
-            // (`collect(function* () { yield 1; })` of `f: () => Iterable<T>`: T is known from it, and it is made again as what
-            // the parameter says it gives, #3013)
-            if ((argument == SyntaxKind::ArrowFunction || argument == SyntaxKind::FunctionExpression) && !isUntypedGenerator(argument))
-            {
-                // a lambda's own types are inferred with the call
-                continue;
-            }
-
-            // (nor those of an array of them: they are given below)
-            if (isArrayOfUntypedFunctions(argument))
-            {
-                continue;
-            }
-
-            // (not a literal with a function member whose result is not declared: evaluating it makes the function,
-            // whose type - the `() => s32` of `() => 44` - then stays the function's when the literal is made for
-            // its receiver; its members are read one by one below, without making them)
-            if (!isReceiverTyped(index, argument))
-            {
-                // widened, as an inference from a literal is (`5` gives s32, not the literal type 5)
-                if (auto type = evaluate(argument, genContext))
-                {
-                    inferType(location, paramType, mth.wideStorageType(type), inferredTypes, genContext);
-                }
-                continue;
-            }
-
-            // the literal's members whose types don't wait for T
+        // the literal's members whose types don't wait for T
+        auto typedFieldsOf = [&](Expression literal) {
             SmallVector<mlir_ts::FieldInfo> fields;
-            for (auto &item : argument.as<ObjectLiteralExpression>()->properties)
+            for (auto &item : literal.as<ObjectLiteralExpression>()->properties)
             {
                 if (item != SyntaxKind::PropertyAssignment || isContextSensitiveObjectLiteral(item.as<PropertyAssignment>()->initializer))
                 {
@@ -11180,7 +11152,70 @@ namespace mlirgen
                     fields.push_back({fieldId, type, false, mlir_ts::AccessLevel::Public});
                 }
             }
+            return fields;
+        };
 
+        StringMap<mlir::Type> inferredTypes;
+        for (auto [index, argument] : enumerate(arguments))
+        {
+            if (index >= declarationParams.size() || declarationParams[index]->dotDotDotToken)
+            {
+                break;
+            }
+
+            auto paramType = params[index + offset]->getType();
+            // (`collect(function* () { yield 1; })` of `f: () => Iterable<T>`: T is known from it, and it is made again as what
+            // the parameter says it gives, #3013)
+            if ((argument == SyntaxKind::ArrowFunction || argument == SyntaxKind::FunctionExpression) && !isUntypedGenerator(argument))
+            {
+                // a lambda's own types are inferred with the call
+                continue;
+            }
+
+            // (nor those of an array of them: they are given below)
+            if (isArrayOfUntypedFunctions(argument))
+            {
+                // (`[{ name: "a", key: (r) => r.a }]`: what the objects say besides)
+                auto arrayType = dyn_cast_or_null<mlir_ts::ArrayType>(paramType ? mth.stripOptionalType(paramType) : paramType);
+                for (auto element : argument.as<ArrayLiteralExpression>()->elements)
+                {
+                    if (!arrayType || element != SyntaxKind::ObjectLiteralExpression)
+                    {
+                        break;
+                    }
+
+                    if (auto fields = typedFieldsOf(element); !fields.empty())
+                    {
+                        inferType(location, arrayType.getElementType(), getTupleType(fields), inferredTypes, genContext);
+                    }
+                }
+
+                continue;
+            }
+
+            // (not a literal with a function member whose result is not declared: evaluating it makes the function,
+            // whose type - the `() => s32` of `() => 44` - then stays the function's when the literal is made for
+            // its receiver; its members are read one by one below, without making them)
+            if (!isReceiverTyped(index, argument))
+            {
+                // widened, as an inference from a literal is (`5` gives s32, not the literal type 5)
+                if (auto type = evaluate(argument, genContext))
+                {
+                    type = mth.wideStorageType(type);
+                    // (a literal given for a T is an object there, as the call makes it: typed by its fields' tuple, the functions
+                    // of the literal beside it took another type, #2999)
+                    if (argument == SyntaxKind::ObjectLiteralExpression && isa_and_nonnull<mlir_ts::NamedGenericType>(paramType)
+                        && isa<mlir_ts::TupleType>(type))
+                    {
+                        type = getObjectType(type);
+                    }
+
+                    inferType(location, paramType, type, inferredTypes, genContext);
+                }
+                continue;
+            }
+
+            auto fields = typedFieldsOf(argument);
             // (a bare type parameter typed by its constraint is the whole literal, not these members of it: `extra` of
             // `{ c: (max = 3) => ..., extra: "x" }` alone left its `c` with no type)
             auto isWholeLiteral = index < constraints.size() && constraints[index];
