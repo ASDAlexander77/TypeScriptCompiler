@@ -7264,7 +7264,9 @@ class MLIRGenImpl
             GenContext patternGenContext(genContext);
             patternGenContext.destructuringPattern = destructuringPatternOf(item->name, initializer);
             setReceiverOfFunctionType(patternGenContext, type);
-            auto initType = evaluate(initializer, patternGenContext);
+            // (a function for `k: (x: T) => number` of a T not known yet has nothing to be made by: what is written says the type, #3009)
+            auto isOfGenericFunction = type && mth.isAnyFunctionType(mth.stripOptionalType(type)) && mth.isGenericType(type);
+            auto initType = isOfGenericFunction ? mlir::Type() : evaluate(initializer, patternGenContext);
             // only when no type is written: one written but not resolved yet (`ps: P[] = []` with
             // class P declared further down) is left unresolved, so it is retried once P is known,
             // not typed by its initializer (`any[]` for `[]`) for good
@@ -9796,10 +9798,18 @@ class MLIRGenImpl
         /*auto *defValueBlock =*/builder.createBlock(&paramOptionalOp.getDefaultValueRegion());
 
         mlir::Value defaultValue;
-        if (defaultExpr)
+        // (the function read with its T not known yet, for its type: a callback for `k: (x: T) => number` can't be made then, #3009)
+        auto isOfGenericFunction = defaultExpr && mth.isAnyFunctionType(mth.stripOptionalType(dataType)) && mth.isGenericType(dataType);
+        if (isOfGenericFunction)
+        {
+            defaultValue = builder.create<mlir_ts::DefaultOp>(location, dataType);
+        }
+        else if (defaultExpr)
         {
             // `m: Map<string, number> = new Map()`: a Map of what the parameter's type says (#2365)
             GenContext defaultGenContext(genContext);
+            // (what is instantiated is the function, not the one its parameter starts with, `k: (x: T) => number = (v: T) => 1`, #3009)
+            defaultGenContext.instantiateSpecializedFunction = false;
             EXIT_IF_FAILED(checkKnownFields(defaultExpr, dataType, genContext))
             // (...and of a literal, one chosen too, `o: T = { run: (a) => a + 1 }`: its arrow took an any, #2901)
             if (stripParentheses(defaultExpr) == SyntaxKind::NewExpression

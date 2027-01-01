@@ -479,7 +479,10 @@ namespace mlirgen
                 GenContext defaultGenContext(genContext);
                 defaultGenContext.evaluatingParameterDefault = true;
                 setReceiverOfFunctionType(defaultGenContext, type);
-                auto evalType = evaluate(initializer, defaultGenContext);
+                // (`k: (x: T) => number = (v) => 1` of a T not known yet: made now, with nothing to type its `v`, the callback was
+                // taken for a generic function for good, #3009)
+                auto isOfGenericFunction = type && mth.isAnyFunctionType(mth.stripOptionalType(type)) && mth.isGenericType(type);
+                auto evalType = isOfGenericFunction ? type : evaluate(initializer, defaultGenContext);
                 // a default of no value (`x: number = (() => { throw e; })()`, a call of a function returning nothing)
                 // with its type written: the parameter may still be left out (it was "Expected 1 arguments", #1911)
                 if ((!evalType || isa<mlir_ts::VoidType>(evalType)) && !mth.isNoneType(type))

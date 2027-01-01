@@ -10888,7 +10888,8 @@ namespace mlirgen
         else
         {
             FilterVisitorSkipFuncsAST<ReturnStatement> returns(SyntaxKind::ReturnStatement, [&](auto returned) {
-                if (returned->expression)
+                // (a generator's of a TReturn other than T is dropped, #3007)
+                if (returned->expression && !(returned->internalFlags & InternalFlags::GeneratorReturnOfOtherType))
                 {
                     given.push_back(returned->expression);
                 }
