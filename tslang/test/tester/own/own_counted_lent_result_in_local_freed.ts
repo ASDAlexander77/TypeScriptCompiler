@@ -1,3 +1,5 @@
+// Refused before #2978: what a call hands back of what it was given is now counted where neither a move nor a borrow is
+// proven (own warns), and the output is what gc prints. What it was written for:
 // #2411: a call's result kept in a local of a loop's own local, used after what it borrows is replaced
 class Animation {
     matrix: number[] = [1.0, 2.0];

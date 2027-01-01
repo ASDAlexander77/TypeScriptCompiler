@@ -10125,9 +10125,9 @@ add_test(NAME test-own-string-copy-in-store-block
 # are counted and held until they are made again or the function returns (holdReadUntilExit, holdRefusedBorrows).
 if(WIN32)
     foreach(fallback_general_test own_err_any_unboxed_outlives
-                                  own_err_borrowed_result_let_outlives own_err_borrowed_result_stored
+                                  own_err_borrowed_result_stored
                                   own_err_borrowing_object_owner_popped own_err_call_result_bounded
-                                  own_err_callback_result_argument own_err_fill_after_call own_err_fill_other_field
+                                  own_err_fill_after_call own_err_fill_other_field
                                   own_err_global_outer_holder own_err_global_outer_holder_static
                                   own_err_global_record_static own_err_iface_field_result
                                   own_err_interface_result_outlives own_err_kept_array_filled_after_pop
@@ -10143,14 +10143,13 @@ if(WIN32)
                                   own_err_literal_capturing_method_borrowed_field_wrapped
                                   own_err_pushed_then_popped own_err_read_after_move_global
                                   own_err_result_places_holder_replaced own_err_result_places_popped
-                                  own_err_result_places_reassigned own_err_self_assign_through_borrow
+                                  own_err_result_places_reassigned
                                   own_err_value_record_place_dropped own_fallback_lent_chain
                                   own_fallback_lent_itself_let
                                   own_fallback_lent_itself_assigned own_fallback_lent_itself_held own_fallback_result_stored_nullable
                                   own_fallback_kept_in_finally own_fallback_counted_value_let_assigned
                                   own_err_closure_param_kept own_fallback_lent_pushed_in_finally
                                   own_err_closure_reassigned_captured_call
-                                  own_err_fallback_held_result_borrowing_let
                                   own_err_global_method_optional_chain own_err_global_method_interface own_err_global_return_field_shared
                                   own_err_borrowing_record_cell own_err_borrowing_record_field_written own_err_borrowing_record_kept_arg
                                   own_err_borrowing_record_kept_param own_err_borrowing_record_let_outlives own_err_record_field_overwritten
@@ -10374,7 +10373,7 @@ foreach(fallback_test own_fallback_second_owner own_fallback_move_overwrite own_
                       own_fallback_fuzz_1122304 own_fallback_let_from_counted_local own_fallback_array_counted
                       own_fallback_literal_temp_counted own_fallback_literal_temp_mixed_counted
                       own_fallback_literal_temp_repeated own_fallback_constructor_kept_second_owner
-                      own_fallback_lent_pushed own_fallback_record_param_borrow_loop)
+                      own_fallback_record_param_borrow_loop)
     add_test(NAME test-own-fallback-run-${fallback_test}
              COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang> -DMODE=RUN
                      "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/own/${fallback_test}.ts"
@@ -11225,15 +11224,13 @@ set(own_error_cases
     "own_err_container_read_stored|:27:5: error: a value that borrows 'h[.]c' cannot be stored, returned or captured"
     "own_err_field_let_assigned|:12:5: error: 'a' borrows 'h[.]a' and cannot be assigned. -mm=own cannot prove that yet"
     "own_err_borrowed_result_stored|a value that borrows the result of 'firstOf' cannot be stored, returned or captured"
-    "own_err_borrowed_result_let_outlives|borrows the result of 'H.first' but is used here after it may be released or overwritten"
     "own_err_borrowed_result_escapes|could return a borrow or keep a parameter, but it is used other than by a call"
     "own_err_borrowed_result_family|an override in its class family disagrees"
     "own_err_global_method_optional_chain|:29:40: error: a value read out of the global 'G' is lent to a call that may release or overwrite it"
     "own_err_global_method_interface|:35:40: error: a value read out of the global 'G' is lent to a call that may release or overwrite it"
     "own_err_global_return_field_shared|:19:5: error: a value that borrows 'HG[.]n' cannot be stored, returned or captured"
-    "own_err_fallback_held_result_borrowing_let|:26:13: error: a value that borrows 'h[.]g' cannot be stored, returned or captured"
     "own_err_param_kept_used|:19:11: error: '[^']*' is used here after its value was moved"
-    "own_err_fallback_lent_results|:41:5: error: 'e' borrows 'h[.]f' and cannot be stored, returned or captured"
+    "own_err_fallback_lent_results|:41:5: error: 'e' is moved here, but it is given a value it borrows elsewhere"
     "own_err_fallback_lent_let_try|:32:9: error: a value that borrows 'h[.]g' cannot be stored, returned or captured"
     "own_err_kept_object_cycle|:14:5: error: ownership cycle: 'bb' is moved into 'b.inner', inside an object it already owns"
     "own_err_generator_closure_global|:9:12: error: a value that reads a variable of the generator it was made in cannot leave the generator"
@@ -11241,7 +11238,7 @@ set(own_error_cases
     "own_err_generator_closure_later_turn|:9:12: error: a value that reads a variable of the generator it was made in cannot leave the generator"
     "own_err_lent_result_freed_in_try|:28:18: error: a value that borrows 'k9.n' cannot be stored, returned or captured"
     "own_err_closure_param_kept|:13:12: error: 'f' borrows 'p', which it captures, but runs here after 'p' is released"
-    "own_err_lent_param_result_try|:19:5: error: 'G' borrows the result of 'g1' and cannot be stored, returned or captured"
+    "own_err_lent_param_result_try|:27:5: error: 'p6' borrows 'p5[.]arr..' and cannot be stored, returned or captured"
     "own_err_kept_object_cycle_let|:11:5: error: ownership cycle: 'bb' is moved into 'b.list', inside an object it already owns"
     "own_err_self_cycle|:9:5: error: ownership cycle: 'a' is moved into 'a.self', a place in itself"
     "own_err_ring_cycle|:14:5: error: ownership cycle: 'b' is moved into 'a.inner', inside an object it already owns"
@@ -11423,7 +11420,6 @@ set(own_error_cases
     "own_err_capture_two_closures|:14:37: error: 'thing' is used here after its value was moved"
     "own_err_capture_in_loop|:15:44: error: 'thing' is moved inside a loop but was made outside it"
     "own_err_callback_result_captured|:19:45: error: '[^']*' borrows a field and cannot be stored, returned or captured"
-    "own_err_callback_result_argument|:13:9: error: a value that borrows a call's result cannot be stored, returned or captured"
     "own_err_callback_forwarded_keeps|:32:18: error: this function expression keeps '#0' for good, but -mm=own cannot make every caller make it immortal: the function is called through a value"
     "own_err_unknown_keeps_parameter|:7:24: error: 'x' is a parameter, kept here, but -mm=own cannot make the callers of 'hold' give it up"
     "own_err_optional_record_field_kept|:15:12: error: a value that borrows a field cannot be stored, returned or captured"
@@ -11532,7 +11528,6 @@ set(own_error_cases
     "own_err_escaped_this_field_read|:24:28: error: '[^']*' is used here after its value was moved"
     "own_err_function_expression_name|:11:13: error: 'this' is a parameter, returned here, but -mm=own cannot tell the callers of this function expression that the result borrows it"
     "own_err_closure_reassigned_captured_call|:10:17: error: 'this' borrows a field and cannot be stored, returned or captured"
-    "own_err_self_assign_through_borrow|:13:5: error: 'n14' borrows the result of 'g11' and cannot be stored, returned or captured"
     "own_err_moved_borrowing_let|:21:9: error: 'p4' is moved here, but it is given a value it borrows elsewhere"
     "own_err_element_given_twice|:17:20: error: 'n' is used here after its value was moved"
     "own_err_pushed_twice|:17:5: error: 'n' is used here after its value was moved"
@@ -11547,7 +11542,6 @@ set(own_error_cases
     "own_err_borrowing_object_field_written|:20:5: error: a value that borrows 'meshes[[][]]' cannot be stored, returned or captured"
     "own_err_borrowing_object_param_stored|:26:5: error: a value that borrows 'meshes[[][]]' cannot be stored, returned or captured"
     # #2411: a call's result lent out of a local, kept in another
-    "own_err_lent_result_in_local_freed|:23:19: error: 'x' borrows [^\r\n]* but is used here after it may be released or overwritten"
     "own_err_lent_result_in_local_stored|:2[12]:1[39]: error: [^\r\n]* cannot be stored, returned or captured"
     # #2414: a second name for a local that borrows, kept
     "own_err_second_name_stored|:15:11: error: 'y' borrows 'os[[][]].m' and cannot be stored, returned or captured"
@@ -11654,6 +11648,12 @@ set(own_counted_cases
     "own_counted_callback_method_overridden|^[\r\n]*$"
     "own_counted_interface_exported_impl|^9[\r\n]+done[.][\r\n]*$"
     "own_counted_call_this_borrow|^0[\r\n]*$"
+    "own_counted_borrowed_result_let_outlives|^0[\r\n]*$"
+    "own_counted_held_result_borrowing_let|^done[.][\r\n]*$"
+    "own_counted_callback_result_argument|^2[\r\n]*$"
+    "own_counted_self_assign_through_borrow|^[\r\n]*$"
+    "own_counted_lent_result_in_local_freed|^1[\r\n]+0[\r\n]*$"
+    "own_counted_lent_pushed|^b2,b1,b0,a0,a1,a2,[\r\n]+done[.][\r\n]*$"
     "own_counted_call_given_borrow|^0[\r\n]*$"
     "own_counted_capture_block_closure|^1[\r\n]*$"
     "own_counted_callback_extended_drops|^1[\r\n]+0[\r\n]*$"
@@ -11700,6 +11700,12 @@ set(own_counted_warning_cases
     own_counted_call_drops_indirectly
     own_counted_call_field_drops_owner
     own_counted_call_field_drops_under
+    own_counted_borrowed_result_let_outlives
+    own_counted_held_result_borrowing_let
+    own_counted_callback_result_argument
+    own_counted_self_assign_through_borrow
+    own_counted_lent_result_in_local_freed
+    own_counted_lent_pushed
     own_counted_call_given_borrow
     own_counted_call_in_try_drops
     own_counted_call_this_borrow
@@ -11826,7 +11832,7 @@ foreach(own_counted_name own_counted_declared_callback_tuple own_counted_declare
                          PROPERTIES FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
 endforeach()
 # it used to never finish: a minute is plenty
-set_tests_properties(test-own-err-own_err_self_assign_through_borrow PROPERTIES TIMEOUT 60)
+set_tests_properties(test-jit-own-own_counted_self_assign_through_borrow PROPERTIES TIMEOUT 60)
 # TSLANG_ISSUES 51: a file --own-facts names that does not exist is said, not passed over in silence
 add_test(NAME test-own-facts-missing-file
          COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=own

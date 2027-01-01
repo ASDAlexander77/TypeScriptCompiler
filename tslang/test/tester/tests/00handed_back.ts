@@ -96,10 +96,34 @@ check("sv6", "x1|");
 function id_sv7(l: string[]) { return l; } const a_sv7 = ["x" + 1]; const t_sv7 = id_sv7(a_sv7); try { if (a_sv7.length > 0) throw "e" + 1; } catch (e) { note(e, t_sv7[0]); } note(t_sv7.length);
 check("sv7", "e1 x1|1|");
 
-function id_sv8(l: string[]) { return l; } function f_sv8(i: number) { const a = ["x" + i]; try { const t = id_sv8(a); if (i % 2 == 0) throw "e" + t[0]; return t; } catch (e) { return [e + ""]; } finally { a.push("f"); } } let n_sv8 = 0; for (let w_sv8 = 0; w_sv8 < 200; w_sv8++) n_sv8 += f_sv8(w_sv8)[0].length; note(n_sv8);
-check("sv8", "790|");
-
 function id_sv9(l: string[]) { return l; } function f_sv9(i: number) { const a = ["x" + i]; const t = id_sv9(a); try { if (i % 2 == 0) throw "e" + t[0]; } finally { t.push("f"); } return t; } let n_sv9 = 0; for (let w_sv9 = 0; w_sv9 < 200; w_sv9++) { try { n_sv9 += f_sv9(w_sv9).length; } catch (e) { n_sv9 += 10; } } note(n_sv9);
 check("sv9", "1200|");
+
+class Item_sx1 { v: number; m: number[] = [7, 8]; constructor(v: number) { this.v = v; } same() { return this.m; } } function f_sx1(os: Item_sx1[]) { try { let z = os[0].same(); const a = z[0]; z = os[1].m; return a + z[1]; } catch (e) { return 0; } } note(f_sx1([new Item_sx1(1), new Item_sx1(2)]));
+check("sx1", "15|");
+
+class Item_sx2 { v: number; m: number[] = [7, 8]; constructor(v: number) { this.v = v; } same() { return this.m; } } function f_sx2(os: Item_sx2[]) { let z = os[0].same(); const a = z[0]; z = os[1].m; return a + z[1]; } note(f_sx2([new Item_sx2(1), new Item_sx2(2)]));
+check("sx2", "15|");
+
+class Item_sx3 { v: number; m: number[] = [7, 8]; constructor(v: number) { this.v = v; } same() { return this.m; } } function f_sx3(os: Item_sx3[]) { try { const c = os[0].same(); const d = c; return d[0]; } catch (e) { return 0; } } note(f_sx3([new Item_sx3(1), new Item_sx3(2)]));
+check("sx3", "7|");
+
+class Item_sx4 { v: number; m: number[] = [7, 8]; constructor(v: number) { this.v = v; } same() { return this.m; } } function f_sx4(os: Item_sx4[]) { const c = os[0].same(); const d = c; return d[0]; } note(f_sx4([new Item_sx4(1), new Item_sx4(2)]));
+check("sx4", "7|");
+
+class Item_sx5 { v: number; m: number[] = [7, 8]; constructor(v: number) { this.v = v; } same() { return this.m; } } function f_sx5(os: Item_sx5[]) { try { const y = os[0].m; const x = y; const c = os[0].same(); const d = c; return d[0] + x[1]; } catch (e) { return 0; } } note(f_sx5([new Item_sx5(1), new Item_sx5(2)]));
+check("sx5", "15|");
+
+class Item_sx7 { v: number; m: number[] = [7, 8]; constructor(v: number) { this.v = v; } same() { return this.m; } } function f_sx7(os: Item_sx7[]) { let z = os[0].same(); const a = z[0]; try { z = os[1].m; } catch (e) { return 0; } os[1].m = [3, 4]; return a + z[1]; } note(f_sx7([new Item_sx7(1), new Item_sx7(2)]));
+check("sx7", "15|");
+
+class Item_sx8 { v: number; m: number[] = [7, 8]; constructor(v: number) { this.v = v; } same() { return this.m; } } function id_sx8(l: string[]) { return l; } function f_sx8(os: Item_sx8[]) { const a = ["q" + os.length]; const t = id_sx8(a); try { const c = os[0].same(); const d = c; if (d[0] > 100) throw 1; } catch (e) { return ["e"]; } return t; } note(f_sx8([new Item_sx8(1), new Item_sx8(2)])[0]);
+check("sx8", "q2|");
+
+class Item_sx9 { v: number; m: number[] = [7, 8]; constructor(v: number) { this.v = v; } same() { return this.m; } } function id_sx9(l: string[]) { return l; } function f_sx9(os: Item_sx9[]) { const a = ["q" + os.length]; const t = id_sx9(a); const c = os[0].same(); const d = c; if (d[0] > 100) return ["e"]; return t; } note(f_sx9([new Item_sx9(1), new Item_sx9(2)])[0]);
+check("sx9", "q2|");
+
+class Item_sx10 { v: number; m: number[] = [7, 8]; constructor(v: number) { this.v = v; } same() { return this.m; } } function id_sx10(l: string[]) { return l; } function f_sx10(os: Item_sx10[]) { const a = ["q" + os.length]; const t = id_sx10(a); try { const y = os[0].m; const x = y; const s = "s" + x[0]; const r = s; if (r.length > 100) throw r; } finally { a.push("z"); } return t; } note(f_sx10([new Item_sx10(1), new Item_sx10(2)]).length);
+check("sx10", "2|");
 
 print("done.");

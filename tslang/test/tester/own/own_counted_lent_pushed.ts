@@ -1,3 +1,5 @@
+// Refused before #2978: what a call hands back of what it was given is now counted where neither a move nor a borrow is
+// proven (own warns), and the output is what gc prints. What it was written for:
 // -mm=own --own-fallback=count: an element of an array given to a function that hands it back (`id(o) {
 // return o; }`) and pushed or unshifted into another array. Own refuses the second owner, as it refuses
 // `ys.push(xs[0])`; with the flag the element is counted, as it is kept straight: the array it is pushed

@@ -1,3 +1,5 @@
+// Refused before #2978: what a call hands back of what it was given is now counted where neither a move nor a borrow is
+// proven (own warns), and the output is what gc prints. What it was written for:
 // A slot given back a value that borrows its own earlier one, after a move of it on one path only:
 // -mm=own refuses it, and says so - the inference walked the slot's reads round that store for
 // ever, so the compiler never finished (fuzz 946038).

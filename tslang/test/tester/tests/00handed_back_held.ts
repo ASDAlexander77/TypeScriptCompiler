@@ -18,4 +18,10 @@ check("sr14", "600|");
 function id_su3(l: string[]) { return l; } let a_su3 = ["x" + 1]; let t_su3 = id_su3(a_su3); function swap_su3() { const k = id_su3(t_su3); t_su3 = a_su3; a_su3 = ["s" + k.length]; } for (let i_su3 = 0; i_su3 < 100; i_su3++) swap_su3(); note(t_su3[0], a_su3[0]);
 check("su3", "s1 s1|");
 
+function id_sv8(l: string[]) { return l; } function f_sv8(i: number) { const a = ["x" + i]; try { const t = id_sv8(a); if (i % 2 == 0) throw "e" + t[0]; return t; } catch (e) { return [e + ""]; } finally { a.push("f"); } } let n_sv8 = 0; for (let w_sv8 = 0; w_sv8 < 200; w_sv8++) n_sv8 += f_sv8(w_sv8)[0].length; note(n_sv8);
+check("sv8", "790|");
+
+class Item_sx6 { v: number; m: number[] = [7, 8]; constructor(v: number) { this.v = v; } same() { return this.m; } } function f_sx6(os: Item_sx6[]) { try { let z = os[0].same(); const a = z[0]; z = os[1].same(); return a + z[1]; } catch (e) { return 0; } } note(f_sx6([new Item_sx6(1), new Item_sx6(2)]));
+check("sx6", "15|");
+
 print("done.");
