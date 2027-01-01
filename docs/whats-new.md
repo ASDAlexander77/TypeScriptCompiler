@@ -32,6 +32,9 @@
   under `-mm=own`, too (#2972).
 - `-mm=rc`: `const p = c ? ["a" + n, n] as const : ...` holds its text; it was read after it was freed (#2973).
 - `-mm=own`: `const [key, item] = ["k" + 1, { n: 1 }]` compiles, as `const key = ..., item = ...` does (#2973).
+- A union of tuples without a literal to tell them apart, `[number, string] | [string, string]`, takes the literal whose elements fit; it was refused. A
+  function that returns `["ok", n] as const` here and `["err", text] as const` there returns the union of both, which `r[0] === "ok"` tells apart, as in
+  TypeScript. `typeof u[0] === "number"` narrows `u[0]`, `[null, string]` is a type, and an `as const` tuple is taken as a `readonly T[]` (#2974).
 - `-mm=own`: a function can return an object literal with arrows that capture, as a declared type: `(a): O => ({ r: b => a + b })` (#2959).
 - `"b" in v` narrows `v` wherever it is written: after `!`, in `||` and `&&`, for a union of classes, and for a field or an element, `"b" in h.v`. So does a type
   predicate, `if (!isB(v))`. Each was "Interface member 'b' can't be found" (#2930).

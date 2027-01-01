@@ -4301,6 +4301,11 @@ namespace mlirgen
                 types.push_back({TupleFieldName(namedTupleMember->name, genContext), type, false, mlir_ts::AccessLevel::Public, isRest});
                 arrayMode = false;
             }
+            else if (typeItem == SyntaxKind::LiteralType && typeItem.as<LiteralTypeNode>()->literal == SyntaxKind::NullKeyword)
+            {
+                // (`[null, string]`: no constant, as `null` alone is not, #2974)
+                types.push_back({mlir::Attribute(), getNullType(), false, mlir_ts::AccessLevel::Public});
+            }
             else if (typeItem == SyntaxKind::LiteralType)
             {
                 auto literalTypeNode = typeItem.as<LiteralTypeNode>();

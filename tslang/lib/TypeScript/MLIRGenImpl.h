@@ -941,8 +941,8 @@ class MLIRGenImpl
     {
         auto returned = stripParentheses(expression);
         return compileOptions.memoryModel == MemoryModelOwn && returned == SyntaxKind::ConditionalExpression
-            && stripParentheses(returned.as<ConditionalExpression>()->whenTrue) == SyntaxKind::ArrayLiteralExpression
-            && stripParentheses(returned.as<ConditionalExpression>()->whenFalse) == SyntaxKind::ArrayLiteralExpression
+            && isArrayLiteralWritten(returned.as<ConditionalExpression>()->whenTrue)
+            && isArrayLiteralWritten(returned.as<ConditionalExpression>()->whenFalse)
             && isa_and_nonnull<mlir_ts::UnionType>(getExplicitReturnTypeOfCurrentFunction(genContext));
     }
 
@@ -7101,6 +7101,73 @@ class MLIRGenImpl
                });
     }
 
+    // The tuple of a union's that an array literal is, by the kind of each element written: text, a number, a list, a function...
+    // None where there is no tuple of its length whose elements are of those kinds
+    mlir_ts::TupleType tupleOfWrittenKinds(mlir_ts::UnionType unionType, ArrayRef<Expression> elements, const GenContext &genContext)
+    {
+        enum class Kind { Unknown, Text, Number, BigInt, Boolean, Undefined, Null, Function, List, Object };
+        std::function<Kind(mlir::Type)> kindOfType = [&](mlir::Type type) {
+            type = type ? mth.wideStorageType(type) : type;
+            return !type || isa<mlir_ts::AnyType, mlir_ts::UnknownType, mlir_ts::UnionType, mlir_ts::OptionalType>(type) ? Kind::Unknown
+                : isa<mlir_ts::StringType>(type) ? Kind::Text
+                : isa<mlir_ts::BooleanType>(type) ? Kind::Boolean
+                : isa<mlir_ts::BigIntType>(type) ? Kind::BigInt
+                : isa<mlir_ts::NumberType, mlir::IntegerType, mlir::IndexType, mlir::FloatType>(type) ? Kind::Number
+                : isa<mlir_ts::UndefinedType>(type) ? Kind::Undefined
+                : isa<mlir_ts::NullType>(type) ? Kind::Null
+                : mth.isAnyFunctionType(type) ? Kind::Function
+                : isa<mlir_ts::ArrayType>(type) || (isa<mlir_ts::TupleType>(type) && isTupleOfElements(type)) ? Kind::List
+                : isa<mlir_ts::ClassType, mlir_ts::InterfaceType, mlir_ts::ObjectType, mlir_ts::TupleType>(type) ? Kind::Object
+                : Kind::Unknown;
+        };
+        GenContext elementGenContext(genContext);
+        elementGenContext.clearReceiverTypes();
+        auto kindOfElement = [&](Expression element) {
+            auto value = stripParentheses(element);
+            return value == SyntaxKind::ArrayLiteralExpression ? Kind::List
+                : value == SyntaxKind::ObjectLiteralExpression ? Kind::Object
+                : value == SyntaxKind::ArrowFunction || value == SyntaxKind::FunctionExpression ? Kind::Function
+                : kindOfType(evaluate(element, elementGenContext));
+        };
+        std::function<bool(mlir::Type, Kind)> takes = [&](mlir::Type type, Kind kind) {
+            if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(type))
+            {
+                return kind == Kind::Undefined || takes(optionalType.getElementType(), kind);
+            }
+
+            if (auto innerUnion = dyn_cast<mlir_ts::UnionType>(type))
+            {
+                return llvm::any_of(innerUnion.getTypes(), [&](mlir::Type member) { return takes(member, kind); });
+            }
+
+            auto asked = kindOfType(type);
+            return kind == Kind::Unknown || asked == Kind::Unknown || asked == kind;
+        };
+
+        SmallVector<Kind> given;
+        for (auto memberType : unionType.getTypes())
+        {
+            auto tupleType = dyn_cast<mlir_ts::TupleType>(memberType);
+            if (!tupleType || tupleType.size() != elements.size() || !isTupleOfElements(tupleType))
+            {
+                continue;
+            }
+
+            if (given.empty())
+            {
+                llvm::transform(elements, std::back_inserter(given), kindOfElement);
+            }
+
+            if (llvm::all_of(llvm::zip(tupleType.getFields(), given),
+                             [&](auto pair) { return takes(std::get<0>(pair).type, std::get<1>(pair)); }))
+            {
+                return tupleType;
+            }
+        }
+
+        return mlir_ts::TupleType();
+    }
+
     // (`[1, "a"] as const` too)
     bool isArrayLiteralWritten(Expression value)
     {
@@ -10433,7 +10500,7 @@ class MLIRGenImpl
                 return mlir::success();
             }
 
-            type = mth.wideStorageType(type);
+            type = mth.wideReturnType(type);
 
             // an object made right here (`return { ...s, c: 0 }`), which no other name holds
             auto madeOf = expressionValue.getDefiningOp<mlir_ts::CastOp>();
@@ -10974,8 +11041,11 @@ class MLIRGenImpl
             return false;
         }
 
+        // (or of a union of them, #2974)
         auto objectType = evaluate(objectOfAccess(expr), genContext);
-        return objectType && isa<mlir_ts::TupleType, mlir_ts::ArrayType>(objectType);
+        auto unionType = dyn_cast_if_present<mlir_ts::UnionType>(objectType);
+        return objectType && (isa<mlir_ts::TupleType, mlir_ts::ArrayType>(objectType)
+                              || (unionType && llvm::all_of(unionType.getTypes(), llvm::IsaPred<mlir_ts::TupleType, mlir_ts::ArrayType>)));
     }
 
     // the text of a place: `o.a?.b` and `o.a!.b` are `o.a.b` (#2679)
@@ -25129,7 +25199,7 @@ class MLIRGenImpl
     llvm::DenseMap<const void *, SmallVector<std::string>> templateRawTexts;
     // the literals that are a [key, value] pair, not an array of a union (notePairLiterals)
     llvm::DenseSet<const void *> pairLiterals;
-    void receiveOwnTuple(Expression arrayLiteral, GenContext &genContext);
+    void receiveOwnTuple(Expression arrayLiteral, GenContext &genContext, bool keepLiterals = false);
     void notePairLiterals(Expression entries, size_t size = 2);
     void noteReturnedTupleLiteral(Expression callback, size_t size, bool inList = false);
     void noteTupleLiteralsGiven(NodeArray<ParameterDeclaration> parameters, NodeArray<Expression> arguments);
@@ -27767,6 +27837,7 @@ class MLIRGenImpl
             // string, as tsc types it)
             if (dataType == TypeData::Tuple
                 && (recevierContext.receiverTupleType == mlir::Type())
+                && !tagged
                 && !(destructured && isa<mlir_ts::UnionType>(accumulatedArrayElementType)))
             {
                 // (a union element is no constant data: each element is made and cast where the literal is)
@@ -27828,6 +27899,8 @@ class MLIRGenImpl
         bool emptyArrayItems;
         // taken apart by an array pattern (GenContext::destructuringPattern): elements of different types stay a tuple
         bool destructured = false;
+        // ...of one type as well (GenContext::arrayLiteralAsTaggedTuple)
+        bool tagged = false;
         // ...whose names take the elements themselves (namesTakeOwnElements)
         bool takenApart = false;
         // an array of tuples is asked for (`[K, V][]`): each element written as an array literal is a tuple
@@ -28450,6 +28523,7 @@ class MLIRGenImpl
         }
 
         noReceiverGenContext.arrayLiteralAsTuple = literalElement && arrayInfo.elementsAsTuples;
+        noReceiverGenContext.arrayLiteralAsTaggedTuple = false;
         recevierContext.setReceiverTo(noReceiverGenContext);
 
         // an array literal spread in an array of tuples (`[...(some ? [["a", 1]] : []), ["b", 2]]` of `[string, number][]`)
@@ -28806,6 +28880,16 @@ class MLIRGenImpl
                     }
                 }
 
+                // (`[1, "a"]` of `[number, string] | [string, string]`: the first whose elements are of the kinds given, #2974)
+                if (!anySpread && count != 1)
+                {
+                    if (auto ofKinds = tupleOfWrittenKinds(unionType, arrayElements, genContext))
+                    {
+                        ofLength = ofKinds;
+                        count = 1;
+                    }
+                }
+
                 if (!anySpread && count == 1)
                 {
                     receiverType = ofLength;
@@ -28896,6 +28980,7 @@ class MLIRGenImpl
         arrayInfo.destructured = arrayInfo.destructured || genContext.arrayLiteralAsTuple ||
                                  pattern == SyntaxKind::ArrayBindingPattern || pattern == SyntaxKind::ArrayLiteralExpression;
 
+        arrayInfo.tagged = genContext.arrayLiteralAsTaggedTuple;
         arrayInfo.takenApart = namesTakeOwnElements(pattern);
 
         convertersAsFunctions(arrayElements, arrayInfo.arrayElementType, genContext);
@@ -28939,6 +29024,12 @@ class MLIRGenImpl
         }
 
         addEmptyArrayToItemType(arrayInfo);
+
+        if (arrayInfo.tagged)
+        {
+            arrayInfo.dataType = TypeData::Tuple;
+            arrayInfo.isConst = false;
+        }
 
         arrayInfo.adjustArrayType(getAnyType());
 
@@ -29322,6 +29413,32 @@ class MLIRGenImpl
     {
         auto members = unionType.getTypes();
         SmallVector<mlir::Type> elementTypes;
+        // a new array of an array's elements, each converted to `type`
+        auto elementsAs = [&](mlir::Value memberValue, mlir::Type type) -> ValueOrLogicalResult {
+            auto funcRef = ensureSourceHelper(location, "elements_as",
+                "function __elements_as<TFrom, TTo>(__a: TFrom[]): TTo[] {\n"
+                "    const __r: TTo[] = [];\n"
+                "    for (let __i = 0; __i < __a.length; __i++) __r.push(<TTo>__a[__i]);\n"
+                "    return __r;\n"
+                "}\n", genContext);
+            if (!funcRef)
+            {
+                return mlir::failure();
+            }
+    
+            NodeFactory nf(NodeFactoryFlags::None);
+            GenContext elementsGenContext(genContext);
+            elementsGenContext.typeAliasMap.insert_or_assign(".ELEMENTS_FROM", mlir::cast<mlir_ts::ArrayType>(memberValue.getType()).getElementType());
+            elementsGenContext.typeAliasMap.insert_or_assign(".ELEMENTS_TO", type);
+            NodeArray<TypeNode> typeArguments;
+            typeArguments.push_back(nf.createTypeReferenceNode(nf.createIdentifier(S(".ELEMENTS_FROM")).as<Node>()));
+            typeArguments.push_back(nf.createTypeReferenceNode(nf.createIdentifier(S(".ELEMENTS_TO")).as<Node>()));
+            SmallVector<mlir::Value, 4> operands{memberValue};
+            return mlirGenCallExpression(location, funcRef, typeArguments, operands, elementsGenContext);
+        };
+        auto isOwnedElement = [&](mlir::Type type) {
+            return !mth.isNumericType(type) && !isa<mlir_ts::StringType, mlir_ts::BooleanType>(type);
+        };
         // a union of arrays (`string[] | number[]`, #2264): an array of the elements' union, each converted to it. Read as the
         // first member, a string was read as a number
         if (llvm::all_of(members, llvm::IsaPred<mlir_ts::ArrayType>) && isUnionToldApartByTag(location, unionType))
@@ -29332,39 +29449,28 @@ class MLIRGenImpl
             }
 
             // (-mm=own can't take an object out of an array: read as before)
-            if (compileOptions.memoryModel == MemoryModelOwn && llvm::any_of(elementTypes, [&](mlir::Type type) {
-                    return !mth.isNumericType(type) && !isa<mlir_ts::StringType, mlir_ts::BooleanType>(type); }))
+            if (compileOptions.memoryModel == MemoryModelOwn && llvm::any_of(elementTypes, isOwnedElement))
             {
                 return mlir::Value();
             }
 
             auto unionElementType = mth.getUnionTypeWithMerge(location, elementTypes);
-            return mlirGenOfUnionMember(location, getArrayType(unionElementType), unionValue, [&](mlir::Value memberValue) -> ValueOrLogicalResult {
-                auto funcRef = ensureSourceHelper(location, "elements_as",
-                    "function __elements_as<TFrom, TTo>(__a: TFrom[]): TTo[] {\n"
-                    "    const __r: TTo[] = [];\n"
-                    "    for (let __i = 0; __i < __a.length; __i++) __r.push(<TTo>__a[__i]);\n"
-                    "    return __r;\n"
-                    "}\n", genContext);
-                if (!funcRef)
-                {
-                    return mlir::failure();
-                }
-
-                NodeFactory nf(NodeFactoryFlags::None);
-                GenContext elementsGenContext(genContext);
-                elementsGenContext.typeAliasMap.insert_or_assign(".ELEMENTS_FROM", mlir::cast<mlir_ts::ArrayType>(memberValue.getType()).getElementType());
-                elementsGenContext.typeAliasMap.insert_or_assign(".ELEMENTS_TO", unionElementType);
-                NodeArray<TypeNode> typeArguments;
-                typeArguments.push_back(nf.createTypeReferenceNode(nf.createIdentifier(S(".ELEMENTS_FROM")).as<Node>()));
-                typeArguments.push_back(nf.createTypeReferenceNode(nf.createIdentifier(S(".ELEMENTS_TO")).as<Node>()));
-                SmallVector<mlir::Value, 4> operands{memberValue};
-                return mlirGenCallExpression(location, funcRef, typeArguments, operands, elementsGenContext);
+            return mlirGenOfUnionMember(location, getArrayType(unionElementType), unionValue, [&](mlir::Value memberValue) {
+                return elementsAs(memberValue, unionElementType);
             }, genContext);
         }
 
         for (auto member : members)
         {
+            // (an array beside them, as `[number]` is one, #2974)
+            if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(member);
+                arrayType && isUnionToldApartByTag(location, unionType)
+                && !(compileOptions.memoryModel == MemoryModelOwn && isOwnedElement(arrayType.getElementType())))
+            {
+                elementTypes.push_back(arrayType.getElementType());
+                continue;
+            }
+
             auto tupleType = dyn_cast<mlir_ts::TupleType>(mth.convertConstTupleTypeToTupleType(member));
             if (!tupleType || !isTupleOfElements(tupleType))
             {
@@ -29385,6 +29491,11 @@ class MLIRGenImpl
         std::function<ValueOrLogicalResult(size_t)> arrayOf = [&](size_t index) -> ValueOrLogicalResult {
             auto asMember = [&]() -> ValueOrLogicalResult {
                 auto memberValue = builder.create<mlir_ts::GetValueFromUnionOp>(location, members[index], unionValue);
+                if (isa<mlir_ts::ArrayType>(members[index]))
+                {
+                    return elementsAs(memberValue, elementType);
+                }
+
                 auto arrayValue = mlirGenTupleAsArray(location, memberValue, genContext, elementType);
                 if (!arrayValue)
                 {
@@ -30150,6 +30261,28 @@ class MLIRGenImpl
 
     // The object literals a function returns (`return { ... }`, `() => ({ ... })`), and those in them: they do not stay in it
     llvm::DenseSet<const void *> returnedLiterals;
+
+    // The `[...] as const` a function returns, `return ["none", 0] as const`: a tuple told from the others it returns (#2974)
+    llvm::DenseSet<const void *> returnedTuples;
+
+    void markReturnedTuples(Expression returned)
+    {
+        if (!returned)
+        {
+            return;
+        }
+
+        yieldsExpression(returned, [&](Expression value) {
+            if (value == SyntaxKind::AsExpression && isConstAssertion(value)
+                && value.as<AsExpression>()->expression == SyntaxKind::ArrayLiteralExpression
+                && value.as<AsExpression>()->expression.as<ts::ArrayLiteralExpression>()->elements.size() > 1)
+            {
+                returnedTuples.insert(value.as<AsExpression>()->expression.operator->());
+            }
+
+            return false;
+        });
+    }
 
     void markReturnedLiterals(Node returned)
     {

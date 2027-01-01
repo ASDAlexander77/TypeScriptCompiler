@@ -344,8 +344,10 @@ namespace mlirgen
                 MLIRPropertyAccessCodeLogic cl(compileOptions, builder, location, value, builder.getI32IntegerAttr(index));
                 auto value = cl.Tuple(srcTupleType, true);
                 VALIDATE(value, location)
-                // (read out of the box it is held in, put in one again: recursiveAliasTupleElement)
-                if (MLIRTypeHelper::boxedAliasBody(fieldInfo.type))
+                // (read out of the box it is held in, put in one again: recursiveAliasTupleElement; one member of a union, the
+                // union: `c ? [1, s] as [number, string] : ["x", s] as [string, string]`, #2974)
+                if (MLIRTypeHelper::boxedAliasBody(fieldInfo.type)
+                    || (isa<mlir_ts::UnionType>(fieldInfo.type) && value.getType() != fieldInfo.type))
                 {
                     CAST(value, location, fieldInfo.type, value, genContext)
                 }
@@ -6536,6 +6538,17 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         // tuple to tuple
         if (auto srcTupleType = dyn_cast<mlir_ts::TupleType>(valueType))
         {
+            // (`["a", "b"] as const` given for a `readonly string[]`, the only array TypeScript gives it for: one of its elements)
+            if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(type);
+                arrayType && !srcTupleType.getFields().empty() && isTupleOfElements(srcTupleType)
+                && llvm::all_of(srcTupleType.getFields(), [](auto &field) { return isa<mlir_ts::LiteralType>(field.type); }))
+            {
+                if (auto arrayValue = mlirGenTupleAsArray(location, value, genContext, arrayType.getElementType()))
+                {
+                    return arrayValue;
+                }
+            }
+
             ::llvm::ArrayRef<::mlir::typescript::FieldInfo> fields;
             if (auto tupleType = dyn_cast<mlir_ts::TupleType>(type))
             {
