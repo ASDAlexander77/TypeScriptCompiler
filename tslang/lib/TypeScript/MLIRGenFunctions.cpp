@@ -2114,6 +2114,43 @@ namespace mlirgen
             return mlir::failure();
         }
 
+        // an arrow given to a generic is discovered for what its call infers from it, and again when it is made: of the same
+        // parameters it is the same (FoundArrow, #2943)
+        auto *arrowsOfThisCall = functionLikeDeclarationBaseAST == SyntaxKind::ArrowFunction && !genContext.discoverParamsOnly
+                && functionLikeDeclarationBaseAST->typeParameters.size() == 0 && !functionLikeDeclarationBaseAST->type
+            ? arrowsOfCall : nullptr;
+        SmallVector<mlir::Type> givenArgTypes(argTypes);
+        if (arrowsOfThisCall)
+        {
+            for (auto &found : *arrowsOfThisCall)
+            {
+                if (found.arrow == functionLikeDeclarationBaseAST.operator->() && found.name == name && found.argTypes == givenArgTypes
+                    && found.thisType == genContext.thisType)
+                {
+                    funcProto->setDiscovered(true);
+                    if (found.returnType)
+                    {
+                        funcProto->setReturnType(found.returnType);
+                    }
+
+                    if (!found.outerVariables.empty())
+                    {
+                        if (!isa_and_nonnull<mlir_ts::ObjectType>(genContext.thisType))
+                        {
+                            MLIRCodeLogic mcl(builder, compileOptions);
+                            argTypes.insert(argTypes.begin(), mcl.CaptureType(found.outerVariables));
+                        }
+
+                        getCaptureVarsMap().insert_or_assign(name, found.outerVariables);
+                        getCaptureUsesMap().insert_or_assign(name, found.outerVariableUses);
+                        funcProto->setHasCapturedVars(true);
+                    }
+
+                    return mlir::success();
+                }
+            }
+        }
+
         stats.returnTypeDryRuns++;
         StatsModeScope dryRunTime(stats, 1);
         // TSLANG_MLIRGEN_STATS=2: each dry run by name
@@ -2378,6 +2415,13 @@ namespace mlirgen
                     && !genContext.typeParamsWithArgs.empty()
                     && passResult->outerVariables.empty() && passResult->extraFieldsInThisContext.empty()
                     && !getFunctionTypeMap().count(name) && unresolvedReruns < 3;
+
+                if (arrowsOfThisCall && !rerun && !passResult->hasUnresolvedReturn && !passResult->hasUnresolvedCall
+                    && passResult->extraFieldsInThisContext.empty())
+                {
+                    arrowsOfThisCall->push_back({functionLikeDeclarationBaseAST.operator->(), name.str(), givenArgTypes, genContext.thisType,
+                                                 foundType, passResult->outerVariables, passResult->outerVariableUses});
+                }
 
                 genContextWithPassResult.clean();
 
@@ -3795,6 +3839,19 @@ namespace mlirgen
             {
                 resultFromBody = mlir::success();
             }
+            // ...and an arrow in one the pass over the module's code met: its type is not kept (isModuleDiscoveryExpression), so
+            // it has just been found by a dry run of this body, in this same pass. Made once more here, what is in it was made
+            // twice at each level, `run(() => { run(() => { ... }) })` 2^n times (#2943). So is one given to a generic in a dry run
+            else if ((genContext.inModuleDiscoveryExpression
+                      || (arrowsOfCall && functionLikeDeclarationBaseAST->typeParameters.size() == 0 && genContext.funcOp))
+                     && genContext.dummyRun && genContext.allowPartialResolve
+                     && (functionLikeDeclarationBaseAST == SyntaxKind::ArrowFunction
+                         || functionLikeDeclarationBaseAST == SyntaxKind::FunctionExpression)
+                     && funcProto->getDiscovered() && !functionsWithUnresolvedReturn.contains(funcProto->getName())
+                     && !hasModifier(functionLikeDeclarationBaseAST, SyntaxKind::AsyncKeyword))
+            {
+                resultFromBody = mlir::success();
+            }
             else
             {
                 if (funcGenContext.moduleDiscovery)
@@ -4952,6 +5009,10 @@ namespace mlirgen
                                             StringRef name, mlir_ts::FuncOp funcOp, FunctionPrototypeDOM::TypePtr funcProto,
                                             const GenContext &genContext)
     {
+        // (the arrows in this body are of its own calls)
+        MLIRValueGuard<SmallVector<FoundArrow> *> arrowsGuard(arrowsOfCall);
+        arrowsOfCall = nullptr;
+
         llvm::SaveAndRestore<bool> notLiteralElements(castsLiteralElements, false);
         LLVM_DEBUG(llvm::dbgs() << "\n!! >>>> FUNCTION: '" << funcProto->getName() << "' ~~~ " << (genContext.dummyRun ? "dummy run" : "") <<  (genContext.allowPartialResolve ? " allowed partial resolve" : "") << "\n";);
 

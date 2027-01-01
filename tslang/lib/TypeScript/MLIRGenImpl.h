@@ -24835,6 +24835,20 @@ class MLIRGenImpl
         return names;
     }
 
+    // what a dry run found of an arrow given to the generic function being called: nothing it reads changes until the call is
+    // made, so it is not run again for the arrow with the same parameters (discoverFunctionReturnTypeAndCapturedVars)
+    struct FoundArrow
+    {
+        const void *arrow;
+        std::string name;
+        SmallVector<mlir::Type> argTypes;
+        mlir::Type thisType;
+        mlir::Type returnType;
+        llvm::StringMap<ts::VariableDeclarationDOM::TypePtr> outerVariables;
+        llvm::StringMap<mlir::LocationAttr> outerVariableUses;
+    };
+    SmallVector<FoundArrow> *arrowsOfCall = nullptr;
+
     // the bodies being made, outer first: the names each assigns (assignedNamesIn)
     SmallVector<std::shared_ptr<llvm::StringSet<>>> assignedNamesStack;
     // - and those the closures in each assign

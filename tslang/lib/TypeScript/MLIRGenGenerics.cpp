@@ -2198,6 +2198,9 @@ namespace mlirgen
         }
 
         MLIRValueGuard<int> instantiationDepthGuard(instantiationDepth, instantiationDepth + 1);
+        SmallVector<FoundArrow> arrows;
+        MLIRValueGuard<SmallVector<FoundArrow> *> arrowsGuard(arrowsOfCall);
+        arrowsOfCall = &arrows;
 
         auto referredIn = currentReferenceScope();
 
