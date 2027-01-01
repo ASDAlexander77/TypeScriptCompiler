@@ -4121,6 +4121,17 @@ class MLIRGenImpl
                    && llvm::any_of(unionType.getTypes(), [&](mlir::Type member) { return literalObjectFits(literalType, member); });
         }
 
+        // ...and a list of them (`pipe([{ n: 1 }], (xs: { n: number }[]) => xs.length)`, #3008)
+        auto elementOf = [](mlir::Type type) {
+            auto arrayType = dyn_cast<mlir_ts::ArrayType>(type);
+            auto constArrayType = dyn_cast<mlir_ts::ConstArrayType>(type);
+            return arrayType ? arrayType.getElementType() : constArrayType ? constArrayType.getElementType() : mlir::Type();
+        };
+        if (auto literalElement = elementOf(literalType), element = elementOf(type); literalElement && element)
+        {
+            return literalObjectFits(literalElement, element);
+        }
+
         auto literalTuple = dyn_cast<mlir_ts::TupleType>(mth.removeConstType(objectTypesAsTuples(literalType)));
         auto tuple = dyn_cast<mlir_ts::TupleType>(objectTypesAsTuples(type));
         if (!literalTuple || !tuple || literalTuple == tuple || literalTuple.size() != tuple.size())
@@ -4137,8 +4148,18 @@ class MLIRGenImpl
                 auto arrayType = dyn_cast<mlir_ts::ArrayType>(type);
                 return (constArrayType && constArrayType.getSize() == 0) || (arrayType && isa<mlir_ts::AnyType, mlir_ts::NeverType>(arrayType.getElementType()));
             };
+            // (`t: "a"` beside a `t: "a" | "b"`: the value is checked where the literal is given)
+            auto isTag = [](mlir::Type type) {
+                auto isText = [](mlir::Type member) {
+                    auto literal = dyn_cast<mlir_ts::LiteralType>(member);
+                    return literal && isa<mlir_ts::StringType>(literal.getElementType());
+                };
+                auto unionType = dyn_cast<mlir_ts::UnionType>(type);
+                return isText(type) || (unionType && llvm::all_of(unionType.getTypes(), isText));
+            };
             if (literalField.id != field.id
                 || !(from == to || (isa<mlir_ts::NumberType>(to) && isa<mlir::IntegerType, mlir::FloatType>(from))
+                     || (isa<mlir_ts::StringType>(from) && isTag(to))
                      || (isa<mlir_ts::ArrayType>(to) && emptyArray(from)) || literalObjectFits(literalField.type, to)))
             {
                 return false;

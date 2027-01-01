@@ -8604,6 +8604,33 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             return true;
         }
 
+        // `const build = () => ({ user: "d", hits: 1 })` given as a `() => S`: the object is what a `const s: S = build()` makes
+        // of it (#2991)
+        auto fieldsOf = [](mlir::Type type) {
+            auto objectType = dyn_cast<mlir_ts::ObjectType>(type);
+            auto tupleType = dyn_cast<mlir_ts::TupleType>(objectType ? objectType.getStorageType() : type);
+            return tupleType ? tupleType.getFields() : ArrayRef<mlir_ts::FieldInfo>();
+        };
+        auto hasNames = [](ArrayRef<mlir_ts::FieldInfo> fields) {
+            return !fields.empty() && llvm::all_of(fields, [](auto &field) { return isa_and_nonnull<mlir::StringAttr>(field.id); });
+        };
+        if (auto fromFields = fieldsOf(from); hasNames(fromFields))
+        {
+            if (isa<mlir_ts::InterfaceType>(to))
+            {
+                return true;
+            }
+
+            if (auto toFields = fieldsOf(to); isa<mlir_ts::ObjectType>(to) && hasNames(toFields))
+            {
+                return llvm::all_of(toFields, [&](auto &field) {
+                    auto given = llvm::find_if(fromFields, [&](auto &other) { return other.id == field.id; });
+                    return given == fromFields.end() ? isa<mlir_ts::OptionalType>(field.type)
+                                                     : given->type == field.type || resultWidensTo(given->type, field.type);
+                });
+            }
+        }
+
         if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(to))
         {
             // (`() => s32 | undefined` for a `() => number | undefined`)
@@ -8621,6 +8648,9 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         // (`c ? () => "s" : () => 3` returns a `string | s32`, given as one that returns a `string | number`, #2686)
         auto isMember = [&](mlir::Type type) {
             return llvm::is_contained(unionType.getTypes(), type)
+                   // (`{ u: string; h: s32 } | null` for `S | null`, one of whose members it is)
+                   || (!fieldsOf(type).empty() && llvm::count_if(unionType.getTypes(), [&](mlir::Type member) {
+                          return resultWidensTo(type, member); }) == 1)
                    || (isa<mlir::IntegerType, mlir::IndexType>(type)
                        && llvm::any_of(unionType.getTypes(), llvm::IsaPred<mlir_ts::NumberType>));
         };
