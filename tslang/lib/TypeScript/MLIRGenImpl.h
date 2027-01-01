@@ -6990,6 +6990,10 @@ class MLIRGenImpl
                 }
 
                 LLVM_DEBUG(dbgs() << "\n!! variable receiverType " << type << "\n");
+                if (item->type && mlir::failed(checkKnownFields(initializer, type, genContext)))
+                {
+                    return {mlir::Type(), mlir::Value(), TypeProvided::No};
+                }
             }
 
             genContextWithTypeReceiver.destructuringPattern = destructuringPatternOf(item->name, initializer);
@@ -9369,6 +9373,7 @@ class MLIRGenImpl
         {
             // `m: Map<string, number> = new Map()`: a Map of what the parameter's type says (#2365)
             GenContext defaultGenContext(genContext);
+            EXIT_IF_FAILED(checkKnownFields(defaultExpr, dataType, genContext))
             // (...and of a literal, one chosen too, `o: T = { run: (a) => a + 1 }`: its arrow took an any, #2901)
             if (stripParentheses(defaultExpr) == SyntaxKind::NewExpression
                 || (yieldsExpression(defaultExpr, [](Expression yielded) { return yielded == SyntaxKind::ObjectLiteralExpression; })
@@ -12354,7 +12359,7 @@ class MLIRGenImpl
         {
             // `if (k == "id") continue; o[k]`, in the copy of a `for...in` body made for "id": the rest is written for the
             // other keys, and the key narrowed to nothing was none to read by
-            if (inForInFieldCopy)
+            if (MLIRHelper::isInForInFieldCopy(loc(exprVal)))
             {
                 return mlir::success();
             }
@@ -17403,6 +17408,7 @@ class MLIRGenImpl
         }
 
         rightExprGenContext.receiverType = receiverType;
+        EXIT_IF_FAILED(checkKnownFields(rightExpression, receiverType, genContext))
 
         auto result2 = mlirGen(rightExpression, rightExprGenContext);
         EXIT_IF_FAILED_OR_NO_VALUE(result2)
@@ -17670,6 +17676,67 @@ class MLIRGenImpl
         return false;
     }
 
+    // What is generated from here on, to see what an expression comes to (its type, the place it names): what is not used
+    // then has to go again. A read left behind is no dead one when it calls a getter (#2920).
+    struct ProbeMark
+    {
+        mlir::Block *block;
+        mlir::Operation *last;
+    };
+
+    ProbeMark markProbe()
+    {
+        auto *block = builder.getInsertionBlock();
+        return {block, builder.getInsertionPoint() == block->begin() ? nullptr : &*std::prev(builder.getInsertionPoint())};
+    }
+
+    SmallVector<mlir::Operation *> madeSince(const ProbeMark &mark)
+    {
+        SmallVector<mlir::Operation *> made;
+        if (builder.getInsertionBlock() == mark.block)
+        {
+            auto from = mark.last ? std::next(mark.last->getIterator()) : mark.block->begin();
+            for (auto it = from; it != builder.getInsertionPoint(); ++it)
+            {
+                made.push_back(&*it);
+            }
+        }
+
+        return made;
+    }
+
+    void eraseProbed(ArrayRef<mlir::Operation *> made)
+    {
+        for (auto *op : llvm::reverse(made))
+        {
+            if (op->use_empty())
+            {
+                op->erase();
+            }
+        }
+    }
+
+    // a getter on the way to a place (`this.items[0]`), which each read and each write of the place calls
+    static bool callsOnTheWay(ArrayRef<mlir::Operation *> made)
+    {
+        return llvm::any_of(made, [](mlir::Operation *op) {
+            return op->walk([](mlir::Operation *inner) {
+                return isa<mlir_ts::CallOp, mlir_ts::CallIndirectOp, mlir_ts::SymbolCallInternalOp, mlir_ts::CallInternalOp,
+                           mlir_ts::CallHybridInternalOp, mlir_ts::AccessorOp, mlir_ts::ThisAccessorOp, mlir_ts::ThisIndirectAccessorOp, mlir_ts::ThisIndexAccessorOp, mlir_ts::ThisIndirectIndexAccessorOp, mlir_ts::BoundIndirectAccessorOp, mlir_ts::BoundIndirectIndexAccessorOp>(inner)
+                           ? mlir::WalkResult::interrupt()
+                           : mlir::WalkResult::advance();
+            }).wasInterrupted();
+        });
+    }
+
+    // An exchange names each of its two places once, where the assignment reads and writes them: with a getter on the way
+    // that is half of its calls. Under -mm=own what a place owns can only be exchanged.
+    bool exchangeSkipsCalls(mlir::Location location, mlir::Value place, ArrayRef<mlir::Operation *> made)
+    {
+        return callsOnTheWay(made) &&
+               !(compileOptions.memoryModel == MemoryModelOwn && isOwningSlot(location, place));
+    }
+
     // The element or field a target names, when it is one a store writes as is: not a local, a
     // global or a captured variable, whose slot the ownership inference follows by its stores, nor
     // an interface's optional field, whose store sets a flag. An interface's other field under -mm=own
@@ -17765,13 +17832,28 @@ class MLIRGenImpl
             return mlir::success();
         }
 
+        auto mark = markProbe();
         auto first = mlirGen(targets[0], genContext);
         EXIT_IF_FAILED_OR_NO_VALUE(first)
         auto second = mlirGen(targets[1], genContext);
         EXIT_IF_FAILED_OR_NO_VALUE(second)
 
+        auto probed = madeSince(mark);
+        // otherwise the assignment reads the places itself
+        auto unread = llvm::make_scope_exit([&]() {
+            if (!swapped)
+            {
+                eraseProbed(probed);
+            }
+        });
+
         auto firstPlace = swappablePlace(V(first));
         auto secondPlace = swappablePlace(V(second));
+        if ((firstPlace || secondPlace) && exchangeSkipsCalls(location, firstPlace ? firstPlace : secondPlace, probed))
+        {
+            return mlir::success();
+        }
+
         if (!firstPlace && !secondPlace)
         {
             // two locals: `[a, b] = [b, a]` (#1455, USER RULING) is an exchange as two places' is, two loads and two
@@ -17793,7 +17875,6 @@ class MLIRGenImpl
                 swapped = true;
             }
 
-            // otherwise the reads are dead: the assignment reads the places again
             return mlir::success();
         }
 
@@ -17818,13 +17899,11 @@ class MLIRGenImpl
                 swapped = true;
             }
 
-            // otherwise the reads are dead: the assignment reads the places again
             return mlir::success();
         }
 
         if (firstPlace.getType() != secondPlace.getType())
         {
-            // the reads are dead: the assignment reads the places again
             return mlir::success();
         }
 
@@ -17993,8 +18072,7 @@ class MLIRGenImpl
         }
 
         auto location = loc(statements[index]);
-        auto *block = builder.getInsertionBlock();
-        auto *last = block->empty() || builder.getInsertionPoint() == block->begin() ? nullptr : &*std::prev(builder.getInsertionPoint());
+        auto mark = markProbe();
         ValueOrLogicalResult firstValue(mlir::failure());
         ValueOrLogicalResult secondValue(mlir::failure());
         {
@@ -18020,21 +18098,8 @@ class MLIRGenImpl
             }
         }
 
-        // the reads go: the statements read the places themselves
-        if (builder.getInsertionBlock() == block)
-        {
-            while (builder.getInsertionPoint() != block->begin())
-            {
-                auto *made = &*std::prev(builder.getInsertionPoint());
-                if (made == last || !made->use_empty())
-                {
-                    break;
-                }
-
-                made->erase();
-            }
-        }
-
+        // the statements read the places themselves
+        eraseProbed(madeSince(mark));
         return false;
     }
 
@@ -18084,19 +18149,43 @@ class MLIRGenImpl
             }
         }
 
-        // the targets' types (their reads are dead: each is named again where it is stored)
+        // the targets' types and places: each is named again where it is stored, and what no exchange uses goes
         SmallVector<mlir::Value> targetValues;
+        SmallVector<SmallVector<mlir::Operation *>> probed;
+        SmallVector<bool> exchanged(count, false);
+        auto eraseUnused = [&]() {
+            for (size_t index = probed.size(); index-- > 0;)
+            {
+                if (!exchanged[index])
+                {
+                    eraseProbed(probed[index]);
+                }
+            }
+
+            probed.clear();
+        };
+        auto unread = llvm::make_scope_exit([&]() {
+            if (!stored)
+            {
+                exchanged.assign(count, false);
+            }
+
+            eraseUnused();
+        });
         auto owning = false;
         for (auto target : targets)
         {
+            auto mark = markProbe();
             auto result = mlirGen(target, genContext);
             EXIT_IF_FAILED_OR_NO_VALUE(result)
             targetValues.push_back(V(result));
+            probed.push_back(madeSince(mark));
             owning |= mth.ownsHeapMemory(location, V(result).getType());
         }
 
         if (!owning)
         {
+            eraseUnused();
             SmallVector<mlir::Value> values;
             for (auto source : sources)
             {
@@ -18176,7 +18265,9 @@ class MLIRGenImpl
             auto rightLocal = rightPlace ? mlir::Value() : swappableLocal(targetValues[right]);
             auto leftSlot = leftPlace ? leftPlace : leftLocal;
             auto rightSlot = rightPlace ? rightPlace : rightLocal;
-            if (!leftSlot || !rightSlot || leftSlot.getType() != rightSlot.getType())
+            if (!leftSlot || !rightSlot || leftSlot.getType() != rightSlot.getType() ||
+                (leftPlace && exchangeSkipsCalls(location, leftPlace, probed[left])) ||
+                (rightPlace && exchangeSkipsCalls(location, rightPlace, probed[right])))
             {
                 return {Exchange::None, {}, {}};
             }
@@ -18222,6 +18313,7 @@ class MLIRGenImpl
                 }
 
                 steps.push_back(step);
+                exchanged[at] = exchanged[next] = true;
                 at = next;
                 done[at] = true;
             }
@@ -22753,9 +22845,26 @@ class MLIRGenImpl
                                              SmallVector<mlir::Type> &receivers, ArrayRef<mlir::Type> constraints,
                                              const GenContext &genContext);
     mlir::Type constraintOfGenericParameter(mlir::Value funcResult, size_t index, const GenContext &genContext,
-                                            NodeArray<Expression> arguments = undefined, mlir::Type *plainType = nullptr);
+                                            NodeArray<Expression> arguments = undefined, mlir::Type *plainType = nullptr,
+                                            bool *isMapped = nullptr);
     void plainParameterReceivers(mlir::Value funcResult, NodeArray<Expression> arguments,
                                  SmallVector<mlir::Type> &receivers, const GenContext &genContext);
+
+    enum class HasField { Yes, No, Any, NoObject };
+    HasField fieldOfType(mlir::Type type, mlir::Attribute name, const GenContext &genContext, int depth = 0);
+    bool isEmptyObjectType(mlir::Type type);
+    bool isMadeOfGenericClass(mlir::Type constructorType);
+    bool checkKnownFieldsNow(mlir::Location location, const GenContext &genContext);
+    mlir::LogicalResult checkKnownFields(Expression expression, mlir::Type type, const GenContext &genContext);
+    mlir::LogicalResult checkKnownFieldsOfLiteral(ObjectLiteralExpression objectLiteral, mlir::Type type, const GenContext &genContext);
+    mlir::LogicalResult checkKnownFieldsOfReturns(FunctionLikeDeclarationBase functionAST, const GenContext &genContext);
+
+    // the literals given for a parameter of a mapped type over a type parameter (`o: { [K in keyof T]?: string }`), by the
+    // value made of each: what the type is is known where the call is made (mlirGenCallFunction)
+    llvm::DenseMap<mlir::Value, Expression> literalsGivenToMapped;
+
+    // the arguments of a `new C(...)` with no type arguments written: where C is generic they are what its own are inferred from
+    llvm::DenseSet<const void *> givenToNewWithoutTypes;
     void constraintArgumentReceivers(mlir::Value funcResult, NodeArray<Expression> arguments,
                                      SmallVector<mlir::Type> &receivers, const GenContext &genContext);
 
@@ -23333,6 +23442,16 @@ class MLIRGenImpl
         if (mlir::failed(warnGivenToIntegers(location, funcRefValue, calledFuncType.getInputs(), operands)))
         {
             return mlir::failure();
+        }
+
+        for (size_t index = 0; !literalsGivenToMapped.empty() && index < operands.size() && index < calledFuncType.getNumInputs(); index++)
+        {
+            auto literal = literalsGivenToMapped.find(operands[index]);
+            if (literal != literalsGivenToMapped.end()
+                && mlir::failed(checkKnownFields(literal->second, calledFuncType.getInput(index), genContext)))
+            {
+                return mlir::failure();
+            }
         }
 
         if (mlir::failed(mlirGenPrepareCallOperands(location, operands, calledFuncType.getInputs(), calledFuncType.isVarArg(),
@@ -24753,6 +24872,27 @@ class MLIRGenImpl
 
         for (auto it = arguments.begin(); it != arguments.end(); ++it)
         {
+            // (those of a call whose type parameters are inferred: where its receivers are found, mlirGenCallExpressionBody)
+            if (!noReceiverTypesForGenericCall)
+            {
+                auto index = static_cast<size_t>(std::distance(arguments.begin(), it));
+                auto given = index < argumentReceivers.size() ? argumentReceivers[index] : mlir::Type();
+                auto rest = operandsProcessingInfo.isVarArg();
+                for (auto argument = it; argument != arguments.end(); ++argument)
+                {
+                    if (givenToNewWithoutTypes.contains((*argument).operator->()) && isMadeOfGenericClass(funcType))
+                    {
+                        break;
+                    }
+
+                    EXIT_IF_FAILED(checkKnownFields(*argument, given ? given : operandsProcessingInfo.getReceiverType(), genContext))
+                    if (!rest || *argument == SyntaxKind::SpreadElement)
+                    {
+                        break;
+                    }
+                }
+            }
+
             if (operandsProcessingInfo.isVarArg())
             {
                 auto proccessedArgs = std::distance(arguments.begin(), it);
@@ -38829,10 +38969,6 @@ class MLIRGenImpl
     // time, so it is cast to the object it holds, with no other way for what is not a C (castInterfaceToClass)
     bool castCheckedByInstanceOf = false;
 
-    // in one field's copy of a `for...in` body (InternalFlags::ForInFieldCopy): the key there is one literal, but the body is
-    // written for every key
-    bool inForInFieldCopy = false;
-
     // the `for...in` being made inside the test that what it walks is there
     int narrowedForInPosition = -1;
 
@@ -39181,6 +39317,48 @@ class MLIRGenImpl
     // generated within it (its lambdas and nested generics, which redeclare what they capture), see
     // no local of any other function (resolveIdentifierAsVariable).
     bool isolateGeneratedBodies = false;
+
+    // A generic made while one field's copy of a `for...in` body is generated is no part of that body, unless declared in it:
+    // its object literals and arrows are named as anywhere else. Named for the key, the type of what `Map<string, int>`'s
+    // `values()` gives was one where the class was made and another where it was used (#2924)
+    struct NoFieldCopyScope
+    {
+        NoFieldCopyScope(bool isolated) : outside(MLIRHelper::sourceCopiesOutside)
+        {
+            if (isolated)
+            {
+                MLIRHelper::sourceCopiesOutside = MLIRHelper::sourceCopies.size();
+            }
+        }
+
+        MLIRValueGuard<size_t> outside;
+    };
+
+    // while a copy of a piece of source is generated (MLIRHelper::SourceCopy); of no `source`, all made meanwhile is of it
+    struct SourceCopyScope
+    {
+        SourceCopyScope(MLIRGenImpl &owner, StringRef name, TextRange source, bool isForInField = false)
+        {
+            mlir::FileLineColLoc first;
+            mlir::FileLineColLoc last;
+            auto isNone = !source;
+            if (!isNone && !source->isTextRangeEmpty() && !owner.helperNodeSources.contains(static_cast<const void *>(source.operator->())))
+            {
+                first = MLIRHelper::firstFileLineColLoc(owner.loc(source));
+                last = MLIRHelper::firstFileLineColLoc(owner.locEnd(source));
+            }
+
+            MLIRHelper::sourceCopies.push_back({name.str(), isForInField, first, last});
+        }
+
+        ~SourceCopyScope()
+        {
+            MLIRHelper::sourceCopies.pop_back();
+        }
+
+        SourceCopyScope(const SourceCopyScope &) = delete;
+        SourceCopyScope &operator=(const SourceCopyScope &) = delete;
+    };
     SmallVector<mlir_ts::FuncOp> lexicalFuncOps;
 
     // Generic instantiations nested in one another: `interface I<T> { n: I<T[]> }` makes I<Foo>, I<Foo[]>,

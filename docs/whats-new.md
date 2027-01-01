@@ -1,5 +1,12 @@
 # What's new
 
+- An object literal with a field its type has not is an error at that field, as in TypeScript: `f({ a: "x", c: "typo" })` of `f(o: { a?: string; b?: string })`
+  dropped `c`, and a mistyped name with it. It is said where a type is written for the literal: a variable, a parameter, a function's result, an
+  assignment, `satisfies`; not after `as`, for a spread `...{ c: 1 }`, or where the type is found from the literal (#2921).
+- `Map<string, int>`, or another generic class, first used by a function called from a `for (const k in v)` over a type parameter compiles: it was "'ts.Call' op
+  result type mismatch" inside the class (#2924).
+- An assignment to `[o.x, o.y]` calls no getter of what it only writes, and those it reads once each: `[o.x, o.y] = [o.y, o.x]` called each getter
+  three times (#2920).
 - A string keeps room for its hash after its text, 4 bytes, and the default library stores it there at the first lookup: a `Map`, a `Set` or an object
   with string keys finds a key it has seen before without reading it all. `Map.get` takes 13-45% less time in the kernels measured, as fast as Node
   under `-mm=gc`. A string that just filled its block of memory takes 16 bytes more, and a character appended costs about a nanosecond more. A library or DLL

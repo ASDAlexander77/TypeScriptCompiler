@@ -1151,7 +1151,12 @@ class MLIRTypeHelper
             .Case<mlir_ts::BoundFunctionType>([&](auto calledFuncType) { paramsType = calledFuncType.getInputs(); })
             .Case<mlir_ts::ConstructFunctionType>([&](auto calledFuncType) { paramsType = calledFuncType.getInputs(); })
             .Case<mlir_ts::ExtensionFunctionType>([&](auto calledFuncType) { paramsType = calledFuncType.getInputs(); })
-            .Case<mlir::NoneType>([&](auto calledFuncType) { paramsType = mlir::NoneType::get(context); })
+            .Case<mlir::NoneType>([&](auto calledFuncType) {
+                // (a list of one that outlives the call: of the type itself, it was of a value gone by then)
+                static thread_local mlir::Type none;
+                none = calledFuncType;
+                paramsType = none;
+            })
             .Default([&](auto type) {
                 // not a function-like type - fail gracefully (empty param list), see getReturnsFromFuncRef
                 LLVM_DEBUG(llvm::dbgs() << "\n!! getParamsFromFuncRef is not implemented for " << type << "\n";);

@@ -32,8 +32,8 @@ function main() {
 
     const z1: { id: number }[] =
         [
-            { id: 2, trueness: false },
-            { id: 3, name: "three" }
+            { id: 2, ...{ trueness: false } },
+            { id: 3, ...{ name: "three" } }
         ]
 
     const z2: { id: number }[] =

@@ -1180,6 +1180,7 @@ namespace mlirgen
             // the generic sees the locals of no function it is not declared in (TSLANG_ISSUES 30)
             MLIRValueGuard<bool> isolateGuard(isolateGeneratedBodies);
             isolateGeneratedBodies = !functionGenericTypeInfo->declaredInFunction;
+            NoFieldCopyScope noFieldCopyScope(isolateGeneratedBodies);
 
             // its own type parameters are its own, not those of the same names of the function it is given to
             GenContext valueGenContext(genContext);
@@ -1458,6 +1459,7 @@ namespace mlirgen
             // the generic sees the locals of no function it is not declared in (TSLANG_ISSUES 30)
             MLIRValueGuard<bool> isolateGuard(isolateGeneratedBodies);
             isolateGeneratedBodies = !functionGenericTypeInfo->declaredInFunction;
+            NoFieldCopyScope noFieldCopyScope(isolateGeneratedBodies);
 
             auto [result, specFuncOp, specFuncName, isGeneric] =
                 mlirGenFunctionLikeDeclaration(functionGenericTypeInfo->functionDeclaration, funcGenContext);
@@ -2145,6 +2147,7 @@ namespace mlirgen
         // the generic sees the locals of no function it is not declared in (TSLANG_ISSUES 30)
         MLIRValueGuard<bool> isolateGuard(isolateGeneratedBodies);
         isolateGeneratedBodies = !functionGenericTypeInfo->declaredInFunction;
+        NoFieldCopyScope noFieldCopyScope(isolateGeneratedBodies);
 
         GenContext genericTypeGenContext(genContext);
         genericTypeGenContext.specialization = true;
@@ -2222,6 +2225,7 @@ namespace mlirgen
             // the generic sees the locals of no function it is not declared in (TSLANG_ISSUES 30)
             MLIRValueGuard<bool> isolateGuard(isolateGeneratedBodies);
             isolateGeneratedBodies = !functionGenericTypeInfo->declaredInFunction;
+            NoFieldCopyScope noFieldCopyScope(isolateGeneratedBodies);
 
             auto anyNamedGenericType = IsGeneric::False;
 
@@ -2693,6 +2697,7 @@ namespace mlirgen
             // the generic sees the locals of no function it is not declared in (TSLANG_ISSUES 30)
             MLIRValueGuard<bool> isolateGuard(isolateGeneratedBodies);
             isolateGeneratedBodies = !genericClassInfo->declaredInFunction;
+            NoFieldCopyScope noFieldCopyScope(isolateGeneratedBodies);
 
             GenContext genericTypeGenContext(genContext);
             genericTypeGenContext.instantiateSpecializedFunction = false;
@@ -2815,6 +2820,7 @@ namespace mlirgen
             // the generic sees the locals of no function it is not declared in (TSLANG_ISSUES 30)
             MLIRValueGuard<bool> isolateGuard(isolateGeneratedBodies);
             isolateGeneratedBodies = !genericClassInfo->declaredInFunction;
+            NoFieldCopyScope noFieldCopyScope(isolateGeneratedBodies);
 
             GenContext genericTypeGenContext(genContext);
             genericTypeGenContext.instantiateSpecializedFunction = false;
@@ -3296,6 +3302,7 @@ namespace mlirgen
         // the generic sees the locals of no function it is not declared in (TSLANG_ISSUES 30)
         MLIRValueGuard<bool> isolateGuard(isolateGeneratedBodies);
         isolateGeneratedBodies = !genericClassInfo->declaredInFunction;
+        NoFieldCopyScope noFieldCopyScope(isolateGeneratedBodies);
 
         GenContext templateGenContext(genContext);
         for (auto &typeParam : genericClassInfo->typeParams)

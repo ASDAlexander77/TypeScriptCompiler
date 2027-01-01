@@ -8,10 +8,11 @@ function printExt(this:IFace)
 }
 
 function main() {
-    const a: IFace = {
+    const withVal = {
         val: 5,
         print: function () { print("hello", this.val); assert(this.val == 5); }
     };
+    const a: IFace = withVal;
 
     a.printExt();
 

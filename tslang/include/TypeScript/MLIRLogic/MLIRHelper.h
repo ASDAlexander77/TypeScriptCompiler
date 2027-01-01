@@ -267,10 +267,65 @@ class MLIRHelper
             });        
     }
 
-    // Set while one piece of source is generated more than once in one function - the body of a `for...in`
-    // over an object literal's fields, once for each field (MLIRGenImpl::mlirGen(ts::Block)): a name made
-    // from a location (an arrow function's, an object literal's type's) is then one for each copy.
-    static inline thread_local std::string anonymousNameCopy;
+    // One piece of source that is generated more than once in one function - the body of a `for...in` over an object
+    // literal's fields, once for each field (MLIRGenImpl::mlirGen(ts::Block)): a name made from a location (an arrow
+    // function's, an object literal's type's) is then one for each copy.
+    struct SourceCopy
+    {
+        std::string name;
+        bool isForInField;
+        // its first and last character; none: all that is made meanwhile is of the copy
+        mlir::FileLineColLoc first;
+        mlir::FileLineColLoc last;
+    };
+
+    // The copies being generated, and how many of them a generic made meanwhile is outside of: its own code is not of the
+    // copy (`Map<string, int>` first named in one was another type than the one named elsewhere, #2924), but an arrow
+    // given to it is, by where it is written.
+    static inline thread_local llvm::SmallVector<SourceCopy> sourceCopies;
+    static inline thread_local size_t sourceCopiesOutside = 0;
+
+    static mlir::FileLineColLoc firstFileLineColLoc(mlir::Location loc)
+    {
+        mlir::FileLineColLoc found;
+        loc->walk([&](mlir::Location part) {
+            if (auto fileLoc = dyn_cast<mlir::FileLineColLoc>(part))
+            {
+                found = fileLoc;
+                return mlir::WalkResult::interrupt();
+            }
+
+            return mlir::WalkResult::advance();
+        });
+        return found;
+    }
+
+    static bool isInSourceCopy(size_t index, mlir::Location loc)
+    {
+        auto &copy = sourceCopies[index];
+        if (index >= sourceCopiesOutside || !copy.first || !copy.last)
+        {
+            return true;
+        }
+
+        auto at = firstFileLineColLoc(loc);
+        auto place = [](mlir::FileLineColLoc part) { return std::pair(part.getLine(), part.getColumn()); };
+        return at && at.getFilename() == copy.first.getFilename() && place(copy.first) <= place(at) && place(at) <= place(copy.last);
+    }
+
+    // is the code at the place one field's copy of a `for...in` body?
+    static bool isInForInFieldCopy(mlir::Location loc)
+    {
+        for (size_t index = 0; index < sourceCopies.size(); index++)
+        {
+            if (sourceCopies[index].isForInField && isInSourceCopy(index, loc))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     static std::string getAnonymousName(mlir::Location loc, const char *prefix, StringRef fullNamesapceName)
     {
@@ -280,7 +335,14 @@ class MLIRHelper
             ssName << fullNamesapceName.str() << ".";
         ssName << prefix;
         getAnonymousNameStep(ssName, loc);
-        ssName << anonymousNameCopy;
+        for (size_t index = 0; index < sourceCopies.size(); index++)
+        {
+            if (isInSourceCopy(index, loc))
+            {
+                ssName << sourceCopies[index].name;
+            }
+        }
+
         return ssName.str();
     }
 

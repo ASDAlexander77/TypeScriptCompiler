@@ -51,7 +51,7 @@ for (let i = 0; i < 3; i++) {
 
     assert(none(i).n == i);
     assert(padded(i).id == i);
-    const pads: { id: number }[] = [{ id: i, name: "three" }, { id: 2, name: "p" + i }];
+    const pads: { id: number }[] = [{ id: i, ...{ name: "three" } }, { id: 2, ...{ name: "p" + i } }];
     assert(pads[0].id + pads[1].id == i + 2);
     const m = maybe(i);
     assert(i == 1 ? m === undefined : m!.a == "a" + i);

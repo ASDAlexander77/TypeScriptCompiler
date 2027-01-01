@@ -9040,9 +9040,9 @@ if (__n > 1) {
         launch->_end = callExpression->_end;
 
         // the kernel's own functions (an arrow in it) are named for the call too: they are made again here
-        MLIRValueGuard<std::string> copyGuard(MLIRHelper::anonymousNameCopy);
-        MLIRHelper::anonymousNameCopy +=
-            ".gpu_with_" + std::to_string(callExpression->pos) + "_" + std::to_string(callExpression->_end);
+        // (they are written where the kernel is, not in the call)
+        SourceCopyScope copyScope(*this, ".gpu_with_" + std::to_string(callExpression->pos) + "_" + std::to_string(callExpression->_end),
+                                  undefined);
         return mlirGenGpuArrowLaunch(location, launch.as<CallExpression>(), genContext);
     }
 

@@ -114,7 +114,8 @@ function main() {
 
     // one access site: a class's method cell, an object literal's field
     assert(callFn(new C(1)) == 1);
-    assert(callFn({ v: 41, fn() { return this.v; } }) == 41);
+    const withV = { v: 41, fn(): int { return this.v; } };
+    assert(callFn(withV) == 41);
 
     const i: HasFn = new Impl(6);
     assert(i.fn() == 7);

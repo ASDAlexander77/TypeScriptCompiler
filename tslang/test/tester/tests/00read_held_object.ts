@@ -89,7 +89,7 @@ namespace Text {
 }
 
 function make(n: number): Named {
-    return n == 0 ? new User("made") : { name: "literal" + n, extra: n };
+    return n == 0 ? new User("made") : { name: "literal" + n, ...{ extra: n } };
 }
 
 function main() {
