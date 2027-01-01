@@ -7758,13 +7758,13 @@ set_tests_properties(test-compile-diagnostic-location-generic-construct-signatur
                      PROPERTIES PASS_REGULAR_EXPRESSION "generic_construct_signature_type_literal\\.ts:3:5: error: a generic construct signature in a type literal is not supported yet"
                                 FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
 
-# A value returned by a generator typed Generator<T, TReturn> of another TReturn is an error at the return.
+# A value returned by a generator typed Generator<T, TReturn> of another TReturn is an error where next() is called.
 add_test(NAME test-compile-diagnostic-location-generator-return-of-other-type
          COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=none
                  "${PROJECT_SOURCE_DIR}/test/tester/diagnostic-location/generator_return_of_other_type.ts"
                  -o "${CMAKE_CURRENT_BINARY_DIR}/diagnostic-location-generator-return-of-other-type.obj")
 set_tests_properties(test-compile-diagnostic-location-generator-return-of-other-type
-                     PROPERTIES PASS_REGULAR_EXPRESSION "generator_return_of_other_type\\.ts:9:5: error: a value returned by a generator typed Generator<T, TReturn> with a TReturn other than T is not supported"
+                     PROPERTIES PASS_REGULAR_EXPRESSION "generator_return_of_other_type\\.ts:13:1: error: next\\(\\) of a generator typed Generator<T, TReturn> that returns a value of a TReturn other than T"
                                 FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
 
 # A yield in a catch block of a generator is an error at the yield (it crashed in LLVM's instruction selection).

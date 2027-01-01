@@ -7354,6 +7354,11 @@ namespace mlirgen
             return *called;
         }
 
+        if (mlir::failed(checkNextCallOfGenerator(callExpression, genContext)))
+        {
+            return mlir::failure();
+        }
+
         ValueOrLogicalResult fused(mlir::failure());
         if (fusedArrayChain(callExpression, genContext, fused))
         {
@@ -18443,6 +18448,50 @@ namespace mlirgen
         }
 
         return objValue;
+    }
+
+    mlir::LogicalResult MLIRGenImpl::emitReturnedOfOtherType(mlir::Location location)
+    {
+        emitError(location) << TSLANG_CODE(20707) << "next() of a generator typed Generator<T, TReturn> that returns a value of a TReturn other "
+                               "than T: next() gives `{ value: T }`, which has no place for it - return it as a T, or yield it";
+        return mlir::failure();
+    }
+
+    // `g.next()` of a generator that returns what is not one of its values (#3007)
+    mlir::LogicalResult MLIRGenImpl::checkNextCallOfGenerator(CallExpression callExpression, const GenContext &genContext)
+    {
+        auto callee = stripParentheses(callExpression->expression);
+        if (callee != SyntaxKind::PropertyAccessExpression || isGeneratingDefaultLib()
+            || MLIRHelper::getName(callee.as<PropertyAccessExpression>()->name) != ITERATOR_NEXT)
+        {
+            return mlir::success();
+        }
+
+        // (the call a loop makes is none of the program's)
+        Node nextName = callee.as<PropertyAccessExpression>()->name;
+        if (nextName->_end <= nextName->pos)
+        {
+            return mlir::success();
+        }
+
+        GenContext objectGenContext(genContext);
+        objectGenContext.clearReceiverTypes();
+        auto type = evaluate(callee.as<PropertyAccessExpression>()->expression, objectGenContext);
+        auto interfaceType = type ? dyn_cast<mlir_ts::InterfaceType>(mth.stripOptionalType(type)) : mlir_ts::InterfaceType();
+        auto name = interfaceType ? interfaceType.getName().getValue() : StringRef();
+        if (!name.starts_with("Generator<"))
+        {
+            return mlir::success();
+        }
+
+        if (generatorsReturningOther.contains(name))
+        {
+            return emitReturnedOfOtherType(loc(callExpression));
+        }
+
+        // (one made later)
+        nextCallsOfGenerators.insert({name, loc(callExpression)});
+        return mlir::success();
     }
 
     // `o.map(f)` of an interface whose `map` has type parameters of its own (dispatchGenericMethods): the function that asks

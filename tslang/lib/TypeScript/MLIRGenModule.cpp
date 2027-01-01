@@ -252,12 +252,69 @@ namespace mlirgen
         });
     }
 
+    // `interface Worker { name: string }` of a program: it is its own, while a class of the library has the name in the same
+    // namespace, and was what the name gave (a crash, #3018). The file's types that name it name it otherwise; what is made
+    // of the name as a value (`new Worker(...)`) is the library's, as in TypeScript.
+    void MLIRGenImpl::renameInterfacesNamedAsLibraryClasses(SourceFile module)
+    {
+        if (isGeneratingDefaultLib() || StringRef(fileKey(module)).ends_with(".d.ts") || defaultLibFiles.contains(fileKey(module)))
+        {
+            return;
+        }
+
+        llvm::StringSet<> names;
+        for (auto statement : module->statements)
+        {
+            if (statement == SyntaxKind::InterfaceDeclaration && !hasModifier(statement, SyntaxKind::DeclareKeyword))
+            {
+                auto name = MLIRHelper::getName(statement.as<InterfaceDeclaration>()->name);
+                if (defaultLibClassNames.contains(name))
+                {
+                    names.insert(name);
+                }
+            }
+        }
+
+        if (names.empty())
+        {
+            return;
+        }
+
+        auto rename = [&](Node nameNode) {
+            if (nameNode == SyntaxKind::Identifier && names.contains(MLIRHelper::getName(nameNode)))
+            {
+                auto identifier = nameNode.as<Identifier>();
+                identifier->escapedText = identifier->escapedText + S("__own");
+            }
+        };
+        VisitorAST types([&](Node node) {
+            if (node == SyntaxKind::InterfaceDeclaration)
+            {
+                rename(node.as<InterfaceDeclaration>()->name);
+            }
+            else if (node == SyntaxKind::TypeReference)
+            {
+                rename(node.as<TypeReferenceNode>()->typeName);
+            }
+            else if (node == SyntaxKind::HeritageClause)
+            {
+                for (auto type : node.as<HeritageClause>()->types)
+                {
+                    rename(type->expression);
+                }
+            }
+        });
+        types.visit(module);
+    }
+
     void MLIRGenImpl::enterModuleNamespace(SourceFile module)
     {
         // a module is at the top, whichever module imports it
         currentNamespace = rootNamespace;
         if (!isModuleFile(module))
         {
+            renameInterfacesNamedAsLibraryClasses(module);
+
             // a variable of the program named as a function of the default library (`const log: string[] = []` beside its
             // `declare function log(x: number): number`, the C function) is the program's own, as a function is
             // (getNameOfFunction). Known before any code is: a function above it may name it

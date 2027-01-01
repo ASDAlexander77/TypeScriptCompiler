@@ -3324,11 +3324,13 @@ namespace mlirgen
             trysVisitor.visit(functionLikeDeclarationBaseAST->body);
         }
 
+        auto returnsOther = false;
         // a `return` of the body finishes the generator; one of a nested function is that function's own
         FilterVisitorSkipFuncsAST<ReturnStatement> returnsVisitor(SyntaxKind::ReturnStatement, [&](auto returnStatement) {
             returnStatement->internalFlags |= InternalFlags::GeneratorReturn;
             if (returnTypeOfItsOwn && returnStatement->expression)
             {
+                returnsOther = true;
                 returnStatement->internalFlags |= InternalFlags::GeneratorReturnOfOtherType;
             }
         });
@@ -3336,6 +3338,20 @@ namespace mlirgen
         if (functionLikeDeclarationBaseAST->body)
         {
             returnsVisitor.visit(functionLikeDeclarationBaseAST->body);
+        }
+
+        // (what a loop, a spread or a `yield*` statement drops: an error where next() of it is called, which could read it)
+        if (returnsOther && genContext)
+        {
+            if (auto generatorType = dyn_cast_or_null<mlir_ts::InterfaceType>(getType(functionLikeDeclarationBaseAST->type, *genContext)))
+            {
+                auto name = generatorType.getName().getValue();
+                generatorsReturningOther.insert(name);
+                if (auto call = nextCallsOfGenerators.find(name); call != nextCallsOfGenerators.end())
+                {
+                    emitReturnedOfOtherType(call->second);
+                }
+            }
         }
 
         // add function body to statements to first step

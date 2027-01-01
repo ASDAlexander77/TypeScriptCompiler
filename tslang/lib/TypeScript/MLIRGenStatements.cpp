@@ -2359,12 +2359,12 @@ namespace mlirgen
         // `return e` in a generator: {value: e, done: true}, and every next() after it is done (step -1)
         if (!!(returnStatementAST->internalFlags & InternalFlags::GeneratorReturn))
         {
-            if (!!(returnStatementAST->internalFlags & InternalFlags::GeneratorReturnOfOtherType))
+            // (of a TReturn other than T: computed, and dropped, as what runs the generator to its end does)
+            auto isOfOtherType = !!(returnStatementAST->internalFlags & InternalFlags::GeneratorReturnOfOtherType);
+            if (isOfOtherType)
             {
-                emitError(location) << TSLANG_CODE(20707) << "a value returned by a generator typed Generator<T, TReturn> with a TReturn other "
-                                       "than T is not supported: next() gives `{ value: T }` - return it as a T, or "
-                                       "yield it";
-                return mlir::failure();
+                auto dropped = mlirGen(returnStatementAST->expression, genContext);
+                EXIT_IF_FAILED(dropped)
             }
 
             NodeFactory nf(NodeFactoryFlags::None);
@@ -2380,7 +2380,7 @@ namespace mlirgen
             EXIT_IF_FAILED(finishResult)
 
             Expression value = returnStatementAST->expression;
-            if (!value)
+            if (!value || isOfOtherType)
             {
                 value = nf.createIdentifier(S(UNDEFINED_NAME));
             }

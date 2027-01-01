@@ -23308,6 +23308,12 @@ class MLIRGenImpl
     void dispatchGenericMethods(SourceFile sourceFile);
     llvm::DenseSet<const void *> dispatchedMethods;
     llvm::StringMap<std::string> genericInterfaceMethods;
+    // the generator types, by name, of generators that return a value of another type than they yield, and where next() of such
+    // a type is called
+    llvm::StringSet<> generatorsReturningOther;
+    llvm::StringMap<mlir::Location> nextCallsOfGenerators;
+    mlir::LogicalResult emitReturnedOfOtherType(mlir::Location location);
+    mlir::LogicalResult checkNextCallOfGenerator(CallExpression callExpression, const GenContext &genContext);
     std::optional<ValueOrLogicalResult> mlirGenCallOfGenericInterfaceMethod(CallExpression callExpression, const GenContext &genContext);
 
     // the interface methods a call is yet to be made through that are generic, erased to `any`
@@ -38057,6 +38063,7 @@ class MLIRGenImpl
     llvm::StringMap<bool> writtenDeclarations;
 
     // makes the module's namespace the current one; the root for a script
+    void renameInterfacesNamedAsLibraryClasses(SourceFile module);
     void enterModuleNamespace(SourceFile module);
 
     // the namespaces of what `specifier` names, once it is imported: one, or a library's several
