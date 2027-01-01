@@ -121,6 +121,8 @@ struct VariableClass
     StringRef dllName;
     // a module `const` the root's code stores once (WRITTEN_ONCE_GLOBAL_ATTR_NAME)
     bool writtenOnce = false;
+    // the function of a library loaded at run time, found by its name: the plain function it is there
+    bool importedFunction = false;
     // the source says `const`, whatever kind of variable it is made (a const whose field a function writes is a `let`)
     bool declaredConst = false;
     // a name of a `let` or `const` pattern, made a `var` for the function that fills it: its block's all the same

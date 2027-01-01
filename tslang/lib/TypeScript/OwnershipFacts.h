@@ -205,6 +205,10 @@ constexpr int64_t OWN_CAPTURED_CELL_POSITION = -5;
 // (OWN_ASSIGNS_ANY_GLOBAL_ATTR_NAME). A read of a global ends at such a call (checkGlobalRead).
 #define OWN_ASSIGNS_GLOBALS_ATTR_NAME "__own_assigns_globals"
 #define OWN_ASSIGNS_ANY_GLOBAL_ATTR_NAME "__own_assigns_any_global"
+// On the `ts.AddressOf` of a global of this module alone that no function gives another value - a `const` (#2944), or a
+// `let` only the module's top-level code writes (#2947), which no call runs again: a call that may assign any global does
+// not assign it (pinAssignedGlobals, checkGlobalRead)
+#define OWN_NOT_ASSIGNED_BY_CALLS_ATTR_NAME "__own_not_assigned_by_calls"
 // --own-fallback=count: a call given a value read out of a global it may give a new value
 // (OwnershipSignaturePass::rejectGlobalArgumentsDropped), left to inference instead of refused: the read is
 // counted across the call (checkGlobalRead, countFoldedConstRead), or the signature pass's error is given there.

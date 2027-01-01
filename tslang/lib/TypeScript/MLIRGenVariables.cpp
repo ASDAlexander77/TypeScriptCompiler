@@ -2656,9 +2656,9 @@ namespace mlirgen
             }
         }
 
-        if (!item->type && item->initializer == SyntaxKind::ObjectLiteralExpression)
+        if (!item->type && item->initializer)
         {
-            item->initializer->internalFlags |= InternalFlags::UntypedVariableInitializer;
+            markUntypedLiterals(item->initializer);
         }
 
         auto isConstVariable = varClass.type == VariableType::Const || varClass.type == VariableType::ConstRef

@@ -1586,9 +1586,13 @@ class MLIRTypeHelper
             return false;
         }
 
-        // (a function as it is written, `() => {}`, and the function type `() => void`, which holds a closure too)
+        // (a function as it is written, `() => {}`, or as an element of an array of it, and the function type `() => void`,
+        // which holds a closure too)
         auto sameFunction = [](mlir::Type type, mlir::Type member) {
-            auto funcType = dyn_cast<mlir_ts::FunctionType>(type);
+            auto hybridType = dyn_cast<mlir_ts::HybridFunctionType>(type);
+            auto funcType = hybridType
+                ? mlir_ts::FunctionType::get(type.getContext(), hybridType.getInputs(), hybridType.getResults(), hybridType.isVarArg())
+                : dyn_cast<mlir_ts::FunctionType>(type);
             auto memberType = dyn_cast<mlir_ts::HybridFunctionType>(member);
             if (!funcType || !memberType || funcType.isVarArg() || memberType.isVarArg()
                 || funcType.getInputs() != memberType.getInputs())

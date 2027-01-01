@@ -2444,6 +2444,14 @@ namespace mlirgen
             return mlir_ts::ClassValueType::get(classRefOp.getType());
         }
 
+        // `typeof f` of a function is the type of any function called so, a closure too (`let g: typeof f = (a) => a * k`, which
+        // had no room for `k`, #2945)
+        if (auto funcType = dyn_cast<mlir_ts::FunctionType>(value.getType()); funcType && !funcType.isCVarArg()
+            && mth.isObjectFieldFunctionWithoutThis(funcType) && !mth.isGenericType(funcType) && !isGenericFunctionReference(value))
+        {
+            return mlir_ts::HybridFunctionType::get(builder.getContext(), funcType);
+        }
+
         return value.getType();
     }
 

@@ -14303,7 +14303,8 @@ namespace mlirgen
             for (auto &path : paths)
             {
                 auto full = place + path;
-                if (full.compare(0, literalPlace.size(), literalPlace) != 0)
+                // (nor what a function in it gives, `fs[0] = () => 0.5`)
+                if (full.compare(0, literalPlace.size(), literalPlace) != 0 || full.find('(') != std::string::npos)
                 {
                     continue;
                 }
@@ -14883,6 +14884,21 @@ namespace mlirgen
         }
 
         auto warnIfGiven = [&](size_t at, StringRef parameter) {
+            // a function giving a number, for one giving an integer (`f(k, g = () => 1)`, #2946)
+            if (at < operands.size() && at < inputs.size())
+            {
+                auto asked = resultOfFunctionValue(inputs[at]);
+                auto given = resultOfFunctionValue(operands[at].getType());
+                if (asked && given && isa<mlir::IntegerType, mlir::IndexType>(asked) && asked != getBooleanType()
+                    && isa<mlir_ts::NumberType, mlir::FloatType>(mth.stripLiteralType(given)))
+                {
+                    emitWarning(location) << TSLANG_CODE(20905) << "a function giving a '" << to_print(mth.stripLiteralType(given))
+                                          << "' is given for one giving an integer, so any fraction is dropped. Declare the parameter's type to keep it "
+                                             "(e.g. `f: () => number`)";
+                    return;
+                }
+            }
+
             if (at >= operands.size() || at >= inputs.size() || !isa<mlir::IntegerType, mlir::IndexType>(mth.stripOptionalType(inputs[at]))
                 || !isa<mlir_ts::NumberType, mlir::FloatType>(mth.stripLiteralType(operands[at].getType())) || isWholeNumber(operands[at]))
             {
@@ -14960,6 +14976,12 @@ namespace mlirgen
             if (auto global = getGlobalsMap().lookup(MLIRHelper::getName(value)))
             {
                 return global->integerPlaces;
+            }
+
+            // (a function by its name, `let g = one`: what it gives, #2946. Not one's to change, so an error is given)
+            if (getFunctionMap().count(MLIRHelper::getName(value)))
+            {
+                places.push_back({"()", key, "()"});
             }
 
             return places;
@@ -15087,6 +15109,11 @@ namespace mlirgen
 
         std::vector<std::string> integers;
         integerPlacesOf(initializer, std::string(), integers);
+        if (namesFunction(initializer))
+        {
+            integers.push_back("()");
+        }
+
         if (integers.empty() || !writtenNumberAsked.insert(declaration.operator->()).second)
         {
             return places;
@@ -15260,7 +15287,7 @@ namespace mlirgen
             for (auto &path : objectPaths)
             {
                 if (path.compare(0, part.size(), part) == 0
-                    && (path.size() == part.size() || path[part.size()] == '[' || path[part.size()] == '.'))
+                    && (path.size() == part.size() || path[part.size()] == '[' || path[part.size()] == '.' || path[part.size()] == '('))
                 {
                     paths.insert(path.substr(part.size()));
                 }
@@ -15373,6 +15400,20 @@ namespace mlirgen
 
         switch ((SyntaxKind)value)
         {
+        // (what a function written here gives)
+        case SyntaxKind::ArrowFunction:
+        case SyntaxKind::FunctionExpression:
+            if (value.as<FunctionLikeDeclarationBase>()->typeParameters.size() == 0)
+            {
+                std::set<std::string> given;
+                ofResult(value, given);
+                for (auto &path : given)
+                {
+                    paths.insert("()" + path);
+                }
+            }
+
+            break;
         case SyntaxKind::ParenthesizedExpression:
             numberPaths(value.as<ParenthesizedExpression>()->expression, genContext, paths, depth + 1);
             break;

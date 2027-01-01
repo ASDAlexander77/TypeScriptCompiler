@@ -1527,6 +1527,16 @@ namespace mlirgen
                         funcProto->setReturnType(mlir::Type());
                         funcProto->setDiscardsReturnValue(true);
                     }
+                    // `g = () => k` of a `let g = () => 1`: what gives a number says so, and is cut, or not, where it is stored
+                    // (checkStoredInWholeNumber), not silently here (#2946). A C function pointer has no adapter: it is made
+                    // the one asked for, as is an argument, whose parameter says it gives an integer (`map` of an Int32Array)
+                    else if (isa_and_nonnull<mlir_ts::NumberType>(ownReturnType)
+                        && isa_and_nonnull<mlir::IntegerType, mlir::IndexType>(retTypeFromReceiver)
+                        && (isa<mlir::IndexType>(retTypeFromReceiver) || retTypeFromReceiver.getIntOrFloatBitWidth() > 1)
+                        && funcProtoGenContext.argumentFunction != functionLikeDeclarationBaseAST.operator->()
+                        && isa<mlir_ts::HybridFunctionType>(argTypeDestFuncType))
+                    {
+                    }
                     else if (retTypeFromReceiver 
                         && !mth.isNoneType(retTypeFromReceiver) 
                         && !mth.isGenericType(retTypeFromReceiver))
@@ -2302,6 +2312,27 @@ namespace mlirgen
                     functionsWithUnresolvedReturnRediscovered.insert(name);
                 }
                 auto discoveredType = passResult->functionReturnType;
+                // `let g = () => 1` a function giving a number is put into: this one gives a number too (makeNumbers, #2946)
+                if (functionsGivingNumbers.contains(functionLikeDeclarationBaseAST.operator->())
+                    && discoveredType && !hasExplicitReturnType)
+                {
+                    auto given = mth.stripLiteralType(discoveredType);
+                    if (isa<mlir::IndexType>(given) || (isa<mlir::IntegerType>(given) && given.getIntOrFloatBitWidth() > 1))
+                    {
+                        discoveredType = getNumberType();
+                    }
+                }
+
+                // `let g = () => () => 1; g = () => () => k`: what a function value gives may be a closure another time (#2945)
+                if (functionLikeDeclarationBaseAST == SyntaxKind::ArrowFunction || functionLikeDeclarationBaseAST == SyntaxKind::FunctionExpression)
+                {
+                    if (auto funcType = dyn_cast_or_null<mlir_ts::FunctionType>(discoveredType); funcType && !funcType.isCVarArg()
+                        && mth.isObjectFieldFunctionWithoutThis(funcType) && !mth.isGenericType(funcType))
+                    {
+                        discoveredType = mlir_ts::HybridFunctionType::get(builder.getContext(), funcType);
+                    }
+                }
+
                 // a callback's (`xs.map(s => s[0])`) is a string, the type of what is made of its results. A declared function's
                 // stays a character: the default library's `dataAt(s, i) { return s[i]; }` is read as its code, and a variable,
                 // a field or an array given it holds a string all the same (#1547)
@@ -3929,7 +3960,9 @@ namespace mlirgen
         StringRef funcName, mlir_ts::FunctionType functionType, StringRef dllFuncName, const GenContext &genContext, bool isFullNamespaceName,
         StringRef libraryName)
     {
-        registerVariable(location, funcName, isFullNamespaceName, VariableType::Var,
+        VariableClass functionClass(VariableType::Var);
+        functionClass.importedFunction = true;
+        registerVariable(location, funcName, isFullNamespaceName, functionClass,
             [&](mlir::Location location, const GenContext &context) -> TypeValueInitType {
                 // `@dllimport("name.dll")`: the library is loaded before its function is looked up; nothing else
                 // loads it, and a program found only the functions of the libraries loaded already (#2484).

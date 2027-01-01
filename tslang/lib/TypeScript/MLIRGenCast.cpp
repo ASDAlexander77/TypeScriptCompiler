@@ -3247,6 +3247,17 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             return mlir::failure();
         }
 
+        // a closure as a plain function, which has no room for what it captured: called, it read whatever was passed first
+        // as its captures. Every place with a type of its own holds a closure (#2945), and a C function pointer can't
+        if (auto boundType = dyn_cast<mlir_ts::BoundFunctionType>(valueType); boundType && isa<mlir_ts::FunctionType>(type)
+            && boundType.getNumInputs() == mlir::cast<mlir_ts::FunctionType>(type).getNumInputs() + 1
+            && isa<mlir_ts::RefType>(boundType.getInput(0)) && !genContext.allowPartialResolve)
+        {
+            emitError(location) << TSLANG_CODE(20611) << "a closure or a bound method can't be used as a plain function pointer: "
+                                << "the pointer carries no captured variables and no 'this'";
+            return mlir::failure();
+        }
+
         // an enum itself, given as a value: an object of its members (#2204)
         if (isa<mlir_ts::AnyType, mlir_ts::UnknownType, mlir_ts::StringType>(type))
         {

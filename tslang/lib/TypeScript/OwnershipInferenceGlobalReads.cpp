@@ -268,6 +268,7 @@ namespace own_inference
             return;
         }
 
+        auto assignedByCalls = !read.getReference().getDefiningOp()->hasAttr(OWN_NOT_ASSIGNED_BY_CALLS_ATTR_NAME);
         llvm::SmallVector<mlir::Operation *> ends;
         getFunction().walk([&](mlir::Operation *op) {
             mlir::Value slot;
@@ -288,7 +289,8 @@ namespace own_inference
 
             // a call that may give the global a new value (OwnershipSignaturePass, pinAssignedGlobals):
             // `const c = G; reset(); print(c.x)`
-            if (isCall(op))
+            // (not one no function gives another value, #2944, #2947)
+            if (isCall(op) && assignedByCalls)
             {
                 auto assigned = op->getAttrOfType<mlir::ArrayAttr>(OWN_ASSIGNS_GLOBALS_ATTR_NAME);
                 if (op->hasAttr(OWN_ASSIGNS_ANY_GLOBAL_ATTR_NAME) ||
