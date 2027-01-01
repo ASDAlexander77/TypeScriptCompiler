@@ -30,10 +30,10 @@ class Derived extends Base { k = 3; }
 class Further extends Derived { z = 5; }
 const other: Base = new Derived();
 // (-mm=rc freed the object of a branch, seen as its base class, #3044)
-function read(a: Base | null) { const r = a ?? (new Derived() as Base); return r.n; }
+function baseOf(a: Base | null) { const r = a ?? (new Derived() as Base); return r.n; }
 function oneOf(c: number) { const r = c > 1 ? other : c > 0 ? new Further() : new Derived(); return r.n; }
 function either(a: Base | null) { return a || (new Further() as Base); }
 let total = 0;
-for (let i = 0; i < 300; i++) total += read(null) + oneOf(i % 3) + either(null).n;
+for (let i = 0; i < 300; i++) total += baseOf(null) + oneOf(i % 3) + either(null).n;
 same("upcast", `${total}`, "900");
 print("done.");
