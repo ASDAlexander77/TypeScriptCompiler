@@ -212,6 +212,7 @@ set(not_compilable_alone
     cdecl_closure_error.ts
     # errors by design (TSLANG 192 error tests)
     accessor_failed_getter_error.ts
+    unknown_name_in_choice_error.ts
     instanceof_failed_class_error.ts
     break_outside_loop_error.ts
     continue_outside_loop_error.ts
