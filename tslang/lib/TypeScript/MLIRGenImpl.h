@@ -10144,6 +10144,13 @@ class MLIRGenImpl
                 }
             }
 
+            // a number here and `c ? 1 : 0` there (a union of literals): a number, or an integer where both are (#2936)
+            if (auto numberType = mth.mergeNumbers(genContext.passResult->functionReturnType, type))
+            {
+                genContext.passResult->functionReturnType = numberType;
+                return mlir::success();
+            }
+
             // otherwise `return undefined` / `return null` are part of the union too (mergeReturnType)
             auto merged = false;
             auto resultReturnType = iteratorResult
@@ -10502,6 +10509,8 @@ class MLIRGenImpl
     }
 
     // what follows a loop sees its condition false, unless a `break` leaves it
+    void narrowAfterBlock(ts::Block block, const GenContext &genContext);
+
     void narrowAfterLoop(Expression condition, Node initializer, Statement body, StringRef loopLabel, const GenContext &genContext);
 
     // what a false condition narrows: one test gives one case, `a || b` (false when both are) gives

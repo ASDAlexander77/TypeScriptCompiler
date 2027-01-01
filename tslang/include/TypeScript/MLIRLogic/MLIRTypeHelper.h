@@ -5569,6 +5569,29 @@ class MLIRTypeHelper
     // A function's inferred return type is the union of what it returns: `return "a"` with `return undefined` is
     // string | undefined, as in TypeScript. mergeType absorbs undefined and null into the other type, as an
     // initializer would; here they are kept, and so per field of a returned tuple ({value, done} of a generator).
+    // the one type of two that are each `number`, an int, a literal of one of these, or a union of such: none where either
+    // is something else, and where no union is (mergeType sees to those)
+    mlir::Type mergeNumbers(mlir::Type left, mlir::Type right)
+    {
+        auto intType = mlir::IntegerType::get(context, 32, mlir::IntegerType::Signed);
+        auto allInts = true;
+        auto isOfNumbers = [&](mlir::Type type) {
+            auto isNumber = [&](mlir::Type member) {
+                member = stripLiteralType(member);
+                allInts &= member == intType;
+                return member == intType || isa<mlir_ts::NumberType>(member);
+            };
+            auto unionType = dyn_cast<mlir_ts::UnionType>(type);
+            return unionType ? llvm::all_of(unionType.getTypes(), isNumber) : isNumber(type);
+        };
+        if ((!isa<mlir_ts::UnionType>(left) && !isa<mlir_ts::UnionType>(right)) || left == right || !isOfNumbers(left) || !isOfNumbers(right))
+        {
+            return mlir::Type();
+        }
+
+        return allInts ? mlir::Type(intType) : mlir::Type(mlir_ts::NumberType::get(context));
+    }
+
     mlir::Type mergeReturnType(mlir::Location location, mlir::Type existType, mlir::Type currentType, bool& merged)
     {
         merged = false;
