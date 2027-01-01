@@ -1564,6 +1564,13 @@ class MLIRTypeHelper
             return true;
         }
 
+        // ...and a class, one of several classes (`(a: Animal) => ...` given as `(x: Dog | Cat) => void`, #2956): the cast says
+        // whether each derives from it
+        if (auto givenUnion = dyn_cast<mlir_ts::UnionType>(valueType); givenUnion && isa<mlir_ts::ClassType>(srcInput))
+        {
+            return llvm::all_of(givenUnion.getTypes(), llvm::IsaPred<mlir_ts::ClassType>);
+        }
+
         // an object type, one with more fields (`(o: { a: number }) => ...` given as `(s: { a: number, b: string }) =>
         // void`): the same object, or a copy of the fields it names with the "Cloned object" warning, as any object given
         // for another layout is

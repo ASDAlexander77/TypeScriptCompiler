@@ -1456,7 +1456,8 @@ namespace mlirgen
                 return mlirGenAccessorIncrement(location, opCode, expressionValue, true, genContext);
             }
 
-            if (auto choice = expressionValue.getDefiningOp<mlir_ts::IfOp>(); choice && choice->hasAttr(CLASS_KEY_READ_ATTR_NAME))
+            if (auto choice = expressionValue.getDefiningOp<mlir_ts::IfOp>();
+                choice && (choice->hasAttr(CLASS_KEY_READ_ATTR_NAME) || choice->hasAttr(UNION_FIELD_READ_ATTR_NAME)))
             {
                 return mlirGenKeyChoiceIncrement(location, opCode, expression, true, genContext);
             }
@@ -1523,7 +1524,8 @@ namespace mlirgen
                 return mlirGenAccessorIncrement(location, opCode, expressionValue, false, genContext);
             }
 
-            if (auto choice = expressionValue.getDefiningOp<mlir_ts::IfOp>(); choice && choice->hasAttr(CLASS_KEY_READ_ATTR_NAME))
+            if (auto choice = expressionValue.getDefiningOp<mlir_ts::IfOp>();
+                choice && (choice->hasAttr(CLASS_KEY_READ_ATTR_NAME) || choice->hasAttr(UNION_FIELD_READ_ATTR_NAME)))
             {
                 return mlirGenKeyChoiceIncrement(location, opCode, expression, false, genContext);
             }

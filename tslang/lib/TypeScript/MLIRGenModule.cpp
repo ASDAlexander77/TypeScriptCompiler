@@ -3767,6 +3767,238 @@ namespace mlirgen
         }
     }
 
+    // The statements of the file's own code, or of a namespace in it, in the order of the source: the variables are made where
+    // they are written, and what a namespace runs is run where it is
+    mlir::LogicalResult MLIRGenImpl::generateStatementsInOrder(NodeArray<Statement> statements, const GenContext &rootGenContext, bool ofNamespace)
+    {
+        // (a namespace's function runs where the namespace is, after the file's code before it)
+        auto anyCodeBefore = ofNamespace;
+        for (auto statement : statements)
+        {
+            auto isVariableStatement = statement == SyntaxKind::VariableStatement;
+            if (statement == SyntaxKind::ModuleDeclaration)
+            {
+                anyCodeBefore |= callNamespaceCode(statement.as<ModuleDeclaration>());
+            }
+
+            // (a namespace that is not run here reads nothing of the file's, runsInFileOrder: no class is made for it before)
+            if (statement == SyntaxKind::ClassDeclaration && anyCodeBefore)
+            {
+                runStaticConstructorsHere(statement);
+            }
+
+            if (isCodeStatment(statement) || isVariableStatement)
+            {
+                anyCodeBefore = true;
+                auto wasConst = isVariableStatement && (statement.as<VariableStatement>()->declarationList->flags &
+                                                        NodeFlags::Const) == NodeFlags::Const;
+                if (isVariableStatement)
+                {
+                    // patch VariableStatement
+                    auto variableStatement = statement.as<VariableStatement>();
+                    variableStatement->declarationList->flags &= ~NodeFlags::Let;
+                    auto hasArrowDeclaration = llvm::any_of(
+                        variableStatement->declarationList->declarations, 
+                        [](auto decl) {
+                            return decl->initializer == SyntaxKind::ArrowFunction ||
+                                   decl->initializer == SyntaxKind::FunctionExpression;
+                        });
+                    if (!hasArrowDeclaration)
+                    {
+                        variableStatement->declarationList->flags &= ~NodeFlags::Const;
+                    }
+                }
+
+                GenContext statementGenContext(rootGenContext);
+                statementGenContext.rootFunctionConst =
+                    isVariableStatement
+                    && (statement.as<VariableStatement>()->declarationList->flags & NodeFlags::Const) == NodeFlags::Const;
+                statementGenContext.rootStatementWasConst = wasConst;
+                auto errorsBefore = errorCount(statementGenContext.postponedMessages);
+                if (failed(mlirGen(statement, statementGenContext)))
+                {
+                    if (errorCount(statementGenContext.postponedMessages) == errorsBefore)
+                    {
+                        emitError(loc(statement)) << TSLANG_CODE(20692) << "failed statement";
+                    }
+
+                    return mlir::failure();
+                }
+            }
+
+        }
+
+        return mlir::success();
+    }
+
+    // Does a namespace of a file with code of its own run anything that may read or write what the file's code made before it?
+    // (a constant, `namespace A { export const max = 5; }`, is made before all of it, as ever)
+    bool MLIRGenImpl::runsInFileOrder(NodeArray<Statement> statements)
+    {
+        if (hasGlobalCode(statements))
+        {
+            return true;
+        }
+
+        auto reads = false;
+        auto readsIn = [&](Expression initializer) {
+            initializer = initializer ? stripParentheses(initializer) : Expression();
+            if (!initializer || initializer == SyntaxKind::ArrowFunction || initializer == SyntaxKind::FunctionExpression)
+            {
+                return;
+            }
+
+            visitPreorder(initializer, [&](Node node) {
+                reads |= node == SyntaxKind::CallExpression || node == SyntaxKind::NewExpression
+                    || (node == SyntaxKind::Identifier && fileCodeVariables.contains(MLIRHelper::getName(node.as<Identifier>())));
+                // (a function in it does not run here)
+                return !reads && node != SyntaxKind::ArrowFunction && node != SyntaxKind::FunctionExpression;
+            });
+        };
+        for (auto statement : statements)
+        {
+            if (hasModifier(statement, SyntaxKind::DeclareKeyword))
+            {
+                continue;
+            }
+
+            // (the static fields of a class are made where it is, #2960)
+            if (statement == SyntaxKind::ClassDeclaration)
+            {
+                for (auto member : statement.as<ClassDeclaration>()->members)
+                {
+                    reads |= member == SyntaxKind::ClassStaticBlockDeclaration;
+                    if (member == SyntaxKind::PropertyDeclaration && hasModifier(member, SyntaxKind::StaticKeyword))
+                    {
+                        readsIn(member.as<PropertyDeclaration>()->initializer);
+                    }
+                }
+            }
+
+            if (statement != SyntaxKind::VariableStatement)
+            {
+                continue;
+            }
+
+            for (auto declaration : statement.as<VariableStatement>()->declarationList->declarations)
+            {
+                readsIn(declaration->initializer);
+            }
+        }
+
+        return reads;
+    }
+
+    bool MLIRGenImpl::runsInOrder(ModuleDeclaration moduleDeclarationAST)
+    {
+        auto body = moduleDeclarationAST->body;
+        if (body && body == SyntaxKind::ModuleDeclaration)
+        {
+            return runsInOrder(body.as<ModuleDeclaration>());
+        }
+
+        return namespacesInOrder.contains(moduleDeclarationAST.operator->());
+    }
+
+    // `const t = [1]; namespace A { t.push(2); } print(t.length);`: the code of a namespace of the file that runs code of its own
+    // is a function, which that code calls where the namespace is. Run from a global constructor, before the file's code, it read
+    // `t` before it was made (#2948)
+    mlir::LogicalResult MLIRGenImpl::generateNamespacesInOrder(NodeArray<Statement> statements, const GenContext &genContext)
+    {
+        for (auto statement : statements)
+        {
+            if (statement != SyntaxKind::ModuleDeclaration)
+            {
+                continue;
+            }
+
+            auto moduleDeclaration = statement.as<ModuleDeclaration>();
+            MLIRNamespaceGuard nsGuard(currentNamespace);
+            while (moduleDeclaration->body && moduleDeclaration->name != SyntaxKind::StringLiteral)
+            {
+                registerNamespace(MLIRHelper::getName(moduleDeclaration->name, stringAllocator));
+                if (moduleDeclaration->body != SyntaxKind::ModuleDeclaration)
+                {
+                    break;
+                }
+
+                moduleDeclaration = moduleDeclaration->body.as<ModuleDeclaration>();
+            }
+
+            if (!moduleDeclaration->body || moduleDeclaration->body != SyntaxKind::ModuleBlock
+                || moduleDeclaration->name == SyntaxKind::StringLiteral)
+            {
+                continue;
+            }
+
+            auto inner = moduleDeclaration->body.as<ModuleBlock>()->statements;
+            EXIT_IF_FAILED(generateNamespacesInOrder(inner, genContext))
+            auto found = namespacesInOrder.find(moduleDeclaration.operator->());
+            if (found == namespacesInOrder.end())
+            {
+                continue;
+            }
+
+            mlir::OpBuilder::InsertionGuard insertGuard(builder);
+            auto location = loc(moduleDeclaration);
+            auto name = MLIRHelper::getAnonymousName(location, ".init", "");
+            auto fullName = getFullNamespaceName(name);
+            if (mlir::failed(mlirGenFunctionBody(location, name, fullName, getFunctionType({}, {}, false),
+                [&](mlir::Location location, const GenContext &genContext) {
+                    GenContext rootGenContext(genContext);
+                    rootGenContext.rootStatementsFuncOp = genContext.funcOp;
+                    return generateStatementsInOrder(inner, rootGenContext, /*ofNamespace*/ true);
+                }, genContext, 0, true)))
+            {
+                return mlir::failure();
+            }
+
+            found->second = fullName.str();
+        }
+
+        return mlir::success();
+    }
+
+    // what generateNamespacesInOrder made for the namespace, and for those in one that has nothing to run itself
+    bool MLIRGenImpl::callNamespaceCode(ModuleDeclaration moduleDeclarationAST)
+    {
+        auto body = moduleDeclarationAST->body;
+        if (!body)
+        {
+            return false;
+        }
+
+        if (body == SyntaxKind::ModuleDeclaration)
+        {
+            return callNamespaceCode(body.as<ModuleDeclaration>());
+        }
+
+        auto found = namespacesInOrder.find(moduleDeclarationAST.operator->());
+        if (found != namespacesInOrder.end())
+        {
+            if (auto funcOp = theModule.lookupSymbol<mlir_ts::FuncOp>(found->second))
+            {
+                builder.create<mlir_ts::CallOp>(loc(moduleDeclarationAST), funcOp, mlir::ValueRange{});
+            }
+
+            return true;
+        }
+
+        auto any = false;
+        if (body == SyntaxKind::ModuleBlock)
+        {
+            for (auto statement : body.as<ModuleBlock>()->statements)
+            {
+                if (statement == SyntaxKind::ModuleDeclaration)
+                {
+                    any |= callNamespaceCode(statement.as<ModuleDeclaration>());
+                }
+            }
+        }
+
+        return any;
+    }
+
     mlir::LogicalResult MLIRGenImpl::generateGlobalEntryCode(mlir::Location location, NodeArray<Statement> statements,
                           bool hasDeferredStatements, const GenContext &genContext)
     {
@@ -3803,6 +4035,8 @@ namespace mlirgen
 
         mlir::OpBuilder::InsertionGuard insertGuard(builder);
 
+        EXIT_IF_FAILED(generateNamespacesInOrder(statements, genContext))
+
         // create global construct
         auto funcType = getFunctionType({}, {}, false);
 
@@ -3823,77 +4057,7 @@ namespace mlirgen
                 SmallVector<ts::VariableDeclarationDOM::TypePtr> rootUsingVars;
                 rootGenContext.usingVars = &rootUsingVars;
 
-                // (a namespace's own code runs before this function, and may read a class written before it: such a class is
-                // made before it too)
-                auto lastNamespace = size_t(0);
-                for (auto [index, statement] : llvm::enumerate(statements))
-                {
-                    if (statement != SyntaxKind::ModuleDeclaration)
-                    {
-                        continue;
-                    }
-
-                    auto body = statement.as<ModuleDeclaration>()->body;
-                    if (body && (body != SyntaxKind::ModuleBlock
-                                 || llvm::any_of(body.as<ModuleBlock>()->statements, [&](Statement inner) {
-                                        return isCodeStatment(inner) || inner == SyntaxKind::VariableStatement
-                                               || inner == SyntaxKind::ClassDeclaration || inner == SyntaxKind::ModuleDeclaration;
-                                    })))
-                    {
-                        lastNamespace = index;
-                    }
-                }
-
-                auto anyCodeBefore = false;
-                for (auto [index, statement] : llvm::enumerate(statements))
-                {
-                    auto isVariableStatement = statement == SyntaxKind::VariableStatement;
-                    if (statement == SyntaxKind::ClassDeclaration && anyCodeBefore && index >= lastNamespace)
-                    {
-                        runStaticConstructorsHere(statement);
-                    }
-
-                    if (isCodeStatment(statement) || isVariableStatement)
-                    {
-                        anyCodeBefore = true;
-                        auto wasConst = isVariableStatement && (statement.as<VariableStatement>()->declarationList->flags &
-                                                                NodeFlags::Const) == NodeFlags::Const;
-                        if (isVariableStatement)
-                        {
-                            // patch VariableStatement
-                            auto variableStatement = statement.as<VariableStatement>();
-                            variableStatement->declarationList->flags &= ~NodeFlags::Let;
-                            auto hasArrowDeclaration = llvm::any_of(
-                                variableStatement->declarationList->declarations, 
-                                [](auto decl) {
-                                    return decl->initializer == SyntaxKind::ArrowFunction ||
-                                           decl->initializer == SyntaxKind::FunctionExpression;
-                                });
-                            if (!hasArrowDeclaration)
-                            {
-                                variableStatement->declarationList->flags &= ~NodeFlags::Const;
-                            }
-                        }
-
-                        GenContext statementGenContext(rootGenContext);
-                        statementGenContext.rootFunctionConst =
-                            isVariableStatement
-                            && (statement.as<VariableStatement>()->declarationList->flags & NodeFlags::Const) == NodeFlags::Const;
-                        statementGenContext.rootStatementWasConst = wasConst;
-                        auto errorsBefore = errorCount(statementGenContext.postponedMessages);
-                        if (failed(mlirGen(statement, statementGenContext)))
-                        {
-                            if (errorCount(statementGenContext.postponedMessages) == errorsBefore)
-                            {
-                                emitError(loc(statement)) << TSLANG_CODE(20692) << "failed statement";
-                            }
-
-                            return mlir::failure();
-                        }
-                    }
-
-                }
-
+                EXIT_IF_FAILED(generateStatementsInOrder(statements, rootGenContext))
                 return mlirGenDisposable(location, DisposeDepth::CurrentScope, {}, &rootGenContext);
             }, genContext, 0, true)))
         {
@@ -3959,10 +4123,11 @@ namespace mlirgen
         // the parts before the namespaces that cut the code; the first keeps the name of the whole
         size_t begin = 0;
         auto first = true;
+        auto lastPriority = std::numeric_limits<int64_t>::min();
         for (size_t index = 0; index < statements.size(); index++)
         {
             auto statement = statements[index];
-            if (statement != SyntaxKind::ModuleDeclaration)
+            if (statement != SyntaxKind::ModuleDeclaration && statement != SyntaxKind::VariableStatement)
             {
                 continue;
             }
@@ -3974,6 +4139,13 @@ namespace mlirgen
             }
 
             auto anyCode = llvm::any_of(llvm::seq(begin, index), [&](size_t at) { return isCode(statements[at]); });
+            // (a variable that was tried again is made later than those after it: the code is not cut at them, to keep its order)
+            if (statement == SyntaxKind::VariableStatement && (!anyCode || found->second.second < lastPriority))
+            {
+                continue;
+            }
+
+            lastPriority = std::max(lastPriority, found->second.second);
             if (first || anyCode)
             {
                 auto partLocation = first ? location : loc(statements[begin]);
@@ -3982,7 +4154,8 @@ namespace mlirgen
                 first = false;
             }
 
-            begin = index + 1;
+            // (a repeated `var` is code)
+            begin = statement == SyntaxKind::VariableStatement ? index : index + 1;
         }
 
         // the rest, after every namespace in it
@@ -4718,6 +4891,51 @@ namespace mlirgen
         // global constructor (generateModuleInitCode).
         MLIRNamespaceGuard moduleGuard(currentNamespace);
         enterModuleNamespace(module);
+        MLIRValueGuard<bool> fileCodeGuard(fileRunsCode);
+        fileRunsCode = isMain && anyGlobalCode && !declarationMode;
+        if (fileRunsCode)
+        {
+            SmallVector<Statement> ofFile(module->statements.begin(), module->statements.end());
+            while (!ofFile.empty())
+            {
+                auto statement = ofFile.pop_back_val();
+                if (statement == SyntaxKind::ClassDeclaration && statement.as<ClassDeclaration>()->name)
+                {
+                    fileCodeVariables.insert(MLIRHelper::getName(statement.as<ClassDeclaration>()->name));
+                }
+
+                // (`A.B.n` of a namespace that runs code is made where that is run)
+                if (statement == SyntaxKind::ModuleDeclaration && statement.as<ModuleDeclaration>()->name == SyntaxKind::Identifier)
+                {
+                    auto moduleDeclaration = statement.as<ModuleDeclaration>();
+                    fileCodeVariables.insert(MLIRHelper::getName(moduleDeclaration->name));
+                    if (moduleDeclaration->body == SyntaxKind::ModuleDeclaration)
+                    {
+                        ofFile.push_back(moduleDeclaration->body.as<Statement>());
+                    }
+                    else if (moduleDeclaration->body == SyntaxKind::ModuleBlock)
+                    {
+                        llvm::append_range(ofFile, moduleDeclaration->body.as<ModuleBlock>()->statements);
+                    }
+                }
+
+                if (statement == SyntaxKind::VariableStatement)
+                {
+                    for (auto declaration : statement.as<VariableStatement>()->declarationList->declarations)
+                    {
+                        visitPreorder(declaration->name, [&](Node node) {
+                            if (node == SyntaxKind::Identifier)
+                            {
+                                fileCodeVariables.insert(MLIRHelper::getName(node.as<Identifier>()));
+                            }
+
+                            return true;
+                        });
+                    }
+                }
+            }
+        }
+
         auto notResolved = processStatements(module->statements, genContext, isMain && anyGlobalCode, !isMain);
         // (the parse of an imported file may be used again)
         for (auto &statement : module->statements)
@@ -5365,6 +5583,14 @@ namespace mlirgen
         if (!genContext.funcOp && body == SyntaxKind::ModuleBlock)
         {
             auto statements = body.as<ModuleBlock>()->statements;
+            // (the file's own code runs it where it is, generateNamespacesInOrder)
+            if (fileRunsCode && !genContext.dummyRun && !isAmbientModule && !declarationMode
+                && !hasModifier(moduleDeclarationAST, SyntaxKind::DeclareKeyword) && runsInFileOrder(statements))
+            {
+                namespacesInOrder.insert({moduleDeclarationAST.operator->(), std::string()});
+                return processStatements(statements, genContext, true) ? mlir::failure() : mlir::success();
+            }
+
             if (hasGlobalCode(statements))
             {
                 ownContainer.runsCode = !declarationMode;
