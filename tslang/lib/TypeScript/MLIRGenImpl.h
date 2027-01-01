@@ -34572,6 +34572,8 @@ class MLIRGenImpl
     // %6 = ts.Cast %4 : !ts.const_tuple<{"key",!ts.string},{"prev",!ts.undefined},{"typename",!ts.undefined}> to !ts.optional<!ts.iface<@Path>>
     std::optional<ValueOrLogicalResult> castToOptionalType(mlir::Location location, mlir::Type type, mlir::Value value, mlir::Type valueType, const GenContext &genContext);
 
+    mlir::LogicalResult checkFieldsOfOneMember(mlir::Location location, mlir_ts::UnionType unionType, mlir::Type valueType, mlir::Type chosen,
+                                               bool isLiteral);
     std::optional<ValueOrLogicalResult> castToTaggedUnionType(mlir::Location location, mlir::Type type, mlir::Value value, mlir::Type valueType, const GenContext &genContext);
     std::optional<ValueOrLogicalResult> castOptionalFieldToUnionMember(mlir::Location location, mlir_ts::UnionType unionType,
                                                                        mlir::Value value, const GenContext &genContext);

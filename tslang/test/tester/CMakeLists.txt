@@ -8457,6 +8457,23 @@ add_test(NAME test-compile-integer-literal-truncation-quiet
 set_tests_properties(test-compile-integer-literal-truncation-quiet
                      PROPERTIES FAIL_REGULAR_EXPRESSION "warning:|error:|Stack dump|Assertion failed")
 
+# An object with the fields of several members of a union, where none has them all: an error, with what to do (#2925; of a literal
+# it was "'ts.Cast' op can't be stored", and another object lost them). What is taken: 00union_of_object_types_given
+foreach(union_of_two "literal|2:14:.*has no 'y'.*Add a type" "variable|3:14:.*has no 'y'.*Add a type" "argument|3:1:.*has no 'y'.*Add a type"
+                     "element|2:37:.*has no 'y'.*Add a type" "field_of_another|2:14:.*has no 'c'.*Add a type"
+                     "classes|3:18:.*none of the union's types")
+    string(REPLACE "|" ";" union_of_two_parts "${union_of_two}")
+    list(GET union_of_two_parts 0 union_of_two_name)
+    list(GET union_of_two_parts 1 union_of_two_says)
+    add_test(NAME test-compile-union-of-two-${union_of_two_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=none
+                     "${PROJECT_SOURCE_DIR}/test/tester/union-of-two/${union_of_two_name}.ts"
+                     -o "${CMAKE_CURRENT_BINARY_DIR}/union-of-two-${union_of_two_name}.obj")
+    set_tests_properties(test-compile-union-of-two-${union_of_two_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "${union_of_two_name}\\.ts:${union_of_two_says}"
+                                    FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed|module verification error")
+endforeach()
+
 # An object literal with a field its type has not: an error at the field (#2921; it was dropped). What takes one: 00literal_fields_accepted.ts
 foreach(unknown_field "declared|2:22:.*'z' is not a field" "argument|2:19:.*'c' is not a field" "mapped|3:19:.*'c' is not a field"
                       "mapped_over_parameter|2:35:.*'c' is not a field" "plain_of_generic|3:20:.*'z' is not a field" "nested|2:67:.*'z' is not a field"
@@ -14275,7 +14292,7 @@ foreach(mm gc rc none own)
     tslang_add_test(NAME test-compile-${round_test}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${round_test}.ts")
 endforeach()
 endforeach()
-foreach(round_test 00swap_of_getters 00names_of_blocks 00using_of_call 00interface_table_generic 00same_text_twice 00getter_narrowed_once 00any_cast_to_function 00number_storage_chosen 00integer_parameter_given 00field_list_of_numbers 00field_list_kept_integers 00list_assigned_unwritten_result 00object_of_integers_replaced 00chosen_function_members 00chosen_literals 00chosen_literals_object_type 00narrowed_in_closure 00texts_and_kinds_widened 00element_written_by_replacing_call 00generic_first_in_for_in)
+foreach(round_test 00swap_of_getters 00names_of_blocks 00using_of_call 00interface_table_generic 00same_text_twice 00getter_narrowed_once 00any_cast_to_function 00number_storage_chosen 00integer_parameter_given 00field_list_of_numbers 00field_list_kept_integers 00list_assigned_unwritten_result 00object_of_integers_replaced 00chosen_function_members 00chosen_literals 00chosen_literals_object_type 00narrowed_in_closure 00texts_and_kinds_widened 00element_written_by_replacing_call 00generic_first_in_for_in 00union_of_object_types_given)
 foreach(mm gc rc none)
     tslang_add_test(NAME test-jit-${round_test}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${round_test}.ts")
     tslang_add_test(NAME test-compile-${round_test}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${round_test}.ts")

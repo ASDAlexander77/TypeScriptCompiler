@@ -7067,6 +7067,106 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         return mlir::Type();
     }
 
+    // A union's value is one of its members. An object that has fields of several object types of a union, where none of those
+    // has them all, can't be given to it: what it is made, `chosen`, would be without the others. In TypeScript it is every
+    // member it fits. Said of a literal for each field some member has, and of another object for those of the members it is.
+    mlir::LogicalResult MLIRGenImpl::checkFieldsOfOneMember(mlir::Location location, mlir_ts::UnionType unionType, mlir::Type valueType,
+                                                            mlir::Type chosen, bool isLiteral)
+    {
+        using Fields = llvm::SmallVector<mlir_ts::FieldInfo>;
+        auto fieldsOf = [&](mlir::Type shape, Fields &fields) {
+            if (auto objectType = dyn_cast<mlir_ts::ObjectType>(shape))
+            {
+                shape = objectType.getStorageType();
+            }
+
+            return isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(shape) && mlir::succeeded(mth.getFields(shape, fields, true))
+                   && llvm::all_of(fields, [](auto &field) { return !!field.id; });
+        };
+        auto fieldOf = [](const Fields &fields, mlir::Attribute id) {
+            auto found = llvm::find_if(fields, [&](auto &field) { return field.id == id; });
+            return found == fields.end() ? nullptr : &*found;
+        };
+        auto isGiven = [&](mlir::Type given, mlir::Type memberType) {
+            memberType = mth.stripOptionalType(memberType);
+            if (isa<mlir_ts::LiteralType>(memberType))
+            {
+                return given == memberType;
+            }
+
+            given = mth.stripLiteralType(mth.stripOptionalType(given));
+            return given == memberType || (mth.isNumericType(given) && mth.isNumericType(memberType));
+        };
+
+        Fields valueFields;
+        Fields chosenFields;
+        if (!fieldsOf(valueType, valueFields) || valueFields.empty() || !fieldsOf(chosen, chosenFields))
+        {
+            return mlir::success();
+        }
+
+        llvm::SmallVector<Fields> members;
+        llvm::SmallVector<mlir::Attribute> known;
+        for (auto member : unionType.getTypes())
+        {
+            Fields fields;
+            if (!fieldsOf(member, fields))
+            {
+                continue;
+            }
+
+            auto isMember = llvm::all_of(fields, [&](auto &field) {
+                auto *given = fieldOf(valueFields, field.id);
+                return given ? isGiven(given->type, field.type) : isa<mlir_ts::OptionalType>(field.type);
+            });
+            // (`{ kind: "x", x: 1, y: 1 }` is no `{ kind: "y"; y: number }`: its tag says so, and `y` is an unknown field)
+            auto isOfOtherTag = llvm::any_of(fields, [&](auto &field) {
+                auto *given = fieldOf(valueFields, field.id);
+                return given && isa<mlir_ts::LiteralType>(field.type) && isa<mlir_ts::LiteralType>(given->type) && given->type != field.type;
+            });
+            if (isLiteral ? !isOfOtherTag : isMember)
+            {
+                for (auto &field : fields)
+                {
+                    if (fieldOf(valueFields, field.id) && !llvm::is_contained(known, field.id))
+                    {
+                        known.push_back(field.id);
+                    }
+                }
+            }
+
+            members.push_back(std::move(fields));
+        }
+
+        if (llvm::any_of(members, [&](auto &fields) { return llvm::all_of(known, [&](auto id) { return !!fieldOf(fields, id); }); }))
+        {
+            return mlir::success();
+        }
+
+        for (auto id : known)
+        {
+            if (!fieldOf(chosenFields, id))
+            {
+                auto nameAttr = dyn_cast<mlir::StringAttr>(id);
+                auto diag = emitError(location) << TSLANG_CODE(20907) << "an object with the fields of more than one type of '" << to_print(unionType)
+                                                << "' can't be given to it: it is kept as one of them, '" << to_print(chosen) << "', which has no '";
+                if (nameAttr)
+                {
+                    diag << nameAttr.getValue();
+                }
+                else
+                {
+                    diag << id;
+                }
+
+                diag << "'. Add a type with all of its fields to the union";
+                return mlir::failure();
+            }
+        }
+
+        return mlir::success();
+    }
+
     std::optional<ValueOrLogicalResult> MLIRGenImpl::castToTaggedUnionType(mlir::Location location, mlir::Type type, mlir::Value value, mlir::Type valueType, const GenContext &genContext)
     {
         if (auto unionType = dyn_cast<mlir_ts::UnionType>(type))
@@ -7251,6 +7351,13 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                                           return fieldOf(valueFields, memberField.id) != ArrayRef<mlir_ts::FieldInfo>(valueFields).end();
                                       });
                         };
+                        // ...and one that is several members, of which none has all of them (`o = { x: 1, y: 2 }` for `{ x: number } | { y:
+                        // number }`), is made one of them: the fields of the other were gone, and `"y" in v` was false (#2925)
+                        if (isa<mlir_ts::ObjectType>(valueType))
+                        {
+                            EXIT_IF_FAILED(checkFieldsOfOneMember(location, unionType, valueType, tried.front(), false))
+                        }
+
                         if (isa<mlir_ts::ObjectType>(valueType) && sharedFields(tried.back()) < sharedFields(tried.front()) && isWhole(tried.front()))
                         {
                             CAST(value, location, tried.front(), value, genContext);
@@ -7554,10 +7661,15 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                         }
                     }
 
+                    // an object literal with the fields of several members ("'ts.Cast' op type [const_tuple] can't be stored", #2925)
+                    EXIT_IF_FAILED(checkFieldsOfOneMember(location, unionType, valueType, tried.front(), true))
+
                     // a class object, a class itself (`inject(Store)` for `A | B`) or an interface that is
                     // none of the union's types and fits none of its interfaces: the cast made of it was
                     // refused only when the module was verified ("module verification error")
-                    if (isa<mlir_ts::ClassType, mlir_ts::ClassValueType, mlir_ts::InterfaceType>(valueType))
+                    // (and an object literal given to a union of classes)
+                    if (isa<mlir_ts::ClassType, mlir_ts::ClassValueType, mlir_ts::InterfaceType>(valueType)
+                        || (!valueFields.empty() && llvm::all_of(types, [](mlir::Type member) { return isa<mlir_ts::ClassType>(member); })))
                     {
                         // said in the discovery pass too: a function body failing there is not compiled again,
                         // and "failed statement" was all that was left

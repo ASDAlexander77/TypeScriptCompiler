@@ -910,3 +910,4 @@ In the text, `…` stands for the parts of the message made at compile time (nam
 | 20904 | error | a '…' can't be stored in …: its type came from a whole number. Declare it 'number' (e.g. `let s: number = 0`), or store a whole number | MLIRGenImpl.h |
 | 20905 | warning | a '…' is given for the parameter '…', an integer, so any fraction is dropped. Declare it 'number' (e.g. `…: number`) to keep it, or give a whole number | MLIRGenExpressions.cpp |
 | 20906 | error | an object literal can have only the fields of its type, and '…' is not a field of '…' | MLIRGenExpressions.cpp |
+| 20907 | error | an object with the fields of more than one type of '…' can't be given to it: it is kept as one of them, '…', which has no '…'. Add a type with all of its fields to the union | MLIRGenCast.cpp |
