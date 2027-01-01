@@ -2459,7 +2459,23 @@ namespace mlirgen
                                 receiver = restArray.getElementType();
                             }
 
-                            auto result = instantiateSpecializedFunction(location, op, receiver, instantiateGenContext);
+                            // (an argument: its parameter says what it gives, `[12, 18].reduce((a, b) => gcd(a, b))`)
+                            GenContext argumentGenContext(instantiateGenContext);
+                            auto argumentValue = op;
+                            if (auto boundOp = argumentValue.getDefiningOp<mlir_ts::CreateBoundFunctionOp>())
+                            {
+                                argumentValue = boundOp.getFunc();
+                            }
+
+                            if (auto argumentSymbol = argumentValue.getDefiningOp<mlir_ts::SymbolRefOp>())
+                            {
+                                if (auto argumentInfo = getGenericFunctionInfoByFullName(argumentSymbol.getIdentifier()))
+                                {
+                                    argumentGenContext.argumentFunction = argumentInfo->functionDeclaration.operator->();
+                                }
+                            }
+
+                            auto result = instantiateSpecializedFunction(location, op, receiver, argumentGenContext);
                             if (mlir::failed(result))
                             {
                                 return mlir::failure();

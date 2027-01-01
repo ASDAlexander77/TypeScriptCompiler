@@ -66,4 +66,8 @@ check("fr23", "10.5|");
 function one_fr24() { return 1; } function f_fr24() { let g = one_fr24; const t = [1, 2, 3]; const a = t[g()]; g = () => 2; return a + t[g()]; } note(f_fr24());
 check("fr24", "5|");
 
+// (an argument gives what its parameter says: this one, whose own result is a `number`, did not compile)
+function gcd_fr25(a: number, b: number): number { return b ? gcd_fr25(b, a % b) : a; } function fold_fr25<T, V = T>(this: T[], f: (s: V, x: T, i: number, all: T[]) => V, initial?: V): V { let s: V = initial === undefined ? <V>this[0] : initial; for (let i = initial === undefined ? 1 : 0; i < this.length; i++) s = f(s, this[i], i, this); return s; } let calls_fr25 = 0; note([12, 18, 24].fold_fr25((a, b) => gcd_fr25(a, b)), [12, 18, 24].fold_fr25((a, b) => { calls_fr25++; return gcd_fr25(a, b); }), calls_fr25);
+check("fr25", "6 6 2|");
+
 print("done.");
