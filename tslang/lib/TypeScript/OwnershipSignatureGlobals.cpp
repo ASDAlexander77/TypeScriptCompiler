@@ -600,6 +600,48 @@ namespace own_signature
 
     void OwnershipSignaturePass::pinAssignedGlobals()
     {
+        // the module's top-level code, which runs once
+        llvm::DenseSet<mlir::Operation *> topLevel;
+        getOperation().walk([&](mlir_ts::GlobalConstructorOp constructorOp) {
+            if (auto funcOp = functions.lookup(constructorOp.getGlobalName()))
+            {
+                topLevel.insert(funcOp);
+            }
+        });
+        // (a program's, which nothing calls)
+        if (auto mainFunc = functions.lookup(MAIN_ENTRY_NAME); mainFunc && mlir::SymbolTable::symbolKnownUseEmpty(mainFunc, getOperation()))
+        {
+            topLevel.insert(mainFunc);
+        }
+
+        llvm::StringSet<> writtenInFunctions;
+        getOperation().walk([&](mlir_ts::AddressOfOp addressOfOp) {
+            for (auto &use : addressOfOp->getUses())
+            {
+                auto *user = use.getOwner();
+                auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
+                auto isSlotOfTopLevel = topLevel.contains(user->getParentOfType<mlir_ts::FuncOp>())
+                    && (mlir::isa<mlir_ts::ReleaseSlotOp, mlir_ts::RetainSlotOp>(user)
+                        || (storeOp && storeOp.getReference() == addressOfOp.getResult() && storeOp.getValue() != addressOfOp.getResult()));
+                if (!mlir::isa<mlir_ts::LoadOp>(user) && !isSlotOfTopLevel)
+                {
+                    writtenInFunctions.insert(addressOfOp.getGlobalName());
+                }
+            }
+        });
+
+        getOperation().walk([&](mlir_ts::AddressOfOp addressOfOp) {
+            auto globalOp = globals.lookup(addressOfOp.getGlobalName());
+            auto linkage = globalOp ? globalOp.getLinkageAttr() : mlir::Attribute();
+            auto ofThisModule = linkage == mlir::LLVM::LinkageAttr::get(&getContext(), mlir::LLVM::Linkage::Private)
+                || linkage == mlir::LLVM::LinkageAttr::get(&getContext(), mlir::LLVM::Linkage::Internal);
+            if (ofThisModule
+                && (!writtenGlobals.contains(addressOfOp.getGlobalName()) || !writtenInFunctions.contains(addressOfOp.getGlobalName())))
+            {
+                addressOfOp->setAttr(OWN_NOT_ASSIGNED_BY_CALLS_ATTR_NAME, mlir::UnitAttr::get(&getContext()));
+            }
+        });
+
         llvm::DenseMap<mlir::Operation *, llvm::SmallVector<Call *>> callsIn;
         for (auto &call : calls)
         {
@@ -736,7 +778,7 @@ namespace own_signature
 
                 auto loadOp = rootOf(argument).getDefiningOp<mlir_ts::LoadOp>();
                 auto global = loadOp ? loadOp.getReference().getDefiningOp<mlir_ts::AddressOfOp>() : mlir_ts::AddressOfOp();
-                if (!global || !writtenGlobals.contains(global.getGlobalName()))
+                if (!global || !writtenGlobals.contains(global.getGlobalName()) || global->hasAttr(OWN_NOT_ASSIGNED_BY_CALLS_ATTR_NAME))
                 {
                     continue;
                 }

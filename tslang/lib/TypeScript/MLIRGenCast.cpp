@@ -3247,6 +3247,39 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             return mlir::failure();
         }
 
+        // (and an array of them, as an array of plain functions. An array of plain functions as one of closures is another array:
+        // what is put into that one, `put([one])` of a `put(t: F[])`, was not in the first)
+        auto placeType = type;
+        auto givenType = valueType;
+        while (isa<mlir_ts::ArrayType>(placeType) && isa<mlir_ts::ArrayType>(givenType))
+        {
+            placeType = mlir::cast<mlir_ts::ArrayType>(placeType).getElementType();
+            givenType = mlir::cast<mlir_ts::ArrayType>(givenType).getElementType();
+        }
+
+        if (placeType != type && isa<mlir_ts::HybridFunctionType>(placeType) && isa<mlir_ts::FunctionType>(givenType))
+        {
+            noteClosureInPlace();
+        }
+
+        if (isa<mlir_ts::FunctionType>(placeType)
+            && (isa<mlir_ts::HybridFunctionType>(givenType)
+                || (isa<mlir_ts::BoundFunctionType>(givenType) && isa<mlir_ts::RefType>(mlir::cast<mlir_ts::BoundFunctionType>(givenType).getInput(0)))))
+        {
+            noteClosureInPlace();
+        }
+
+        // a closure as a plain function, which has no room for what it captured: called, it read whatever was passed first
+        // as its captures. Every place with a type of its own holds a closure (#2945), and a C function pointer can't
+        if (auto boundType = dyn_cast<mlir_ts::BoundFunctionType>(valueType); boundType && isa<mlir_ts::FunctionType>(type)
+            && boundType.getNumInputs() == mlir::cast<mlir_ts::FunctionType>(type).getNumInputs() + 1
+            && isa<mlir_ts::RefType>(boundType.getInput(0)) && !genContext.allowPartialResolve)
+        {
+            emitError(location) << TSLANG_CODE(20611) << "a closure or a bound method can't be used as a plain function pointer: "
+                                << "the pointer carries no captured variables and no 'this'";
+            return mlir::failure();
+        }
+
         // an enum itself, given as a value: an object of its members (#2204)
         if (isa<mlir_ts::AnyType, mlir_ts::UnknownType, mlir_ts::StringType>(type))
         {

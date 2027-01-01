@@ -2661,6 +2661,11 @@ namespace mlirgen
             item->initializer->internalFlags |= InternalFlags::UntypedVariableInitializer;
         }
 
+        if (!item->type && item->initializer && inferredPlacesHoldClosures())
+        {
+            markUntypedLiterals(item->initializer);
+        }
+
         auto isConstVariable = varClass.type == VariableType::Const || varClass.type == VariableType::ConstRef
             || (item->internalFlags & InternalFlags::ForceConst) == InternalFlags::ForceConst
             || (item->internalFlags & InternalFlags::ForceConstRef) == InternalFlags::ForceConstRef;

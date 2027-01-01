@@ -149,6 +149,10 @@ if (MSVC)
     # it loads then open the paths the program's strings name, which are UTF-8 (#2483). The linker merges it
     # into the manifest it makes.
     target_sources(tslang PRIVATE tslang.manifest)
+    # the stack of its threads: code nested deep is parsed, generated and lowered by functions that call themselves, and the
+    # 1 MB a program has unless it asks for more ended the compiler with no message (#2942). Address space only: the
+    # pages are taken as they are used
+    target_link_options(tslang PRIVATE "/STACK:67108864")
 endif()
 if (WIN32)
     # mimalloc, which the JIT gives the program it runs as its heap (jit.cpp)

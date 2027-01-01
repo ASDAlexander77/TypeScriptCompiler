@@ -222,6 +222,50 @@ class MLIRGenImpl
     size_t wholeNumberPlacesKnown = 0;
     // the file they are looked for in as a whole
     std::string wholeNumberFile;
+
+    // A place whose type a plain function gave (`let g = one`, `[f]`, `{ run: f }`) holds a plain function, unless the program
+    // puts a closure into one (#2945): then the file is generated again with room for captures in them (mlirGenOfSource).
+    // Every such place could hold one otherwise, and -mm=own refused `cur = c ? inc : neg` of two plain functions
+    bool closuresInPlaces = true;
+    // a place was made plain in this generation
+    bool madePlainPlaces = false;
+    static std::pair<std::string, std::string> closuresInPlacesKey()
+    {
+        return {".closures", "()"};
+    }
+
+    // Has a place whose type a plain function gives room for a closure's captures? One of a file that exports has, always:
+    // the other files that read it do not know what is put into it here
+    bool inferredPlacesHoldClosures()
+    {
+        if (closuresInPlaces || !wholeNumberPlaces || !sourceFile)
+        {
+            return true;
+        }
+
+        if (plainPlacesAskedOf != sourceFile.operator->())
+        {
+            plainPlacesAskedOf = sourceFile.operator->();
+            plainPlacesOfFile = !usesOfSourceFile().isModule && !isGeneratingDefaultLib()
+                && convertWideToUTF8(sourceFile->fileName) == wholeNumberFile;
+        }
+
+        madePlainPlaces |= plainPlacesOfFile;
+        return !plainPlacesOfFile;
+    }
+
+    const void *plainPlacesAskedOf = nullptr;
+    bool plainPlacesOfFile = false;
+
+    // A closure, or a function that may be one, was given where a plain function is
+    void noteClosureInPlace()
+    {
+        if (madePlainPlaces && wholeNumberPlaces && !closuresInPlaces && !wholeNumberPlacesAreFinal)
+        {
+            wholeNumberPlaces->insert(closuresInPlacesKey());
+        }
+    }
+
     // The trees are not used again: they say what this generation found (makeNumbers), and the next one is given it anew
     void dropParses()
     {
@@ -5246,6 +5290,59 @@ class MLIRGenImpl
                 }
             }
         }
+        // `let g = () => 1`: what the function gives, "()" (#2946). It is asked about only where that is an integer
+        else if (givesInferredResult(value))
+        {
+            auto result = place + "()";
+            // `() => () => 1`: what the function it gives gives
+            Node given = value.as<FunctionLikeDeclarationBase>()->body;
+            if (given && given != SyntaxKind::Block && givesInferredResult(stripParentheses(given.as<Expression>())))
+            {
+                integerPlacesOf(given.as<Expression>(), result, places, numbers);
+                return;
+            }
+
+            if (!llvm::is_contained(places, result))
+            {
+                places.push_back(result);
+            }
+
+            if (numbers && numbers->count(result))
+            {
+                // (where what it gives turns out to be an integer, discoverFunctionReturnTypeAndCapturedVars)
+                functionsGivingNumbers.insert(value.operator->());
+            }
+        }
+    }
+
+    // `let g = () => 1`, a variable a function giving a number is put into: this one gives a number, not an integer
+    // (integerPlacesOf, discoverFunctionReturnTypeAndCapturedVars)
+    llvm::DenseSet<const void *> functionsGivingNumbers;
+
+    // A function written as a value, with no type written for its result?
+    static bool givesInferredResult(Node value)
+    {
+        if (value != SyntaxKind::ArrowFunction && value != SyntaxKind::FunctionExpression)
+        {
+            return false;
+        }
+
+        auto function = value.as<FunctionLikeDeclarationBase>();
+        return !function->type && !function->asteriskToken && function->typeParameters.size() == 0
+            && !hasModifier(value, SyntaxKind::AsyncKeyword);
+    }
+
+    // The type of what a function value gives; null for one that is no function, or gives nothing
+    mlir::Type resultOfFunctionValue(mlir::Type type)
+    {
+        type = mth.stripOptionalType(type);
+        if (!isa_and_nonnull<mlir_ts::FunctionType, mlir_ts::BoundFunctionType, mlir_ts::HybridFunctionType>(type))
+        {
+            return mlir::Type();
+        }
+
+        auto results = mth.GetFunctionType(type).getResults();
+        return results.size() == 1 ? results.front() : mlir::Type();
     }
 
     // `value`, read of the variable, with the places of it that integer literals typed
@@ -5339,13 +5436,36 @@ class MLIRGenImpl
     mlir::LogicalResult checkStoredInWholeNumber(mlir::Location location, mlir::Value place, mlir::Type destType,
                                                  mlir::Value value, const GenContext &genContext, std::string inPlace = {})
     {
+        // `g = () => k` of a `let g = () => 1`: what the function gives is stored as an integer (#2946)
+        auto ofResult = false;
+        auto valueType = mth.stripLiteralType(value.getType());
+        if (auto destResult = resultOfFunctionValue(destType))
+        {
+            auto valueResult = resultOfFunctionValue(valueType);
+            if (!valueResult)
+            {
+                return mlir::success();
+            }
+
+            ofResult = true;
+            inPlace += "()";
+            while (resultOfFunctionValue(destResult) && resultOfFunctionValue(valueResult))
+            {
+                destResult = resultOfFunctionValue(destResult);
+                valueResult = resultOfFunctionValue(valueResult);
+                inPlace += "()";
+            }
+
+            destType = mth.stripLiteralType(destResult);
+            valueType = mth.stripLiteralType(valueResult);
+        }
+
         // (the compiler's own helpers and the library's generics are not the program's to declare)
         if (!isa<mlir::IntegerType, mlir::IndexType>(destType) || isGeneratingDefaultLib() || isInHelperSource(location, genContext))
         {
             return mlir::success();
         }
 
-        auto valueType = mth.stripLiteralType(value.getType());
         if (auto integerType = dyn_cast<mlir::IntegerType>(valueType))
         {
             // `x = 5000000000`
@@ -5355,7 +5475,7 @@ class MLIRGenImpl
             }
         }
         // a whole number loses nothing
-        else if ((!isa<mlir_ts::NumberType>(valueType) && !isa<mlir::FloatType>(valueType)) || isWholeNumber(value))
+        else if ((!isa<mlir_ts::NumberType>(valueType) && !isa<mlir::FloatType>(valueType)) || (!ofResult && isWholeNumber(value)))
         {
             return mlir::success();
         }
@@ -5480,6 +5600,14 @@ class MLIRGenImpl
             return mlir::success();
         }
 
+        if (ofResult)
+        {
+            emitError(location) << TSLANG_CODE(20904) << "a function giving a '" << to_print(valueType) << "' can't be stored where one giving a '"
+                                << to_print(destType) << "' is: its type came from a function giving whole numbers. "
+                                << "Write what it gives (e.g. `let f = (): number => 1`)";
+            return mlir::failure();
+        }
+
         auto error = emitError(location) << TSLANG_CODE(20904) << "a '" << to_print(valueType) << "' can't be stored in ";
         if (!named.empty() && inPlace.empty())
         {
@@ -5511,7 +5639,7 @@ class MLIRGenImpl
         {
             StringRef rest(place.place);
             // (".n" is not ".name")
-            if (rest.consume_front(part) && (rest.empty() || rest.front() == '.' || rest.front() == '['))
+            if (rest.consume_front(part) && (rest.empty() || rest.front() == '.' || rest.front() == '[' || rest.front() == '('))
             {
                 within.push_back({rest.str(), place.key, place.placeOfKey});
             }
@@ -5567,7 +5695,44 @@ class MLIRGenImpl
         {
             std::vector<std::string> found;
             integerPlacesOf(initializer, std::string(), found, &places);
+            // `let g = one`, a function of its own: the variable's function gives a number, `one` what it gave (#2946)
+            if (places.count("()") && namesFunction(initializer))
+            {
+                auto functionType = evaluate(initializer, genContext);
+                auto result = resultOfFunctionValue(functionType);
+                if (result && isa<mlir::IntegerType>(result) && result.getIntOrFloatBitWidth() > 1 && !mth.isGenericType(functionType))
+                {
+                    auto ofNumber = mth.GetFunctionType(functionType);
+                    auto inputs = isa<mlir_ts::BoundFunctionType>(functionType) && ofNumber.getNumInputs() > 0
+                        ? ofNumber.getInputs().drop_front() : ofNumber.getInputs();
+                    auto typeAlias = StringRef("." + to_print(functionType) + ".of_number").copy(stringAllocator);
+                    SmallVector<mlir::Type, 1> numberResult{getNumberType()};
+                    getTypeAliasMap()[typeAlias] = { mlir_ts::HybridFunctionType::get(builder.getContext(), inputs,
+                        mlir::ArrayRef<mlir::Type>(numberResult), ofNumber.isVarArg()), undefined };
+                    NodeFactory nf(NodeFactoryFlags::None);
+                    type = nf.createTypeReferenceNode(nf.createIdentifier(convertUTF8toWide(typeAlias.str())), undefined);
+                }
+            }
         }
+    }
+
+    // `one` of a `function one()` or of a `const one = () => ...`
+    bool namesFunction(Node value)
+    {
+        value = stripParentheses(value.as<Expression>());
+        if (value != SyntaxKind::Identifier)
+        {
+            return false;
+        }
+
+        auto declaration = declarationOf(value);
+        if (declaration && declaration == SyntaxKind::VariableDeclaration)
+        {
+            Node initializer = declaration.as<VariableDeclaration>()->initializer;
+            return initializer && givesInferredResult(initializer);
+        }
+
+        return declaration && declaration == SyntaxKind::FunctionDeclaration;
     }
 
     // The value a `let` of this union starts as when it is declared without one: "" for a string member, else the
@@ -5845,9 +6010,15 @@ class MLIRGenImpl
         // call's arguments landed in the wrong place and it returned garbage. A C variadic
         // function stays one pointer: its declaration, `let f : CVarArgs<(p0: string) => s32>`,
         // reads back as one (getCVarArgsType).
-        if (variableDeclarationInfo.isExport || variableDeclarationInfo.isImport || variableDeclarationInfo.isExternal)
+        // And so does one of this module alone that can be given another function: a closure has captures, which a plain
+        // function has no room for (`let cb = () => {}; function on(k) { cb = () => use(k); }` called it with none, #2945)
+        auto isGivenOnce = variableDeclarationInfo.isConst || variableDeclarationInfo.varClass.writtenOnce
+            || variableDeclarationInfo.varClass.importedFunction;
+        auto isReadOutside = variableDeclarationInfo.isExport || variableDeclarationInfo.isImport || variableDeclarationInfo.isExternal;
+        if (isReadOutside || !isGivenOnce)
         {
-            if (auto funcType = dyn_cast<mlir_ts::FunctionType>(actualType); funcType && !funcType.isCVarArg())
+            if (auto funcType = dyn_cast<mlir_ts::FunctionType>(actualType);
+                funcType && !funcType.isCVarArg() && (isReadOutside || inferredPlacesHoldClosures()))
             {
                 actualType = mlir_ts::HybridFunctionType::get(builder.getContext(), funcType);
             }
@@ -24835,6 +25006,20 @@ class MLIRGenImpl
         return names;
     }
 
+    // what a dry run found of an arrow given to the generic function being called: nothing it reads changes until the call is
+    // made, so it is not run again for the arrow with the same parameters (discoverFunctionReturnTypeAndCapturedVars)
+    struct FoundArrow
+    {
+        const void *arrow;
+        std::string name;
+        SmallVector<mlir::Type> argTypes;
+        mlir::Type thisType;
+        mlir::Type returnType;
+        llvm::StringMap<ts::VariableDeclarationDOM::TypePtr> outerVariables;
+        llvm::StringMap<mlir::LocationAttr> outerVariableUses;
+    };
+    SmallVector<FoundArrow> *arrowsOfCall = nullptr;
+
     // the bodies being made, outer first: the names each assigns (assignedNamesIn)
     SmallVector<std::shared_ptr<llvm::StringSet<>>> assignedNamesStack;
     // - and those the closures in each assign
@@ -24959,6 +25144,10 @@ class MLIRGenImpl
         GenContext argGenContext(genContext);
         argGenContext.clearReceiverTypes();
         operandsProcessingInfo.setReceiverTo(argGenContext);
+        if (operandsProcessingInfo.hasType)
+        {
+            argGenContext.argumentFunction = stripParentheses(expression).operator->();
+        }
 
         // a receiver inferred ahead of the call (inferObjectLiteralArgumentReceivers); one still of a type parameter
         // types an object literal's function members only (ObjectLiteralInfo::memberReceiverType)
@@ -27615,6 +27804,14 @@ class MLIRGenImpl
             wideType = mlir_ts::HybridFunctionType::get(builder.getContext(), boundFuncType.getInputs().drop_front(),
                                                         boundFuncType.getResults(), boundFuncType.isVarArg());
         }
+        // ...and a function that captures nothing as well: a closure can be added to the array later, which had no room for its
+        // captures (`const hs = [(a) => a + 1]; hs.push((a) => a * k)` called it with none, #2945)
+        // (not a C variadic one, which is called the C way, nor one whose type is still to be found)
+        else if (auto funcType = dyn_cast<mlir_ts::FunctionType>(wideType); funcType && !funcType.isCVarArg()
+                 && !arrayInfo.recevierContext.receiverElementType && !mth.isGenericType(funcType) && inferredPlacesHoldClosures())
+        {
+            wideType = mlir_ts::HybridFunctionType::get(builder.getContext(), funcType);
+        }
 
         elementType = elementType ? elementType : wideType;
 
@@ -29538,6 +29735,40 @@ class MLIRGenImpl
         auto objectType = funcType && funcType.getNumInputs() > 0 ? dyn_cast<mlir_ts::ObjectType>(funcType.getInput(0))
                                                                   : mlir_ts::ObjectType();
         return objectType && isa<mlir_ts::ObjectStorageType>(objectType.getStorageType());
+    }
+
+    // The object literals a variable or a field with no type written is made with: the literal it is given, and those in it and
+    // in an array (`const hs = [{ run: (a: number) => a + 1 }]`, whose `run` was a method, and no closure could be one: #2945)
+    void markUntypedLiterals(Expression initializer)
+    {
+        SmallVector<Node> work{initializer};
+        while (!work.empty())
+        {
+            auto node = work.pop_back_val();
+            while (node == SyntaxKind::ParenthesizedExpression)
+            {
+                node = node.as<ParenthesizedExpression>()->expression;
+            }
+
+            if (node == SyntaxKind::ArrayLiteralExpression)
+            {
+                for (auto element : node.as<ArrayLiteralExpression>()->elements)
+                {
+                    work.push_back(element);
+                }
+            }
+            else if (node == SyntaxKind::ObjectLiteralExpression)
+            {
+                node->internalFlags |= InternalFlags::UntypedVariableInitializer;
+                for (auto property : node.as<ObjectLiteralExpression>()->properties)
+                {
+                    if (property == SyntaxKind::PropertyAssignment)
+                    {
+                        work.push_back(property.as<PropertyAssignment>()->initializer);
+                    }
+                }
+            }
+        }
     }
 
     void markClosureMembers(ObjectLiteralInfo &oli, const GenContext &genContext)

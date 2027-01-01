@@ -4132,6 +4132,10 @@ namespace mlirgen
         if (propertyDeclaration->initializer)
         {
             recordDebugStatement(propertyDeclaration);
+            if (!propertyDeclaration->type && inferredPlacesHoldClosures())
+            {
+                markUntypedLiterals(propertyDeclaration->initializer);
+            }
         }
 
         auto [type, init, typeProvided] = evaluateTypeAndInit(propertyDeclaration, genContext);
@@ -5123,6 +5127,11 @@ namespace mlirgen
         if (MLIRHelper::hasDecorator(propertyDeclaration, WEAK_DECORATOR))
         {
             return refuseWeakDecorator(propertyDeclaration);
+        }
+
+        if (!propertyDeclaration->type && propertyDeclaration->initializer && inferredPlacesHoldClosures())
+        {
+            markUntypedLiterals(propertyDeclaration->initializer);
         }
 
         auto accessLevel = getAccessLevel(propertyDeclaration);

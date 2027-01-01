@@ -1527,6 +1527,22 @@ namespace mlirgen
                         funcProto->setReturnType(mlir::Type());
                         funcProto->setDiscardsReturnValue(true);
                     }
+                    // `g = () => k` of a `let g = () => 1`: what gives a number says so, and is cut, or not, where it is stored
+                    // (checkStoredInWholeNumber), not silently here (#2946). A C function pointer has no adapter: it is made
+                    // the one asked for, as is an argument, whose parameter says it gives an integer (`map` of an Int32Array)
+                    else if (isa_and_nonnull<mlir_ts::NumberType>(ownReturnType)
+                        && isa_and_nonnull<mlir::IntegerType, mlir::IndexType>(retTypeFromReceiver)
+                        && (isa<mlir::IndexType>(retTypeFromReceiver) || retTypeFromReceiver.getIntOrFloatBitWidth() > 1)
+                        && funcProtoGenContext.argumentFunction != functionLikeDeclarationBaseAST.operator->()
+                        && (isa<mlir_ts::HybridFunctionType>(argTypeDestFuncType)
+                            || (isa<mlir_ts::FunctionType>(argTypeDestFuncType) && madePlainPlaces && !closuresInPlaces)))
+                    {
+                        // (a plain function gives what it gives: the place is to hold a function of a number)
+                        if (isa<mlir_ts::FunctionType>(argTypeDestFuncType))
+                        {
+                            noteClosureInPlace();
+                        }
+                    }
                     else if (retTypeFromReceiver 
                         && !mth.isNoneType(retTypeFromReceiver) 
                         && !mth.isGenericType(retTypeFromReceiver))
@@ -2114,6 +2130,43 @@ namespace mlirgen
             return mlir::failure();
         }
 
+        // an arrow given to a generic is discovered for what its call infers from it, and again when it is made: of the same
+        // parameters it is the same (FoundArrow, #2943)
+        auto *arrowsOfThisCall = functionLikeDeclarationBaseAST == SyntaxKind::ArrowFunction && !genContext.discoverParamsOnly
+                && functionLikeDeclarationBaseAST->typeParameters.size() == 0 && !functionLikeDeclarationBaseAST->type
+            ? arrowsOfCall : nullptr;
+        SmallVector<mlir::Type> givenArgTypes(argTypes);
+        if (arrowsOfThisCall)
+        {
+            for (auto &found : *arrowsOfThisCall)
+            {
+                if (found.arrow == functionLikeDeclarationBaseAST.operator->() && found.name == name && found.argTypes == givenArgTypes
+                    && found.thisType == genContext.thisType)
+                {
+                    funcProto->setDiscovered(true);
+                    if (found.returnType)
+                    {
+                        funcProto->setReturnType(found.returnType);
+                    }
+
+                    if (!found.outerVariables.empty())
+                    {
+                        if (!isa_and_nonnull<mlir_ts::ObjectType>(genContext.thisType))
+                        {
+                            MLIRCodeLogic mcl(builder, compileOptions);
+                            argTypes.insert(argTypes.begin(), mcl.CaptureType(found.outerVariables));
+                        }
+
+                        getCaptureVarsMap().insert_or_assign(name, found.outerVariables);
+                        getCaptureUsesMap().insert_or_assign(name, found.outerVariableUses);
+                        funcProto->setHasCapturedVars(true);
+                    }
+
+                    return mlir::success();
+                }
+            }
+        }
+
         stats.returnTypeDryRuns++;
         StatsModeScope dryRunTime(stats, 1);
         // TSLANG_MLIRGEN_STATS=2: each dry run by name
@@ -2265,6 +2318,27 @@ namespace mlirgen
                     functionsWithUnresolvedReturnRediscovered.insert(name);
                 }
                 auto discoveredType = passResult->functionReturnType;
+                // `let g = () => 1` a function giving a number is put into: this one gives a number too (makeNumbers, #2946)
+                if (functionsGivingNumbers.contains(functionLikeDeclarationBaseAST.operator->())
+                    && discoveredType && !hasExplicitReturnType)
+                {
+                    auto given = mth.stripLiteralType(discoveredType);
+                    if (isa<mlir::IndexType>(given) || (isa<mlir::IntegerType>(given) && given.getIntOrFloatBitWidth() > 1))
+                    {
+                        discoveredType = getNumberType();
+                    }
+                }
+
+                // `let g = () => () => 1; g = () => () => k`: what a function value gives may be a closure another time (#2945)
+                if (functionLikeDeclarationBaseAST == SyntaxKind::ArrowFunction || functionLikeDeclarationBaseAST == SyntaxKind::FunctionExpression)
+                {
+                    if (auto funcType = dyn_cast_or_null<mlir_ts::FunctionType>(discoveredType); funcType && !funcType.isCVarArg()
+                        && mth.isObjectFieldFunctionWithoutThis(funcType) && !mth.isGenericType(funcType) && inferredPlacesHoldClosures())
+                    {
+                        discoveredType = mlir_ts::HybridFunctionType::get(builder.getContext(), funcType);
+                    }
+                }
+
                 // a callback's (`xs.map(s => s[0])`) is a string, the type of what is made of its results. A declared function's
                 // stays a character: the default library's `dataAt(s, i) { return s[i]; }` is read as its code, and a variable,
                 // a field or an array given it holds a string all the same (#1547)
@@ -2378,6 +2452,13 @@ namespace mlirgen
                     && !genContext.typeParamsWithArgs.empty()
                     && passResult->outerVariables.empty() && passResult->extraFieldsInThisContext.empty()
                     && !getFunctionTypeMap().count(name) && unresolvedReruns < 3;
+
+                if (arrowsOfThisCall && !rerun && !passResult->hasUnresolvedReturn && !passResult->hasUnresolvedCall
+                    && passResult->extraFieldsInThisContext.empty())
+                {
+                    arrowsOfThisCall->push_back({functionLikeDeclarationBaseAST.operator->(), name.str(), givenArgTypes, genContext.thisType,
+                                                 foundType, passResult->outerVariables, passResult->outerVariableUses});
+                }
 
                 genContextWithPassResult.clean();
 
@@ -3795,6 +3876,19 @@ namespace mlirgen
             {
                 resultFromBody = mlir::success();
             }
+            // ...and an arrow in one the pass over the module's code met: its type is not kept (isModuleDiscoveryExpression), so
+            // it has just been found by a dry run of this body, in this same pass. Made once more here, what is in it was made
+            // twice at each level, `run(() => { run(() => { ... }) })` 2^n times (#2943). So is one given to a generic in a dry run
+            else if ((genContext.inModuleDiscoveryExpression
+                      || (arrowsOfCall && functionLikeDeclarationBaseAST->typeParameters.size() == 0 && genContext.funcOp))
+                     && genContext.dummyRun && genContext.allowPartialResolve
+                     && (functionLikeDeclarationBaseAST == SyntaxKind::ArrowFunction
+                         || functionLikeDeclarationBaseAST == SyntaxKind::FunctionExpression)
+                     && funcProto->getDiscovered() && !functionsWithUnresolvedReturn.contains(funcProto->getName())
+                     && !hasModifier(functionLikeDeclarationBaseAST, SyntaxKind::AsyncKeyword))
+            {
+                resultFromBody = mlir::success();
+            }
             else
             {
                 if (funcGenContext.moduleDiscovery)
@@ -3872,7 +3966,9 @@ namespace mlirgen
         StringRef funcName, mlir_ts::FunctionType functionType, StringRef dllFuncName, const GenContext &genContext, bool isFullNamespaceName,
         StringRef libraryName)
     {
-        registerVariable(location, funcName, isFullNamespaceName, VariableType::Var,
+        VariableClass functionClass(VariableType::Var);
+        functionClass.importedFunction = true;
+        registerVariable(location, funcName, isFullNamespaceName, functionClass,
             [&](mlir::Location location, const GenContext &context) -> TypeValueInitType {
                 // `@dllimport("name.dll")`: the library is loaded before its function is looked up; nothing else
                 // loads it, and a program found only the functions of the libraries loaded already (#2484).
@@ -4952,6 +5048,10 @@ namespace mlirgen
                                             StringRef name, mlir_ts::FuncOp funcOp, FunctionPrototypeDOM::TypePtr funcProto,
                                             const GenContext &genContext)
     {
+        // (the arrows in this body are of its own calls)
+        MLIRValueGuard<SmallVector<FoundArrow> *> arrowsGuard(arrowsOfCall);
+        arrowsOfCall = nullptr;
+
         llvm::SaveAndRestore<bool> notLiteralElements(castsLiteralElements, false);
         LLVM_DEBUG(llvm::dbgs() << "\n!! >>>> FUNCTION: '" << funcProto->getName() << "' ~~~ " << (genContext.dummyRun ? "dummy run" : "") <<  (genContext.allowPartialResolve ? " allowed partial resolve" : "") << "\n";);
 

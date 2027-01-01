@@ -343,6 +343,9 @@ struct GenContext
     // the result type of the function literal given to `map`, where the array asked for says it (mapCallbackResult)
     mlir::Type callbackResultType;
     const void *callbackResultFor = nullptr;
+
+    // the function literal given for a parameter: its result is what the parameter's type says (mlirGenOperand)
+    const void *argumentFunction = nullptr;
     mlir::Type receiverType;
     // the innermost `with` around the code generated (WithScope)
     std::shared_ptr<WithScope> withScope;

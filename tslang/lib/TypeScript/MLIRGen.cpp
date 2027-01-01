@@ -238,6 +238,7 @@ static mlir::OwningOpRef<mlir::ModuleOp> mlirGenOfSource(
     auto path = llvm::sys::path::parent_path(fileName);
     auto generateDebugInfo = compileOptions.generateDebugInfo;
     std::set<std::pair<std::string, std::string>> places;
+    const auto closuresPlace = mlirgen::MLIRGenImpl::closuresInPlacesKey();
     for (auto generation = 1;; generation++)
     {
         compileOptions.generateDebugInfo = generateDebugInfo;
@@ -258,7 +259,14 @@ static mlir::OwningOpRef<mlir::ModuleOp> mlirGenOfSource(
         mlirGenImpl.wholeNumberPlacesKnown = places.size();
         mlirGenImpl.wholeNumberFile = convertWideToUTF8(sourceFile->fileName);
         mlirGenImpl.wholeNumberPlacesAreFinal = generation == maxGenerations;
+        mlirGenImpl.closuresInPlaces = places.count(closuresPlace) || generation == maxGenerations;
         auto module = mlirGenImpl.mlirGenSourceFile(sourceFile, includeFiles);
+        // (an error may be of a closure where a plain function was: what the generation that has room for one says is said)
+        if (!module && places == known && mlirGenImpl.madePlainPlaces)
+        {
+            places.insert(closuresPlace);
+        }
+
         if (places == known)
         {
             mlirGenImpl.sayDiagnostics(held);
