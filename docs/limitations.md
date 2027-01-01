@@ -103,8 +103,9 @@ Write the type and all of them give Node's result: `let s: number = 0`, `{ n: nu
   the methods of arrays: use `[...m]`. A class held as `any` has no `name`; `o.constructor.name` of its object has.
 - A class instance held as `any` can be read as an interface only if the class says `implements` it: `const i: I = a` throws a
   `TypeError` otherwise. Given as its own type, `const i: I = new P()`, any class with the fields will do.
-- `s as T` of an interface value whose object lacks a member that `T` requires: reading that member crashes, where Node gives
-  `undefined`. A class without `implements T` lacks one whose type differs, as `w = 7` (an integer) for `w: number` does.
+- `s as T` of an interface value whose object lacks a member that `T` requires, where the program reads that member through an
+  interface somewhere: the cast is a TypeError, where Node gives `undefined` for the read. So is a member of another type, as
+  `w = 7` (an integer) of a class without `implements T` is for `w: number`.
 - A program's class cannot have the name of a library class, such as `Map`.
 
 ## Functions and generators
