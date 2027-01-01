@@ -40,4 +40,9 @@ check("t5f1", "1 1|");
 type K_t5f2 = { n: number }; function p_t5f2<A, B>(a: A, f: (a: A) => B): B { return f(a); } const g_t5f2 = (x: K_t5f2) => x.n; note(p_t5f2({ n: 1 }, g_t5f2), p_t5f2(3, (x: number) => x / 2)); const h_t5f2 = (x: number[]) => x.length; note(p_t5f2([1, 2], h_t5f2));
 check("t5f2", "1 1.5|2|");
 
+// an interface with a generic method, declared in a function
+function local_if() { interface Base<T> { v: T; to<R>(f: (v: T) => R): R } class A1 implements Base<string> { v = "x"; to<R>(f: (v: string) => R): R { return f(this.v); } } const e: Base<string> = new A1(); note(e.v, new A1().to((v) => v + "!")); }
+local_if();
+check("local_if", "x x!|");
+
 print("done.");

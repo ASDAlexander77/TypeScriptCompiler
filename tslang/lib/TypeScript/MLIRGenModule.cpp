@@ -1068,8 +1068,10 @@ namespace mlirgen
         aliasesVisitor.visit(sourceFile);
         for (auto declared : interfaces)
         {
+            // (one declared inside a function is not known to a function of the file)
             auto interfaceName = MLIRHelper::getName(declared->name);
-            if (named.lookup(interfaceName) != 1)
+            if (named.lookup(interfaceName) != 1
+                || llvm::none_of(sourceFile->statements, [&](auto statement) { return Node(statement) == Node(declared); }))
             {
                 continue;
             }
