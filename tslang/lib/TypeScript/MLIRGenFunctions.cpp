@@ -1534,8 +1534,14 @@ namespace mlirgen
                         && isa_and_nonnull<mlir::IntegerType, mlir::IndexType>(retTypeFromReceiver)
                         && (isa<mlir::IndexType>(retTypeFromReceiver) || retTypeFromReceiver.getIntOrFloatBitWidth() > 1)
                         && funcProtoGenContext.argumentFunction != functionLikeDeclarationBaseAST.operator->()
-                        && isa<mlir_ts::HybridFunctionType>(argTypeDestFuncType))
+                        && (isa<mlir_ts::HybridFunctionType>(argTypeDestFuncType)
+                            || (isa<mlir_ts::FunctionType>(argTypeDestFuncType) && madePlainPlaces && !closuresInPlaces)))
                     {
+                        // (a plain function gives what it gives: the place is to hold a function of a number)
+                        if (isa<mlir_ts::FunctionType>(argTypeDestFuncType))
+                        {
+                            noteClosureInPlace();
+                        }
                     }
                     else if (retTypeFromReceiver 
                         && !mth.isNoneType(retTypeFromReceiver) 
@@ -2327,7 +2333,7 @@ namespace mlirgen
                 if (functionLikeDeclarationBaseAST == SyntaxKind::ArrowFunction || functionLikeDeclarationBaseAST == SyntaxKind::FunctionExpression)
                 {
                     if (auto funcType = dyn_cast_or_null<mlir_ts::FunctionType>(discoveredType); funcType && !funcType.isCVarArg()
-                        && mth.isObjectFieldFunctionWithoutThis(funcType) && !mth.isGenericType(funcType))
+                        && mth.isObjectFieldFunctionWithoutThis(funcType) && !mth.isGenericType(funcType) && inferredPlacesHoldClosures())
                     {
                         discoveredType = mlir_ts::HybridFunctionType::get(builder.getContext(), funcType);
                     }

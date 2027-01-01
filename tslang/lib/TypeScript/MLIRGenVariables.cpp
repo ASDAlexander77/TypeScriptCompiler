@@ -2656,7 +2656,12 @@ namespace mlirgen
             }
         }
 
-        if (!item->type && item->initializer)
+        if (!item->type && item->initializer == SyntaxKind::ObjectLiteralExpression)
+        {
+            item->initializer->internalFlags |= InternalFlags::UntypedVariableInitializer;
+        }
+
+        if (!item->type && item->initializer && inferredPlacesHoldClosures())
         {
             markUntypedLiterals(item->initializer);
         }

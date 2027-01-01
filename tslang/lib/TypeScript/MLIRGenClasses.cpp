@@ -4132,7 +4132,7 @@ namespace mlirgen
         if (propertyDeclaration->initializer)
         {
             recordDebugStatement(propertyDeclaration);
-            if (!propertyDeclaration->type)
+            if (!propertyDeclaration->type && inferredPlacesHoldClosures())
             {
                 markUntypedLiterals(propertyDeclaration->initializer);
             }
@@ -5129,7 +5129,7 @@ namespace mlirgen
             return refuseWeakDecorator(propertyDeclaration);
         }
 
-        if (!propertyDeclaration->type && propertyDeclaration->initializer)
+        if (!propertyDeclaration->type && propertyDeclaration->initializer && inferredPlacesHoldClosures())
         {
             markUntypedLiterals(propertyDeclaration->initializer);
         }

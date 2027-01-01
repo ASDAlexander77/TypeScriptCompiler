@@ -222,6 +222,50 @@ class MLIRGenImpl
     size_t wholeNumberPlacesKnown = 0;
     // the file they are looked for in as a whole
     std::string wholeNumberFile;
+
+    // A place whose type a plain function gave (`let g = one`, `[f]`, `{ run: f }`) holds a plain function, unless the program
+    // puts a closure into one (#2945): then the file is generated again with room for captures in them (mlirGenOfSource).
+    // Every such place could hold one otherwise, and -mm=own refused `cur = c ? inc : neg` of two plain functions
+    bool closuresInPlaces = true;
+    // a place was made plain in this generation
+    bool madePlainPlaces = false;
+    static std::pair<std::string, std::string> closuresInPlacesKey()
+    {
+        return {".closures", "()"};
+    }
+
+    // Has a place whose type a plain function gives room for a closure's captures? One of a file that exports has, always:
+    // the other files that read it do not know what is put into it here
+    bool inferredPlacesHoldClosures()
+    {
+        if (closuresInPlaces || !wholeNumberPlaces || !sourceFile)
+        {
+            return true;
+        }
+
+        if (plainPlacesAskedOf != sourceFile.operator->())
+        {
+            plainPlacesAskedOf = sourceFile.operator->();
+            plainPlacesOfFile = !usesOfSourceFile().isModule && !isGeneratingDefaultLib()
+                && convertWideToUTF8(sourceFile->fileName) == wholeNumberFile;
+        }
+
+        madePlainPlaces |= plainPlacesOfFile;
+        return !plainPlacesOfFile;
+    }
+
+    const void *plainPlacesAskedOf = nullptr;
+    bool plainPlacesOfFile = false;
+
+    // A closure, or a function that may be one, was given where a plain function is
+    void noteClosureInPlace()
+    {
+        if (madePlainPlaces && wholeNumberPlaces && !closuresInPlaces && !wholeNumberPlacesAreFinal)
+        {
+            wholeNumberPlaces->insert(closuresInPlacesKey());
+        }
+    }
+
     // The trees are not used again: they say what this generation found (makeNumbers), and the next one is given it anew
     void dropParses()
     {
@@ -5970,9 +6014,11 @@ class MLIRGenImpl
         // function has no room for (`let cb = () => {}; function on(k) { cb = () => use(k); }` called it with none, #2945)
         auto isGivenOnce = variableDeclarationInfo.isConst || variableDeclarationInfo.varClass.writtenOnce
             || variableDeclarationInfo.varClass.importedFunction;
-        if (variableDeclarationInfo.isExport || variableDeclarationInfo.isImport || variableDeclarationInfo.isExternal || !isGivenOnce)
+        auto isReadOutside = variableDeclarationInfo.isExport || variableDeclarationInfo.isImport || variableDeclarationInfo.isExternal;
+        if (isReadOutside || !isGivenOnce)
         {
-            if (auto funcType = dyn_cast<mlir_ts::FunctionType>(actualType); funcType && !funcType.isCVarArg())
+            if (auto funcType = dyn_cast<mlir_ts::FunctionType>(actualType);
+                funcType && !funcType.isCVarArg() && (isReadOutside || inferredPlacesHoldClosures()))
             {
                 actualType = mlir_ts::HybridFunctionType::get(builder.getContext(), funcType);
             }
@@ -27762,7 +27808,7 @@ class MLIRGenImpl
         // captures (`const hs = [(a) => a + 1]; hs.push((a) => a * k)` called it with none, #2945)
         // (not a C variadic one, which is called the C way, nor one whose type is still to be found)
         else if (auto funcType = dyn_cast<mlir_ts::FunctionType>(wideType); funcType && !funcType.isCVarArg()
-                 && !arrayInfo.recevierContext.receiverElementType && !mth.isGenericType(funcType))
+                 && !arrayInfo.recevierContext.receiverElementType && !mth.isGenericType(funcType) && inferredPlacesHoldClosures())
         {
             wideType = mlir_ts::HybridFunctionType::get(builder.getContext(), funcType);
         }
