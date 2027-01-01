@@ -4501,6 +4501,25 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             return *result;
         }
 
+        // `key: (x: T) => number = Number`, `const o: { f: (x: number) => string } = { f: String }`: what the library's class
+        // converts to, wherever a function is wanted of it (#3010; an argument is, in convertersAsCallbacks)
+        if (auto converterType = dyn_cast<mlir_ts::ClassType>(valueType); converterType && value.getDefiningOp<mlir_ts::ClassRefOp>()
+            && mth.isAnyFunctionType(mth.stripOptionalType(type))
+            && llvm::is_contained({"String", "Number", "Boolean", "BigInt"}, converterType.getName().getValue())
+            && defaultLibClassNames.contains(converterType.getName().getValue()))
+        {
+            NodeFactory nf(NodeFactoryFlags::None);
+            auto converter = nf.createIdentifier(stows(converterType.getName().getValue().str()));
+            MLIRLocationGuard vgLoc(overwriteLoc);
+            overwriteLoc = location;
+            GenContext converterGenContext(genContext);
+            converterGenContext.clearReceiverTypes();
+            converterGenContext.receiverFuncType = mth.stripOptionalType(type);
+            auto function = mlirGen(converterAsArrow(converter, undefined), converterGenContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(function)
+            return cast(location, type, V(function), genContext);
+        }
+
         if (mlir::failed(verifyFunctionCastRules(location, type, value, valueType, genContext)))
         {
             return mlir::failure();

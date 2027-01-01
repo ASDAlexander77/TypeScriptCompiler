@@ -815,6 +815,7 @@ namespace mlirgen
             // its value: what the delegate returns, the value of its last step (#1868)
             if (supportedYield->second)
             {
+                EXIT_IF_FAILED(checkNextOfGenerator(location, yieldExpressionAST->expression, genContext));
                 return mlirGenYieldStarValue(yieldExpressionAST, genContext);
             }
 
@@ -18474,9 +18475,15 @@ namespace mlirgen
             return mlir::success();
         }
 
+        return checkNextOfGenerator(loc(callExpression), callee.as<PropertyAccessExpression>()->expression, genContext);
+    }
+
+    // `generator`, whose next() is called at `location`, or whose returned value is what a `yield*` is
+    mlir::LogicalResult MLIRGenImpl::checkNextOfGenerator(mlir::Location location, Expression generator, const GenContext &genContext)
+    {
         GenContext objectGenContext(genContext);
         objectGenContext.clearReceiverTypes();
-        auto type = evaluate(callee.as<PropertyAccessExpression>()->expression, objectGenContext);
+        auto type = evaluate(generator, objectGenContext);
         auto interfaceType = type ? dyn_cast<mlir_ts::InterfaceType>(mth.stripOptionalType(type)) : mlir_ts::InterfaceType();
         auto name = interfaceType ? interfaceType.getName().getValue() : StringRef();
         if (!name.starts_with("Generator<"))
@@ -18486,11 +18493,11 @@ namespace mlirgen
 
         if (generatorsReturningOther.contains(name))
         {
-            return emitReturnedOfOtherType(loc(callExpression));
+            return emitReturnedOfOtherType(location);
         }
 
         // (one made later)
-        nextCallsOfGenerators.insert({name, loc(callExpression)});
+        nextCallsOfGenerators.insert({name, location});
         return mlir::success();
     }
 

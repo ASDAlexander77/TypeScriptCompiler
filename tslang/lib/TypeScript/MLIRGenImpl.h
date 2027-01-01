@@ -9376,6 +9376,9 @@ class MLIRGenImpl
     // its scope
     void leaveInstantiatingCode(GenericClassInfo::TypePtr genericClassInfo, GenContext &genContext)
     {
+        // (nor is what the place wants the class's: `return (r: number): Box<B> => new Box<B>(b);` gave Box<string>'s constructor,
+        // made there, the arrow's result)
+        genContext.clearReceiverTypes();
         // ...nor are the fields a constructor it is instantiated in has still to set (`constructor(readonly rows: number,
         // private data = new Array<number>(rows))` set the array's `rows`, #1756)
         genContext.generatedStatements.clear();
@@ -15129,6 +15132,13 @@ class MLIRGenImpl
         if (right == SyntaxKind::ArrayLiteralExpression || right == SyntaxKind::ObjectLiteralExpression)
         {
             auto type = getNonNullishType(leftType);
+            // (`r[k] ??= {}` of an `any`, filled by key after: what `r[k] = {}` makes, #3011)
+            if (isa<mlir_ts::AnyType>(type) && right == SyntaxKind::ObjectLiteralExpression
+                && right.as<ObjectLiteralExpression>()->properties.empty())
+            {
+                rightGenContext.receiverType = type;
+            }
+
             // (`pair || []` of a `[string, number]`: no such pair)
             if (auto tupleType = dyn_cast<mlir_ts::TupleType>(type); tupleType && right == SyntaxKind::ArrayLiteralExpression)
             {
@@ -23313,6 +23323,7 @@ class MLIRGenImpl
     llvm::StringSet<> generatorsReturningOther;
     llvm::StringMap<mlir::Location> nextCallsOfGenerators;
     mlir::LogicalResult emitReturnedOfOtherType(mlir::Location location);
+    mlir::LogicalResult checkNextOfGenerator(mlir::Location location, Expression generator, const GenContext &genContext);
     mlir::LogicalResult checkNextCallOfGenerator(CallExpression callExpression, const GenContext &genContext);
     std::optional<ValueOrLogicalResult> mlirGenCallOfGenericInterfaceMethod(CallExpression callExpression, const GenContext &genContext);
 

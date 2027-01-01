@@ -2347,8 +2347,11 @@ namespace mlirgen
     mlir::LogicalResult MLIRGenImpl::mlirGen(ReturnStatement returnStatementAST, const GenContext &genContext)
     {
         auto location = loc(returnStatementAST);
-        markReturnedLiterals(returnStatementAST->expression);
-        markReturnedTuples(returnStatementAST->expression);
+        if (!(returnStatementAST->internalFlags & InternalFlags::GeneratorReturnOfOtherType))
+        {
+            markReturnedLiterals(returnStatementAST->expression);
+            markReturnedTuples(returnStatementAST->expression);
+        }
 
         // in a `try` whose `finally` yields: through it (mlirGenTryWithYieldingFinally)
         if (auto *yieldingFinally = yieldingFinallyOf(genContext))
@@ -2363,7 +2366,9 @@ namespace mlirgen
             auto isOfOtherType = !!(returnStatementAST->internalFlags & InternalFlags::GeneratorReturnOfOtherType);
             if (isOfOtherType)
             {
-                auto dropped = mlirGen(returnStatementAST->expression, genContext);
+                GenContext droppedGenContext(genContext);
+                droppedGenContext.clearReceiverTypes();
+                auto dropped = mlirGen(returnStatementAST->expression, droppedGenContext);
                 EXIT_IF_FAILED(dropped)
             }
 
