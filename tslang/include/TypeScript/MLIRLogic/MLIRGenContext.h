@@ -255,6 +255,8 @@ struct GenContext
     Node destructuringPattern;
     // ...or what it is given to takes a tuple of type parameters (`new Pairs([["one", 1]])` of `[K, V][]`): a tuple too
     bool arrayLiteralAsTuple = false;
+    // ...even of elements of one type: `["err", "e" + n] as const`, whose "err" tells it from `["ok", n]` (#2974)
+    bool arrayLiteralAsTaggedTuple = false;
     bool forceDiscover = false;
     bool discoverParamsOnly = false;
     // in a function expression met by the module's discovery pass, and what is in it: a local of the module's code is not

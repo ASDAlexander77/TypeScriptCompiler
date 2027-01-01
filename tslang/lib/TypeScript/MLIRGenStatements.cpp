@@ -668,6 +668,7 @@ namespace mlirgen
         if (isExpression(body))
         {
             markReturnedLiterals(body);
+            markReturnedTuples(body.as<Expression>());
 
             // `(s): R => c ? ["ok", s] : ["err", n]`: as the return statement makes it (returnsEitherTuple). And so is an
             // arrow returned, `(c): P => (s) => ...`, typed by the declared type: its own result was what its body gives, no
@@ -2341,6 +2342,7 @@ namespace mlirgen
     {
         auto location = loc(returnStatementAST);
         markReturnedLiterals(returnStatementAST->expression);
+        markReturnedTuples(returnStatementAST->expression);
 
         // in a `try` whose `finally` yields: through it (mlirGenTryWithYieldingFinally)
         if (auto *yieldingFinally = yieldingFinallyOf(genContext))

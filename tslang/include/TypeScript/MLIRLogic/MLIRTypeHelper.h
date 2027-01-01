@@ -2046,6 +2046,39 @@ class MLIRTypeHelper
         return mlir::Value();
     }
     
+    // `["ok", number]` and `["err", string]`: an element of one is another literal than the other's, so neither is the other, nor
+    // are they one tuple of `"ok" | "err"` and `number | string` (#2974). Where nothing else tells them apart (`["a", n]` and
+    // `["b", n]`) they are one: a union of the two could not be told apart when the program runs
+    bool otherLiterals(ArrayRef<mlir_ts::FieldInfo> left, ArrayRef<mlir_ts::FieldInfo> right)
+    {
+        auto isNumeric = [](mlir::Type type) { return isa<mlir::IntegerType, mlir::IndexType, mlir_ts::NumberType>(type); };
+        auto otherLiteral = false;
+        auto otherType = false;
+        for (auto [leftField, rightField] : llvm::zip(left, right))
+        {
+            auto leftLiteral = dyn_cast<mlir_ts::LiteralType>(leftField.type);
+            auto rightLiteral = dyn_cast<mlir_ts::LiteralType>(rightField.type);
+            otherLiteral |= leftLiteral && rightLiteral && !leftField.id && !rightField.id && leftLiteral.getValue() != rightLiteral.getValue();
+            auto leftWide = wideStorageType(leftField.type);
+            auto rightWide = wideStorageType(rightField.type);
+            otherType |= leftWide != rightWide && !(isNumeric(leftWide) && isNumeric(rightWide));
+        }
+
+        return otherLiteral && otherType;
+    }
+
+    // the type a function returns where it says none: wide, but for the literals of a tuple's elements (`["ok", n] as const`), by
+    // which the members of a union of them are told apart
+    mlir::Type wideReturnType(mlir::Type type)
+    {
+        auto hasTag = [](mlir::Type member) {
+            auto tupleType = dyn_cast<mlir_ts::TupleType>(member);
+            return tupleType && llvm::any_of(tupleType.getFields(), [](auto &field) { return !field.id && isa<mlir_ts::LiteralType>(field.type); });
+        };
+        auto unionType = dyn_cast<mlir_ts::UnionType>(type);
+        return hasTag(type) || (unionType && llvm::all_of(unionType.getTypes(), hasTag)) ? type : wideStorageType(type);
+    }
+
     template <typename T1, typename T2> bool canCastFromToLogic(T1 type, T2 matchType)
     {
         if (type.getFields().size() != matchType.getFields().size())
@@ -2071,6 +2104,11 @@ class MLIRTypeHelper
 
             return false;
         };
+
+        if (otherLiterals(type.getFields(), matchType.getFields()))
+        {
+            return false;
+        }
 
         if (!llvm::all_of(llvm::zip(type.getFields(), matchType.getFields()),
                           [&](std::tuple<const ::mlir::typescript::FieldInfo &, const ::mlir::typescript::FieldInfo &> pair) {
@@ -5536,7 +5574,7 @@ class MLIRTypeHelper
         auto existingFields = existType.getFields();
         auto currentFields = currentType.getFields();
 
-        if (existingFields.size() != currentFields.size())
+        if (existingFields.size() != currentFields.size() || otherLiterals(existingFields, currentFields))
         {
             return mlir::Type();
         }
@@ -5739,7 +5777,8 @@ class MLIRTypeHelper
 
         auto existTuple = dyn_cast<mlir_ts::TupleType>(existType);
         auto currentTuple = dyn_cast<mlir_ts::TupleType>(currentType);
-        if (existTuple && currentTuple && existTuple.size() == currentTuple.size())
+        if (existTuple && currentTuple && existTuple.size() == currentTuple.size()
+            && !otherLiterals(existTuple.getFields(), currentTuple.getFields()))
         {
             llvm::SmallVector<mlir_ts::FieldInfo> resultFields;
             for (auto [existField, currentField] : llvm::zip(existTuple.getFields(), currentTuple.getFields()))

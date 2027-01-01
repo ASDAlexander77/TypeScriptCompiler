@@ -667,7 +667,16 @@ namespace mlirgen
         // `[r.name, r] as const`: a tuple, as TypeScript types it; it was an array of a union (#1633)
         if (isConstAssertion(asExpressionAST) && asExpressionAST->expression == SyntaxKind::ArrayLiteralExpression)
         {
-            receiveOwnTuple(asExpressionAST->expression, noReceiverGenContext);
+            receiveOwnTuple(asExpressionAST->expression, noReceiverGenContext, true);
+            // (a list of literals alone, `["red", "green"] as const`, stays one of constant data, unless a function returns it)
+            auto isLiteral = [](Expression element) {
+                return element == SyntaxKind::StringLiteral || element == SyntaxKind::NumericLiteral || element == SyntaxKind::TrueKeyword
+                    || element == SyntaxKind::FalseKeyword || element == SyntaxKind::NoSubstitutionTemplateLiteral;
+            };
+            auto elements = asExpressionAST->expression.as<ts::ArrayLiteralExpression>()->elements;
+            noReceiverGenContext.arrayLiteralAsTaggedTuple = llvm::any_of(elements, isLiteral)
+                && (!llvm::all_of(elements, isLiteral) || returnedTuples.contains(asExpressionAST->expression.operator->()))
+                && llvm::none_of(elements, [](auto element) { return element == SyntaxKind::SpreadElement; });
         }
 
         MLIRValueGuard<bool> literalGuard(literalIsAsserted, isLiteralExpression(asExpressionAST->expression));
@@ -13241,7 +13250,7 @@ namespace mlirgen
 
     // An array literal that is a tuple. Under -mm=own it is made for the tuple's type, as `[...] as [string, number]` is, which
     // moves what it holds into it
-    void MLIRGenImpl::receiveOwnTuple(Expression arrayLiteral, GenContext &genContext)
+    void MLIRGenImpl::receiveOwnTuple(Expression arrayLiteral, GenContext &genContext, bool keepLiterals)
     {
         genContext.arrayLiteralAsTuple = true;
         if (compileOptions.memoryModel != MemoryModelOwn)
@@ -13260,7 +13269,7 @@ namespace mlirgen
         SmallVector<mlir_ts::FieldInfo> fields(tupleType.getFields());
         for (auto &field : fields)
         {
-            field.type = mth.wideStorageType(field.type);
+            field.type = keepLiterals && isa<mlir_ts::LiteralType>(field.type) ? field.type : mth.wideStorageType(field.type);
         }
 
         genContext.clearReceiverTypes();
