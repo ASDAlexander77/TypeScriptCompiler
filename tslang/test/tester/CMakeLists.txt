@@ -13947,6 +13947,13 @@ add_test(NAME test-swap-pairs-loop-defaultlib-ir
                  "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build,${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
 set_tests_properties(test-swap-pairs-loop-defaultlib-ir PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+# `"fly" in v` of a union whose other types' objects never have the key asks the tag only (#2927)
+add_test(NAME test-in-of-two-interfaces-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00in_of_two_interfaces_shape.ts"
+                 "-DMODELS=gc,rc,none,own"
+                 "-DSHAPES=oneTag|not|held_object"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/quick-shapes-ir.cmake")
 # `a.concat(b)` of strings is a concatenation, not the library's call (#2573)
 add_test(NAME test-string-concat-call-defaultlib-ir
          COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
@@ -14286,13 +14293,13 @@ endforeach()
 endforeach()
 # try/finally in a file's own code (#2768, #2776), a null given to a wider union (#2779), stores at a step (#2770), a variable a
 # closure assigns and narrows (#2771, #2772, #2778), and arrays of texts and of several kinds given as wider ones (#2769, #2774, #2777)
-foreach(round_test 00try_finally_at_top 00null_in_wider_union 00steps_marked)
+foreach(round_test 00try_finally_at_top 00null_in_wider_union 00steps_marked 00in_of_two_interfaces)
 foreach(mm gc rc none own)
     tslang_add_test(NAME test-jit-${round_test}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${round_test}.ts")
     tslang_add_test(NAME test-compile-${round_test}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${round_test}.ts")
 endforeach()
 endforeach()
-foreach(round_test 00swap_of_getters 00names_of_blocks 00using_of_call 00interface_table_generic 00same_text_twice 00getter_narrowed_once 00any_cast_to_function 00number_storage_chosen 00integer_parameter_given 00field_list_of_numbers 00field_list_kept_integers 00list_assigned_unwritten_result 00object_of_integers_replaced 00chosen_function_members 00chosen_literals 00chosen_literals_object_type 00narrowed_in_closure 00texts_and_kinds_widened 00element_written_by_replacing_call 00generic_first_in_for_in 00union_of_object_types_given)
+foreach(round_test 00swap_of_getters 00names_of_blocks 00using_of_call 00interface_table_generic 00same_text_twice 00getter_narrowed_once 00any_cast_to_function 00number_storage_chosen 00integer_parameter_given 00field_list_of_numbers 00field_list_kept_integers 00list_assigned_unwritten_result 00object_of_integers_replaced 00chosen_function_members 00chosen_literals 00chosen_literals_object_type 00narrowed_in_closure 00texts_and_kinds_widened 00element_written_by_replacing_call 00generic_first_in_for_in 00union_of_object_types_given 00in_of_two_interfaces_fields)
 foreach(mm gc rc none)
     tslang_add_test(NAME test-jit-${round_test}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${round_test}.ts")
     tslang_add_test(NAME test-compile-${round_test}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${round_test}.ts")

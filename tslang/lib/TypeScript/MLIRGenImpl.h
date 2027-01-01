@@ -11017,9 +11017,17 @@ class MLIRGenImpl
                 return builder.create<mlir_ts::CastOp>(location, safeType, baseValue).getResult();
             }
 
-            return isa<mlir_ts::UnionType>(safeType)
-                ? builder.create<mlir_ts::CastOp>(location, safeType, exprValue).getResult()
-                : builder.create<mlir_ts::GetValueFromUnionOp>(location, safeType, exprValue).getResult();
+            if (auto safeUnionType = dyn_cast<mlir_ts::UnionType>(safeType))
+            {
+                return unionValueAsSubset(location, exprValue, safeUnionType);
+            }
+
+            if (auto interfaceType = dyn_cast<mlir_ts::InterfaceType>(safeType))
+            {
+                return unionValueAsInterface(location, exprValue, interfaceType);
+            }
+
+            return builder.create<mlir_ts::GetValueFromUnionOp>(location, safeType, exprValue).getResult();
         }
 
         auto result = cast(location, safeType, exprValue, genContext);
@@ -11174,7 +11182,7 @@ class MLIRGenImpl
                     }
                     else
                     {
-                        castedValue = builder.create<mlir_ts::CastOp>(location, safeType, exprValue);
+                        castedValue = unionValueAsSubset(location, exprValue, safeUnionType);
                     }
                 }
                 else if (isa<mlir_ts::NullType>(safeType))
@@ -15242,12 +15250,26 @@ class MLIRGenImpl
                 return mlir::failure();
             }
 
-            if (withKey.empty() || withKey.size() == unionType.getTypes().size())
+            if (withKey.size() == unionType.getTypes().size())
             {
-                return mlirGenBooleanValue(location, !withKey.empty());
+                return mlirGenBooleanValue(location, true);
             }
 
-            return mlirGenUnionHoldsOneOf(location, rightExpressionValue, withKey);
+            // (the object may be another member too, or have a key none of them names: #2927)
+            auto inHeld = hasOtherInterface(unionType, withKey)
+                ? heldObjectHasKey(location, rightExpressionValue, mlir::cast<mlir::StringAttr>(constantOp.getValue()), withKey)
+                : mlir::Value();
+            if (withKey.empty())
+            {
+                return inHeld ? ValueOrLogicalResult(inHeld) : mlirGenBooleanValue(location, false);
+            }
+
+            auto isMember = mlirGenUnionHoldsOneOf(location, rightExpressionValue, withKey);
+            EXIT_IF_FAILED_OR_NO_VALUE(isMember)
+            return inHeld ? V(builder.create<mlir_ts::LogicalBinaryOp>(location, getBooleanType(),
+                                                                       builder.getI32IntegerAttr((int)SyntaxKind::BarBarToken),
+                                                                       V(isMember), inHeld))
+                          : V(isMember);
         }
 
         if (auto constantOp = leftExpressionValue.getDefiningOp<mlir_ts::ConstantOp>())        
@@ -15289,9 +15311,14 @@ class MLIRGenImpl
                 // ...and a key the interface does not have: the object it holds may (`"thank" in g` of a class object
                 // given to `g: Greeter`, the type guard to an interface that extends it), asked of it at run time as of an
                 // any (it was false, #1945)
-                if (!field && interfaceInfo && !mth.getFieldTypeByFieldName(interfaceType, keyAttr)
-                    && compileOptions.memoryModel != MemoryModelOwn)
+                if (!field && interfaceInfo && !mth.getFieldTypeByFieldName(interfaceType, keyAttr))
                 {
+                    // (-mm=own reads no `any` by key: it was false, #2927)
+                    if (compileOptions.memoryModel == MemoryModelOwn)
+                    {
+                        return heldObjectHasKey(location, rightExpressionValue, keyAttr, {});
+                    }
+
                     CAST_A(boxed, location, getAnyType(), rightExpressionValue, genContext);
                     return mlirGenAnyKey(location, boxed, leftExpressionValue, ANY_KEYS_OP_HAS, genContext);
                 }
@@ -25447,10 +25474,32 @@ class MLIRGenImpl
         // `i as T`, T with a member that `i`'s interface does not name (#2789): the function gives the vtable of a T that
         // the object has, null when the object is no T or not known: `if (__is_held<T0>(i)) return __held_vtable<T0, T>(i);`
         mlir::Type viewedAs;
+        // `"b" in v` of a key that `v`'s type, an interface or a union's other members, does not name (#2927): whether the
+        // object has it. Only types that do are asked for, so that where there is none it is `return false`
+        mlir::StringAttr key;
+        // ...and the members of the union that name it, one of which the object is then seen as (`viewedAs` a member, `v`
+        // a union: null where its tag says it is that member)
+        SmallVector<mlir::Type> withKey;
     };
 
     SmallVector<HeldObjectCall> heldObjectCalls;
     mlir::FlatSymbolRefAttr heldObjectFunction(HeldObjectCall call);
+    // `__<name>(value)` for one of those functions whose result is `resultType`
+    mlir::Value callHeldObjectFunction(mlir::Location location, mlir::Value value, mlir::Type resultType, mlir::FlatSymbolRefAttr name);
+    // whether the object of an interface value, or of a union of them, has a key its type does not name
+    mlir::Value heldObjectHasKey(mlir::Location location, mlir::Value value, mlir::StringAttr key, ArrayRef<mlir::Type> withKey);
+    // a union read as its member `interfaceType`, which the object may be while the tag names another (#2927)
+    mlir::Value unionValueAsInterface(mlir::Location location, mlir::Value unionValue, mlir_ts::InterfaceType interfaceType);
+    // ...and narrowed to a union of some of its members
+    mlir::Value unionValueAsSubset(mlir::Location location, mlir::Value unionValue, mlir_ts::UnionType subset);
+    bool hasOtherInterface(mlir_ts::UnionType unionType, ArrayRef<mlir::Type> besides);
+    // `type` with numbers for its integers, also those of arrays and fields in it
+    mlir::Type integersAsNumbers(mlir::Type type);
+    // whether an object of `type` can be read as the interface where it is: no field of it has to be converted
+    bool isSeenAsItIs(mlir::Location location, mlir::Type type, mlir::Type interfaceType, const GenContext &genContext);
+    // the types of the objects such a function asks for, each with the interface type it is held by
+    void typesAskedFor(const HeldObjectCall &call, SmallVectorImpl<mlir::Type> &types, SmallVectorImpl<mlir::Type> &heldBy,
+                       const GenContext &genContext);
     ValueOrLogicalResult mlirGenHeldVTable(mlir::Location location, CallExpression callExpression, const GenContext &genContext);
     // what interface values are made of, and the casts of one interface to another: what an `i` can hold
     SmallVector<std::pair<InterfaceInfo::TypePtr, mlir::Type>> heldObjectTypes;

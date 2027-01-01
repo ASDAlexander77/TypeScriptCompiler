@@ -1,5 +1,10 @@
 # What's new
 
+- `"b" in v` of a union of interfaces is true of an object that has `b`, also where the union takes it for another of its types: a class that implements both
+  `A` and `B`, given to an `A | B`, was an `A` only, and `v.b()` was never called. Such an object is then read as the type tested for, in a type predicate too.
+  Under `-mm=own`, `"b" in v` of one interface asks the object as well (#2927).
+- `{ x: 1, y: 2 } as P` cast to an interface with `y: number` reads 2; it read the integer's bytes as a number. An object whose field has another type than
+  the interface it is cast to, an `int[]` for a `number[]`, is a TypeError (#2927).
 - An object with the fields of several types of a union, `{ x: 1, y: 2 }` for `{ x: number } | { y: number }`, is an error that says what to do: add
   `{ x: number; y: number }` to the union. A literal was an internal error, and an object from a variable lost the fields of the second type without a
   word: `"y" in v` was false (#2925).

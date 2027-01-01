@@ -13972,6 +13972,31 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             emitWarning(location) << TSLANG_CODE(20379) << "" << "Cloned object is used. Ensure all types are matching to interface: " << interfaceInfo->fullName;
         }
 
+        // a field the interface does not name is as a variable's would be, a number for `y: 2`: the object may be seen as an
+        // interface that does (`v as Q`, `"y" in v`), which read the s32 as a number (#2927)
+        {
+            SmallVector<mlir_ts::FieldInfo> fields(mlir::cast<mlir_ts::TupleType>(tupleType).getFields());
+            auto widened = false;
+            for (auto &field : fields)
+            {
+                // (what the field of a literal holds as well, which is nobody else's yet: `list: [5]`, a number[])
+                auto wideType = isa<mlir_ts::ConstTupleType>(inEffective.getType()) ? integersAsNumbers(field.type)
+                              : field.type == builder.getIntegerType(32, true)      ? mlir::Type(getNumberType())
+                                                                                    : field.type;
+                if (field.id && wideType != field.type && !mth.getFieldTypeByFieldName(interfaceType, field.id))
+                {
+                    field.type = wideType;
+                    widened = true;
+                }
+            }
+
+            if (widened)
+            {
+                tupleType = getTupleType(fields);
+                CAST(inEffective, location, tupleType, inEffective, genContext);
+            }
+        }
+
         // the arrays of a literal that stayed a constant are its constant data: the object's are arrays of its own, as a tuple's are
         // (copyArraysOfConstTuple). `const c: Ctx = { log: [] }; c.log.push("a")` grew the constant (#2293)
         if (isa<mlir_ts::ConstTupleType>(inEffective.getType()) && MLIRTypeHelper::constTupleHoldsArray(inEffective.getType()))
@@ -15036,7 +15061,8 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
 
         auto known = llvm::find_if(heldObjectCalls, [&](auto &other) {
             return other.interfaceType == call.interfaceType && other.resultType == call.resultType && other.readerName == call.readerName &&
-                   other.readerNamespace == call.readerNamespace && other.viewedAs == call.viewedAs;
+                   other.readerNamespace == call.readerNamespace && other.viewedAs == call.viewedAs && other.key == call.key &&
+                   other.withKey == call.withKey;
         });
         if (known == heldObjectCalls.end())
         {
@@ -15055,6 +15081,163 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         }
 
         return mlir::FlatSymbolRefAttr::get(builder.getContext(), known->declaredName);
+    }
+
+    mlir::Value MLIRGenImpl::callHeldObjectFunction(mlir::Location location, mlir::Value value, mlir::Type resultType,
+                                                    mlir::FlatSymbolRefAttr name)
+    {
+        auto funcRef = builder.create<mlir_ts::SymbolRefOp>(location, getFunctionType({value.getType()}, {resultType}, false), name);
+        return builder.create<mlir_ts::CallIndirectOp>(location, funcRef, mlir::ValueRange{value}).getResult(0);
+    }
+
+    bool MLIRGenImpl::hasOtherInterface(mlir_ts::UnionType unionType, ArrayRef<mlir::Type> besides)
+    {
+        return llvm::any_of(unionType.getTypes(), [&](mlir::Type member) {
+            return isa<mlir_ts::InterfaceType>(member) && !llvm::is_contained(besides, member); });
+    }
+
+    mlir::Value MLIRGenImpl::heldObjectHasKey(mlir::Location location, mlir::Value value, mlir::StringAttr key,
+                                              ArrayRef<mlir::Type> withKey)
+    {
+        auto interfaceType = dyn_cast<mlir_ts::InterfaceType>(value.getType());
+        auto interfaceInfo = interfaceType ? getInterfaceInfoByFullName(interfaceType.getName().getValue()) : InterfaceInfo::TypePtr();
+        HeldObjectCall call{"", "", currentNamespace, interfaceInfo, value.getType(), getBooleanType(), location, mlir::Type(), key,
+                            SmallVector<mlir::Type>(withKey.begin(), withKey.end())};
+        return callHeldObjectFunction(location, value, getBooleanType(), heldObjectFunction(call));
+    }
+
+    mlir::Value MLIRGenImpl::unionValueAsInterface(mlir::Location location, mlir::Value unionValue, mlir_ts::InterfaceType interfaceType)
+    {
+        auto valueOp = builder.create<mlir_ts::GetValueFromUnionOp>(location, interfaceType, unionValue);
+        auto unionType = mlir::cast<mlir_ts::UnionType>(unionValue.getType());
+        mlir::Type baseType;
+        if (hasOtherInterface(unionType, {interfaceType}) && mth.isUnionTypeNeedsTag(location, unionType, baseType))
+        {
+            HeldObjectCall call{"", "", currentNamespace, InterfaceInfo::TypePtr(), unionType, getOpaqueType(), location, interfaceType,
+                                mlir::StringAttr(), {}};
+            valueOp->setAttr(INTERFACE_HELD_VTABLE_ATTR_NAME, heldObjectFunction(call));
+        }
+
+        return valueOp;
+    }
+
+    mlir::Value MLIRGenImpl::unionValueAsSubset(mlir::Location location, mlir::Value unionValue, mlir_ts::UnionType subset)
+    {
+        mlir::Value value = builder.create<mlir_ts::CastOp>(location, subset, unionValue);
+        auto unionType = dyn_cast<mlir_ts::UnionType>(unionValue.getType());
+        mlir::Type baseType;
+        if (!unionType || !hasOtherInterface(unionType, subset.getTypes()) || !mth.isUnionTypeNeedsTag(location, unionType, baseType)
+            || !mth.isUnionTypeNeedsTag(location, subset, baseType))
+        {
+            return value;
+        }
+
+        // the tag of a member left out: the object is given the tag of the first one of the rest that it is too
+        for (auto member : llvm::reverse(subset.getTypes()))
+        {
+            auto interfaceType = dyn_cast<mlir_ts::InterfaceType>(member);
+            if (!interfaceType)
+            {
+                continue;
+            }
+
+            HeldObjectCall call{"", "", currentNamespace, InterfaceInfo::TypePtr(), unionType, getBooleanType(), location, interfaceType,
+                                mlir::StringAttr(), SmallVector<mlir::Type>(subset.getTypes().begin(), subset.getTypes().end())};
+            auto isSeenAs = callHeldObjectFunction(location, unionValue, getBooleanType(), heldObjectFunction(call));
+            auto ifOp = builder.create<mlir_ts::IfOp>(location, mlir::TypeRange{subset}, isSeenAs, true);
+            mlir::OpBuilder::InsertionGuard insertionGuard(builder);
+            builder.setInsertionPointToStart(&ifOp.getThenRegion().front());
+            auto seen = unionValueAsInterface(location, unionValue, interfaceType);
+            mlir::Value retagged = builder.create<mlir_ts::CastOp>(location, subset, seen);
+            builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{retagged});
+            builder.setInsertionPointToStart(&ifOp.getElseRegion().front());
+            builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{value});
+            value = ifOp.getResult(0);
+        }
+
+        return value;
+    }
+
+    mlir::Type MLIRGenImpl::integersAsNumbers(mlir::Type type)
+    {
+        if (type == builder.getIntegerType(32, true))
+        {
+            return getNumberType();
+        }
+
+        if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(type))
+        {
+            return getArrayType(integersAsNumbers(arrayType.getElementType()));
+        }
+
+        if (auto constArrayType = dyn_cast<mlir_ts::ConstArrayType>(type))
+        {
+            auto elementType = integersAsNumbers(constArrayType.getElementType());
+            return elementType == constArrayType.getElementType() ? type : mlir::Type(getArrayType(elementType));
+        }
+
+        if (isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(type))
+        {
+            SmallVector<mlir_ts::FieldInfo> fields(mlir::cast<mlir_ts::TupleType>(mth.convertConstTupleTypeToTupleType(type)).getFields());
+            auto widened = false;
+            for (auto &field : fields)
+            {
+                auto wideType = integersAsNumbers(field.type);
+                widened |= wideType != field.type;
+                field.type = wideType;
+            }
+
+            return widened ? mlir::Type(getTupleType(fields)) : type;
+        }
+
+        return type;
+    }
+
+    bool MLIRGenImpl::isSeenAsItIs(mlir::Location location, mlir::Type type, mlir::Type interfaceType, const GenContext &genContext)
+    {
+        auto interfaceInfo = getInterfaceInfoByFullName(mlir::cast<mlir_ts::InterfaceType>(interfaceType).getName().getValue());
+        auto tupleType = dyn_cast<mlir_ts::TupleType>(objectTypesAsTuples(type));
+        mlir::ScopedDiagnosticHandler quietErrors(builder.getContext(), [](mlir::Diagnostic &) {});
+        return (!tupleType || (interfaceInfo && mlir::succeeded(mth.canCastTupleToInterface(location, tupleType, interfaceInfo, true))))
+            && castCompiles(location, type, interfaceType, genContext);
+    }
+
+    void MLIRGenImpl::typesAskedFor(const HeldObjectCall &call, SmallVectorImpl<mlir::Type> &types, SmallVectorImpl<mlir::Type> &heldBy,
+                                    const GenContext &genContext)
+    {
+        SmallVector<mlir::Type> members{call.interfaceType};
+        if (auto unionType = dyn_cast<mlir_ts::UnionType>(call.interfaceType))
+        {
+            members.assign(unionType.getTypes().begin(), unionType.getTypes().end());
+        }
+
+        auto mayHaveKey = [&](mlir::Type type) {
+            if (isa<mlir_ts::ClassType>(type))
+            {
+                return withScopeHasProperty(type, call.key.getValue());
+            }
+
+            auto tupleType = dyn_cast<mlir_ts::TupleType>(objectTypesAsTuples(type));
+            return tupleType && tupleType.getIndex(call.key) >= 0;
+        };
+        for (auto member : members)
+        {
+            auto interfaceType = dyn_cast<mlir_ts::InterfaceType>(member);
+            auto interfaceInfo = interfaceType ? getInterfaceInfoByFullName(interfaceType.getName().getValue()) : InterfaceInfo::TypePtr();
+            if (!interfaceInfo || member == call.viewedAs || llvm::is_contained(call.withKey, member))
+            {
+                continue;
+            }
+
+            for (auto type : typesHeldBy(interfaceInfo))
+            {
+                if (call.key ? mayHaveKey(type) : castCompiles(call.location, type, call.viewedAs, genContext))
+                {
+                    types.push_back(type);
+                    heldBy.push_back(member);
+                }
+            }
+        }
     }
 
     ValueOrLogicalResult MLIRGenImpl::mlirGenHeldVTable(mlir::Location location, CallExpression callExpression, const GenContext &genContext)
@@ -15182,7 +15365,13 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 }
 
                 SmallVector<mlir::Type> types;
-                if (call.interfaceInfo)
+                // the interface each is held by: of a union, which member
+                SmallVector<mlir::Type> heldBy;
+                if (call.key || (call.viewedAs && isa<mlir_ts::UnionType>(call.interfaceType)))
+                {
+                    typesAskedFor(call, types, heldBy, genContext);
+                }
+                else if (call.interfaceInfo)
                 {
                     types = typesHeldBy(call.interfaceInfo);
                     if (call.viewedAs)
@@ -15232,18 +15421,64 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                     aliases.push_back(".HELD_T" + std::to_string(position));
                 }
 
+                // an object with the interface's members, one of them of another type (an int[] for a number[]): it can't be read
+                // as the interface where it is, and a copy would not be it
+                auto viewOf = [&](mlir::Type type, std::string vtable) {
+                    return isSeenAsItIs(call.location, type, call.viewedAs, genContext)
+                        ? "return " + vtable + ";"
+                        : throwTypeErrorSource("the object can't be seen as '" + to_print(call.viewedAs) + "': a field of it has another type");
+                };
                 for (auto [position, type] : llvm::enumerate(types))
                 {
                     auto typeParameter = "T" + std::to_string(position);
                     typeParameters += ", " + typeParameter;
-                    body += "if (__is_held<" + typeParameter + ">(i)) return " +
-                            (call.viewedAs ? "__held_vtable<" + typeParameter + ", V>(i);\n"
-                                           : call.readerName + "(__held_as<" + typeParameter + ">(i));\n");
+                    if (!heldBy.empty())
+                    {
+                        // (the object has the key and is none of the union's types that name it: which one it is can't be said)
+                        auto isOneWithKey = call.withKey.empty() || llvm::any_of(call.withKey, [&](mlir::Type member) {
+                            return isa<mlir_ts::InterfaceType>(member) && isSeenAsItIs(call.location, type, member, genContext); });
+                        auto isOfUnion = isa<mlir_ts::UnionType>(call.interfaceType);
+                        auto member = "M" + std::to_string(position);
+                        auto held = isOfUnion ? "__held_as<" + member + ">(i)" : std::string("i");
+                        auto test = (isOfUnion ? "__is_held<" + member + ">(i) && " : std::string()) + "__is_held<" + typeParameter + ">(" + held + ")";
+                        addTypeArgument(aliases[position], type);
+                        if (isOfUnion)
+                        {
+                            typeParameters += ", " + member;
+                            addTypeArgument(".HELD_M" + std::to_string(position), heldBy[position]);
+                        }
+
+                        if (!call.key)
+                        {
+                            body += "if (" + test + ") { " + viewOf(type, call.resultType == getBooleanType() ? std::string("true")
+                                        : "__held_vtable<" + typeParameter + ", V>(" + held + ")") + " }\n";
+                            continue;
+                        }
+
+                        std::string key;
+                        for (auto character : call.key.getValue())
+                        {
+                            key += character == '"' || character == '\\' ? std::string("\\") + character
+                                 : character == '\n'                     ? std::string("\\n")
+                                 : character == '\r'                     ? std::string("\\r")
+                                                                         : std::string(1, character);
+                        }
+
+                        body += "if (" + test + ") { if (\"" + key + "\" in __held_as<" + typeParameter + ">(" + held + ")) " +
+                                (isOneWithKey ? std::string("return true;")
+                                              : throwTypeErrorSource("the object has '" + key + "', but is none of the union's types that do")) + " }\n";
+                        continue;
+                    }
+
+                    body += "if (__is_held<" + typeParameter + ">(i)) { " +
+                            (call.viewedAs ? viewOf(type, "__held_vtable<" + typeParameter + ", V>(i)")
+                                           : "return " + call.readerName + "(__held_as<" + typeParameter + ">(i));") + " }\n";
                     addTypeArgument(aliases[position], type);
                 }
 
                 auto src = "function __" + name + "<" + typeParameters + ">(i: I): R {\n" + body +
-                           (call.viewedAs ? std::string("return __held_vtable<R>(i);")
+                           (call.key || call.resultType == getBooleanType() && call.viewedAs ? std::string("return false;")
+                            : call.viewedAs ? std::string("return __held_vtable<R>(i);")
                                           : throwTypeErrorSource("the type of the object in the interface value is not known: it was made in another module")) +
                            "\n}\n";
 
