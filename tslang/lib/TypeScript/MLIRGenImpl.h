@@ -5187,6 +5187,12 @@ class MLIRGenImpl
                 }
             }
         }
+        // (`{ n: b ? 1 : 0 }`, #2940)
+        else if (value == SyntaxKind::ConditionalExpression)
+        {
+            integerPlacesOf(value.as<ConditionalExpression>()->whenTrue, place, places, numbers);
+            integerPlacesOf(value.as<ConditionalExpression>()->whenFalse, place, places, numbers);
+        }
         else if (value == SyntaxKind::ArrayLiteralExpression)
         {
             for (auto element : value.as<ArrayLiteralExpression>()->elements)
@@ -7686,6 +7692,19 @@ class MLIRGenImpl
         return !changed ? type : members.size() == 1 ? members.front() : mth.getUnionTypeWithMerge(location, members);
     }
 
+    // what `expression` gives a place no type is written for - a field, an element: `{ n: b ? 1 : 0 }` is a number there,
+    // which another may be stored in, not `0 | 1` (#2940)
+    ValueOrLogicalResult widenChosenLiterals(mlir::Location location, Expression expression, mlir::Value value, const GenContext &genContext)
+    {
+        if (!value || !isa<mlir_ts::UnionType, mlir_ts::OptionalType>(value.getType()))
+        {
+            return value;
+        }
+
+        auto widened = widenLiterals(location, value.getType(), wideningLiteralsOf(expression));
+        return widened == value.getType() ? ValueOrLogicalResult(value) : cast(location, widened, value, genContext);
+    }
+
     static mlir::Type widenLiteral(mlir::Type type, unsigned kinds)
     {
         auto literalType = dyn_cast<mlir_ts::LiteralType>(type);
@@ -10145,7 +10164,7 @@ class MLIRGenImpl
             }
 
             // a number here and `c ? 1 : 0` there (a union of literals): a number, or an integer where both are (#2936)
-            if (auto numberType = mth.mergeNumbers(genContext.passResult->functionReturnType, type))
+            if (auto numberType = mth.mergeNumbers(location, genContext.passResult->functionReturnType, type))
             {
                 genContext.passResult->functionReturnType = numberType;
                 return mlir::success();
@@ -10509,7 +10528,7 @@ class MLIRGenImpl
     }
 
     // what follows a loop sees its condition false, unless a `break` leaves it
-    void narrowAfterBlock(ts::Block block, const GenContext &genContext);
+    void narrowAfter(Statement statement, const GenContext &genContext, llvm::StringSet<> declared = {});
 
     void narrowAfterLoop(Expression condition, Node initializer, Statement body, StringRef loopLabel, const GenContext &genContext);
 
@@ -27948,6 +27967,13 @@ class MLIRGenImpl
                 CAST(itemValue, location, castType, itemValue, genContext);
                 type = itemValue.getType();
             }
+            else if (!recevierContext.receiverElementType && !genContext.receiverType && !arrayInfo.isRestArguments)
+            {
+                auto widened = widenChosenLiterals(location, item, itemValue, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(widened)
+                itemValue = V(widened);
+                type = itemValue.getType();
+            }
 
             if (!itemValue.getDefiningOp<mlir_ts::ConstantOp>() || 
             // TODO: in case of [{ a: '', b: 0, c: '' }, { a: "", b: 3, c: 0 }]
@@ -30511,6 +30537,13 @@ class MLIRGenImpl
                     && (keepsLiteral || valueNode == SyntaxKind::AsExpression || valueNode == SyntaxKind::TypeAssertionExpression))
                 {
                     receiverElementType = literalType;
+                }
+
+                if (!receiverElementType && !oli.receiverType && !keepsLiteral)
+                {
+                    auto widened = widenChosenLiterals(location, propertyAssignment->initializer, itemValue, genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(widened)
+                    itemValue = V(widened);
                 }
 
                 if (mlir::failed(checkLiteralField(propertyAssignment->initializer, itemValue, receiverElementType)))

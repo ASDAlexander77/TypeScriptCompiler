@@ -108,4 +108,16 @@ function in_s9() {
 in_s9();
 check("s9", "0.1.2.|2.2.2.|...|");
 
+function in_nested_labels() {
+    function f() { let s = ""; a: for (let i = 0; i < 3; i++) { b: for (let j = 0; j < 3; j++) { c: { if (j == 1) break c; if (i == 1) continue a; if (i == 2) break a; s += i + "" + j; } s += "."; if (j == 1) break b; } s += "|"; } return s; } note(f());
+}
+in_nested_labels();
+check("nested_labels", "00..||");
+
+function in_label_try_finally() {
+    function f() { let s = ""; out: for (let i = 0; i < 3; i++) { try { switch (i) { case 0: continue out; case 1: while (true) { break out; } } } finally { s += "f" + i; } s += "x"; } return s; } note(f());
+}
+in_label_try_finally();
+check("label_try_finally", "f0f1|");
+
 print("done.");

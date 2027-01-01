@@ -1456,17 +1456,6 @@ namespace mlirgen
         return false;
     }
 
-    // a block that declares nothing, which is its statements
-    static bool isOnlyStatements(ts::Block block)
-    {
-        return llvm::none_of(block->statements, [](Statement statement) {
-            return statement == SyntaxKind::VariableStatement || statement == SyntaxKind::FunctionDeclaration
-                || statement == SyntaxKind::ClassDeclaration || statement == SyntaxKind::EnumDeclaration
-                || statement == SyntaxKind::InterfaceDeclaration || statement == SyntaxKind::TypeAliasDeclaration
-                || statement == SyntaxKind::ModuleDeclaration || statement == SyntaxKind::ImportEqualsDeclaration;
-        });
-    }
-
     mlir::LogicalResult MLIRGenImpl::mlirGen(Statement statementAST, const GenContext &genContext)
     {
         // what the compiler makes for this statement is reported where the statement is; a
@@ -1634,9 +1623,9 @@ namespace mlirgen
         else if (kind == SyntaxKind::TryStatement)
         {
             EXIT_IF_FAILED(mlirGen(statementAST.as<TryStatement>(), genContext))
-            if (!statementAST.as<TryStatement>()->catchClause && !statementAlwaysExits(statementAST))
+            if (!statementAlwaysExits(statementAST))
             {
-                narrowAfterBlock(statementAST.as<TryStatement>()->tryBlock, genContext);
+                narrowAfter(statementAST, genContext);
             }
 
             widenWrittenNames(loc(statementAST), {Node(statementAST)}, genContext);
@@ -1649,23 +1638,10 @@ namespace mlirgen
         }
         else if (kind == SyntaxKind::Block)
         {
-            // (what its statements narrow is narrowed after it: `{ if (typeof v != "string") return; } v.length`, #2938. In a
-            // scope that gives back what they hold: a program's top level has none. A loop's body is where its `break` and
-            // `continue` stop, so it stays a scope of its own)
-            if (genContext.ownedVars && !genContext.isLoop && isOnlyStatements(statementAST.as<ts::Block>()))
-            {
-                for (auto statement : statementAST.as<ts::Block>()->statements)
-                {
-                    EXIT_IF_FAILED(mlirGen(statement, genContext))
-                }
-
-                return mlir::success();
-            }
-
             EXIT_IF_FAILED(mlirGen(statementAST.as<ts::Block>(), genContext))
             if (!statementAlwaysExits(statementAST))
             {
-                narrowAfterBlock(statementAST.as<ts::Block>(), genContext);
+                narrowAfter(statementAST, genContext);
                 widenWrittenNames(loc(statementAST), {Node(statementAST)}, genContext);
             }
 
@@ -3987,35 +3963,55 @@ namespace mlirgen
         checkSafeCast(negated(condition), mlir::Value(), nullptr, genContext);
     }
 
-    // What follows a block that came to its end: each `if` in it that leaves it otherwise had a false condition (#2938).
-    // (the names the block writes are widened after this)
-    void MLIRGenImpl::narrowAfterBlock(ts::Block block, const GenContext &genContext)
+    // What follows a statement that came to its end: an `if` in it that leaves it otherwise had a false condition (#2937, #2938).
+    // (the names it writes are widened after this)
+    void MLIRGenImpl::narrowAfter(Statement statement, const GenContext &genContext, llvm::StringSet<> declared)
     {
-        llvm::StringSet<> declared;
-        for (auto statement : block->statements)
+        auto kind = (SyntaxKind)statement;
+        if (kind == SyntaxKind::IfStatement)
         {
-            if (statement == SyntaxKind::VariableStatement)
-            {
-                for (auto declaration : statement.as<VariableStatement>()->declarationList->declarations)
-                {
-                    collectNames(declaration->name, [&](StringRef name) { declared.insert(name); });
-                }
-            }
-        }
-
-        for (auto statement : block->statements)
-        {
-            if (statement != SyntaxKind::IfStatement)
-            {
-                continue;
-            }
-
             auto ifStatement = statement.as<IfStatement>();
             auto ofBlock = false;
             collectNames(ifStatement->expression, [&](StringRef name) { ofBlock |= declared.contains(name); });
             if (!ofBlock && !ifStatement->elseStatement && statementAlwaysExits(ifStatement->thenStatement))
             {
                 checkSafeCast(negated(ifStatement->expression), mlir::Value(), nullptr, genContext);
+            }
+        }
+        else if (kind == SyntaxKind::LabeledStatement)
+        {
+            // (`$fin...` is the compiler's: its `break`s are not written)
+            auto labelled = statement.as<LabeledStatement>();
+            auto name = MLIRHelper::getName(labelled->label);
+            if (!StringRef(name).starts_with("$fin") && !breaksOutOf(labelled->statement, name, false))
+            {
+                narrowAfter(labelled->statement, genContext, declared);
+            }
+        }
+        else if (kind == SyntaxKind::TryStatement)
+        {
+            if (!statement.as<TryStatement>()->catchClause)
+            {
+                narrowAfter(statement.as<TryStatement>()->tryBlock, genContext, declared);
+            }
+        }
+        else if (kind == SyntaxKind::Block)
+        {
+            auto block = statement.as<ts::Block>();
+            for (auto inner : block->statements)
+            {
+                if (inner == SyntaxKind::VariableStatement)
+                {
+                    for (auto declaration : inner.as<VariableStatement>()->declarationList->declarations)
+                    {
+                        collectNames(declaration->name, [&](StringRef name) { declared.insert(name); });
+                    }
+                }
+            }
+
+            for (auto inner : block->statements)
+            {
+                narrowAfter(inner, genContext, declared);
             }
         }
     }
@@ -5661,12 +5657,6 @@ namespace mlirgen
         auto ownLabel = label;
         // (not the label of the first loop in it, whose `break` of this one then left that loop alone, #2935)
         label = "";
-        // no `break` names it: the statement as it is, and what it narrows is narrowed after it (#2937)
-        if (kind != SyntaxKind::LabeledStatement && !breaksOutOf(labeledStatementAST->statement, ownLabel, false))
-        {
-            return mlirGen(labeledStatementAST->statement, genContext);
-        }
-
         auto labelOp = builder.create<mlir_ts::LabelOp>(location, builder.getStringAttr(ownLabel));
 
         // add merge block
@@ -5695,8 +5685,10 @@ namespace mlirgen
         labelledContext.ownedVars = ownedVars.get();
 
         // (what is narrowed in it is a value of its region)
-        SymbolTableScopeT varScope(symbolTable);
-        SafeTypesMapScopeT safeTypesMapScope(safeTypesMap);
+        std::optional<SymbolTableScopeT> varScope;
+        std::optional<SafeTypesMapScopeT> safeTypesMapScope;
+        varScope.emplace(symbolTable);
+        safeTypesMapScope.emplace(safeTypesMap);
 
         auto res = mlirGen(labeledStatementAST->statement, labelledContext);
         if (mlir::succeeded(res))
@@ -5705,6 +5697,12 @@ namespace mlirgen
         }
 
         builder.setInsertionPointAfter(labelOp);
+        safeTypesMapScope.reset();
+        varScope.reset();
+        if (mlir::succeeded(res) && !statementAlwaysExits(labeledStatementAST))
+        {
+            narrowAfter(labeledStatementAST, genContext);
+        }
 
         return res;
     }

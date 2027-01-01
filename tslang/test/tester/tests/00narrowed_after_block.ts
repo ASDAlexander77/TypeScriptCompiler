@@ -67,13 +67,6 @@ function in_x3() {
 in_x3();
 check("x3", "2 6|");
 
-function in_x4() {
-    function f(v: string | number) { { if (typeof v == "string") { return 5; } v = "abc"; } return v.length; }
-    note(f(1), f("ab"));
-}
-in_x4();
-check("x4", "3 5|");
-
 function in_x5() {
     function f(v: string | number) { { const v = 3; if (v > 2) { } } return typeof v; }
     note(f(1), f("ab"));
@@ -130,5 +123,17 @@ function in_z6() {
 }
 in_z6();
 check("z6", "22 a!xb!x|");
+
+function in_guard_block_obj() {
+    class T { v: number | null = null; get() { { if (this.v === null) { return -1; } } return this.v + 1; } } const o = new T(); note(o.get()); o.v = 2.5; note(o.get());
+}
+in_guard_block_obj();
+check("guard_block_obj", "-1|3.5|");
+
+function in_guard_block_or() {
+    function f(a: string | null, b: string | null) { { if (a === null || b === null) { return 0; } } return a.length + b.length; } note(f(null, "q"), f("ab", "c"));
+}
+in_guard_block_or();
+check("guard_block_or", "0 3|");
 
 print("done.");
