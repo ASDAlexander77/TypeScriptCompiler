@@ -2633,6 +2633,10 @@ namespace own_inference
                     subject.emplace(*this, letKeeps.getResult());
                 }
 
+                // (what a call hands back of what it was given, `const t = list.sort()`, kept: an object or an array is
+                // counted, as --own-fallback=count counts it, where neither a move nor a borrow is proven)
+                OverwriteReportScope counted(*this, isCall(read) && !resultBorrowsAll(read).empty() && !isHandle(result) &&
+                                                        mlir::isa<mlir_ts::ClassType, mlir_ts::ArrayType>(result.getType()));
                 reportPlaceBorrowEscapes(kept ? kept : letKept, name,
                                          generatorThis ? llvm::StringRef("the generator's 'this' (a generator method that "
                                                                          "keeps a generator of 'this' needs "

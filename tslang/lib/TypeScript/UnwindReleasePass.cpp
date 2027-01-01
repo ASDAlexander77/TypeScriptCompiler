@@ -821,14 +821,25 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
 
     // The release of `resource` every normal path out of `call` reaches, with nothing on the way
     // changing it - the first one found stands for them all - or none.
-    mlir::Operation *releaseAfter(mlir::Operation *call, mlir::Value resource)
+    // `starts`: the blocks the paths begin at, where not right after `call`.
+    mlir::Operation *releaseAfter(mlir::Operation *call, mlir::Value resource, llvm::ArrayRef<mlir::Block *> starts = {})
     {
         mlir::Operation *found = nullptr;
         auto *callBlock = call->getBlock();
         llvm::SmallPtrSet<mlir::Block *, 16> visited;
         auto callBlockReentered = false;
         llvm::SmallVector<mlir::Operation *> worklist;
-        if (auto invokeOp = mlir::dyn_cast<mlir_ts::InvokeOp>(call))
+        if (!starts.empty())
+        {
+            for (auto *start : starts)
+            {
+                if (visited.insert(start).second)
+                {
+                    worklist.push_back(&start->front());
+                }
+            }
+        }
+        else if (auto invokeOp = mlir::dyn_cast<mlir_ts::InvokeOp>(call))
         {
             worklist.push_back(&invokeOp.getNormalDest()->front());
         }
@@ -906,6 +917,12 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
                     continue;
                 }
 
+                // (a `throw` into a handler of this function: its own business too, heldAtThrow)
+                if (mlir::isa<mlir_ts::ThrowUnwindOp>(op))
+                {
+                    break;
+                }
+
                 // a way out with the resource not yet given back
                 if (op->getNumSuccessors() == 0)
                 {
@@ -934,6 +951,101 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
         }
 
         return found;
+    }
+
+    // rc: the count a `throw` takes for what it throws, right in front of it - what the frame holds of that is still owed
+    static mlir::Operation *countOfThrown(mlir::Operation *throwOp)
+    {
+        auto *before = throwOp->getPrevNode();
+        return before && mlir::isa<mlir_ts::RetainOp>(before) && throwOp->getNumOperands() > 0 &&
+                       before->getOperand(0) == throwOp->getOperand(0)
+                   ? before
+                   : nullptr;
+    }
+
+    // Is what is thrown `names`, or made of one of them with no value of its own in between (a cast of it)?
+    static bool throwsIt(mlir::Operation *throwOp, llvm::ArrayRef<mlir::Value> names)
+    {
+        if (countOfThrown(throwOp))
+        {
+            return false;
+        }
+
+        llvm::SmallVector<mlir::Value> worklist(throwOp->getOperands());
+        llvm::SmallPtrSet<mlir::Operation *, 8> seen;
+        while (!worklist.empty())
+        {
+            auto value = worklist.pop_back_val();
+            if (llvm::is_contained(names, value))
+            {
+                return true;
+            }
+
+            auto *op = value.getDefiningOp();
+            if (op && !op->hasAttr(OWNED_RESULT_ATTR_NAME) && !mlir::isa<mlir_ts::StringCopyOp>(op) && seen.insert(op).second)
+            {
+                worklist.append(op->operand_begin(), op->operand_end());
+            }
+        }
+
+        return false;
+    }
+
+    // The same for a `throw` into a handler of this function (`try { if (c) throw 1; } finally { .. }`): no normal path
+    // leads on from it, so what it holds is what was held at the branch that led to it, as the other ways on from there
+    // say by releasing it, and nothing between the branch and the `throw` touched.
+    mlir::Operation *heldAtThrow(mlir::Operation *throwOp, mlir::Value resource)
+    {
+        // (each step up walks the ways on from there again)
+        constexpr auto maxBranches = 8;
+        auto *definingOp = resource.getDefiningOp();
+        auto *from = throwOp;
+        auto *ownCount = countOfThrown(throwOp);
+        llvm::SmallPtrSet<mlir::Block *, 8> seen;
+        for (auto branches = 0; branches < maxBranches;)
+        {
+            auto *block = from->getBlock();
+            if (!seen.insert(block).second)
+            {
+                return nullptr;
+            }
+
+            for (auto *op = from; op; op = op->getPrevNode())
+            {
+                if (op == definingOp || (op != ownCount && touches(op, resource)))
+                {
+                    return nullptr;
+                }
+            }
+
+            auto *pred = block->getSinglePredecessor();
+            if (!pred || resource.getParentBlock() == block)
+            {
+                return nullptr;
+            }
+
+            from = pred->getTerminator();
+            if (mlir::isa<mlir_ts::InvokeOp>(from))
+            {
+                continue;
+            }
+
+            llvm::SmallVector<mlir::Block *> others;
+            llvm::copy_if(from->getSuccessors(), std::back_inserter(others), [&](mlir::Block *successor) { return successor != block; });
+            if (others.empty())
+            {
+                continue;
+            }
+
+            if (auto *release = releaseAfter(from, resource, others))
+            {
+                return release;
+            }
+
+            branches++;
+        }
+
+        return nullptr;
     }
 
     // ---- where a call is ----
@@ -1540,7 +1652,8 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
 
     static bool keepsCounted(mlir::Operation *op)
     {
-        return mlir::isa<mlir_ts::ArrayPushOp, mlir_ts::StoreOp, mlir_ts::CreateArrayOp>(op);
+        // (a `throw` into a handler of this function: the exception has a count of its own, the frame keeps its one)
+        return mlir::isa<mlir_ts::ArrayPushOp, mlir_ts::StoreOp, mlir_ts::CreateArrayOp, mlir_ts::ThrowUnwindOp>(op);
     }
 
     // is a retain of `value` for the use that follows it, and the retains beside it?
@@ -2009,7 +2122,8 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
     // further to unwind to, a throw - the frame's own release of the value is copied in front of
     // it, when:
     // - every way into the pad is an invoke the value is held across: every normal path out of it
-    //   releases the value, with nothing touching it on the way (releaseAfter);
+    //   releases the value, with nothing touching it on the way (releaseAfter), or a `throw` that holds it
+    //   (heldAtThrow);
     // - the handler's code is entered by that pad only, and ends only so: no catch that ends - the
     //   exception taken, the frame going on - and no return;
     // - nothing in it touches the value or a name of it (a slot it is stored in): no release,
@@ -2023,7 +2137,7 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
     struct PadCode
     {
         mlir::Block *pad;
-        // the ways in: invokes, and the ends of cleanups that unwind on to it
+        // the ways in: invokes and `throw`s, and the ends of cleanups that unwind on to it
         llvm::SmallVector<mlir::Operation *> invokes;
         llvm::SmallVector<mlir::Operation *> cleanupEnds;
         llvm::SetVector<mlir::Block *> blocks;
@@ -2050,6 +2164,10 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
                     code.invokes.push_back(terminator);
                 }
             }
+            else if (mlir::isa<mlir_ts::ThrowUnwindOp>(terminator))
+            {
+                code.invokes.push_back(terminator);
+            }
             else if (nested && mlir::isa<mlir_ts::EndCleanupOp>(terminator))
             {
                 if (!llvm::is_contained(code.cleanupEnds, terminator))
@@ -2072,13 +2190,15 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
                 continue;
             }
 
-            // (a catch that ends: the exception taken, the frame going on)
-            if (llvm::any_of(*block, [](mlir::Operation &op) { return mlir::isa<mlir_ts::EndCatchOp>(op); }))
+            // (a catch that ends: the exception taken, the frame going on. Not in a block that lets one go on: wasm ends the
+            // clause an exception leaves there)
+            auto *terminator = block->getTerminator();
+            if (!mlir::isa<mlir_ts::EndCleanupOp>(terminator) &&
+                llvm::any_of(*block, [](mlir::Operation &op) { return mlir::isa<mlir_ts::EndCatchOp>(op); }))
             {
                 code.closed = false;
             }
 
-            auto *terminator = block->getTerminator();
             if (terminator->getNumSuccessors() == 0)
             {
                 if (mlir::isa<mlir_ts::EndCleanupOp, mlir_ts::ThrowCallOp>(terminator))
@@ -2312,7 +2432,13 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
                     return false;
                 }
 
-                if (auto *after = releaseAfter(invoke, resource))
+                auto thrown = mlir::isa<mlir_ts::ThrowUnwindOp>(invoke);
+                if (thrown && throwsIt(invoke, names))
+                {
+                    return false;
+                }
+
+                if (auto *after = thrown ? heldAtThrow(invoke, resource) : releaseAfter(invoke, resource))
                 {
                     release = release ? release : after;
                     return true;
@@ -2521,6 +2647,13 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
                         sites.push_back(*site);
                     }
                 }
+                // a `throw` into a handler of this function that has nothing more to do with what is held there: given
+                // back in front of it. (The front end's own releases there are of the locals' slots, and of an
+                // exception that leaves the function)
+                else if (mlir::isa<mlir_ts::ThrowUnwindOp>(op))
+                {
+                    sites.push_back({&op, op.getSuccessor(0), 0});
+                }
             }
         }
 
@@ -2543,11 +2676,20 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
         // release is the giving-up half of an overwrite (isHandOver, a walk on through its block). Nothing is
         // changed until every plan is made
         llvm::DenseMap<mlir::Value, llvm::SmallVector<mlir::Value>> aliasesCache;
+        // (a slot made above for what is kept until it is taken, holdInSlot, gives back that alone: no name of another
+        // resource the same value is held by)
+        llvm::SmallVector<mlir::Operation *> intoHolders;
+        for (auto &entry : holders)
+        {
+            llvm::copy_if(entry.second.slot.getUsers(), std::back_inserter(intoHolders),
+                          [](mlir::Operation *user) { return mlir::isa<mlir_ts::StoreOp>(user); });
+        }
+
         auto namesOfResource = [&](mlir::Value resource) -> llvm::SmallVector<mlir::Value> & {
             auto found = aliasesCache.find(resource);
             if (found == aliasesCache.end())
             {
-                found = aliasesCache.try_emplace(resource, namesOf(resource)).first;
+                found = aliasesCache.try_emplace(resource, namesOf(resource, intoHolders)).first;
             }
 
             return found->second;
@@ -2586,6 +2728,7 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
         for (auto &site : sites)
         {
             Plan plan{site, {}};
+            auto thrown = mlir::isa<mlir_ts::ThrowUnwindOp>(site.call);
             for (auto resource : resources)
             {
                 auto *definingOp = resource.getDefiningOp();
@@ -2629,7 +2772,12 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
                     continue;
                 }
 
-                if (auto *release = releaseAfter(site.call, resource))
+                if (thrown && throwsIt(site.call, namesOfResource(resource)))
+                {
+                    continue;
+                }
+
+                if (auto *release = thrown ? heldAtThrow(site.call, resource) : releaseAfter(site.call, resource))
                 {
                     plan.releases.push_back(release);
                 }
@@ -2653,7 +2801,7 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
                 }
 
                 if (llvm::any_of(plan.releases, [&](mlir::Operation *release) { return resourceOf(release) == slot; }) ||
-                    llvm::is_contained(takers, site.call) ||
+                    llvm::is_contained(takers, site.call) || (thrown && throwsIt(site.call, namesOfKept(keptParam))) ||
                     llvm::any_of(takers,
                                  [&](mlir::Operation *taker) {
                                      return mayRunAfter(region, taker, site.call, madeAgainAt(slot));
@@ -2686,6 +2834,7 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
                            dominance.properlyDominates(user, site.call);
                 });
                 if (taken || !holder.kept.heldAt(dominance, site.call) ||
+                    (thrown && throwsIt(site.call, namesOfKept(holder.kept))) ||
                     (site.dest && llvm::any_of(namesOfKept(holder.kept), [&](mlir::Value name) {
                          return usedAgainFrom(site.dest, name);
                      })))
@@ -2752,7 +2901,15 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
 
         for (auto &plan : plans)
         {
-            if (plan.site.dest)
+            if (mlir::isa<mlir_ts::ThrowUnwindOp>(plan.site.call))
+            {
+                mlir::OpBuilder builder(plan.site.call);
+                for (auto *release : plan.releases)
+                {
+                    builder.clone(*release);
+                }
+            }
+            else if (plan.site.dest)
             {
                 chainPad(module, funcOp, state, plan.site, plan.releases);
             }

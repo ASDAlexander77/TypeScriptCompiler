@@ -3784,12 +3784,12 @@ namespace own_inference
                 assigned = assigned || isAssignmentOf(user, varOp);
             }
 
-            // --own-fallback=count: a `let` declared from a call's result that the callee lends (`let b = h.first()`,
+            // a `let` declared from a call's result that the callee lends (`let b = h.first()`,
             // used after `h` is given a new value) has no retain of its own - rc's is the callee's, which own's callee
             // does not make. It is taken here, right after the call, and the `let`'s own releases give it back, as
             // under rc.
             auto lentResult = false;
-            if (!retain && countsFallback && !assigned && !isCopyableValueAt(varOp, type) &&
+            if (!retain && !assigned && !isCopyableValueAt(varOp, type) &&
                 mlir::isa<mlir_ts::ClassType, mlir_ts::ArrayType>(type))
             {
                 auto initializer = declaredValueOf(varOp);
@@ -3811,7 +3811,7 @@ namespace own_inference
                             ->setAttr(OWN_LENT_COUNT_ATTR_NAME, builder.getUnitAttr());
                         fn.countedValues.insert(group.begin(), group.end());
                         fn.countedValues.insert(countedUnitOf(initializer));
-                        mlir::emitWarning(varOp->getLoc()) << TSLANG_CODE(20833) << "-mm=own counts this object here (--own-fallback=count): it is lent by the "
+                        mlir::emitWarning(varOp->getLoc()) << TSLANG_CODE(20833) << "-mm=own counts this object here" << fallbackTag() << ": it is lent by the "
                                           "call that returns it, and is still used after what lends it may be released "
                                           "or overwritten; a cycle through it is never freed";
                         lentResult = true;
@@ -4516,10 +4516,15 @@ namespace own_inference
             tries = true;
             auto entered = !block.hasNoPredecessors();
             auto onlyInvokes = entered;
+            auto thrownInto = false;
             for (auto *pred : block.getPredecessors())
             {
+                // (a `throw` in the `try` enters it as a call's exception does)
                 auto invokeOp = mlir::dyn_cast<mlir_ts::InvokeOp>(pred->getTerminator());
-                onlyInvokes = onlyInvokes && invokeOp && invokeOp.getUnwindDest() == &block && invokeOp.getNormalDest() != &block;
+                auto throws = mlir::isa<mlir_ts::ThrowUnwindOp>(pred->getTerminator());
+                thrownInto = thrownInto || throws;
+                onlyInvokes = onlyInvokes &&
+                              (throws || (invokeOp && invokeOp.getUnwindDest() == &block && invokeOp.getNormalDest() != &block));
             }
 
             // (a pad entered otherwise - a cleanup's end chained to it - is part of the handler that enters it)
@@ -4540,12 +4545,14 @@ namespace own_inference
                     continue;
                 }
 
+                auto *terminator = next->getTerminator();
+                // (a catch that ends: the exception taken, the function going on. Not in a block that lets one go on -
+                // wasm ends the clause an exception leaves there)
                 for (auto &op : *next)
                 {
-                    closed = closed && !mlir::isa<mlir_ts::EndCatchOp>(op);
+                    closed = closed && (!mlir::isa<mlir_ts::EndCatchOp>(op) || mlir::isa<mlir_ts::EndCleanupOp>(terminator));
                 }
 
-                auto *terminator = next->getTerminator();
                 if (terminator->getNumSuccessors() == 0)
                 {
                     cleanupExit = cleanupExit || mlir::isa<mlir_ts::EndCleanupOp>(terminator);
@@ -4574,7 +4581,8 @@ namespace own_inference
             }
             else
             {
-                refused = refused || cleanupExit;
+                // (a handler a `throw` enters that goes on, a `catch` that ends: its ways on give the count back)
+                refused = refused || (cleanupExit && !thrownInto);
             }
         }
 
@@ -4660,7 +4668,7 @@ namespace own_inference
         // - any other handler that unwinds out of the function by a cleanup's end: no hold (nothing gives it back
         //   there); its `throw`s and `return`s are given the release here.
         // A `throw` of the held value itself (it goes with the exception) is not held either: the error stays.
-        // (--own-fallback=count only: plain own's overwrite counts keep a function with a `try` refused, as they did)
+        // (plain own's overwrite counts keep a function with a `try` refused themselves: countableOverwrite)
         llvm::SmallVector<mlir::Operation *> exits;
         auto throwsIt = false;
         auto tries = false;
@@ -4675,8 +4683,7 @@ namespace own_inference
         llvm::DenseSet<mlir::Block *> passHandlers;
         auto refused = !unwindHandlersGiveBack(usersBlocks, passHandlers, tries);
         getFunction().walk([&](mlir::Operation *op) {
-            // (plain own's holds: at each `return` only, as they were)
-            if ((mlir::isa<mlir_ts::ReturnInternalOp>(op) || (countsFallback && mlir::isa<mlir_ts::ThrowCallOp>(op))) &&
+            if (mlir::isa<mlir_ts::ReturnInternalOp, mlir_ts::ThrowCallOp>(op) &&
                 !passHandlers.contains(op->getBlock()))
             {
                 exits.push_back(op);
@@ -4684,7 +4691,7 @@ namespace own_inference
 
             tries = tries || mlir::isa<mlir_ts::InvokeOp>(op);
         });
-        if (exits.empty() || throwsIt || (tries && (!countsFallback || refused)))
+        if (exits.empty() || throwsIt || (tries && refused))
         {
             return false;
         }
@@ -4700,7 +4707,6 @@ namespace own_inference
         // A call's result held (`let n15 = g2(.., HG.n); return n15`) keeps its `let`'s ops as rc's: it is not a place
         // read out of something that may free it under the `let` (mm_fuzz --own-fallback --deep 1440211r: not held, its
         // `let`'s retain went and the result returned with no count). Place reads only (`ts.Load`).
-        // (--own-fallback=count only: plain own's overwrite counts decide as they did)
         auto handsOnLet = false;
         llvm::SmallVector<mlir_ts::VariableOp> lets;
         llvm::SmallPtrSet<mlir::Operation *, 8> seenLets;
@@ -4712,7 +4718,7 @@ namespace own_inference
         };
         forEachUse(value, [&](mlir::Operation *user, mlir::Value used) {
             auto varOp = mlir::dyn_cast<mlir_ts::VariableOp>(user);
-            if (countsFallback && mlir::isa<mlir_ts::LoadOp>(read) && varOp && varOp.getInitializer() == used)
+            if (mlir::isa<mlir_ts::LoadOp>(read) && varOp && varOp.getInitializer() == used)
             {
                 addLet(varOp);
             }
