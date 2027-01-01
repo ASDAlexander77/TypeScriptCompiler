@@ -6008,32 +6008,116 @@ namespace mlirgen
         auto &parents = parentsInFile[sourceFile.operator->()];
         if (sourceFile && parents.empty())
         {
-            ts::visitWithParent(sourceFile, [&](Node node, Node parent) { parents[node.operator->()] = parent; });
+            auto &written = fieldsWrittenInFile[sourceFile.operator->()];
+            auto writes = [&](Node place) {
+                auto stripped = stripParentheses(place.as<Expression>());
+                if (stripped == SyntaxKind::PropertyAccessExpression)
+                {
+                    written.insert(MLIRHelper::getName(stripped.as<PropertyAccessExpression>()->name));
+                }
+            };
+            ts::visitWithParent(sourceFile, [&](Node node, Node parent) {
+                parents[node.operator->()] = parent;
+                if (node == SyntaxKind::BinaryExpression && ts::isAssignmentOperator(node.as<BinaryExpression>()->operatorToken))
+                {
+                    writes(node.as<BinaryExpression>()->left);
+                    // (`[o.a, o.b] = ...`, `({ a: o.a } = ...)`)
+                    auto left = stripParentheses(node.as<BinaryExpression>()->left);
+                    if (left == SyntaxKind::ArrayLiteralExpression || left == SyntaxKind::ObjectLiteralExpression)
+                    {
+                        ts::visitPreorder(left, [&](Node part) {
+                            if (part == SyntaxKind::PropertyAccessExpression)
+                            {
+                                writes(part);
+                            }
+
+                            return true;
+                        });
+                    }
+                }
+                else if (node == SyntaxKind::PrefixUnaryExpression
+                         && ((SyntaxKind)node.as<PrefixUnaryExpression>()->_operator == SyntaxKind::PlusPlusToken
+                             || (SyntaxKind)node.as<PrefixUnaryExpression>()->_operator == SyntaxKind::MinusMinusToken))
+                {
+                    writes(node.as<PrefixUnaryExpression>()->operand);
+                }
+                else if (node == SyntaxKind::PostfixUnaryExpression)
+                {
+                    writes(node.as<PostfixUnaryExpression>()->operand);
+                }
+                else if (node == SyntaxKind::DeleteExpression)
+                {
+                    writes(node.as<DeleteExpression>()->expression);
+                }
+            });
         }
         auto parentOf = [&](Node node) { return parents.lookup(node.operator->()); };
 
         SmallVector<mlir::Type> none;
-        if (!sourceFile || name != SyntaxKind::Identifier)
+        // (a name, or a field of one: `o.op`, `this.state.op`)
+        std::function<std::string(Node)> placeOf = [&](Node node) -> std::string {
+            auto stripped = stripParentheses(node.as<Expression>());
+            if (stripped == SyntaxKind::Identifier)
+            {
+                return MLIRHelper::getName(stripped.as<Identifier>());
+            }
+
+            if (stripped == SyntaxKind::ThisKeyword)
+            {
+                return THIS_NAME;
+            }
+
+            if (stripped != SyntaxKind::PropertyAccessExpression)
+            {
+                return std::string();
+            }
+
+            auto object = placeOf(stripped.as<PropertyAccessExpression>()->expression);
+            return object.empty() ? object : object + "." + MLIRHelper::getName(stripped.as<PropertyAccessExpression>()->name);
+        };
+        auto placeText = sourceFile ? placeOf(name) : std::string();
+        if (placeText.empty())
         {
             return none;
         }
 
-        auto text = MLIRHelper::getName(name.as<Identifier>());
-        auto isName = [&](Node node) {
-            auto stripped = stripParentheses(node.as<Expression>());
-            return stripped == SyntaxKind::Identifier && MLIRHelper::getName(stripped.as<Identifier>()) == text;
-        };
+        // the name it starts from, and its fields, which nothing in the file writes
+        SmallVector<StringRef> parts;
+        StringRef(placeText).split(parts, '.');
+        auto text = parts.front().str();
+        auto &written = fieldsWrittenInFile[sourceFile.operator->()];
+        if (llvm::any_of(llvm::drop_begin(parts), [&](StringRef field) { return written.contains(field); }))
+        {
+            return none;
+        }
+
+        auto isField = parts.size() > 1;
+        auto isName = [&](Node node) { return placeOf(node) == placeText; };
         auto literalOf = [&](Node node) -> mlir::Type {
             auto stripped = stripParentheses(node.as<Expression>());
+            if (stripped == SyntaxKind::NumericLiteral)
+            {
+                auto value = getNumericLiteralAttribute(stripped.as<NumericLiteral>());
+                auto type = mlir::cast<mlir::TypedAttr>(value).getType();
+                return mlir_ts::LiteralType::get(value, isa<mlir::FloatType>(type) ? mlir::Type(getNumberType()) : type);
+            }
+
             return stripped == SyntaxKind::StringLiteral || stripped == SyntaxKind::NoSubstitutionTemplateLiteral
                 ? mlir::Type(mlir_ts::LiteralType::get(
                       builder.getStringAttr(convertWideToUTF8(stripped.as<ts::LiteralLikeNode>()->text)), getStringType()))
                 : mlir::Type();
         };
 
-        // what a condition that holds says: `op === "a"`, `op === "a" || op === "b"`, either side of an `&&`
-        std::function<SmallVector<mlir::Type>(Node)> saidBy = [&](Node condition) -> SmallVector<mlir::Type> {
+        // what a condition that holds says: `op === "a"`, `op === "a" || op === "b"`, either side of an `&&`. And one that does
+        // not: `op !== "a" && op !== "b"`
+        std::function<SmallVector<mlir::Type>(Node, bool)> saidByTest = [&](Node condition, bool holds) -> SmallVector<mlir::Type> {
             auto test = stripParentheses(condition.as<Expression>());
+            if (test == SyntaxKind::PrefixUnaryExpression
+                && (SyntaxKind)test.as<PrefixUnaryExpression>()->_operator == SyntaxKind::ExclamationToken)
+            {
+                return saidByTest(test.as<PrefixUnaryExpression>()->operand, !holds);
+            }
+
             if (test != SyntaxKind::BinaryExpression)
             {
                 return {};
@@ -6041,16 +6125,16 @@ namespace mlirgen
 
             auto binary = test.as<BinaryExpression>();
             auto op = (SyntaxKind)binary->operatorToken;
-            if (op == SyntaxKind::AmpersandAmpersandToken)
+            if (op == (holds ? SyntaxKind::AmpersandAmpersandToken : SyntaxKind::BarBarToken))
             {
-                auto left = saidBy(binary->left);
-                return left.empty() ? saidBy(binary->right) : left;
+                auto left = saidByTest(binary->left, holds);
+                return left.empty() ? saidByTest(binary->right, holds) : left;
             }
 
-            if (op == SyntaxKind::BarBarToken)
+            if (op == (holds ? SyntaxKind::BarBarToken : SyntaxKind::AmpersandAmpersandToken))
             {
-                auto left = saidBy(binary->left);
-                auto right = saidBy(binary->right);
+                auto left = saidByTest(binary->left, holds);
+                auto right = saidByTest(binary->right, holds);
                 if (left.empty() || right.empty())
                 {
                     return {};
@@ -6060,7 +6144,8 @@ namespace mlirgen
                 return left;
             }
 
-            if (op != SyntaxKind::EqualsEqualsToken && op != SyntaxKind::EqualsEqualsEqualsToken)
+            if (holds ? op != SyntaxKind::EqualsEqualsToken && op != SyntaxKind::EqualsEqualsEqualsToken
+                      : op != SyntaxKind::ExclamationEqualsToken && op != SyntaxKind::ExclamationEqualsEqualsToken)
             {
                 return {};
             }
@@ -6069,8 +6154,30 @@ namespace mlirgen
             return literal ? SmallVector<mlir::Type>{literal} : SmallVector<mlir::Type>{};
         };
 
+        auto saidBy = [&](Node condition) { return saidByTest(condition, true); };
+
         SmallVector<mlir::Type> said;
         Node tested;
+        // `if (op !== "a" && op !== "b") return;` before the statement that reads it
+        auto saidBefore = [&](NodeArray<Statement> &statements, Node statement) {
+            for (auto before : statements)
+            {
+                if (Node(before) == statement)
+                {
+                    break;
+                }
+
+                if (before == SyntaxKind::IfStatement && !before.as<IfStatement>()->elseStatement
+                    && statementAlwaysExits(before.as<IfStatement>()->thenStatement))
+                {
+                    if (auto literals = saidByTest(before.as<IfStatement>()->expression, false); !literals.empty())
+                    {
+                        tested = before.as<IfStatement>()->expression;
+                        said = literals;
+                    }
+                }
+            }
+        };
         Node child = place ? place : name;
         for (Node node = parentOf(child); node && said.empty(); child = node, node = parentOf(node))
         {
@@ -6082,13 +6189,26 @@ namespace mlirgen
                     tested = node.as<IfStatement>()->expression;
                     said = saidBy(tested);
                 }
+                else if (child == node.as<IfStatement>()->elseStatement)
+                {
+                    tested = node.as<IfStatement>()->expression;
+                    said = saidByTest(tested, false);
+                }
 
+                break;
+            case SyntaxKind::Block:
+                saidBefore(node.as<ts::Block>()->statements, child);
                 break;
             case SyntaxKind::ConditionalExpression:
                 if (child == node.as<ConditionalExpression>()->whenTrue)
                 {
                     tested = node.as<ConditionalExpression>()->condition;
                     said = saidBy(tested);
+                }
+                else if (child == node.as<ConditionalExpression>()->whenFalse)
+                {
+                    tested = node.as<ConditionalExpression>()->condition;
+                    said = saidByTest(tested, false);
                 }
 
                 break;
@@ -6135,9 +6255,16 @@ namespace mlirgen
 
                 break;
             }
+            case SyntaxKind::ArrowFunction:
+                // (a name nothing assigns is what it was when the arrow was made; a field may have been changed by other code)
+                if (isField)
+                {
+                    return none;
+                }
+
+                break;
             case SyntaxKind::FunctionDeclaration:
             case SyntaxKind::FunctionExpression:
-            case SyntaxKind::ArrowFunction:
             case SyntaxKind::MethodDeclaration:
             case SyntaxKind::Constructor:
             case SyntaxKind::GetAccessor:
@@ -6174,6 +6301,73 @@ namespace mlirgen
         return said;
     }
 
+    // the string or number a value is, with null or undefined beside it; null where it is another
+    mlir::Type MLIRGenImpl::primitiveBesideNull(mlir::Type type)
+    {
+        if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(type))
+        {
+            type = optionalType.getElementType();
+        }
+
+        if (auto unionType = dyn_cast<mlir_ts::UnionType>(type))
+        {
+            mlir::Type only;
+            for (auto member : unionType.getTypes())
+            {
+                if (isa<mlir_ts::NullType, mlir_ts::UndefinedType>(member))
+                {
+                    continue;
+                }
+
+                if (only)
+                {
+                    return mlir::Type();
+                }
+
+                only = member;
+            }
+
+            type = only;
+        }
+
+        return isa_and_nonnull<mlir_ts::StringType, mlir_ts::NumberType, mlir::IntegerType>(type) ? type : mlir::Type();
+    }
+
+    // `if (op === "push") return op;` for a `"push" | "pop"`: what the tests around a name or a field say it is, where such a
+    // type is wanted (#3000, and of one that may be null or undefined, a field or a number: #3033)
+    ValueOrLogicalResult MLIRGenImpl::valueAsTested(mlir::Location location, Expression place, mlir::Value value, const GenContext &genContext)
+    {
+        auto wanted = genContext.receiverType ? mth.stripOptionalType(genContext.receiverType) : mlir::Type();
+        if (!wanted || !isa<mlir_ts::LiteralType, mlir_ts::UnionType>(wanted))
+        {
+            return V(value);
+        }
+
+        auto plain = primitiveBesideNull(value.getType());
+        if (!plain || (!isStringLiteralMismatch(plain, wanted) && !isPrimitiveToLiteralUnionMismatch(plain, wanted)))
+        {
+            return V(value);
+        }
+
+        auto literals = literalsTestedFor(place);
+        auto base = literals.empty() ? mlir::Type() : mlir::cast<mlir_ts::LiteralType>(literals.front()).getElementType();
+        if (!base || isa<mlir_ts::StringType>(base) != isa<mlir_ts::StringType>(plain)
+            || llvm::any_of(literals, [&](mlir::Type literal) { return mlir::cast<mlir_ts::LiteralType>(literal).getElementType() != base; }))
+        {
+            return V(value);
+        }
+
+        for (auto type : {plain, base})
+        {
+            if (value.getType() != type)
+            {
+                CAST(value, location, type, value, genContext);
+            }
+        }
+
+        return V(builder.create<mlir_ts::CastOp>(location, literals.size() == 1 ? literals.front() : getUnionType(literals), value));
+    }
+
     ts::ObjectLiteralExpression MLIRGenImpl::withTestedLiterals(ts::ObjectLiteralExpression objectLiteral, const GenContext &genContext)
     {
         auto receiver = genContext.receiverType ? mth.stripOptionalType(genContext.receiverType) : mlir::Type();
@@ -6201,7 +6395,9 @@ namespace mlirgen
                 literals = literalsTestedFor(value, objectLiteral);
             }
 
-            if (literals.empty() || !isa_and_nonnull<mlir_ts::StringType>(evaluate(value.as<Expression>(), genContext)))
+            auto isText = [](mlir::Type literal) { return isa<mlir_ts::StringType>(mlir::cast<mlir_ts::LiteralType>(literal).getElementType()); };
+            auto valueType = literals.empty() || !llvm::all_of(literals, isText) ? mlir::Type() : evaluate(value.as<Expression>(), genContext);
+            if (!valueType || !isa_and_nonnull<mlir_ts::StringType>(primitiveBesideNull(valueType)))
             {
                 properties.push_back(property);
                 continue;

@@ -296,6 +296,13 @@ namespace mlirgen
                 }
             }
 
+            // `visit(new Printer())` of a `visit<R>(v: Visitor<R>)`, `class Printer implements Visitor<string>`: R is what the class
+            // says. By its members it was `any` where the interface names a class declared further down (#3040)
+            if (auto implemented = implementedInterfaceOf(concreteType, tempInterface))
+            {
+                return tryInferInterface(location, templateType, implemented, results, genContext);
+            }
+
             return tryInferInterfaceFromObject(location, tempInterface, concreteType, results, genContext);
         }
 
@@ -346,6 +353,60 @@ namespace mlirgen
         }
 
         return false;
+    }
+
+    // the interface made of the same generic one as `wanted` that the class, or a base of it, says it implements; null for none
+    mlir::Type MLIRGenImpl::implementedInterfaceOf(mlir::Type type, mlir_ts::InterfaceType wanted)
+    {
+        auto classType = dyn_cast<mlir_ts::ClassType>(type);
+        auto genericName = wanted.getName().getValue().split('<').first;
+        std::function<mlir::Type(InterfaceInfo::TypePtr)> inInterface = [&](InterfaceInfo::TypePtr info) -> mlir::Type {
+            if (!info || !info->interfaceType)
+            {
+                return mlir::Type();
+            }
+
+            if (!info->typeParamsWithArgs.empty() && info->interfaceType.getName().getValue().split('<').first == genericName
+                && !mth.isGenericType(info->interfaceType))
+            {
+                return info->interfaceType;
+            }
+
+            for (auto &extended : info->extends)
+            {
+                if (auto found = inInterface(extended.second))
+                {
+                    return found;
+                }
+            }
+
+            return mlir::Type();
+        };
+        std::function<mlir::Type(ClassInfo::TypePtr)> inClass = [&](ClassInfo::TypePtr info) -> mlir::Type {
+            if (!info)
+            {
+                return mlir::Type();
+            }
+
+            for (auto &implement : info->implements)
+            {
+                if (auto found = inInterface(implement.interface))
+                {
+                    return found;
+                }
+            }
+
+            for (auto &base : info->baseClasses)
+            {
+                if (auto found = inClass(base))
+                {
+                    return found;
+                }
+            }
+
+            return mlir::Type();
+        };
+        return classType ? inClass(getClassInfoByFullName(classType.getName().getValue())) : mlir::Type();
     }
 
     // `Computed<T>` from an object literal (`{ read: () => s, write: (v: string) => ... }`): each member of
@@ -898,6 +959,23 @@ namespace mlirgen
             for (auto memberType : templateIntersectionType.getTypes())
             {
                 inferType(location, memberType, concreteType, results, genContext);
+            }
+
+            return;
+        }
+
+        // `(v) => p(v) ? o : new N<T>()` given as a `(v: T) => O<U>`: U is what each of the two classes says (#3037)
+        if (auto concreteUnion = dyn_cast<mlir_ts::UnionType>(concreteType);
+            concreteUnion && isa<mlir_ts::ClassType, mlir_ts::InterfaceType>(templateType)
+            && llvm::all_of(concreteUnion.getTypes(), llvm::IsaPred<mlir_ts::ClassType, mlir_ts::InterfaceType, mlir_ts::NullType,
+                                                                    mlir_ts::UndefinedType>))
+        {
+            for (auto member : concreteUnion.getTypes())
+            {
+                if (isa<mlir_ts::ClassType, mlir_ts::InterfaceType>(member))
+                {
+                    inferType(location, templateType, member, results, genContext);
+                }
             }
 
             return;

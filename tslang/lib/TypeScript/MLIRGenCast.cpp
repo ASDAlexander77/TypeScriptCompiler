@@ -6317,6 +6317,10 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
     // elements (see castConstArrayToArray), and so does a variable holding one.
     static bool adaptableSignature(mlir::ArrayRef<mlir::Type> srcInputs, mlir::TypeRange srcResults,
                                    mlir::ArrayRef<mlir::Type> destInputs, mlir::TypeRange destResults, bool &dropResult);
+    static bool adaptableToRestArray(mlir::ArrayRef<mlir::Type> srcInputs, mlir::TypeRange srcResults,
+                                     mlir::ArrayRef<mlir::Type> destInputs, mlir::TypeRange destResults,
+                                     mlir::Type restArray, bool &dropResult, size_t &fixedCount);
+    static mlir::Type restArrayOf(mlir_ts::FunctionType funcType);
 
     std::optional<ValueOrLogicalResult> MLIRGenImpl::castArrayElementwise(mlir::Location location, mlir_ts::ArrayType arrayType, mlir::Value value, mlir_ts::ArrayType srcArrayType, const GenContext &genContext)
     {
@@ -7723,6 +7727,21 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                         for (auto member : types)
                         {
                             auto dropResult = false;
+                            // (`(a, b) => ...` for a `(...args: V[]) => V`: each parameter is an element of the array, #3035)
+                            if (auto restArray = !isRest && isa<mlir_ts::FunctionType, mlir_ts::HybridFunctionType>(member)
+                                    ? restArrayOf(mth.GetFunctionType(member)) : mlir::Type())
+                            {
+                                size_t fixedCount;
+                                if (adaptableToRestArray(inputsOf(valueType), mth.GetFunctionType(valueType).getResults(), inputsOf(member),
+                                                         mth.GetFunctionType(member).getResults(), restArray, dropResult, fixedCount))
+                                {
+                                    CAST(value, location, member, value, genContext);
+                                    return V(builder.create<mlir_ts::CastOp>(location, type, value));
+                                }
+
+                                continue;
+                            }
+
                             if (isa<mlir_ts::FunctionType, mlir_ts::HybridFunctionType>(member) && mth.GetFunctionType(member).isVarArg() == isRest
                                 && (!isRest || inputsOf(valueType) == inputsOf(member))
                                 && adaptableSignature(inputsOf(valueType), mth.GetFunctionType(valueType).getResults(), inputsOf(member),
@@ -7819,8 +7838,10 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                             auto ambiguous = false;
                             for (auto subType : types)
                             {
+                                // (an object type by its fields: `{ op: l as "add" }` for a `{ op: "push" } | { op: "add" | "sub" }`, #3034)
                                 llvm::SmallVector<mlir_ts::FieldInfo> memberFields;
-                                if (!isa<mlir_ts::TupleType>(subType) || mlir::failed(mth.getFields(subType, memberFields)))
+                                auto shape = objectTypesAsTuples(subType);
+                                if (!isa<mlir_ts::TupleType>(shape) || mlir::failed(mth.getFields(shape, memberFields)))
                                 {
                                     continue;
                                 }
@@ -7876,7 +7897,8 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                             for (auto subType : types)
                             {
                                 llvm::SmallVector<mlir_ts::FieldInfo> memberFields;
-                                if (!isa<mlir_ts::TupleType>(subType) || mlir::failed(mth.getFields(subType, memberFields)))
+                                auto shape = objectTypesAsTuples(subType);
+                                if (!isa<mlir_ts::TupleType>(shape) || mlir::failed(mth.getFields(shape, memberFields)))
                                 {
                                     leftCount = -1;
                                     break;
@@ -8819,6 +8841,23 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             return true;
         }
 
+        // a class's instance, or another interface, where the type returns an interface (`function* fib()` given as a
+        // `() => Iterable<number>`, #3036): the adapter casts it as `const i: I = make()` is, which says what does not fit
+        // (and a class's where it returns a class: a subclass's instance is one of its base)
+        if (isa<mlir_ts::InterfaceType, mlir_ts::ClassType>(to) && isa<mlir_ts::ClassType, mlir_ts::InterfaceType>(from)
+            && !(isa<mlir_ts::ClassType>(to) && isa<mlir_ts::InterfaceType>(from)))
+        {
+            return true;
+        }
+
+        // (...and one of several, `(v) => p(v) ? this : new N<T>()` for a `(v: T) => O<T>`, #3037)
+        if (auto fromUnion = dyn_cast<mlir_ts::UnionType>(from); fromUnion && isa<mlir_ts::InterfaceType, mlir_ts::ClassType>(to)
+            && llvm::all_of(fromUnion.getTypes(), [&](mlir::Type member) {
+                   return member == to || (isa<mlir_ts::ClassType, mlir_ts::InterfaceType>(member) && resultWidensTo(member, to)); }))
+        {
+            return true;
+        }
+
         // `const build = () => ({ user: "d", hits: 1 })` given as a `() => S`: the object is what a `const s: S = build()` makes
         // of it (#2991)
         auto fieldsOf = [](mlir::Type type) {
@@ -8864,7 +8903,8 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         auto isMember = [&](mlir::Type type) {
             return llvm::is_contained(unionType.getTypes(), type)
                    // (`{ u: string; h: s32 } | null` for `S | null`, one of whose members it is)
-                   || (!fieldsOf(type).empty() && llvm::count_if(unionType.getTypes(), [&](mlir::Type member) {
+                   // (and a class's instance for `I | null`, #3036)
+                   || ((!fieldsOf(type).empty() || isa<mlir_ts::ClassType>(type)) && llvm::count_if(unionType.getTypes(), [&](mlir::Type member) {
                           return resultWidensTo(type, member); }) == 1)
                    || (isa<mlir::IntegerType, mlir::IndexType>(type)
                        && llvm::any_of(unionType.getTypes(), llvm::IsaPred<mlir_ts::NumberType>));

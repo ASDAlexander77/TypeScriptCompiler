@@ -1895,12 +1895,23 @@ namespace mlirgen
             return mlir::failure();
         }
 
-        // do not process specialized interface second time;
+        // do not process specialized interface second time; but one a member of which names a class declared further down
+        // (`interface V<R> { c(s: C): R }`, `class P implements V<number>`, `class C`) is made again once it is known: it stayed
+        // without that member (#3040)
         if (!declareInterface && interfaceDeclarationAST->typeParameters.size() > 0 &&
-            genContext.typeParamsWithArgs.size() > 0)
+            genContext.typeParamsWithArgs.size() > 0
+            && (newInterfacePtr->membersResolved || interfacesBeingMade.contains(newInterfacePtr.get())))
         {
             return mlir::success();
         }
+
+        auto isFirst = interfacesBeingMade.insert(newInterfacePtr.get()).second;
+        auto made = llvm::make_scope_exit([&]() {
+            if (isFirst)
+            {
+                interfacesBeingMade.erase(newInterfacePtr.get());
+            }
+        });
 
         auto location = loc(interfaceDeclarationAST);
 
