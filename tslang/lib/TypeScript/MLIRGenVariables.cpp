@@ -6041,6 +6041,17 @@ namespace mlirgen
         auto fullName = getFullNamespaceName(name).str() + typeArguments.str();
         if (!typeAliasesInProgress.insert(fullName).second)
         {
+            // `type Val = number | Val[] | ((...args: Val[]) => Val)`: a function is a reference, which can hold what it is part
+            // of. What it takes and gives is an `any` there, as the type would have to name itself (#3012)
+            for (auto index = (size_t)0; index < std::min(typeAliasesAroundFunction, typeAliasStack.size()); index++)
+            {
+                if (typeAliasStack[index].first == fullName)
+                {
+                    aliasNamedInFunction = true;
+                    return getAnyType();
+                }
+            }
+
             reportingCircularTypeAlias = true;
             emitError(location) << TSLANG_CODE(20762) << "type alias '" << name
                                 << "' circularly references itself; use an interface or a class for a recursive type";

@@ -172,6 +172,17 @@ LogicalResult RecursiveAliasType::setBody(::mlir::Type body)
             {
                 return alias;
             }
+
+            // (`type Val = number | ((args: Val[]) => Val)`, #3012)
+            auto funcType = dyn_cast<FunctionType>(member);
+            auto hybridType = dyn_cast<HybridFunctionType>(member);
+            if (auto alias = funcType     ? aliasOfFunction(funcType.getInputs(), funcType.getResults())
+                             : hybridType ? aliasOfFunction(hybridType.getInputs(), hybridType.getResults())
+                                          : elementType;
+                alias != elementType)
+            {
+                return alias;
+            }
         }
     }
     else if (auto alias = aliasOf(elementType))

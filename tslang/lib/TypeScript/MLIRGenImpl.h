@@ -40219,6 +40219,10 @@ class MLIRGenImpl
     llvm::StringSet<> typeAliasesInProgress;
     // those in the order they are expanded in, and the ones met as `J[]` inside themselves (recursiveAliasArrayElement)
     SmallVector<std::pair<std::string, TypeNode>> typeAliasStack;
+    // how many of them are around the function type being read
+    size_t typeAliasesAroundFunction = 0;
+    // whether one of them was named in it
+    bool aliasNamedInFunction = false;
     llvm::StringSet<> recursiveTypeAliases;
     // ...and as the values of a dictionary inside themselves (recursiveAliasDictionary)
     llvm::StringSet<> recursiveDictionaryAliases;

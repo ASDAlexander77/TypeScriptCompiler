@@ -2417,6 +2417,18 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             }, genContext);
         }
 
+        // one with a function (`number | string | ((args: Val[]) => Val)`), as an `any` holding it is
+        if (auto unionType = dyn_cast<mlir_ts::UnionType>(type); unionType && compileOptions.memoryModel != MemoryModelOwn
+            && llvm::any_of(unionType.getTypes(), [&](mlir::Type member) { return mth.isAnyFunctionType(member); }))
+        {
+            mlir::Type baseType;
+            if (mth.isUnionTypeNeedsTag(location, unionType, baseType))
+            {
+                CAST(value, location, getAnyType(), value, genContext);
+                return mlirGenInspectMarked(location, value, nested, genContext);
+            }
+        }
+
         // `number[] | null`, one pointer with no tag: "null", or the array (it was a cast that is not there)
         if (auto unionType = dyn_cast<mlir_ts::UnionType>(type))
         {
@@ -6271,6 +6283,12 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         };
 
         std::function<bool(mlir::Type)> isNumericSource = [&](mlir::Type type) {
+            // (`V[]` in `type V = number | V[]` is asked about itself without end)
+            if (auto selfArray = dyn_cast<mlir_ts::ArrayType>(type); selfArray && isa<mlir_ts::RecursiveAliasType>(selfArray.getStoredElement()))
+            {
+                return false;
+            }
+
             if (auto nestedArrayType = dyn_cast<mlir_ts::ArrayType>(type))
             {
                 return isNumericSource(nestedArrayType.getElementType());
@@ -7652,9 +7670,10 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
 
                     // a function given to a union with one it can be given as, through an adapter (`() => 3` for `string | (() =>
                     // string) | (() => number)`, whose functions are one, `() => string | number`)
-                    if (isa<mlir_ts::FunctionType, mlir_ts::HybridFunctionType, mlir_ts::BoundFunctionType>(valueType) && !mth.isGenericType(valueType)
-                        && !mth.GetFunctionType(valueType).isVarArg())
+                    if (isa<mlir_ts::FunctionType, mlir_ts::HybridFunctionType, mlir_ts::BoundFunctionType>(valueType) && !mth.isGenericType(valueType))
                     {
+                        // (`(...a: V[]) => 1` for a `(...args: V[]) => any`: the same parameters, the array is passed on)
+                        auto isRest = mth.GetFunctionType(valueType).isVarArg();
                         auto inputsOf = [&](mlir::Type type) {
                             mlir::ArrayRef<mlir::Type> inputs = mth.GetFunctionType(type).getInputs();
                             return isa<mlir_ts::BoundFunctionType>(type) && !inputs.empty() ? inputs.drop_front() : inputs;
@@ -7662,7 +7681,8 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                         for (auto member : types)
                         {
                             auto dropResult = false;
-                            if (isa<mlir_ts::FunctionType, mlir_ts::HybridFunctionType>(member) && !mth.GetFunctionType(member).isVarArg()
+                            if (isa<mlir_ts::FunctionType, mlir_ts::HybridFunctionType>(member) && mth.GetFunctionType(member).isVarArg() == isRest
+                                && (!isRest || inputsOf(valueType) == inputsOf(member))
                                 && adaptableSignature(inputsOf(valueType), mth.GetFunctionType(valueType).getResults(), inputsOf(member),
                                                       mth.GetFunctionType(member).getResults(), dropResult))
                             {
@@ -12862,7 +12882,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 memberValue = V(result);
             }
             // (an array and a dictionary as a plain cast to one reads the box: JSON.parse's hold boxes, #2107)
-            else if (isa<mlir_ts::InterfaceType, mlir_ts::ArrayType>(member) || isDictionaryClass(member))
+            else if (isa<mlir_ts::InterfaceType, mlir_ts::ArrayType>(member) || isDictionaryClass(member) || mth.isAnyFunctionType(member))
             {
                 auto result = cast(location, member, value, genContext);
                 EXIT_IF_FAILED_OR_NO_VALUE(result)
@@ -13076,7 +13096,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             {
                 // (told from the dictionary by nothing its tag says)
                 if (!isa<mlir_ts::NumberType, mlir_ts::StringType, mlir_ts::BooleanType, mlir_ts::NullType, mlir_ts::UndefinedType,
-                         mlir::IntegerType, mlir::FloatType>(member))
+                         mlir::IntegerType, mlir::FloatType>(member) && !mth.isAnyFunctionType(member))
                 {
                     return false;
                 }
@@ -13223,13 +13243,15 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             auto supported = isa<mlir_ts::NumberType, mlir_ts::BooleanType, mlir_ts::StringType, mlir_ts::BigIntType,
                                  mlir::IntegerType, mlir::FloatType, mlir_ts::ClassType, mlir_ts::NullType, mlir_ts::UndefinedType,
                                  mlir_ts::TupleType, mlir_ts::InterfaceType>(member)
+                             // (a function, the only one: `number | (() => void)`)
+                             || mth.isAnyFunctionType(member)
                              // (an array, the only one, and not of a type that holds itself: castAnyToRecursiveUnion)
                              || (isa<mlir_ts::ArrayType>(member) && !holdsRecursiveAlias(member));
             // (and an object type, object-literal references: its box says "object", or "tuple" for a literal boxed as
             // a value, both read by castAnyToObjectOfTuple)
             auto objectMember = dyn_cast<mlir_ts::ObjectType>(member);
             auto isObjectMember = objectMember && isa<mlir_ts::TupleType>(objectMember.getStorageType());
-            auto tag = isObjectMember ? std::string("object") : supported ? toh.typeOfAsString(member) : std::string();
+            auto tag = isObjectMember ? std::string("object") : supported ? mth.isAnyFunctionType(member) ? std::string("function") : toh.typeOfAsString(member) : std::string();
             if (tag.empty() || !tags.insert(tag).second)
             {
                 return false;

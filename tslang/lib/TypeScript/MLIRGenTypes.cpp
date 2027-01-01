@@ -4855,8 +4855,20 @@ namespace mlirgen
             }
         }
 
+        // `(args: Val[], env: Map<string, Val>) => Val` in `type Val = ...`: what is made of an alias that is not known yet is no
+        // type of its own, but an `any` too (a `Map<string, any>` is not the Map given, #3012)
+        auto typeInAlias = [&](TypeNode typeNode, const GenContext &typesGenContext) -> mlir::Type {
+            auto around = aliasNamedInFunction;
+            aliasNamedInFunction = false;
+            auto type = getType(typeNode, typesGenContext);
+            auto keepsIt = !typeNode || typeNode == SyntaxKind::FunctionType || typeNode == SyntaxKind::ArrayType || typeNode == SyntaxKind::TypeLiteral
+                           || typeNode == SyntaxKind::ParenthesizedType;
+            type = type && aliasNamedInFunction && !keepsIt ? mlir::Type(getAnyType()) : type;
+            aliasNamedInFunction = aliasNamedInFunction || around;
+            return type;
+        };
         auto buildFunctionType = [&](const GenContext &typesGenContext) -> mlir::Type {
-            auto resultType = getType(signature->type, typesGenContext);
+            auto resultType = typeInAlias(signature->type, typesGenContext);
             if (!resultType && !genContext.allowPartialResolve)
             {
                 return mlir::Type();
@@ -4867,7 +4879,7 @@ namespace mlirgen
             for (auto paramItem : signature->parameters)
             {
                 restTypeAsArray(paramItem);
-                auto type = getType(paramItem->type, typesGenContext);
+                auto type = typeInAlias(paramItem->type, typesGenContext);
                 if (!type)
                 {
                     return mlir::Type();
@@ -4920,6 +4932,11 @@ namespace mlirgen
 
     mlir::Type MLIRGenImpl::getFunctionType(SignatureDeclarationBase signature, const GenContext &genContext)
     {
+        // (an alias around it may name itself in it, expandTypeAlias)
+        auto aliasesAround = typeAliasesAroundFunction;
+        typeAliasesAroundFunction = typeAliasStack.size();
+        auto restoreAround = llvm::make_scope_exit([&]() { typeAliasesAroundFunction = aliasesAround; });
+
         auto signatureType = getSignature(signature, genContext, true);
         if (!signatureType)
         {
