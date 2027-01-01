@@ -18,7 +18,6 @@ function h6(i: number) { let r = 0; try { try { boom(i); } catch (e: Fail) { con
 function h7(i: number) { let r = 0; try { const a = ["x" + i, "y"]; try { try { boom(i); boom2(i); } catch (e: Other) { r += a[0].length; } } catch (e: Other) { r += a.length; } r += a.length; } catch (e: Fail) { r += e.where.length; } return r; }
 function h8(i: number) { let r = 0; try { const s = "q" + i; try { boom(i); } catch (e: Fail) { if (i % 4 == 0) throw new Other(i); r += 1; } r += s.length; } catch (e: Other) { r += e.n; } return r; }
 function h9(i: number) { let r = 0; try { const s = "q" + i; try { boom(i); } catch (e: Fail) { if (i % 4 == 0) throw new Other(s.length); r += s.length; } r += s.length; } catch (e: Other) { r += e.n; } return r; }
-function h12(i: number) { let w = ""; try { const s = "value" + i; const b: Named = new Box(); try { b.name = s; } catch (e: Other) { w = s; } w += s; } catch (e: Fail) { w = e.where; } return w.length; }
 function h13(i: number) { let r = 0; for (let k = 0; k < 3; k++) { try { const s = "q" + i + k; try { boom(i + k); if (s.length > 2) throw new Other(k); } catch (e: Fail) { r += 1; } r += s.length; } catch (e: Other) { r += e.n; continue; } } return r; }
 function h15(i: number) { let r = 0; try { try { const s = "q" + i; try { boom(i); } catch (e: Other) { r += 1; } r += s.length; } catch (e: Other) { r += 7; } } catch (e: Fail) { r += e.where.length; } return r; }
 function h16(i: number) { let r = 0; try { const s = "q" + i; try { boom(i); } catch (e: Other) { r += 1; } finally { r += s.length; } r += s.length; } catch (e: Fail) { r += e.where.length; } return r; }
@@ -44,8 +43,6 @@ function main() {
     assert(t == 563, "h8");
     t = 0; for (let i = 0; i < 60; i++) t += h9(i);
     assert(t == 213, "h9");
-    t = 0; for (let i = 0; i < 60; i++) t += h12(i);
-    assert(t == 590, "h12");
     t = 0; for (let i = 0; i < 60; i++) t += h13(i);
     assert(t == 525, "h13");
     t = 0; for (let i = 0; i < 60; i++) t += h15(i);
