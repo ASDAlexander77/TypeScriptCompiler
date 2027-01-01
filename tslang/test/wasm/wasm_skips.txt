@@ -1,5 +1,5 @@
 # Tests run_tests.mjs does not run for wasm: `<file> [<triple or model>,...] # <reason>`, every leg
-# when none is given.
+# when none is given. `<triple>@<platform>`: only where the tests run on that system (Node's process.platform).
 
 # cannot work on wasm
 internals.ts                    # inline_asm with x86 instructions
@@ -38,6 +38,9 @@ process.ts emscripten           # (default library) process.chdir and the rest c
 parse_args.ts emscripten,emscripten-pthread # (default library) process.argv there has no program name, as for process.ts
 path.ts emscripten              # (default library) path.resolve asks for the current directory, which a standalone program has none of
 path_cases.ts emscripten        # (default library) as path.ts
+path.ts emscripten-pthread@win32 # (default library) -sNODERAWFS gives a program, whose platform is "linux", Windows's paths (#2987)
+os_temp.ts emscripten-pthread@win32 # (default library) as path.ts
+fs_open.ts emscripten-pthread@win32 # (default library) Node on Windows cannot shorten a file opened with "a" or "a+": EPERM (#2987)
 fs.ts emscripten-pthread        # (default library) fails linked by em++ with or without -pthread (-sNODERAWFS): an exception escapes, not a thread matter
 process.ts emscripten-pthread   # (default library) fails linked by em++ with or without -pthread: argv has no program name (an assertion), not a thread matter
 00stack_test.ts emscripten-pthread # prints 2,000,000 lines, each handed from main's thread to Node's (PROXY_TO_PTHREAD): passes in ~95 s, past the timeout
