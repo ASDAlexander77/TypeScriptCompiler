@@ -7119,7 +7119,12 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 auto *given = fieldOf(valueFields, field.id);
                 return given ? isGiven(given->type, field.type) : isa<mlir_ts::OptionalType>(field.type);
             });
-            if (isLiteral || isMember)
+            // (`{ kind: "x", x: 1, y: 1 }` is no `{ kind: "y"; y: number }`: its tag says so, and `y` is an unknown field)
+            auto isOfOtherTag = llvm::any_of(fields, [&](auto &field) {
+                auto *given = fieldOf(valueFields, field.id);
+                return given && isa<mlir_ts::LiteralType>(field.type) && isa<mlir_ts::LiteralType>(given->type) && given->type != field.type;
+            });
+            if (isLiteral ? !isOfOtherTag : isMember)
             {
                 for (auto &field : fields)
                 {
