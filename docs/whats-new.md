@@ -10,6 +10,22 @@
   compile (#2990, #2993, #2994).
 - A method with type parameters of its own can be abstract, and can be called through a base class or a generic interface: `abstract map<U>(f: (v: T) => U): Opt<U>`. The
   object's own class answers; the base class's method was called (#3004, #3022).
+- Classes and interfaces declared in a function too (#3029).
+- `a.list.push(TABLE[i])` of a list that is a field, with `const TABLE = [2.0, 0.5]` of the module, compiles again; the compiler crashed since alpha176 (#3030).
+- An object made of whole numbers and given as an interface by a function that returns it (`const get = () => shared; const s: S = get();`), or in a list or an object that holds it, stays the one object; what was written through the interface was lost (#3023).
+- `[1, 2] as const` is a list of `1 | 2`, as `["a", "b"] as const` is one of `"a" | "b"` (#3026).
+- Functions that each declare a class or an interface of the same name can each have generic methods in it (#3031).
+- A union of literals fits a constraint that each of them fits, `groupBy(shapes, (s) => s.kind)` of `K extends string | number` (#3032).
+- A variable or a field that may be missing is, after `t === "(" || t === ")"`, one of those literals (#3033).
+- An object is given to a union by what its literal fields can be: `{ op: word as "add" }` to `{ op: "push"; value: number } | { op: "add" | "sub" }` (#3034).
+- A function of fixed parameters can be given to a union with a function of a rest parameter, `type Value = number | ((...a: Value[]) => Value)` (#3035).
+- A function that returns a class's instance can be given where one returning an interface or a base class is wanted, `function* fib()` as a `() => Iterable<number>`; one returning either of two classes too, and `c ? shape : new Circle()` is of the base class (#3036, #3037).
+- A class may override a generic method with one of fewer parameters (#3038).
+- A call of an overloaded function gives what its signature says where the signature has type parameters or literal parameter types (`pipe(x, f, g)`, `make("a").href`), and `c ? { href } : { type }` can be given to a union of two interfaces (#3039).
+- A generic interface whose methods take classes declared further down has those methods (a visitor), and what a class implements says what a type parameter is (#3040).
+- `q[k] ??= isList ? [] : {}` of an `any` keeps the list (#3041).
+- `-mm=rc`: an object made in a branch and seen there as its base class, `a ?? (new Derived() as Base)`, is no longer freed at the end of the branch (#3044).
+- A generator of a declared type, declared in a function, can use the function's variables; the program crashed (#3028).
 - A type parameter is found through the interface a generic class implements, `comp(new Ob(20))` of `comp<A>(a: R<A>)` (#3005). `const o: Opt<number> = new Some(2)` is
   made for a `number`; it was made for an integer and gave wrong values (#3021).
 - A callback given before the value that says its type, `fold((a, x) => a + x, 0)`, is typed by it, and so is one that is the default of a parameter,

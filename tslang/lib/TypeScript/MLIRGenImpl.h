@@ -169,6 +169,13 @@ enum class TestedAs { Any, Nullish };
 /// This will emit operations that are specific to the TypeScript language, preserving
 /// the semantics of the language and (hopefully) allow to perform accurate
 /// analysis and transformation based on these high level semantics.
+
+// the function an overload signature with type parameters is asked as (declareGenericOverloads)
+inline std::string genericOverloadName(llvm::StringRef name, size_t index)
+{
+    return (".overload." + name + "." + llvm::Twine(index)).str();
+}
+
 class MLIRGenImpl
 {
   public:
@@ -8282,11 +8289,15 @@ class MLIRGenImpl
     // (#3000). None when no test around it says so, or the name
     // is assigned in the file. `place`: the expression the name is in, of a name that knows no parent
     SmallVector<mlir::Type> literalsTestedFor(Node name, Node place = Node());
+    static mlir::Type primitiveBesideNull(mlir::Type type);
+    ValueOrLogicalResult valueAsTested(mlir::Location location, Expression place, mlir::Value value, const GenContext &genContext);
     // `{ op, value }` there, for a union of which `op` tells the members: each such name as the literals it is one of
     ts::ObjectLiteralExpression withTestedLiterals(ts::ObjectLiteralExpression objectLiteral, const GenContext &genContext);
     llvm::DenseMap<const void *, Node> literalsWithTested;
     // what each node of a file is in, by the file (literalsTestedFor)
     llvm::DenseMap<const void *, llvm::DenseMap<const void *, Node>> parentsInFile;
+    // ...and the names of the fields it writes
+    llvm::DenseMap<const void *, llvm::StringSet<>> fieldsWrittenInFile;
 
     bool isStringLiteralMismatch(mlir::Type valueType, mlir::Type destType)
     {
@@ -9432,6 +9443,22 @@ class MLIRGenImpl
             if (getExportModifier(functionLikeDeclarationBaseAST))
             {
                 addGenericFunctionDeclarationToExport(lookupGenericFunctionMap(name));
+            }
+
+            // (an arrow first made where its parameter's type was a type parameter still, `(x) => x + 1` of an `f: (a: A) => B`,
+            // has no type of its own yet: given as an `any` later it was taken as one with no parameters, and never made, #3039)
+            auto registered = lookupGenericFunctionMap(name);
+            if (!ignoreFunctionArgsDetection && !registered->funcType)
+            {
+                auto [result, funcOp] =
+                    getFuncArgTypesOfGenericMethod(functionLikeDeclarationBaseAST, registered->typeParams, false, genContext);
+                if (mlir::failed(result))
+                {
+                    return {mlir::failure(), name};
+                }
+
+                registered->funcOp = funcOp;
+                registered->funcType = funcOp->getFuncType();
             }
 
             return {mlir::success(), name};
@@ -15160,6 +15187,15 @@ class MLIRGenImpl
     {
         GenContext rightGenContext(genContext);
         auto right = stripParentheses(rightExpression);
+        // (`q[k] ??= isList ? [] : {}` of an `any`: each of the two, as in `q[k] = isList ? [] : {}`, #3041)
+        if (right == SyntaxKind::ConditionalExpression && isa<mlir_ts::AnyType>(getNonNullishType(leftType))
+            && yieldsExpression(right, [](Expression yielded) {
+                   return yielded == SyntaxKind::ObjectLiteralExpression && yielded.as<ObjectLiteralExpression>()->properties.empty(); }))
+        {
+            rightGenContext.receiverType = getNonNullishType(leftType);
+            return rightGenContext;
+        }
+
         if (right == SyntaxKind::ArrayLiteralExpression || right == SyntaxKind::ObjectLiteralExpression)
         {
             auto type = getNonNullishType(leftType);
@@ -22401,6 +22437,7 @@ class MLIRGenImpl
     ValueOrLogicalResult mlirGen(QualifiedName qualifiedName, const GenContext &genContext);
 
     ValueOrLogicalResult mlirGen(PropertyAccessExpression propertyAccessExpression, const GenContext &genContext);
+    ValueOrLogicalResult mlirGenPropertyRead(PropertyAccessExpression propertyAccessExpression, const GenContext &genContext);
 
     ValueOrLogicalResult mlirGenAssignedPropertyAccess(PropertyAccessExpression propertyAccessExpression, const GenContext &genContext);
     ValueOrLogicalResult mlirGenUnnarrowedElementAccess(ElementAccessExpression elementAccessExpression, const GenContext &genContext);
@@ -23754,6 +23791,9 @@ class MLIRGenImpl
 
     std::optional<ValueOrLogicalResult> mlirGenFunctionCallApply(CallExpression callExpression, const GenContext &genContext);
     bool declaresThisParameter(Expression callee, Node from);
+    mlir::Type implementedInterfaceOf(mlir::Type type, mlir_ts::InterfaceType wanted);
+    // the interfaces whose members are being made: one that names itself is not made again in the middle
+    llvm::DenseSet<const InterfaceInfo *> interfacesBeingMade;
     mlir::Type overloadReturnTypeOfCall(CallExpression callExpression, const GenContext &genContext);
 
     // the overload signatures of each top-level function of a source file (`function f(x: string): string;`
@@ -36378,6 +36418,24 @@ class MLIRGenImpl
             if (arg && isa<mlir_ts::NamedGenericType>(arg))
             {
                 genContext.typeAliasMap.erase(typeParam->getName());
+            }
+        }
+    }
+
+    // The type parameters of a class's own methods are theirs too: `m<U>` of a class a function declares, made while the
+    // prototype of `g<U>` was, was taken for an instance given g's U, and no generic `m` was there to call (#3029)
+    void shadowMethodTypeParameters(ClassDeclaration classDeclaration, GenContext &genContext)
+    {
+        for (auto member : classDeclaration->members)
+        {
+            if (member == SyntaxKind::MethodDeclaration)
+            {
+                for (auto typeParameter : member.as<MethodDeclaration>()->typeParameters)
+                {
+                    auto name = MLIRHelper::getName(typeParameter->name);
+                    genContext.typeParamsWithArgs.erase(name);
+                    genContext.typeAliasMap.erase(name);
+                }
             }
         }
     }

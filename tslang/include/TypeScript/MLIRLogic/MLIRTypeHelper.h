@@ -811,9 +811,10 @@ class MLIRTypeHelper
     }
 
     // TODO: can be static;
+    // (none of a type not known yet: a variable declared further down, #3030)
     mlir::Type stripOptionalType(mlir::Type type)
     {
-        if (auto optType = dyn_cast<mlir_ts::OptionalType>(type))
+        if (auto optType = dyn_cast_or_null<mlir_ts::OptionalType>(type))
         {
             return optType.getElementType();
         }
@@ -4378,6 +4379,9 @@ class MLIRTypeHelper
             return isTrue(extendsType(location, member, extendType, typeParamsWithArgs)); });
     }
 
+    // how many unions extendsType is asking member by member
+    unsigned unionMembersInTest = 0;
+
     ExtendsResult extendsType(mlir::Location location, mlir::Type srcType, mlir::Type extendType, llvm::StringMap<std::pair<ts::TypeParameterDOM::TypePtr,mlir::Type>> &typeParamsWithArgs, bool useTupleWhenMergeTypes = false)
     {
         LLVM_DEBUG(llvm::dbgs() << "\n!! is extending type: [ " << srcType << " ] extend type: [ " << extendType
@@ -4471,6 +4475,26 @@ class MLIRTypeHelper
         {
             return ExtendsResult::False;
         }        
+
+        // a union extends what each of its members does (`1 | 2` of a `K extends string | number`, #3032). Not where types are
+        // inferred from it: each member would be asked in turn
+        // (types that name themselves, `V = number | ((...a: V[]) => V)`, ask for themselves again: no deeper than a few)
+        if (auto srcUnionType = dyn_cast<mlir_ts::UnionType>(srcType); srcUnionType && unionMembersInTest < 4)
+        {
+            SmallVector<mlir_ts::InferType> inferTypes;
+            getAllInferTypes(extendType, inferTypes);
+            if (inferTypes.empty())
+            {
+                unionMembersInTest++;
+                auto allExtend = llvm::all_of(srcUnionType.getTypes(), [&](mlir::Type member) {
+                    return extendsType(location, member, extendType, typeParamsWithArgs) == ExtendsResult::True; });
+                unionMembersInTest--;
+                if (allExtend)
+                {
+                    return ExtendsResult::True;
+                }
+            }
+        }
 
         if (auto unionType = dyn_cast<mlir_ts::UnionType>(extendType))
         {
@@ -4582,6 +4606,13 @@ class MLIRTypeHelper
             if (auto litExt = dyn_cast<mlir_ts::LiteralType>(extendType))
             {
                 return ExtendsResult::False;
+            }
+
+            // (`1` is held as an integer: a number all the same, #3032)
+            if (isa<mlir_ts::NumberType>(extendType) && isa<mlir::IntegerType, mlir::FloatType>(literalType.getElementType())
+                && !literalType.getElementType().isInteger(1))
+            {
+                return ExtendsResult::True;
             }
 
             return extendsType(location, literalType.getElementType(), extendType, typeParamsWithArgs);
@@ -5053,14 +5084,32 @@ class MLIRTypeHelper
         return mlir::success();
     }
 
+    // whether the two are records whose fields have other names (`{ type: string }` and `{ href: string }`)
+    static bool areOfOtherFields(mlir::Type type1, mlir::Type type2)
+    {
+        auto fieldsOf = [](mlir::Type type) {
+            auto tupleType = dyn_cast<mlir_ts::TupleType>(type);
+            auto constTupleType = dyn_cast<mlir_ts::ConstTupleType>(type);
+            return tupleType ? tupleType.getFields() : constTupleType ? constTupleType.getFields() : mlir::ArrayRef<mlir_ts::FieldInfo>();
+        };
+
+        return llvm::any_of(llvm::zip(fieldsOf(type1), fieldsOf(type2)), [](auto pair) {
+            auto left = dyn_cast_or_null<mlir::StringAttr>(std::get<0>(pair).id);
+            auto right = dyn_cast_or_null<mlir::StringAttr>(std::get<1>(pair).id);
+            return left && right && left != right;
+        });
+    }
+
     mlir::Type getUnionType(mlir::Location location, mlir::Type type1, mlir::Type type2, bool mergeLiterals = true, bool mergeTypes = true)
     {
-        if (canCastFromTo(location, type1, type2))
+        // (one record can be cast to another of as many fields alike, whatever their names are: both are kept)
+        auto keepsBoth = areOfOtherFields(type1, type2);
+        if (!keepsBoth && canCastFromTo(location, type1, type2))
         {
             return type2;
         }
 
-        if (canCastFromTo(location, type2, type1))
+        if (!keepsBoth && canCastFromTo(location, type2, type1))
         {
             return type1;
         }
@@ -5945,13 +5994,15 @@ class MLIRTypeHelper
             return resIndexType;
         }
 
-        if (canCastFromTo(location, currentType, existType))
+        // (one record can be cast to another of as many fields alike, whatever their names are: both are kept)
+        auto keepsBoth = areOfOtherFields(existType, currentType);
+        if (!keepsBoth && canCastFromTo(location, currentType, existType))
         {
             merged = true;
             return existType;
         }
 
-        if (canCastFromTo(location, existType, currentType))
+        if (!keepsBoth && canCastFromTo(location, existType, currentType))
         {
             merged = true;
             return currentType;

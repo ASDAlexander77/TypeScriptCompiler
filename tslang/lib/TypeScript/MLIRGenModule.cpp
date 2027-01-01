@@ -753,7 +753,8 @@ namespace mlirgen
         };
         std::vector<Declared> classes;
         std::vector<InterfaceDeclaration> interfaces;
-        llvm::StringMap<unsigned> named;
+        using NodePtr = decltype(Node().operator->());
+        llvm::StringMap<SmallVector<NodePtr>> named;
         FilterVisitorAST<ClassDeclaration> classesVisitor(SyntaxKind::ClassDeclaration, [&](auto node) {
             if (node->name)
             {
@@ -763,12 +764,12 @@ namespace mlirgen
                     declared.typeParameters.push_back(MLIRHelper::getName(typeParameter->name));
                 }
 
-                named[MLIRHelper::getName(node->name)]++;
+                named[MLIRHelper::getName(node->name)].push_back(Node(node).operator->());
                 classes.push_back(declared);
             }
         });
         FilterVisitorAST<InterfaceDeclaration> interfacesVisitor(SyntaxKind::InterfaceDeclaration, [&](auto node) {
-            named[MLIRHelper::getName(node->name)]++;
+            named[MLIRHelper::getName(node->name)].push_back(Node(node).operator->());
             interfaces.push_back(node);
         });
         classesVisitor.visit(sourceFile);
@@ -778,6 +779,71 @@ namespace mlirgen
         {
             return;
         }
+
+        // the block each class, interface and block is in: two functions may each declare a class of one name (#3031)
+        llvm::DenseMap<NodePtr, NodePtr> scopeOf;
+        if (llvm::any_of(named, [](auto &entry) { return entry.getValue().size() > 1; }))
+        {
+            auto isScope = [](Node node) {
+                return node == SyntaxKind::SourceFile || node == SyntaxKind::Block || node == SyntaxKind::ModuleBlock;
+            };
+            visitPreorder(sourceFile, [&](Node scope) {
+                if (isScope(scope))
+                {
+                    // (the blocks inside it come later and take what is in them)
+                    visitPreorder(scope, [&](Node inner) {
+                        if (inner.operator->() != scope.operator->()
+                            && (isScope(inner) || inner == SyntaxKind::ClassDeclaration || inner == SyntaxKind::InterfaceDeclaration))
+                        {
+                            scopeOf[inner.operator->()] = scope.operator->();
+                        }
+
+                        return true;
+                    });
+                }
+
+                return true;
+            });
+        }
+
+        // the class or interface the name is where `from` is declared; null for none, or one declared in several parts
+        auto resolve = [&](StringRef name, Node from) -> NodePtr {
+            auto found = named.find(name);
+            if (found == named.end())
+            {
+                return {};
+            }
+
+            auto &declarations = found->getValue();
+            if (declarations.size() == 1)
+            {
+                return declarations.front();
+            }
+
+            for (auto scope = scopeOf.lookup(from.operator->()); scope; scope = scopeOf.lookup(scope))
+            {
+                NodePtr inScope{};
+                for (auto declaration : declarations)
+                {
+                    if (scopeOf.lookup(declaration) == scope)
+                    {
+                        if (inScope)
+                        {
+                            return {};
+                        }
+
+                        inScope = declaration;
+                    }
+                }
+
+                if (inScope)
+                {
+                    return inScope;
+                }
+            }
+
+            return {};
+        };
 
         // `text`, a function, placed where the method is
         auto functionFrom = [&](const std::string &text, auto method) {
@@ -818,14 +884,17 @@ namespace mlirgen
             bool exact;
             MethodDeclaration method;
         };
-        std::function<bool(StringRef, ArrayRef<std::string>, bool, StringRef, std::vector<Target> &, unsigned)> findTargets =
-            [&](StringRef baseName, ArrayRef<std::string> baseArguments, bool exact, StringRef methodName, std::vector<Target> &targets, unsigned depth) {
-                auto below = [&](auto &heritageClauses, ArrayRef<std::string> typeParameters, std::vector<std::string> &arguments, bool &isExact) {
+        // (`root` is where the calls are written: a class is named from there)
+        std::function<bool(Node, Node, StringRef, ArrayRef<std::string>, bool, StringRef, std::vector<Target> &, unsigned)> findTargets =
+            [&](Node root, Node base, StringRef baseName, ArrayRef<std::string> baseArguments, bool exact, StringRef methodName,
+                std::vector<Target> &targets, unsigned depth) {
+                auto below = [&](Node node, auto &heritageClauses, ArrayRef<std::string> typeParameters, std::vector<std::string> &arguments, bool &isExact) {
                     for (auto heritageClause : heritageClauses)
                     {
                         for (auto type : heritageClause->types)
                         {
-                            if (type->expression != SyntaxKind::Identifier || MLIRHelper::getName(type->expression.template as<Identifier>()) != baseName)
+                            if (type->expression != SyntaxKind::Identifier || MLIRHelper::getName(type->expression.template as<Identifier>()) != baseName
+                                || resolve(baseName, node) != base.operator->())
                             {
                                 continue;
                             }
@@ -863,7 +932,7 @@ namespace mlirgen
                 {
                     std::vector<std::string> arguments;
                     auto isExact = true;
-                    if (!below(declared.node->heritageClauses, declared.typeParameters, arguments, isExact))
+                    if (!below(declared.node, declared.node->heritageClauses, declared.typeParameters, arguments, isExact))
                     {
                         continue;
                     }
@@ -871,14 +940,14 @@ namespace mlirgen
                     auto name = MLIRHelper::getName(declared.node->name);
                     auto method = methodOf(declared.node, methodName);
                     // (the type of the object is not known from the base's: `class Pair<A, B> extends Box<A>`)
-                    if (named.lookup(name) != 1 || (method && llvm::is_contained(arguments, std::string())))
+                    if (resolve(name, root) != Node(declared.node).operator->() || (method && llvm::is_contained(arguments, std::string())))
                     {
                         return false;
                     }
 
                     if (!method)
                     {
-                        if (!findTargets(name, arguments, isExact, methodName, targets, depth + 1))
+                        if (!findTargets(root, declared.node, name, arguments, isExact, methodName, targets, depth + 1))
                         {
                             return false;
                         }
@@ -898,8 +967,8 @@ namespace mlirgen
                     }
 
                     auto isExact = true;
-                    if (below(declared->heritageClauses, typeParameters, arguments, isExact)
-                        && !findTargets(MLIRHelper::getName(declared->name), arguments, isExact, methodName, targets, depth + 1))
+                    if (below(declared, declared->heritageClauses, typeParameters, arguments, isExact)
+                        && !findTargets(root, declared, MLIRHelper::getName(declared->name), arguments, isExact, methodName, targets, depth + 1))
                     {
                         return false;
                     }
@@ -938,6 +1007,13 @@ namespace mlirgen
                 }
 
                 auto arguments = given;
+                // (an override may leave parameters out, `map<U>(): O<U>` of a `map<U>(f: (v: T) => U)`, #3038)
+                auto &taken = target.method->parameters;
+                if (taken.size() < arguments.size() && (taken.empty() || !taken.back()->dotDotDotToken))
+                {
+                    arguments.resize(taken.size());
+                }
+
                 if (!target.exact)
                 {
                     for (auto &argument : arguments)
@@ -965,7 +1041,7 @@ namespace mlirgen
         for (auto &declared : classes)
         {
             auto className = MLIRHelper::getName(declared.node->name);
-            if (named.lookup(className) != 1)
+            if (resolve(className, declared.node) != Node(declared.node).operator->())
             {
                 continue;
             }
@@ -988,7 +1064,7 @@ namespace mlirgen
 
                 auto methodName = MLIRHelper::getName(method->name);
                 std::vector<Target> targets;
-                if (!findTargets(className, declared.typeParameters, true, methodName, targets, 0) || (!isAbstract && targets.empty()))
+                if (!findTargets(declared.node, declared.node, className, declared.typeParameters, true, methodName, targets, 0) || (!isAbstract && targets.empty()))
                 {
                     continue;
                 }
@@ -1068,12 +1144,32 @@ namespace mlirgen
         aliasesVisitor.visit(sourceFile);
         for (auto declared : interfaces)
         {
-            // (one declared inside a function is not known to a function of the file)
             auto interfaceName = MLIRHelper::getName(declared->name);
-            if (named.lookup(interfaceName) != 1
-                || llvm::none_of(sourceFile->statements, [&](auto statement) { return Node(statement) == Node(declared); }))
+            if (resolve(interfaceName, declared) != Node(declared).operator->())
             {
                 continue;
+            }
+
+            // (one declared in a function is not known to a function of the file: its own is declared after it, where the
+            // classes are known, #3029)
+            auto isIn = [](auto &statements, Node node) {
+                return llvm::any_of(statements, [&](auto statement) { return Node(statement) == node; });
+            };
+            auto isOfFile = isIn(sourceFile->statements, declared);
+            ts::Block block;
+            if (!isOfFile)
+            {
+                FilterVisitorAST<ts::Block> blocksVisitor(SyntaxKind::Block, [&](auto node) {
+                    if (isIn(node->statements, declared))
+                    {
+                        block = node;
+                    }
+                });
+                blocksVisitor.visit(sourceFile);
+                if (!block)
+                {
+                    continue;
+                }
             }
 
             std::vector<std::string> typeParameters;
@@ -1155,7 +1251,18 @@ namespace mlirgen
 
                 auto methodName = MLIRHelper::getName(method->name);
                 std::vector<Target> targets;
-                if (!findTargets(interfaceName, typeParameters, true, methodName, targets, 0) || targets.empty())
+                if (!findTargets(declared, declared, interfaceName, typeParameters, true, methodName, targets, 0) || targets.empty())
+                {
+                    continue;
+                }
+
+                auto isKnown = [&](auto &target) {
+                    return isOfFile || llvm::any_of(classes, [&](auto &found) {
+                        return MLIRHelper::getName(found.node->name) == target.className
+                            && (isIn(block->statements, found.node) || isIn(sourceFile->statements, found.node));
+                    });
+                };
+                if (!llvm::all_of(targets, isKnown))
                 {
                     continue;
                 }
@@ -1186,8 +1293,27 @@ namespace mlirgen
                 }
 
                 function->type = method->type;
-                function->parent = sourceFile;
-                sourceFile->statements.push_back(function);
+                if (isOfFile)
+                {
+                    function->parent = sourceFile;
+                    sourceFile->statements.push_back(function);
+                }
+                else
+                {
+                    function->parent = block;
+                    NodeArray<Statement> statements;
+                    for (auto statement : block->statements)
+                    {
+                        statements.push_back(statement);
+                        if (Node(statement) == Node(declared))
+                        {
+                            statements.push_back(function);
+                        }
+                    }
+
+                    block->statements = statements;
+                }
+
                 genericInterfaceMethods[interfaceName + "." + methodName] = functionName;
                 dispatchedMethods.insert(Node(method).operator->());
                 if (readFacts)
@@ -1791,6 +1917,68 @@ namespace mlirgen
         sourceFile->statements = statements;
     }
 
+    // An overload signature with type parameters of its own (`function pipe<A, B, C>(a: A, f: (a: A) => B, g: (b: B) => C): C;`)
+    // as a function: `function .overload.pipe.1<A, B, C>(...): C { throw 0; }`. Never called: what a call of it would give is
+    // asked, which infers the type parameters as any generic's call does (overloadReturnTypeOfCall, #3039)
+    static void declareGenericOverloads(SourceFile sourceFile)
+    {
+        NodeFactory nf(NodeFactoryFlags::None);
+        NodeArray<Statement> statements;
+        SmallVector<FunctionDeclaration> signatures;
+        auto changed = false;
+        for (auto statement : sourceFile->statements)
+        {
+            statements.push_back(statement);
+            auto function = statement == SyntaxKind::FunctionDeclaration ? statement.as<FunctionDeclaration>() : FunctionDeclaration();
+            if (!function || !function->name)
+            {
+                signatures.clear();
+                continue;
+            }
+
+            auto name = MLIRHelper::getName(function->name);
+            if (!signatures.empty() && MLIRHelper::getName(signatures.back()->name) != name)
+            {
+                signatures.clear();
+            }
+
+            if (!function->body)
+            {
+                signatures.push_back(function);
+                continue;
+            }
+
+            for (auto [index, signature] : llvm::enumerate(signatures))
+            {
+                if (signature->typeParameters.size() == 0 || !signature->type)
+                {
+                    continue;
+                }
+
+                auto placed = [&](auto node) {
+                    node->pos = signature->pos;
+                    node->_end = signature->_end;
+                    return node;
+                };
+                NodeArray<Statement> body;
+                body.push_back(placed(nf.createThrowStatement(placed(nf.createNumericLiteral(S("0"), TokenFlags::None)))));
+                auto asked = placed(nf.createFunctionDeclaration(undefined, undefined,
+                    placed(nf.createIdentifier(stows(genericOverloadName(name, index)))), signature->typeParameters,
+                    signature->parameters, signature->type, placed(nf.createBlock(body, false))));
+                asked->parent = sourceFile;
+                statements.push_back(asked);
+                changed = true;
+            }
+
+            signatures.clear();
+        }
+
+        if (changed)
+        {
+            sourceFile->statements = statements;
+        }
+    }
+
     void MLIRGenImpl::lowerDefaultExports(SourceFile sourceFile, StringRef filePath)
     {
         if (!sourceFile)
@@ -1799,6 +1987,7 @@ namespace mlirgen
         }
 
         widenOverloadImplementations(sourceFile);
+        declareGenericOverloads(sourceFile);
         FileDeclarations declarationsOfFile(sourceFile);
         declareVoidOfRecursiveFunctions(declarationsOfFile);
         renameTypeParametersHidingClass(declarationsOfFile);
