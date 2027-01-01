@@ -1136,8 +1136,9 @@ namespace mlirgen
                     // (without a default, an element past the end is undefined: a name bound to an element of a reference
                     // type is `T | undefined` - readsUndefinedPastEnd; it read as null. Not where a literal has the element,
                     // nor for an inner pattern, which reads the element on)
+                    // (so is a character past the end of a text)
                     auto createArrayOfInit = literalOf(init);
-                    if (!defaultValue && !isDotDotDot && bindsName && readsUndefinedPastEnd(valueType) &&
+                    if (!defaultValue && !isDotDotDot && bindsName && (readsUndefinedPastEnd(valueType) || init == charactersOfText) &&
                         !(createArrayOfInit && static_cast<unsigned>(index) < createArrayOfInit->getNumOperands()))
                     {
                         valueType = mlir_ts::OptionalType::get(valueType);
@@ -1340,6 +1341,22 @@ namespace mlirgen
             type = typeRef;
         }
 
+        // `const [a, b] = "éx"`: its characters (#2966)
+        MLIRValueGuard<mlir::Value> charactersGuard(charactersOfText, mlir::Value());
+        {
+            auto takesRest = llvm::any_of(arrayBindingPattern->elements, [](auto element) {
+                return element == SyntaxKind::BindingElement && !!element.template as<BindingElement>()->dotDotDotToken; });
+            auto characters = textAsCharacters(location, init, takesRest ? -1 : (int)arrayBindingPattern->elements.size(), genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(characters)
+            if (V(characters) != init)
+            {
+                init = V(characters);
+                typeRef = init.getType();
+                type = typeRef;
+                charactersOfText = init;
+            }
+        }
+
         mlir::Value arrayLikeLengthValue;
         mlir::Type arrayLikeElementType;
         auto isIterator = false;
@@ -1450,6 +1467,20 @@ namespace mlirgen
         MLIRValueGuard<mlir::Value> resultGuard(lastIteratorResult, mlir::Value());
         mlir::Value patternDone;
         mlir::Value patternResult;
+        // `const [key, value] = ["k" + 1, item]` under -mm=own: each name takes its element itself. Out of the tuple, which is
+        // made for nothing else, an object in it would have a second owner
+        SmallVector<mlir::Value> ownElements;
+        auto takesOwnElements = false;
+        if (auto tuple = init.getDefiningOp<mlir_ts::CreateTupleOp>();
+            tuple && tuple->hasAttr(TAKEN_APART_ATTR_NAME) && tuple->use_empty() && tuple->getBlock() == builder.getInsertionBlock()
+            && namesTakeOwnElements(arrayBindingPattern))
+        {
+            takesOwnElements = true;
+            llvm::append_range(ownElements, tuple.getItems());
+            tuple->erase();
+            init = mlir::Value();
+        }
+
         auto takesRest = false;
         for (auto [index, element] : enumerate(arrayBindingPattern->elements))
         {
@@ -1474,7 +1505,14 @@ namespace mlirgen
 
             auto arrayBindingElement = element.as<BindingElement>();
 
-            auto subValueFunc = [&](mlir::Location location, const GenContext &genContext) { 
+            auto subValueFunc = [&, index = index](mlir::Location location, const GenContext &genContext) { 
+                if (takesOwnElements)
+                {
+                    mlir::Value value = index < ownElements.size()
+                        ? ownElements[index] : V(builder.create<mlir_ts::UndefOp>(location, getUndefinedType()));
+                    return std::make_tuple(value.getType(), value, TypeProvided::No);
+                }
+
                 auto result = processDeclarationArrayBindingPatternSubPath(
                     location, index, type, init, !!arrayBindingElement->dotDotDotToken, isIterator, isSourceArrayLike, arrayLikeLengthValue, arrayLikeElementType,
                     arrayBindingElement->initializer, arrayBindingElement->name == SyntaxKind::Identifier, iteratorSource, genContext);

@@ -504,6 +504,17 @@ namespace mlirgen
             return isa_and_nonnull<mlir_ts::OpaqueType>(thisType)
                 || (objectType && isa<mlir_ts::ObjectStorageType>(objectType.getStorageType()));
         };
+        // ...and into the type of another literal, which has captures of its own: that one's box was read, and released, as this
+        // one's (#2964). The arrows of such a program's literals are closures in their fields (markClosureMembers)
+        auto capturedOf = [&](ArrayRef<mlir_ts::FieldInfo> ofFields) {
+            auto found = llvm::find_if(ofFields, [&](auto field) { return isNamed(field, CAPTURED_NAME); });
+            return found != ofFields.end() ? found->type : mlir::Type();
+        };
+        if (capturedOf(fields) && capturedOf(srcTupleType.getFields()) != capturedOf(fields))
+        {
+            noteLiteralsHoldClosures();
+        }
+
         if (llvm::any_of(srcTupleType.getFields(), [&](auto field) { return isNamed(field, CAPTURED_NAME); })
             && llvm::none_of(fields, [&](auto field) { return isNamed(field, CAPTURED_NAME); })
             && llvm::any_of(fields, isMethod))
@@ -3235,6 +3246,21 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         if (isa<mlir_ts::InterfaceType>(type) && genContext.allowPartialResolve && llvm::is_contained(literalsBeingMade, valueType))
         {
             return V(builder.create<mlir_ts::UndefOp>(location, type));
+        }
+
+        // a literal with arrows beside others like it (`l[0] = { go: s => s }` of an `l = [{ go: s => s + k }, { go: s => k + s }]`): each
+        // was a type of its own, by its methods' `this` (#2964)
+        if (auto unionType = dyn_cast<mlir_ts::UnionType>(type); unionType && !llvm::is_contained(unionType.getTypes(), valueType))
+        {
+            auto hasLiteralMethod = [&](mlir::Type given) {
+                auto objectType = dyn_cast<mlir_ts::ObjectType>(given);
+                auto tupleType = dyn_cast<mlir_ts::TupleType>(objectType ? objectType.getStorageType() : given);
+                return tupleType && llvm::any_of(tupleType.getFields(), [&](auto field) { return isLiteralMethodType(field.type); });
+            };
+            if (hasLiteralMethod(valueType) && llvm::any_of(unionType.getTypes(), hasLiteralMethod))
+            {
+                noteLiteralsHoldClosures();
+            }
         }
 
         // a function value where a method is stored, whose `this` is the object (`const y: G = z` of a `z = { next }`,

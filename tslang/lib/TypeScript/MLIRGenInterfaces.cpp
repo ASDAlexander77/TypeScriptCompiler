@@ -827,7 +827,10 @@ namespace mlirgen
                 continue;
             }
 
-            auto storageFieldType = tupleStorageType.getFieldInfo(storageIndex).type;
+            // (`f?: () => void` with a place of its own: a function and its flag)
+            auto heldType = tupleStorageType.getFieldInfo(storageIndex).type;
+            auto storedAsOptional = isa<mlir_ts::OptionalType>(heldType);
+            auto storageFieldType = mth.stripOptionalType(heldType);
             // a method of another arity (isArityAdaptableObjectMethod) is given as many arguments as it takes
             auto arityAdapted = mth.isArityAdaptableObjectMethod(location, storageFieldType, funcType);
             if (storageFieldType == funcType || !mth.isObjectFieldFunctionWithoutThis(storageFieldType) && !arityAdapted)
@@ -865,7 +868,8 @@ namespace mlirgen
                         location, funcType, mlir::FlatSymbolRefAttr::get(builder.getContext(), thunkName));
 
                     // the cell is {method, flag offset, field offset}, as a class's: the field holds a function,
-                    // so the flag offset is -1, always present, and the field offset is -1, not written through
+                    // so the flag offset is -1, always present. The field offset is where a write through the interface stores
+                    // (#2954), or -1: a field of another type is not written through
                     auto ptrIntType = builder.getIntegerType(compileOptions.sizeBits());
                     auto negative1 =
                         builder.create<mlir_ts::ConstantOp>(location, ptrIntType, builder.getIntegerAttr(ptrIntType, -1));
@@ -876,13 +880,42 @@ namespace mlirgen
                          mlir_ts::AccessLevel::Public},
                         {MLIRHelper::TupleFieldName("fieldOffset", builder.getContext()), ptrIntType, false,
                          mlir_ts::AccessLevel::Public}};
+                    mlir::Value fieldOffset = negative1;
+                    mlir::Value flagOffset = negative1;
+                    if (storedAsOptional || mth.isInterfaceFieldFunctionPlace(storageFieldType, funcType))
+                    {
+                        // &(null)->field
+                        auto nullObj = builder.create<mlir_ts::NullOp>(location, getNullType());
+                        auto objectNull = cast(location, objectType, nullObj, genContext, true);
+                        auto fieldValue = objectNull ? mlirGenPropertyAccessExpression(location, objectNull, id, genContext)
+                                                     : ValueOrLogicalResult(mlir::failure());
+                        auto fieldRef = fieldValue ? mcl.GetReferenceFromValue(location, slotOfFieldRead(V(fieldValue))) : mlir::Value();
+                        if (!fieldRef)
+                        {
+                            return TypeValueInitType{mlir::Type(), mlir::Value(), TypeProvided::No};
+                        }
+
+                        fieldOffset = builder.create<mlir_ts::CastOp>(location, ptrIntType, fieldRef);
+                        if (storedAsOptional)
+                        {
+                            auto valueSize = builder.create<mlir_ts::SizeOfOp>(location, mth.getIndexType(), storageFieldType);
+                            flagOffset = builder.create<mlir_ts::ArithmeticBinaryOp>(
+                                location, ptrIntType, builder.getI32IntegerAttr((int)SyntaxKind::PlusToken), fieldOffset,
+                                builder.create<mlir_ts::CastOp>(location, ptrIntType, valueSize));
+                            if (!mth.isInterfaceFieldFunctionPlace(storageFieldType, funcType))
+                            {
+                                fieldOffset = negative1;
+                            }
+                        }
+                    }
+
                     auto cellTupleType = getTupleType(cellFields);
                     mlir::Value cellValue = builder.create<mlir_ts::UndefOp>(location, cellTupleType);
                     cellValue = builder.create<mlir_ts::InsertPropertyOp>(location, cellTupleType, thunkValue, cellValue,
                                                                           MLIRHelper::getStructIndex(builder, 0));
-                    cellValue = builder.create<mlir_ts::InsertPropertyOp>(location, cellTupleType, negative1,
+                    cellValue = builder.create<mlir_ts::InsertPropertyOp>(location, cellTupleType, flagOffset,
                                                                           cellValue, MLIRHelper::getStructIndex(builder, 1));
-                    cellValue = builder.create<mlir_ts::InsertPropertyOp>(location, cellTupleType, negative1,
+                    cellValue = builder.create<mlir_ts::InsertPropertyOp>(location, cellTupleType, fieldOffset,
                                                                           cellValue, MLIRHelper::getStructIndex(builder, 2));
                     return TypeValueInitType{cellTupleType, cellValue, TypeProvided::Yes};
                 },

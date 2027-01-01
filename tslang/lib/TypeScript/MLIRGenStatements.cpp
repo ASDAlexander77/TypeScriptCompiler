@@ -5651,6 +5651,29 @@ namespace mlirgen
             exprValue = builder.create<mlir_ts::ValueOp>(location, optionalType.getElementType(), exprValue);
         }
 
+        if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(exprValue.getType());
+            optionalType && isa<mlir_ts::StringType>(optionalType.getElementType()))
+        {
+            exprValue = builder.create<mlir_ts::ValueOp>(location, optionalType.getElementType(), exprValue);
+        }
+
+        // `for (const c of o.text)` of a `string | null`, and of a string beside tuples, each element as an array's (#2966)
+        if (isTextOrNothing(exprValue.getType())
+            || (isTextOrList(location, exprValue.getType())
+                && llvm::any_of(mlir::cast<mlir_ts::UnionType>(exprValue.getType()).getTypes(), llvm::IsaPred<mlir_ts::TupleType>)))
+        {
+            if (isTextOrNothing(exprValue.getType()))
+            {
+                CAST(exprValue, location, getStringType(), exprValue, genContext);
+            }
+            else
+            {
+                auto characters = textAsCharacters(location, exprValue, -1, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(characters)
+                exprValue = V(characters);
+            }
+        }
+
         // `for (const x of a)` of an `any`: over whatever it holds. Taken for an array, it was over nothing of a Set, a Map, a
         // generator or an object with an iterator of its own (#2389)
         if (isa<mlir_ts::AnyType>(exprValue.getType()) && !forOfStatementAST->awaitModifier && canIterateAny(location, genContext))

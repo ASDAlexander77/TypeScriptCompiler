@@ -899,6 +899,19 @@ class MLIRTypeHelper
         return mlir_ts::HybridFunctionType::get(context, funcType);
     }
 
+    // Is `type` what a field that fills an interface's function field is stored as, a function with its captures (one that
+    // gives nothing either way, `() => {}` for a `() => void`)? Then a write through the interface has a place (#2954)
+    bool isInterfaceFieldFunctionPlace(mlir::Type type, mlir_ts::FunctionType fieldType)
+    {
+        auto held = dyn_cast_or_null<mlir_ts::HybridFunctionType>(type);
+        auto wanted = getInterfaceFieldFunctionAsHybrid(fieldType);
+        auto results = [](mlir_ts::HybridFunctionType funcType) {
+            auto results = funcType.getResults();
+            return results.size() == 1 && isa<mlir_ts::VoidType>(results.front()) ? ArrayRef<mlir::Type>() : results;
+        };
+        return held && held.getInputs() == wanted.getInputs() && held.isVarArg() == wanted.isVarArg() && results(held) == results(wanted);
+    }
+
     mlir_ts::FunctionType getFunctionTypeAddingFirstArgType(mlir_ts::FunctionType funcType, mlir::Type firstArgType)
     {
         mlir::SmallVector<mlir::Type> funcArgTypes(funcType.getInputs().begin(), funcType.getInputs().end());
@@ -2155,6 +2168,14 @@ class MLIRTypeHelper
                         {
                             return {mlir_ts::FieldInfo{id, fieldType, false, mlir_ts::AccessLevel::Public}, mlir::success()};
                         }
+                    }
+
+                    // (an optional one with a place of its own, a function and its flag, #2954)
+                    if (auto funcType = dyn_cast<mlir_ts::FunctionType>(fieldType);
+                        funcType && isConditional && isa<mlir_ts::OptionalType>(foundField.type)
+                        && isInterfaceFieldFunctionPlace(stripOptionalType(foundField.type), funcType))
+                    {
+                        return {mlir_ts::FieldInfo{id, fieldType, false, mlir_ts::AccessLevel::Public}, mlir::success()};
                     }
 
                     // a method taking fewer parameters, or more optional ones, is called through a thunk too

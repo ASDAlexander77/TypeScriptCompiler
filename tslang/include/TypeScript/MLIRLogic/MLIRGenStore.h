@@ -953,6 +953,8 @@ struct ClassInfo
     bool hasInitializers;
     bool hasStaticConstructor;
     bool hasStaticInitializers;
+    // (a generic class's: another of its types has the static constructor that makes the fields they share)
+    bool staticsMadeByAnother = false;
     bool hasVirtualTable;
     bool isStatic;
     bool isAbstract;

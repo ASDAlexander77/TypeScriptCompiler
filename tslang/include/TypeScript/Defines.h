@@ -498,7 +498,7 @@
 #define INTERFACE_OPTIONAL_WRITE_ATTR "__optional_write"
 // on an InterfaceSymbolRefOp of a function-typed field that is stored to (its result is then a ref to
 // the field's function as a hybrid): the address of the class field a tagged slot's cell names, or
-// null where the slot can't be written (a method's cell, or an object literal's field)
+// null where the slot can't be written (a method's cell, or an object literal's field of another type)
 #define INTERFACE_FUNCTION_FIELD_WRITE_ATTR "__function_field_write"
 // on an accessor op, or a load of an interface's field, made for the left side of an assignment (`obj.prop = v`): only a
 // place, dropped where nothing reads its value. Any other one calls the getter though nothing uses what it gives (#2877)
