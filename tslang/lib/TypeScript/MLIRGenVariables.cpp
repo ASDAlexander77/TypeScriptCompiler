@@ -1467,6 +1467,20 @@ namespace mlirgen
         MLIRValueGuard<mlir::Value> resultGuard(lastIteratorResult, mlir::Value());
         mlir::Value patternDone;
         mlir::Value patternResult;
+        // `const [key, value] = ["k" + 1, item]` under -mm=own: each name takes its element itself. Out of the tuple, which is
+        // made for nothing else, an object in it would have a second owner
+        SmallVector<mlir::Value> ownElements;
+        auto takesOwnElements = false;
+        if (auto tuple = init.getDefiningOp<mlir_ts::CreateTupleOp>();
+            tuple && tuple->hasAttr(TAKEN_APART_ATTR_NAME) && tuple->use_empty() && tuple->getBlock() == builder.getInsertionBlock()
+            && namesTakeOwnElements(arrayBindingPattern))
+        {
+            takesOwnElements = true;
+            llvm::append_range(ownElements, tuple.getItems());
+            tuple->erase();
+            init = mlir::Value();
+        }
+
         auto takesRest = false;
         for (auto [index, element] : enumerate(arrayBindingPattern->elements))
         {
@@ -1491,7 +1505,14 @@ namespace mlirgen
 
             auto arrayBindingElement = element.as<BindingElement>();
 
-            auto subValueFunc = [&](mlir::Location location, const GenContext &genContext) { 
+            auto subValueFunc = [&, index = index](mlir::Location location, const GenContext &genContext) { 
+                if (takesOwnElements)
+                {
+                    mlir::Value value = index < ownElements.size()
+                        ? ownElements[index] : V(builder.create<mlir_ts::UndefOp>(location, getUndefinedType()));
+                    return std::make_tuple(value.getType(), value, TypeProvided::No);
+                }
+
                 auto result = processDeclarationArrayBindingPatternSubPath(
                     location, index, type, init, !!arrayBindingElement->dotDotDotToken, isIterator, isSourceArrayLike, arrayLikeLengthValue, arrayLikeElementType,
                     arrayBindingElement->initializer, arrayBindingElement->name == SyntaxKind::Identifier, iteratorSource, genContext);

@@ -30,6 +30,8 @@
 - `new Map(list.map(x => [x.id, x]))` is a `Map` of the key's and the value's own types, as in TypeScript; it was one of their union, whose values could
   not be used. So is what a callback gives for any `[K, V][]` or `() => [A, B]` parameter of a generic function or class. `[a, b] as const` is a tuple
   under `-mm=own`, too (#2972).
+- `-mm=rc`: `const p = c ? ["a" + n, n] as const : ...` holds its text; it was read after it was freed (#2973).
+- `-mm=own`: `const [key, item] = ["k" + 1, { n: 1 }]` compiles, as `const key = ..., item = ...` does (#2973).
 - `-mm=own`: a function can return an object literal with arrows that capture, as a declared type: `(a): O => ({ r: b => a + b })` (#2959).
 - `"b" in v` narrows `v` wherever it is written: after `!`, in `||` and `&&`, for a union of classes, and for a field or an element, `"b" in h.v`. So does a type
   predicate, `if (!isB(v))`. Each was "Interface member 'b' can't be found" (#2930).

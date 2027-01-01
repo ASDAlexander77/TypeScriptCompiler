@@ -7085,10 +7085,32 @@ class MLIRGenImpl
     // there (`const [a, b] = [1, "a"]`): the literal is a tuple (GenContext::destructuringPattern)
     Node destructuringPatternOf(Node name, Expression initializer)
     {
-        return name == SyntaxKind::ArrayBindingPattern && initializer &&
-                       stripParentheses(initializer) == SyntaxKind::ArrayLiteralExpression
-                   ? name
-                   : Node();
+        return name == SyntaxKind::ArrayBindingPattern && initializer && isArrayLiteralWritten(initializer) ? name : Node();
+    }
+
+    // -mm=own: the names of a declared pattern take the elements of a literal written there themselves, with no tuple between
+    // (processDeclarationArrayBindingPattern): each is a name or a pattern of its own, with no default and no rest
+    // (the mark of such a literal: `const m = [1, "a"]; const [k, n] = m;` takes apart a tuple that has a name)
+    static constexpr const char *TAKEN_APART_ATTR_NAME = "__taken_apart";
+    bool namesTakeOwnElements(Node pattern)
+    {
+        return compileOptions.memoryModel == MemoryModelOwn && pattern == SyntaxKind::ArrayBindingPattern
+            && llvm::all_of(pattern.as<ArrayBindingPattern>()->elements, [](auto element) {
+                   return element == SyntaxKind::BindingElement && !element.template as<BindingElement>()->dotDotDotToken
+                       && !element.template as<BindingElement>()->initializer;
+               });
+    }
+
+    // (`[1, "a"] as const` too)
+    bool isArrayLiteralWritten(Expression value)
+    {
+        value = stripParentheses(value);
+        if (value == SyntaxKind::AsExpression && isConstAssertion(value))
+        {
+            value = stripParentheses(value.as<AsExpression>()->expression);
+        }
+
+        return value == SyntaxKind::ArrayLiteralExpression;
     }
 
     // a function given to a place of a function type is made by it, as one assigned is: `mk: (a: number) => O = a => ({...})` of a
@@ -19095,7 +19117,7 @@ class MLIRGenImpl
         // (an array literal on the right is a tuple, taken apart by the pattern: `[a, s] = [1, "x"]`)
         GenContext rightGenContext(genContext);
         rightGenContext.destructuringPattern =
-            stripParentheses(rightExpression) == SyntaxKind::ArrayLiteralExpression ? Node(arrayLiteralExpression) : Node();
+            isArrayLiteralWritten(rightExpression) ? Node(arrayLiteralExpression) : Node();
         auto result = mlirGen(rightExpression, rightGenContext);
         EXIT_IF_FAILED_OR_NO_VALUE(result)
         auto rightValue = V(result);
@@ -25107,6 +25129,7 @@ class MLIRGenImpl
     llvm::DenseMap<const void *, SmallVector<std::string>> templateRawTexts;
     // the literals that are a [key, value] pair, not an array of a union (notePairLiterals)
     llvm::DenseSet<const void *> pairLiterals;
+    void receiveOwnTuple(Expression arrayLiteral, GenContext &genContext);
     void notePairLiterals(Expression entries, size_t size = 2);
     void noteReturnedTupleLiteral(Expression callback, size_t size, bool inList = false);
     void noteTupleLiteralsGiven(NodeArray<ParameterDeclaration> parameters, NodeArray<Expression> arguments);
@@ -27805,6 +27828,8 @@ class MLIRGenImpl
         bool emptyArrayItems;
         // taken apart by an array pattern (GenContext::destructuringPattern): elements of different types stay a tuple
         bool destructured = false;
+        // ...whose names take the elements themselves (namesTakeOwnElements)
+        bool takenApart = false;
         // an array of tuples is asked for (`[K, V][]`): each element written as an array literal is a tuple
         bool elementsAsTuples = false;
     };
@@ -28871,6 +28896,8 @@ class MLIRGenImpl
         arrayInfo.destructured = arrayInfo.destructured || genContext.arrayLiteralAsTuple ||
                                  pattern == SyntaxKind::ArrayBindingPattern || pattern == SyntaxKind::ArrayLiteralExpression;
 
+        arrayInfo.takenApart = namesTakeOwnElements(pattern);
+
         convertersAsFunctions(arrayElements, arrayInfo.arrayElementType, genContext);
 
         size_t index = 0;
@@ -29110,13 +29137,19 @@ class MLIRGenImpl
             }
         }
 
-        if (compileOptions.memoryModel == MemoryModelOwn &&
+        if (compileOptions.memoryModel == MemoryModelOwn && !arrayInfo.takenApart &&
             llvm::any_of(arrayValues, [&](mlir::Value value) { return !own_facts::isConstantData(value) && !isRead(value); }))
         {
             return createTupleInSlot(location, fieldInfos, arrayValues, genContext);
         }
 
-        return V(builder.create<mlir_ts::CreateTupleOp>(location, getTupleType(fieldInfos), arrayValues));
+        auto tuple = builder.create<mlir_ts::CreateTupleOp>(location, getTupleType(fieldInfos), arrayValues);
+        if (arrayInfo.takenApart)
+        {
+            tuple->setAttr(TAKEN_APART_ATTR_NAME, builder.getUnitAttr());
+        }
+
+        return V(tuple);
     }
 
     // A tuple built in a slot, as mlirGenCreateTuple builds an object literal: a constant seed holds each

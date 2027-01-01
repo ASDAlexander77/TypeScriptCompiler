@@ -544,6 +544,17 @@ namespace mlirgen
     {
         auto location = loc(typeAssertionAST);
 
+        // `<const>["a", n]`: `["a", n] as const`
+        if (isConstAssertion(typeAssertionAST))
+        {
+            NodeFactory nf(NodeFactoryFlags::None);
+            auto asExpression = nf.createAsExpression(typeAssertionAST->expression, typeAssertionAST->type);
+            asExpression->pos = typeAssertionAST->pos;
+            asExpression->_end = typeAssertionAST->_end;
+            asExpression->parent = typeAssertionAST->parent;
+            return mlirGen(asExpression.as<AsExpression>(), genContext);
+        }
+
         auto typeInfo = getType(typeAssertionAST->type, genContext);
         if (!typeInfo)
         {
@@ -634,7 +645,11 @@ namespace mlirgen
         // `{ mode: "a", output: x } as const` given to a type (`const c: Candidate = ...`): typed by that type, as
         // TypeScript checks it against it - typed by `const` instead, its `mode` was a string, which no member of
         // `{ mode: "a"; ... } | { mode: "b" }` takes ("can't be stored")
-        if (isConstAssertion(asExpressionAST) && genContext.receiverType)
+        // (one taken apart where it is written, `const [k, v] = ["k" + n, n] as const`, is a tuple already)
+        Node pattern = genContext.destructuringPattern;
+        if (isConstAssertion(asExpressionAST)
+            && (genContext.receiverType
+                || (pattern && stripParentheses(asExpressionAST->expression) == SyntaxKind::ArrayLiteralExpression)))
         {
             return mlirGen(asExpressionAST->expression, genContext);
         }
@@ -652,13 +667,20 @@ namespace mlirgen
         // `[r.name, r] as const`: a tuple, as TypeScript types it; it was an array of a union (#1633)
         if (isConstAssertion(asExpressionAST) && asExpressionAST->expression == SyntaxKind::ArrayLiteralExpression)
         {
-            noReceiverGenContext.arrayLiteralAsTuple = true;
+            receiveOwnTuple(asExpressionAST->expression, noReceiverGenContext);
         }
 
         MLIRValueGuard<bool> literalGuard(literalIsAsserted, isLiteralExpression(asExpressionAST->expression));
         auto result = mlirGen(asExpressionAST->expression, noReceiverGenContext);
         EXIT_IF_FAILED_OR_NO_VALUE(result)
         auto exprValue = V(result);
+
+        // (a tuple made when the program runs stays one: as a constant tuple nothing counted what it holds, and -mm=rc gave
+        // the string of `c ? ["a" + n, n] as const : ...` back at the end of its branch, #2973)
+        if (isConstAssertion(asExpressionAST) && isa<mlir_ts::TupleType>(exprValue.getType()))
+        {
+            return exprValue;
+        }
 
         if (auto reinterpreted = reinterpretReference(location, typeInfo, exprValue))
         {
@@ -13217,6 +13239,34 @@ namespace mlirgen
         return result;
     }
 
+    // An array literal that is a tuple. Under -mm=own it is made for the tuple's type, as `[...] as [string, number]` is, which
+    // moves what it holds into it
+    void MLIRGenImpl::receiveOwnTuple(Expression arrayLiteral, GenContext &genContext)
+    {
+        genContext.arrayLiteralAsTuple = true;
+        if (compileOptions.memoryModel != MemoryModelOwn)
+        {
+            return;
+        }
+
+        GenContext typeGenContext(genContext);
+        typeGenContext.clearReceiverTypes();
+        auto tupleType = dyn_cast_if_present<mlir_ts::TupleType>(evaluate(arrayLiteral, typeGenContext));
+        if (!tupleType)
+        {
+            return;
+        }
+
+        SmallVector<mlir_ts::FieldInfo> fields(tupleType.getFields());
+        for (auto &field : fields)
+        {
+            field.type = mth.wideStorageType(field.type);
+        }
+
+        genContext.clearReceiverTypes();
+        genContext.receiverType = getTupleType(fields);
+    }
+
     // `Object.fromEntries(items.map(x => [x.id, x]))`: what the arrow gives is a pair, as TypeScript types it there. As an array
     // it was one of `string | X`, and so were the dictionary's values: no field of them could be read (#2288). Only of an
     // arrow with one such literal: pairs of different types have no common one
@@ -13483,7 +13533,7 @@ namespace mlirgen
         {
             GenContext pairGenContext(genContext);
             pairGenContext.clearReceiverTypes();
-            pairGenContext.arrayLiteralAsTuple = true;
+            receiveOwnTuple(arrayLiteral, pairGenContext);
             auto result = mlirGenArrayLiteral(arrayLiteral, pairGenContext);
             EXIT_IF_FAILED_OR_NO_VALUE(result)
             // (`[1, name]` is a [number, string], not a [1, string])
