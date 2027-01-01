@@ -7006,7 +7006,8 @@ class MLIRGenImpl
     // An element of an array value past its end is undefined (`const [a, b] = [mk(5)] as N[]`: b, as node has it).
     // A reference element type (a class, an interface, an object, an array, a tuple, a union with one of those or
     // null) is read as `T | undefined` then - its own type has only null for "nothing", and the element read as null.
-    // A primitive one (number, boolean, string, a union of those) keeps its type and reads as its type's default: the
+    // So is a text: given to a `s?: string` it counted as given, and printed "null" (#3049).
+    // Another primitive one (number, boolean, a union of those) keeps its type and reads as its type's default: the
     // variable could not hold undefined.
     // the element `index` of a union of tuples and arrays (`[string, number] | number[]`): of the member the value holds
     // (#1642); UNION_TUPLE_LENGTH: how many it has. Null when the union is none, or its members are not told apart.
@@ -7017,7 +7018,7 @@ class MLIRGenImpl
     static bool readsUndefinedPastEnd(mlir::Type elementType)
     {
         if (isa<mlir_ts::ClassType, mlir_ts::InterfaceType, mlir_ts::ObjectType, mlir_ts::ArrayType, mlir_ts::TupleType,
-                mlir_ts::NullType>(elementType))
+                mlir_ts::NullType, mlir_ts::StringType>(elementType))
         {
             return true;
         }
@@ -23827,6 +23828,9 @@ class MLIRGenImpl
     // the overload signatures of each top-level function of a source file (`function f(x: string): string;`
     // before its implementation), by the file and the function's name (overloadReturnTypeOfCall)
     std::map<const void *, llvm::StringMap<SmallVector<FunctionDeclaration, 2>>> overloadSignatures;
+    // what it said of a call with a callback whose parameters are not typed, by the call, its arguments' types and the type
+    // parameters it is in
+    llvm::StringMap<mlir::Type> overloadAnswers;
     // the call whose result overloadReturnTypeOfCall narrows, generated once more with this set
     const void *overloadResultCall = nullptr;
     void functionArgumentsTypeLiterals(mlir::Value funcResult, NodeArray<Expression> arguments,

@@ -31,6 +31,10 @@
 - A getter fills an interface's field when it gives a whole number for a `number`, one member of a union, or a subclass (#3043).
 - WebAssembly: an optimized program that holds a function of a union's values no longer fails to load with a `CompileError` (#3046).
 - A class whose fields hold less than an interface's, `n = 1` for `n: number`, `v = "s"` for `v: string | null`, `pet = new Dog()` for `pet: Animal`, is given as that interface without `implements` (#3047).
+- A text missing from a list that is taken apart, `const [name, arg] = "money".split(":")`, is `undefined` wherever it is given: a parameter's default is taken, and it prints as `undefined`. It counted as given, and printed as `null` (#3049).
+- `groups[key(item)] ||= []` in a `reduce` into a `Record` compiles for items with a field of several types, `"a" | "b"` (#3050).
+- A closure that captures something can be given as a function type with the same rest parameter and a wider result (#3051), and to a union with a function of exactly its type, `number | ((a: number) => number)` (#3053).
+- A member is read straight from a call of an overloaded function, `pipe(5, String).padStart(4, "0")` (#3052).
 - A generator of a declared type, declared in a function, can use the function's variables; the program crashed (#3028).
 - A type parameter is found through the interface a generic class implements, `comp(new Ob(20))` of `comp<A>(a: R<A>)` (#3005). `const o: Opt<number> = new Some(2)` is
   made for a `number`; it was made for an integer and gave wrong values (#3021).

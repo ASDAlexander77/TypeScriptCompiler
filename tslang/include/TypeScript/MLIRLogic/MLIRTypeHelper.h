@@ -4572,8 +4572,8 @@ class MLIRTypeHelper
                 }
 
                 // (a union in a tuple is not distributed: all of it extends the element's type, `[string | string[]] extends
-                // [string[]]` is false - one member of it was enough, #2123)
-                if (!item.id && !allOfUnionExtends(location, fieldType, item.type, typeParamsWithArgs))
+                // [string[]]` is false - one member of it was enough, #2123. Nor one in a named field, `{ r: "a" | "b" } extends { r: T[] }`, #3050)
+                if (!allOfUnionExtends(location, fieldType, item.type, typeParamsWithArgs))
                 {
                     return false;
                 }
@@ -4609,8 +4609,8 @@ class MLIRTypeHelper
                 }
 
                 // (a union in a tuple is not distributed: all of it extends the element's type, `[string | string[]] extends
-                // [string[]]` is false - one member of it was enough, #2123)
-                if (!item.id && !allOfUnionExtends(location, fieldType, item.type, typeParamsWithArgs))
+                // [string[]]` is false - one member of it was enough, #2123. Nor one in a named field, `{ r: "a" | "b" } extends { r: T[] }`, #3050)
+                if (!allOfUnionExtends(location, fieldType, item.type, typeParamsWithArgs))
                 {
                     return false;
                 }

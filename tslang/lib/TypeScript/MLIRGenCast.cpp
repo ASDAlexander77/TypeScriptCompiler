@@ -7799,8 +7799,12 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
 
                             if (isa<mlir_ts::FunctionType, mlir_ts::HybridFunctionType>(member) && mth.GetFunctionType(member).isVarArg() == isRest
                                 && (!isRest || inputsOf(valueType) == inputsOf(member))
-                                && adaptableSignature(inputsOf(valueType), mth.GetFunctionType(valueType).getResults(), inputsOf(member),
-                                                      mth.GetFunctionType(member).getResults(), dropResult))
+                                && (adaptableSignature(inputsOf(valueType), mth.GetFunctionType(valueType).getResults(), inputsOf(member),
+                                                       mth.GetFunctionType(member).getResults(), dropResult)
+                                    // (a closure of the member's own type, which has what it captured before its parameters: nothing
+                                    // to adapt, `const f: number | ((a: number) => number) = add(0.5)`, #3053)
+                                    || (isa<mlir_ts::BoundFunctionType>(valueType) && inputsOf(valueType) == inputsOf(member)
+                                        && mth.GetFunctionType(valueType).getResults() == mth.GetFunctionType(member).getResults())))
                             {
                                 CAST(value, location, member, value, genContext);
                                 return V(builder.create<mlir_ts::CastOp>(location, type, value));
@@ -9297,8 +9301,9 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         }
 
         // (or of arrays of other elements, `(...a: number[]) => number` as `(...a: any[]) => any`: the copy converts each, #2751)
+        // (or of the same parameters with another result, `(...a: V[]) => number` as `(...a: V[]) => V`, #3051)
         bool dropsNothing;
-        if (sourceRest == restArray ? srcInputs.size() == destInputs.size()
+        if (sourceRest == restArray ? srcInputs.size() == destInputs.size() && srcResults == destResults
                                     : !adaptableSignature(cast<mlir_ts::ArrayType>(sourceRest).getElementType(), {},
                                                           cast<mlir_ts::ArrayType>(restArray).getElementType(), {}, dropsNothing))
         {

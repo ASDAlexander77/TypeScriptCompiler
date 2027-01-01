@@ -467,7 +467,25 @@ namespace mlirgen
         if (extendsResult != ExtendsResult::True && dictionaryClassInfoOf(constraintType, genContext)
             && isa<mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::InterfaceType, mlir_ts::ClassType, mlir_ts::ObjectType>(type))
         {
-            extendsResult = ExtendsResult::True;
+            // (a type test, `v is V`, which reports nothing, asks whether it is one: `{ r: "a" | "b" }` is no Record<string, T[]>,
+            // and the library's reduce, which asks so, made its accumulator of an element, #3050)
+            auto isOne = true;
+            llvm::SmallVector<mlir_ts::FieldInfo> fields;
+            auto valueType = !reportFailure ? dictionaryValueTypeOf(constraintType, genContext) : mlir::Type();
+            if (valueType && !isa<mlir_ts::ClassType, mlir_ts::InterfaceType>(type) && mlir::succeeded(mth.getFields(type, fields, true)))
+            {
+                isOne = llvm::all_of(fields, [&](auto &field) {
+                    llvm::StringMap<std::pair<ts::TypeParameterDOM::TypePtr, mlir::Type>> ofField;
+                    auto result = mth.extendsType(location, field.type, valueType, ofField);
+                    return (result == ExtendsResult::True || result == ExtendsResult::Any)
+                           && mth.allOfUnionExtends(location, field.type, valueType, ofField);
+                });
+            }
+
+            if (isOne)
+            {
+                extendsResult = ExtendsResult::True;
+            }
         }
 
         // `K extends object`, an object of any shape: a class's instance, an interface, an object, an array and a tuple
