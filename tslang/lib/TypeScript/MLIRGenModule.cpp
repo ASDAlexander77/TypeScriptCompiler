@@ -994,7 +994,7 @@ namespace mlirgen
         for (auto declared : interfaces)
         {
             auto interfaceName = MLIRHelper::getName(declared->name);
-            if (declared->typeParameters.size() == 0 || named.lookup(interfaceName) != 1)
+            if (named.lookup(interfaceName) != 1)
             {
                 continue;
             }
@@ -1013,7 +1013,31 @@ namespace mlirgen
                     continue;
                 }
 
+                // (one whose type parameters are whole types only, `get<T>(key: string, initial: T): T`, has a slot, its types
+                // erased to `any`, which an object literal fills too)
                 auto method = member.as<MethodSignature>();
+                auto isPartOfType = false;
+                auto checkPlace = [&](TypeNode type) {
+                    FilterVisitorAST<Identifier> names(SyntaxKind::Identifier, [&](auto identifier) {
+                        isPartOfType = isPartOfType || llvm::any_of(method->typeParameters, [&](auto typeParameter) {
+                            return MLIRHelper::getName(typeParameter->name) == MLIRHelper::getName(identifier); });
+                    });
+                    if (type && !(type == SyntaxKind::TypeReference && type.template as<TypeReferenceNode>()->typeArguments.size() == 0))
+                    {
+                        names.visit(type);
+                    }
+                };
+                checkPlace(method->type);
+                for (auto parameter : method->parameters)
+                {
+                    checkPlace(parameter->type);
+                }
+
+                if (!isPartOfType)
+                {
+                    continue;
+                }
+
                 auto methodName = MLIRHelper::getName(method->name);
                 std::vector<Target> targets;
                 if (!findTargets(interfaceName, typeParameters, true, methodName, targets, 0) || targets.empty())
@@ -1028,7 +1052,8 @@ namespace mlirgen
                 }
 
                 auto functionName = interfaceName + "__" + methodName;
-                auto function = functionFrom("function " + functionName + "(self__: " + interfaceName + "<" + llvm::join(typeParameters, ", ") + ">) {\n"
+                auto function = functionFrom("function " + functionName + "(self__: " + interfaceName
+                                                 + (typeParameters.empty() ? "" : "<" + llvm::join(typeParameters, ", ") + ">") + ") {\n"
                                                  + *calls + "throw new TypeError(\"" + methodName + " is not a function\");}", method);
                 for (auto parameter : method->parameters)
                 {
@@ -1049,8 +1074,10 @@ namespace mlirgen
                 function->parent = sourceFile;
                 sourceFile->statements.push_back(function);
                 genericInterfaceMethods[interfaceName + "." + methodName] = functionName;
+                dispatchedMethods.insert(Node(method).operator->());
                 if (readFacts)
                 {
+                    readFacts->dispatchedMethods.push_back(Node(method).operator->());
                     readFacts->genericInterfaceMethods.push_back({interfaceName + "." + methodName, functionName});
                 }
             }

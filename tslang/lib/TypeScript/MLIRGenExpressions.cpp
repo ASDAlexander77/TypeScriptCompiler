@@ -18476,15 +18476,12 @@ namespace mlirgen
                 return info;
             }
 
-            if (info->originInterfaceType || info->fullName.contains('<'))
+            auto name = info->originInterfaceType ? info->originInterfaceType.getName().getValue()
+                                                  : info->fullName.take_until([](char c) { return c == '<'; });
+            found = genericInterfaceMethods.find((name.substr(name.rfind('.') + 1) + methodName).str());
+            if (found != genericInterfaceMethods.end())
             {
-                auto name = info->originInterfaceType ? info->originInterfaceType.getName().getValue()
-                                                      : info->fullName.take_until([](char c) { return c == '<'; });
-                found = genericInterfaceMethods.find((name.substr(name.rfind('.') + 1) + methodName).str());
-                if (found != genericInterfaceMethods.end())
-                {
-                    return info;
-                }
+                return info;
             }
 
             for (auto &extended : info->extends)
