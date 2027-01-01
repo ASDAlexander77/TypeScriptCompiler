@@ -12359,7 +12359,7 @@ class MLIRGenImpl
         {
             // `if (k == "id") continue; o[k]`, in the copy of a `for...in` body made for "id": the rest is written for the
             // other keys, and the key narrowed to nothing was none to read by
-            if (inForInFieldCopy)
+            if (MLIRHelper::isInForInFieldCopy(loc(exprVal)))
             {
                 return mlir::success();
             }
@@ -38969,10 +38969,6 @@ class MLIRGenImpl
     // time, so it is cast to the object it holds, with no other way for what is not a C (castInterfaceToClass)
     bool castCheckedByInstanceOf = false;
 
-    // in one field's copy of a `for...in` body (InternalFlags::ForInFieldCopy): the key there is one literal, but the body is
-    // written for every key
-    bool inForInFieldCopy = false;
-
     // the `for...in` being made inside the test that what it walks is there
     int narrowedForInPosition = -1;
 
@@ -39327,18 +39323,41 @@ class MLIRGenImpl
     // `values()` gives was one where the class was made and another where it was used (#2924)
     struct NoFieldCopyScope
     {
-        NoFieldCopyScope(MLIRGenImpl &owner, bool isolated)
-            : copyName(MLIRHelper::anonymousNameCopy), inCopy(owner.inForInFieldCopy)
+        NoFieldCopyScope(bool isolated) : outside(MLIRHelper::sourceCopiesOutside)
         {
             if (isolated)
             {
-                MLIRHelper::anonymousNameCopy.clear();
-                owner.inForInFieldCopy = false;
+                MLIRHelper::sourceCopiesOutside = MLIRHelper::sourceCopies.size();
             }
         }
 
-        MLIRValueGuard<std::string> copyName;
-        MLIRValueGuard<bool> inCopy;
+        MLIRValueGuard<size_t> outside;
+    };
+
+    // while a copy of a piece of source is generated (MLIRHelper::SourceCopy); of no `source`, all made meanwhile is of it
+    struct SourceCopyScope
+    {
+        SourceCopyScope(MLIRGenImpl &owner, StringRef name, TextRange source, bool isForInField = false)
+        {
+            mlir::FileLineColLoc first;
+            mlir::FileLineColLoc last;
+            auto isNone = !source;
+            if (!isNone && !source->isTextRangeEmpty() && !owner.helperNodeSources.contains(static_cast<const void *>(source.operator->())))
+            {
+                first = MLIRHelper::firstFileLineColLoc(owner.loc(source));
+                last = MLIRHelper::firstFileLineColLoc(owner.locEnd(source));
+            }
+
+            MLIRHelper::sourceCopies.push_back({name.str(), isForInField, first, last});
+        }
+
+        ~SourceCopyScope()
+        {
+            MLIRHelper::sourceCopies.pop_back();
+        }
+
+        SourceCopyScope(const SourceCopyScope &) = delete;
+        SourceCopyScope &operator=(const SourceCopyScope &) = delete;
     };
     SmallVector<mlir_ts::FuncOp> lexicalFuncOps;
 

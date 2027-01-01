@@ -1189,11 +1189,8 @@ namespace mlirgen
                 copyName += convertWideToUTF8(keyLiteral.as<ts::StringLiteral>()->text);
             }
 
-            MLIRValueGuard<std::string> copyGuard(MLIRHelper::anonymousNameCopy);
-            MLIRHelper::anonymousNameCopy += copyName;
-
-            MLIRValueGuard<bool> fieldCopyGuard(inForInFieldCopy);
-            inForInFieldCopy = true;
+            // (the block is made by the compiler; the source copied is its last statement)
+            SourceCopyScope copyScope(*this, copyName, blockAST->statements.back(), true);
 
             blockAST->internalFlags &= ~InternalFlags::ForInFieldCopy;
             auto result = mlirGen(blockAST, genContext, skipStatements);

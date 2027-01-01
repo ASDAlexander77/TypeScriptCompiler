@@ -69,7 +69,7 @@ interface Scaler { w(x: number): number; }
 function useScaler(s: Scaler) { return s.w(2); }
 function literalMethod(i: number) { const a = { x: i, inc() { this.x = this.x + 1; } }; a.inc(); return a.x; }
 function literalAsInterface(i: number) { const o = { k: i, w(x: number) { return x * this.k; } }; return useScaler(o); }
-function literalReturned(i: number): Scaler { return { k: i, w(x: number) { return x + this.k; } }; }
+function literalReturned(i: number): Scaler { const o = { k: i, w(x: number) { return x + this.k; } }; return o; }
 function literalCaptures(i: number) {
     const b = new Item(i);
     let k = 2;

@@ -7752,10 +7752,10 @@ namespace mlirgen
             }
         }
 
-        MLIRValueGuard<std::string> copyGuard(MLIRHelper::anonymousNameCopy);
+        std::optional<SourceCopyScope> copyScope;
         if (auto copyName = callCopyNames.find(static_cast<const void *>(callExpression.operator->())); copyName != callCopyNames.end())
         {
-            MLIRHelper::anonymousNameCopy += copyName->second;
+            copyScope.emplace(*this, copyName->second, callExpression);
         }
 
         if (auto settled = allSettledOfCalls(callExpression, genContext))
@@ -10507,6 +10507,19 @@ namespace mlirgen
                 if (nameAttr && nameAttr.getValue() == "__proto__")
                 {
                     continue;
+                }
+
+                // (of `{ kind: "ci", r: 1 }` given to a `{ kind: "sq"; side: number }` the tag is what is wrong: said where the
+                // literal is made)
+                if (llvm::any_of(objectLiteral->properties, [&](ObjectLiteralElementLike other) {
+                        auto otherName = other == SyntaxKind::PropertyAssignment ? fieldName(other.as<PropertyAssignment>()->name) : mlir::Attribute();
+                        auto tagType = otherName ? getTypeByFieldNameFromReceiverType(otherName, objectTypesAsTuples(mth.stripOptionalType(type))) : mlir::Type();
+                        auto tag = tagType ? dyn_cast<mlir_ts::LiteralType>(tagType) : mlir_ts::LiteralType();
+                        auto given = tag ? dyn_cast_if_present<mlir_ts::LiteralType>(evaluate(other.as<PropertyAssignment>()->initializer, genContext)) : mlir_ts::LiteralType();
+                        return given && given.getElementType() == tag.getElementType() && given.getValue() != tag.getValue();
+                    }))
+                {
+                    return mlir::success();
                 }
 
                 auto diag = emitError(loc(name)) << TSLANG_CODE(20906) << "an object literal can have only the fields of its type, and '";

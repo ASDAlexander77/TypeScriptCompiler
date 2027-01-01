@@ -54,6 +54,22 @@ function local<T>(v: T): string {
     return text;
 }
 
+// an arrow given to a generic declared elsewhere is the copy's own too: it says its own key
+function each<T>(list: T[], f: (v: T) => string): string {
+    let text = "";
+    for (const v of list) text += f(v);
+    return text;
+}
+
+function given<T>(v: T): string {
+    let text = "";
+    for (const key in v) {
+        text += each([1, 2], (n) => key + n) + ";" + each(["p"], (s) => { const o = { key: key, s: s }; return o.key + o.s; }) + " ";
+    }
+
+    return text;
+}
+
 function main() {
     print(walk({ a: 1, b: { c: "x", d: true } }, 0));
     print(made(3));
@@ -63,6 +79,8 @@ function main() {
     for (const x of outside.values()) sum += x;
     print(sum, outside.pair().count);
     print(local({ n: 1, s: "t" }));
+    print(given({ n: 1, s: "t" }));
+    print(given({ other: true }));
     print("done.");
 }
 
