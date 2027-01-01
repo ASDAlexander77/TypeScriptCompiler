@@ -4983,7 +4983,8 @@ if (WIN32)
                      "-DEXPECT_RETURN_DRY_RUNS_MAX=14"
                      "-DEXPECT_DISCOVERY_BODIES_MAX=12"
                      # (+5: an `if`, a `switch` and a `try` are walked too, each node once, #2091)
-                     "-DEXPECT_LOOP_WRITE_WALKS_MAX=27"
+                     # (+1: the body of a `try`, to know what it leaves in what it writes, #2941)
+                     "-DEXPECT_LOOP_WRITE_WALKS_MAX=28"
                      "-DEXPECT_LOC_COMPUTED_MAX=280"
                      "-DEXPECT_LOC_CACHE_HITS_MIN=1500"
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/mlirgen-stats.cmake")
