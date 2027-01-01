@@ -1078,11 +1078,26 @@ struct InterfaceAccessorCell
         auto intPtrType = rewriter.getIntegerType(sizeBits);
         auto slotValue = rewriter.create<LLVM::PtrToIntOp>(loc, intPtrType, slotPtr);
         // tagged: the tag bit set (on most targets the sign bit, so this is `slot < 0`)
-        auto tag = llvm::APInt(sizeBits, INTERFACE_ACCESSOR_CELL_TAG(sizeBits, compileOptions.isWasm));
+        auto isOptional = interfaceSymbolRefOp.getOptional().value_or(false);
+        auto tag = llvm::APInt(sizeBits, isOptional ? INTERFACE_OPTIONAL_ACCESSOR_CELL_TAG(sizeBits, compileOptions.isWasm)
+                                                    : INTERFACE_ACCESSOR_CELL_TAG(sizeBits, compileOptions.isWasm));
         auto tagValue = rewriter.create<LLVM::ConstantOp>(loc, intPtrType, rewriter.getIntegerAttr(intPtrType, tag));
         auto zero = rewriter.create<LLVM::ConstantOp>(loc, intPtrType, rewriter.getIntegerAttr(intPtrType, 0));
         auto tagBit = rewriter.create<LLVM::AndOp>(loc, intPtrType, slotValue, tagValue);
-        auto isCell = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::ne, tagBit, zero);
+        mlir::Value isCell;
+        if (isOptional)
+        {
+            // (a missing member's slot is -1, which has every bit)
+            auto missing = rewriter.create<LLVM::ConstantOp>(loc, intPtrType, rewriter.getIntegerAttr(intPtrType, -1));
+            auto isTagged = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, tagBit, tagValue);
+            auto isPresent = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::ne, slotValue, missing);
+            isCell = rewriter.create<LLVM::AndOp>(loc, isTagged, isPresent);
+        }
+        else
+        {
+            isCell = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::ne, tagBit, zero);
+        }
+
         return InterfaceAccessorCell{isCell, thisVal, slotValue, intPtrType, tag};
     }
 
@@ -7760,14 +7775,37 @@ struct LoadOpLowering : public TsLlvmPattern<mlir_ts::LoadOp>
         {
             auto resultTypeLlvm = tch.convertType(resultType);
 
-            auto undefOptionalFunc = [&](OpBuilder &builder, Location location) -> mlir::Value {
+            auto missingFunc = [&](OpBuilder &builder, Location location) -> mlir::Value {
                 mlir::Value val = rewriter.create<mlir_ts::OptionalUndefOp>(loc, resultType);
                 mlir::Value valAsLLVMType = builder.create<mlir_ts::DialectCastOp>(loc, resultTypeLlvm, val);
                 return valAsLLVMType;
             };
 
+            // no address: a member the object has not, or one it fills by a getter, which is called (#3025)
+            auto undefOptionalFunc = [&](OpBuilder &builder, Location location) -> mlir::Value {
+                auto accessorCell = InterfaceAccessorCell::of(loadOp.getReference(), rewriter, tsLlvmContext->compileOptions);
+                if (!accessorCell)
+                {
+                    return missingFunc(builder, location);
+                }
+
+                auto getterFunc = [&](OpBuilder &builder, Location location) -> mlir::Value {
+                    auto getter = accessorCell->accessor(loc, rewriter, 0);
+                    return InterfaceAccessorCell::call(loc, rewriter, resultTypeLlvm, ValueRange{getter, accessorCell->thisVal},
+                                                       InterfaceAccessorCell::unwindBlockOf(loadOp));
+                };
+                return clh.conditionalExpressionLowering(loc, resultTypeLlvm, accessorCell->isCell, getterFunc, missingFunc);
+            };
+
             auto createOptionalFunc = [&](OpBuilder &builder, Location location) -> mlir::Value {
                 auto dataValue = loadedValueFunc(builder, location);
+
+                // (an owned read, as the getter's is; of a @value type that says itself that it is missing too)
+                if (interfaceSymbolRefOp)
+                {
+                    retainOwnedInterfaceRead(loadOp, elementType, dataValue, rewriter);
+                }
+
                 if (isMissingValueMember)
                 {
                     return dataValue;
@@ -7979,6 +8017,21 @@ struct StoreOpLowering : public TsLlvmPattern<mlir_ts::StoreOp>
             TypeHelper th(rewriter);
             CodeLogicHelper clh(storeOp, rewriter);
             auto loc = storeOp.getLoc();
+            // (an optional field's setter takes an optional: `undefined` where that is what is stored)
+            auto setterValue = [&]() -> mlir::Value {
+                auto writeAttr = storeOp.getReference().getDefiningOp()->getAttrOfType<mlir::BoolAttr>(INTERFACE_OPTIONAL_WRITE_ATTR);
+                auto valueType = storeOp.getValue().getType();
+                if (!writeAttr || isa<mlir_ts::OptionalType>(valueType) || MLIRTypeHelper::getMissingValueElement(valueType))
+                {
+                    return transformed.getValue();
+                }
+
+                auto optionalType = mlir_ts::OptionalType::get(valueType);
+                auto given = rewriter.create<mlir_ts::ConstantOp>(loc, mlir_ts::BooleanType::get(rewriter.getContext()), writeAttr);
+                mlir::Value optional = rewriter.create<mlir_ts::OptionalValueOp>(loc, optionalType, transformed.getValue(), given);
+                TypeConverterHelper tch(getTypeConverter());
+                return rewriter.create<mlir_ts::DialectCastOp>(loc, tch.convertType(optionalType), optional);
+            };
             clh.conditionalBlocksLowering(
                 accessorCell->isCell,
                 [&](OpBuilder &builder, Location location) -> ValueRange {
@@ -7989,7 +8042,7 @@ struct StoreOpLowering : public TsLlvmPattern<mlir_ts::StoreOp>
                         hasSetter,
                         [&](OpBuilder &builder, Location location) -> ValueRange {
                             InterfaceAccessorCell::call(loc, rewriter, th.getVoidType(),
-                                                        ValueRange{setter, accessorCell->thisVal, transformed.getValue()},
+                                                        ValueRange{setter, accessorCell->thisVal, setterValue()},
                                                         InterfaceAccessorCell::unwindBlockOf(storeOp));
                             return ValueRange{};
                         },
@@ -10059,6 +10112,17 @@ struct InterfaceSymbolRefOpLowering : public TsLlvmPattern<mlir_ts::InterfaceSym
             {
                 auto nullAddrFunc = [&](OpBuilder &builder, Location location) -> mlir::Value {
                     auto typedPtr = rewriter.create<LLVM::ZeroOp>(loc, fieldLLVMTypeRef);
+                    // a write the setter takes (StoreOpLowering): a place there is, which is not null
+                    if (!isFunctionField && interfaceSymbolRefOp->hasAttr(INTERFACE_OPTIONAL_WRITE_ATTR))
+                    {
+                        auto sizeBits = tsLlvmContext->compileOptions.sizeBits();
+                        auto intPtrType = rewriter.getIntegerType(sizeBits);
+                        auto missing = rewriter.create<LLVM::ConstantOp>(loc, intPtrType, rewriter.getIntegerAttr(intPtrType, -1));
+                        auto slotValue = rewriter.create<LLVM::PtrToIntOp>(loc, intPtrType, methodOrFieldPtr);
+                        auto isMissing = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, slotValue, missing);
+                        return rewriter.create<LLVM::SelectOp>(loc, isMissing, typedPtr, thisVal);
+                    }
+
                     return typedPtr;
                 };
 
@@ -10067,8 +10131,30 @@ struct InterfaceSymbolRefOpLowering : public TsLlvmPattern<mlir_ts::InterfaceSym
                 auto intPtrType = rewriter.getIntegerType(sizeBits);
                 auto negative1 = rewriter.create<LLVM::ConstantOp>(loc, intPtrType, rewriter.getIntegerAttr(intPtrType, -1));
                 auto methodOrFieldIntPtrValue = rewriter.create<LLVM::PtrToIntOp>(loc, intPtrType, methodOrFieldPtr);
-                auto condVal =
-                    rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, methodOrFieldIntPtrValue, negative1);
+                auto writesOptional = interfaceSymbolRefOp->hasAttr(INTERFACE_OPTIONAL_WRITE_ATTR);
+                mlir::Value condVal;
+                if (isFunctionField)
+                {
+                    condVal = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, methodOrFieldIntPtrValue, negative1);
+                }
+                else
+                {
+                    // missing, or the cell of accessors: neither is a place (INTERFACE_OPTIONAL_ACCESSOR_CELL_TAG)
+                    auto isWasm = tsLlvmContext->compileOptions.isWasm;
+                    auto cellTag = llvm::APInt(sizeBits, INTERFACE_OPTIONAL_ACCESSOR_CELL_TAG(sizeBits, isWasm));
+                    if (cellTag.isSignMask())
+                    {
+                        condVal = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::slt, methodOrFieldIntPtrValue,
+                                                                rewriter.create<LLVM::ConstantOp>(loc, intPtrType, rewriter.getIntegerAttr(intPtrType, 0)));
+                    }
+                    else
+                    {
+                        auto cellTagValue = rewriter.create<LLVM::ConstantOp>(loc, intPtrType, rewriter.getIntegerAttr(intPtrType, cellTag));
+                        condVal = rewriter.create<LLVM::ICmpOp>(
+                            loc, LLVM::ICmpPredicate::eq,
+                            rewriter.create<LLVM::AndOp>(loc, intPtrType, methodOrFieldIntPtrValue, cellTagValue), cellTagValue);
+                    }
+                }
 
                 // a slot tagged INTERFACE_OPTIONAL_STORAGE_TAG: the field is stored as optional<T> (a class's `v?: T`),
                 // present only when its flag is set. A write through the interface sets the flag (clears it for

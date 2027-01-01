@@ -198,13 +198,11 @@ struct TSFunctionContext
 };
 
 // A reference through an interface's field whose slot may name a cell of accessors (INTERFACE_ACCESSOR_CELL_TAG)
-// instead of an offset: a field not optional, not function-typed, not a write of either kind.
+// instead of an offset: a field not function-typed.
 inline bool isInterfaceAccessorCellRef(mlir::Value reference)
 {
     auto interfaceSymbolRefOp = reference.getDefiningOp<mlir_ts::InterfaceSymbolRefOp>();
-    if (!interfaceSymbolRefOp || interfaceSymbolRefOp.getOptional().value_or(false)
-        || interfaceSymbolRefOp->hasAttr(INTERFACE_FUNCTION_FIELD_WRITE_ATTR)
-        || interfaceSymbolRefOp->hasAttr(INTERFACE_OPTIONAL_WRITE_ATTR))
+    if (!interfaceSymbolRefOp || interfaceSymbolRefOp->hasAttr(INTERFACE_FUNCTION_FIELD_WRITE_ATTR))
     {
         return false;
     }

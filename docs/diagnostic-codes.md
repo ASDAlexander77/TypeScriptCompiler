@@ -441,7 +441,7 @@ In the text, `…` stands for the parts of the message made at compile time (nam
 | 20427 | error | '…' overrides a method whose rest parameter begins at another …parameter: this is supported for arrays only. Begin both at the same one | MLIRGenClasses.cpp |
 | 20428 | error | can't instantiate generic method '…' of class '…' with 'any' for an interface | MLIRGenClasses.cpp |
 | 20429 | error | class '…' cannot implement @… interface '…': the class is exported or declared | MLIRGenClasses.cpp |
-| 20430 | error | accessor type not matching for …:… for interface '…' in class '…'… (an optional field can't be filled by an accessor)… | MLIRGenClasses.cpp |
+| 20430 | error | accessor type not matching for …:… for interface '…' in class '…' | MLIRGenClasses.cpp |
 | 20431 | error | method signature not matching '…:…' for interface '…' in class '…'.… Found method: …: | MLIRGenClasses.cpp |
 | 20432 | error | field type not matching for …:… for interface '…' in class '…'. Found field: …: | MLIRGenClasses.cpp |
 | 20433 | error | field type not matching for … for interface '…' in class '…' | MLIRGenClasses.cpp |
@@ -882,7 +882,7 @@ In the text, `…` stands for the parts of the message made at compile time (nam
 | 20874 | error | '…' is declared by let, const or class in this block already: a var can't …declare it again | MLIRGenStatements.cpp |
 | 20875 | error | the value's [Symbol.…asyncIterator…iterator…]() returns nothing: it gives no iterator to loop over | MLIRGenStatements.cpp |
 | 20876 | error | a value spread into a call must be an array, a tuple or an iterable: this one has a length but no elements to read | MLIRGenAccessCall.cpp |
-| 20877 | error | the object's accessors of '…' are not of the type of the field of interface '…', … (an optional field can't be filled by accessors)… | MLIRTypeHelper.h |
+| 20877 | error | the object's accessors of '…' are not of the type of the field of interface '…', … | MLIRTypeHelper.h |
 | 20878 | error | the object's accessors of '…' are not known here: a field of interface '…' can be filled by the accessors of an object literal of this module only | MLIRGenInterfaces.cpp |
 | 20879 | error | bind with arguments to give the function is not supported: write an arrow …that calls it with them | MLIRGenExpressions.cpp |
 | 20880 | error | '…' holds its keys through the garbage collector's weak links, which -mm=… does not have; it needs -mm=gc (a Map …keyed by the objects keeps them alive instead) | MLIRGenExpressions.cpp |

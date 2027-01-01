@@ -3774,7 +3774,9 @@ class MLIRGenImpl
         auto writer = !genContext.immediatelyCalledIn.empty() ? StringRef(genContext.immediatelyCalledIn) : funcOp.getSymName();
         // (...and `readonly` is not there at run time: a key written through an `any` writes it, as JavaScript's does. Refused in
         // the adapter that reads and writes a class's keys, the class had none, and no key of it was read, #2246)
-        if (writer.starts_with((declaring->fullName + "." CONSTRUCTOR_NAME).str()) || writer.starts_with(".any_keys_"))
+        // (nor in the setter an interface's field reaches a `readonly n = 1` through: the interface's is not readonly)
+        if (writer.starts_with((declaring->fullName + "." CONSTRUCTOR_NAME).str()) || writer.starts_with(".any_keys_")
+            || writingFieldOfInterface)
         {
             return mlir::success();
         }
@@ -11424,6 +11426,8 @@ class MLIRGenImpl
                          const GenContext &genContext);
     mlir::Value unionHoldsAnyOf(mlir::Location location, mlir::Value value, mlir_ts::UnionType unionType, ArrayRef<mlir::Type> members);
     ValueOrLogicalResult holdsNarrowed(mlir::Location location, mlir::Value value, mlir::Type narrowedType, const GenContext &genContext);
+    ValueOrLogicalResult mlirGenHeldOf(mlir::Location location, ValueOrLogicalResult given, mlir::Type storedType, StringRef fieldName,
+                                       const GenContext &genContext);
     mlir::LogicalResult mlirGenCheckHolds(mlir::Location location, mlir::Value holds, StringRef name, StringRef message,
                                           const GenContext &genContext);
     mlir::LogicalResult checkStillNarrowed(mlir::Location location, mlir::Value value, const NarrowedPlaceType &narrowed,
@@ -12189,6 +12193,12 @@ class MLIRGenImpl
     // whether `typeof v === "name"` is true of a value of the type (typeOfCompareByKind)
     bool isTypeOfName(mlir::Type type, StringRef name)
     {
+        // (an interface of a call signature is a function there, #3042)
+        if ((name == "function" || name == "object") && callableInterfaceCallType(type))
+        {
+            return name == "function";
+        }
+
         TypeOfOpHelper toh(builder);
         auto typeName = toh.typeOfAsString(type);
         auto kind = TypeOfOpHelper::typeKindFromName(typeName);
@@ -12259,7 +12269,8 @@ class MLIRGenImpl
         SmallVector<mlir::Type> members;
         for (auto member : unionType.getTypes())
         {
-            if (toh.typeOfAsString(member) == typeOfName || (anyObject && isTypeOfName(member, typeOfName)) || (typeOfName == "tuple" && isa<mlir_ts::ObjectType>(member)))
+            if (toh.typeOfAsString(member) == typeOfName || (anyObject && isTypeOfName(member, typeOfName))
+                || (typeOfName == "function" && callableInterfaceCallType(member) && !isInHelperSource(loc(expr), genContext)) || (typeOfName == "tuple" && isa<mlir_ts::ObjectType>(member)))
             {
                 members.push_back(member);
             }
@@ -23310,6 +23321,21 @@ class MLIRGenImpl
                                     ? fieldRefType.getElementType()
                                     : mlir_ts::OptionalType::get(fieldRefType.getElementType());
             value = builder.create<mlir_ts::LoadOp>(location, actualType, interfaceSymbolRefValue.getResult());
+
+            // (a getter may fill an optional field too, and its result is owned, as above, #3025)
+            if (!isa<mlir_ts::FunctionType>(fieldInfo->type) && mth.ownsHeapMemory(location, fieldInfo->type))
+            {
+                if (compileOptions.isRefCounted())
+                {
+                    value.getDefiningOp()->setAttr(OWNED_RESULT_ATTR_NAME, builder.getUnitAttr());
+                    value.getDefiningOp()->setAttr(OWNED_READ_ID_ATTR_NAME, builder.getI32IntegerAttr(++ownedReads));
+                }
+                else if (compileOptions.memoryModel == MemoryModelOwn)
+                {
+                    value.getDefiningOp()->setAttr(OWN_CELL_READ_ATTR_NAME, builder.getUnitAttr());
+                    value.getDefiningOp()->setAttr(OWNED_READ_ID_ATTR_NAME, builder.getI32IntegerAttr(++ownedReads));
+                }
+            }
         }
 
         // if it is FuncType, we need to create BoundMethod again
@@ -23399,6 +23425,8 @@ class MLIRGenImpl
     // (InterfaceMethodInfo::genericSignature): the call unboxes its result (mlirGenCallExpression)
     llvm::DenseMap<mlir::Operation *, SignatureDeclarationBase> erasedGenericCallees;
 
+    // in a setter made by generateSynthFieldAccessor for a field that holds less than the interface's
+    bool writingFieldOfInterface = false;
     // the last OWNED_READ_ID_ATTR_NAME given
     int ownedReads = 0;
 
@@ -26969,6 +26997,50 @@ class MLIRGenImpl
 
         auto literalOp = rightValue.getDefiningOp<mlir_ts::ConstantOp>();
         auto name = literalOp ? dyn_cast<mlir::StringAttr>(literalOp.getValue()) : mlir::StringAttr();
+        // an interface of a call signature, `interface F { (a: V): V }`, is a function to JavaScript: its tag says "interface"
+        // (#3042). None for a type with no such interface, or with one of another kind beside it, which the tag can't tell apart
+        if (name && (name.getValue() == "function" || name.getValue() == "object") && stripParentheses(left) == SyntaxKind::TypeOfExpression
+            && !leftValue.getDefiningOp<mlir_ts::UndefOp>() && !isInHelperSource(location, genContext))
+        {
+            auto testedType = evaluate(stripParentheses(left).as<TypeOfExpression>()->expression, genContext);
+            testedType = testedType ? mth.stripOptionalType(testedType) : testedType;
+            auto unionType = dyn_cast_or_null<mlir_ts::UnionType>(testedType);
+            auto members = unionType ? unionType.getTypes() : llvm::ArrayRef<mlir::Type>(testedType);
+            auto isInterface = [&](mlir::Type member) { return isa_and_nonnull<mlir_ts::InterfaceType>(member); };
+            auto isCallable = [&](mlir::Type member) { return !isInterface(member) || !!callableInterfaceCallType(member); };
+            if (llvm::any_of(members, isInterface) && llvm::all_of(members, isCallable))
+            {
+                auto isFunction = name.getValue() == "function";
+                mlir::Value same;
+                if (leftValue.getDefiningOp<mlir_ts::TypeDescriptorOp>())
+                {
+                    same = V(mlirGenBooleanValue(location, isFunction));
+                }
+                else
+                {
+                    auto noName = mlir::FlatSymbolRefAttr::get(builder.getContext(), ".");
+                    mlir::Value isInterfaceTag = builder.create<mlir_ts::IsTypeTagOfOp>(location, getBooleanType(), leftValue,
+                                                                                         mlir::TypeAttr::get(mlir_ts::InterfaceType::get(noName)),
+                                                                                         builder.getUnitAttr());
+                    if (isFunction)
+                    {
+                        mlir::Value isFunctionTag = builder.create<mlir_ts::StringCompareOp>(location, getBooleanType(), leftValue,
+                                                                                             builder.create<mlir_ts::ConstantOp>(location, getStringType(), name),
+                                                                                             builder.getI32IntegerAttr((int)SyntaxKind::EqualsEqualsToken));
+                        same = builder.create<mlir_ts::LogicalBinaryOp>(location, getBooleanType(), builder.getI32IntegerAttr((int)SyntaxKind::BarBarToken),
+                                                                        isFunctionTag, isInterfaceTag);
+                    }
+                    else
+                    {
+                        same = builder.create<mlir_ts::LogicalBinaryOp>(location, getBooleanType(), builder.getI32IntegerAttr((int)SyntaxKind::AmpersandAmpersandToken),
+                                                                        isTagOfName(location, leftValue, "object"), mlirGenNot(location, isInterfaceTag));
+                    }
+                }
+
+                return ValueOrLogicalResult(isEquals ? same : mlirGenNot(location, same));
+            }
+        }
+
         // (a value narrowed to nothing has no tag: UndefOp)
         if (!isTypeOfRead(left) || !name
             || (name.getValue() != "number" && name.getValue() != "string" && name.getValue() != "object")
@@ -34077,10 +34149,11 @@ class MLIRGenImpl
     // `<name>(this) { return this.<fieldName>; }` or `<name>(this, p0) { this.<fieldName> = p0; }`, `this`
     // opaque: the getter and the setter an interface's field reaches a class's field through when it
     // is not stored as the interface has it - a base's field the class declared again with a type of
-    // its own (redeclaresBaseField), read and written as that type
+    // its own (redeclaresBaseField), read and written as that type. `isChecked`: the field holds less than the interface's (a
+    // whole number for a `number`, #3047), and what it can't hold is a TypeError
     mlir_ts::FunctionType generateSynthFieldAccessor(mlir::Location location, mlir::Type thisType, StringRef fieldName,
                                                      StringRef name, mlir::Type fieldType, bool setter,
-                                                     const GenContext &genContext)
+                                                     const GenContext &genContext, bool isChecked = false)
     {
         auto funcType = setter
             ? getFunctionType({getOpaqueType(), fieldType}, {}, false)
@@ -34113,8 +34186,20 @@ class MLIRGenImpl
                     nf.createToken(SyntaxKind::ThisKeyword), nf.createIdentifier(stows(fieldName.str())));
                 if (setter)
                 {
+                    auto given = S("p0");
+                    MLIRValueGuard<bool> writingGuard(writingFieldOfInterface, isChecked);
+                    if (isChecked)
+                    {
+                        given = S(".held");
+                        auto held = mlirGenHeldOf(location, mlirGen(nf.createIdentifier(S("p0")), genContext),
+                                                  evaluate(fieldAccess, genContext), fieldName, genContext);
+                        EXIT_IF_FAILED_OR_NO_VALUE(held);
+                        auto heldDecl = std::make_shared<VariableDeclarationDOM>(StringRef(".held"), V(held).getType(), location);
+                        DECLARE(heldDecl, V(held));
+                    }
+
                     auto assign = nf.createBinaryExpression(fieldAccess, nf.createToken(SyntaxKind::EqualsToken),
-                                                            nf.createIdentifier(S("p0")));
+                                                            nf.createIdentifier(given));
                     return mlir::failed(mlirGen(nf.createExpressionStatement(assign), genContext))
                         ? mlir::failure() : mlir::success();
                 }
@@ -34991,16 +35076,45 @@ class MLIRGenImpl
                     return otherCallType;
                 };
 
+                // (...and one named inside a union or an array, `interface F { (a: number | F): number | F }`: it stayed the
+                // interface there, and the function where F itself was written, #3042)
+                std::function<mlir::Type(mlir::Type)> callableIn = [&](mlir::Type type) -> mlir::Type {
+                    if (auto unionType = dyn_cast<mlir_ts::UnionType>(type))
+                    {
+                        SmallVector<mlir::Type> members;
+                        for (auto member : unionType.getTypes())
+                        {
+                            members.push_back(callableIn(member));
+                        }
+
+                        return llvm::equal(members, unionType.getTypes()) ? type : getUnionType(members);
+                    }
+
+                    if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(type))
+                    {
+                        auto element = callableIn(optionalType.getElementType());
+                        return element == optionalType.getElementType() ? type : getOptionalType(element);
+                    }
+
+                    if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(type))
+                    {
+                        auto element = callableIn(arrayType.getElementType());
+                        return element == arrayType.getElementType() ? type : getArrayType(element);
+                    }
+
+                    return callable(type);
+                };
+
                 SmallVector<mlir::Type> inputs;
                 for (auto input : funcType.getInputs().drop_front())
                 {
-                    inputs.push_back(callable(input));
+                    inputs.push_back(callableIn(input));
                 }
 
                 SmallVector<mlir::Type> results;
                 for (auto result : funcType.getResults())
                 {
-                    results.push_back(callable(result));
+                    results.push_back(callableIn(result));
                 }
 
                 if (noCallType)
@@ -35689,6 +35803,10 @@ class MLIRGenImpl
     std::optional<ValueOrLogicalResult> castIterableToIterator(mlir::Location location, mlir::Value value,
         mlir::Type baseValueType, mlir_ts::InterfaceType interfaceType, const GenContext &genContext);
     mlir::Type iteratorElementType(mlir_ts::InterfaceType interfaceType);
+
+    // is it an iterator whose elements the iterator interface `wanted` gives too (a `Generator<T>`, or the object of a
+    // generator with no type written, for an `Iterator<T>`)?
+    bool isIteratorGivenAs(mlir::Type given, mlir::Type wanted);
     ValueOrLogicalResult castLengthToInterface(mlir::Location location, mlir::Value value, mlir::Type baseValueType,
         mlir_ts::InterfaceType interfaceType, const GenContext &genContext);
     mlir::Type elementTypeOfIterated(mlir::Type type);

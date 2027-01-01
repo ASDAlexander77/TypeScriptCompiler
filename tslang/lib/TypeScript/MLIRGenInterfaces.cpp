@@ -934,6 +934,7 @@ namespace mlirgen
         };
 
         llvm::SmallVector<mlir::Attribute> accessorFields;
+        llvm::SmallVector<mlir::Attribute> optionalAccessorFields;
         for (auto &methodOrField : virtualTable)
         {
             if (!methodOrField.isField || methodOrField.isMissing || isInterfaceVTableTypeSlot(methodOrField))
@@ -969,25 +970,58 @@ namespace mlirgen
                 return mlir::failure();
             }
 
+            // (of another type than the slot's - an optional field's gives and takes an optional<T> - ones made for it that call
+            // the object's, #3025)
+            auto fieldName = mlir::cast<mlir::StringAttr>(id).getValue();
+            auto *interfaceField = newInterfacePtr->findField(id);
+            auto isOptionalField = interfaceField && interfaceField->isConditional;
+            auto slotFieldType = methodOrField.fieldInfo.type;
+            auto slotType = isOptionalField && !isa<mlir_ts::OptionalType>(slotFieldType) ? getOptionalType(slotFieldType) : slotFieldType;
+            mlir_ts::FunctionType madeGetterType;
+            mlir_ts::FunctionType madeSetterType;
+            auto makeAccessor = [&](int index, bool setter, std::string &symbolName, mlir_ts::FunctionType &madeType) {
+                auto funcType = index >= 0 ? mlir::cast<mlir_ts::FunctionType>(tupleStorageType.getFieldInfo(index).type) : mlir_ts::FunctionType();
+                auto accessorType = !funcType ? mlir::Type() : setter ? funcType.getInputs().back() : funcType.getResult(0);
+                if (!accessorType || mth.stripLiteralType(accessorType) == mth.stripLiteralType(slotType))
+                {
+                    return true;
+                }
+
+                auto madeName = concat(fullClassInterfaceVTableFieldName, fieldName, setter ? "set" : "get");
+                madeType = generateSynthFieldAccessor(location, objectType, fieldName, madeName, slotType, setter, genContext);
+                symbolName = madeName.str();
+                return !!madeType;
+            };
+            if (!makeAccessor(accessors.first, false, getterName, madeGetterType)
+                || !makeAccessor(accessors.second, true, setterName, madeSetterType))
+            {
+                return mlir::failure();
+            }
+
             accessorFields.push_back(id);
+            if (isOptionalField)
+            {
+                optionalAccessorFields.push_back(id);
+            }
+
             auto cellType = registerVariable(
                 location, accessorCellName(id), true, VariableType::Var,
                 [&](mlir::Location location, const GenContext &genContext) {
-                    auto accessorValue = [&](int index, StringRef name) -> mlir::Value {
+                    auto accessorValue = [&](int index, StringRef name, mlir_ts::FunctionType madeType) -> mlir::Value {
                         if (index < 0)
                         {
                             auto nullValue = builder.create<mlir_ts::NullOp>(location, getNullType());
                             return cast(location, getOpaqueType(), nullValue, genContext, true);
                         }
 
-                        auto funcType = mlir::cast<mlir_ts::FunctionType>(tupleStorageType.getFieldInfo(index).type);
+                        auto funcType = madeType ? madeType : mlir::cast<mlir_ts::FunctionType>(tupleStorageType.getFieldInfo(index).type);
                         auto symbolValue = builder.create<mlir_ts::SymbolRefOp>(
                             location, funcType, mlir::FlatSymbolRefAttr::get(builder.getContext(), name));
                         return functionAddressForItself(location, symbolValue);
                     };
 
-                    auto getterValue = accessorValue(accessors.first, getterName);
-                    auto setterValue = accessorValue(accessors.second, setterName);
+                    auto getterValue = accessorValue(accessors.first, getterName, madeGetterType);
+                    auto setterValue = accessorValue(accessors.second, setterName, madeSetterType);
                     if (!getterValue || !setterValue)
                     {
                         return TypeValueInitType{mlir::Type(), mlir::Value(), TypeProvided::No};
@@ -1096,8 +1130,9 @@ namespace mlirgen
                             auto tagValue = builder.create<mlir_ts::ConstantOp>(
                                 location, ptrIntType,
                                 builder.getIntegerAttr(ptrIntType, llvm::APInt(compileOptions.sizeBits(),
-                                                                               INTERFACE_ACCESSOR_CELL_TAG(compileOptions.sizeBits(),
-                                                                                                           compileOptions.isWasm))));
+                                    llvm::is_contained(optionalAccessorFields, methodOrField.fieldInfo.id)
+                                        ? INTERFACE_OPTIONAL_ACCESSOR_CELL_TAG(compileOptions.sizeBits(), compileOptions.isWasm)
+                                        : INTERFACE_ACCESSOR_CELL_TAG(compileOptions.sizeBits(), compileOptions.isWasm))));
                             auto taggedValue = builder.create<mlir_ts::ArithmeticBinaryOp>(
                                 location, ptrIntType, builder.getI32IntegerAttr((int)SyntaxKind::PlusToken), cellAddress, tagValue);
                             auto slotValue = builder.create<mlir_ts::CastOp>(
@@ -1435,6 +1470,48 @@ namespace mlirgen
                 if ((baseName == "Object" || baseName == "Function") && isEmbededType(baseName)
                     && !getInterfaceInfoByFullName(baseName))
                 {
+                    continue;
+                }
+            }
+
+            // `interface Col<T> extends Iterable<T> { readonly size: number }`: what has `[Symbol.iterator]`, which is given
+            // where an Iterable is wanted and is iterated there. (The library's Iterable is an iterator, an object with
+            // `next`, and a class that is an Iterable as TypeScript has it was none of Col's, #3024)
+            if (extendsType->expression == SyntaxKind::Identifier && extendsType->typeArguments.size() == 1
+                && interfaceDeclarationAST->members.size() > 0
+                && MLIRHelper::getName(extendsType->expression.as<Identifier>()) == "Iterable")
+            {
+                auto iterableInfo = getGenericInterfaceInfoByFullName("Iterable");
+                if (iterableInfo && !isLocationInDefaultLib(loc(interfaceDeclarationAST))
+                    && isLocationInDefaultLib(mlir::FileLineColLoc::get(builder.getContext(), iterableInfo->fileName, 1, 1)))
+                {
+                    auto hasIterator = [&]() {
+                        for (auto &member : interfaceDeclarationAST->members)
+                        {
+                            if (member == SyntaxKind::MethodSignature && member.as<MethodSignature>()->name
+                                && MLIRHelper::getName(member.as<MethodSignature>()->name) == SYMBOL_ITERATOR)
+                            {
+                                return true;
+                            }
+                        }
+
+                        return false;
+                    };
+                    if (!hasIterator())
+                    {
+                        NodeFactory nf(NodeFactoryFlags::None);
+                        auto placed = [&](auto node) {
+                            node->pos = extendsType->pos;
+                            node->_end = extendsType->_end;
+                            return node;
+                        };
+                        auto iteratorType = placed(nf.createTypeReferenceNode(placed(nf.createIdentifier(S("Iterator"))), extendsType->typeArguments));
+                        auto method = placed(nf.createMethodSignature(undefined, placed(nf.createIdentifier(S(SYMBOL_ITERATOR))), undefined,
+                                                                      undefined, NodeArray<ParameterDeclaration>(), iteratorType));
+                        method->parent = interfaceDeclarationAST;
+                        interfaceDeclarationAST->members.push_back(method);
+                    }
+
                     continue;
                 }
             }

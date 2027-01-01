@@ -5068,8 +5068,9 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 }
             }
 
-            // `{ *[Symbol.iterator]() { ... } }` given where an iterator is wanted: iterated, as a class's object is (#2212)
-            if (isa<mlir_ts::ObjectType, mlir_ts::TupleType>(valueType)
+            // `{ *[Symbol.iterator]() { ... } }` given where an iterator is wanted: iterated, as a class's object is (#2212),
+            // and so is an interface's that has one (`interface Col<T> extends Iterable<T> { size: number }`, #3024)
+            if (isa<mlir_ts::ObjectType, mlir_ts::TupleType, mlir_ts::InterfaceType>(valueType)
                 && iteratorElementType(interfaceType) && !withScopeHasProperty(interfaceType, SYMBOL_ITERATOR)
                 && withScopeHasProperty(valueType, SYMBOL_ITERATOR) && !withScopeHasProperty(valueType, ITERATOR_NEXT))
             {
@@ -5423,6 +5424,46 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         return elementType;
     }
 
+    bool MLIRGenImpl::isIteratorGivenAs(mlir::Type given, mlir::Type wanted)
+    {
+        auto wantedInterface = dyn_cast_or_null<mlir_ts::InterfaceType>(wanted);
+        auto wantedElement = wantedInterface ? iteratorElementType(wantedInterface) : mlir::Type();
+        if (!wantedElement || !given)
+        {
+            return false;
+        }
+
+        mlir::Type element;
+        if (auto givenInterface = dyn_cast<mlir_ts::InterfaceType>(given))
+        {
+            element = iteratorElementType(givenInterface);
+        }
+        else
+        {
+            auto memberOf = [&](mlir::Type type, StringRef name) -> mlir::Type {
+                llvm::SmallVector<mlir_ts::FieldInfo> fields;
+                if (type && isa<mlir_ts::ObjectType, mlir_ts::TupleType, mlir_ts::ConstTupleType>(type) && mlir::succeeded(mth.getFields(type, fields)))
+                {
+                    for (auto &field : fields)
+                    {
+                        if (auto fieldName = dyn_cast_or_null<mlir::StringAttr>(field.id); fieldName && fieldName.getValue() == name)
+                        {
+                            return field.type;
+                        }
+                    }
+                }
+
+                return mlir::Type();
+            };
+
+            auto nextType = memberOf(given, ITERATOR_NEXT);
+            element = nextType && mth.isAnyFunctionType(nextType) ? memberOf(mth.getReturnTypeFromFuncRef(nextType), "value") : mlir::Type();
+        }
+
+        return element && (element == wantedElement || isa<mlir_ts::AnyType, mlir_ts::UnknownType>(wantedElement)
+                           || mth.isOneOfResults(element, wantedElement));
+    }
+
     // `const u: Box<unknown> = b` of a `b: Box<string>`: a string is not held as an `unknown` is, so what reads the one can't read the
     // other (it crashed, #3014). Given instead is an object that reads and writes the members of the one it is made of, converted:
     // a class made from source, once for the members' names. No value where there is no such class
@@ -5528,13 +5569,27 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             {
                 auto fieldName = dyn_cast<mlir::StringAttr>(field.id);
                 auto *srcField = srcInterfaceInfo->findField(field.id);
-                if (!fieldName || !srcField || field.isConditional || srcField->isConditional || !isIdentifier(fieldName.getValue())
+                if (!fieldName || !srcField || (srcField->isConditional && !field.isConditional) || !isIdentifier(fieldName.getValue())
                     || !isGiven(srcField->type, field.type))
                 {
                     return false;
                 }
 
                 auto name = fieldName.getValue().str();
+                // (`o?: T`: `undefined` where the one it reads has none, #3025)
+                if (field.isConditional)
+                {
+                    auto type = nameOfType(mth.stripOptionalType(field.type));
+                    auto optionalType = nameOfType(getOptionalType(field.type));
+                    auto srcType = nameOfType(mth.stripOptionalType(srcField->type));
+                    members += "get " + name + "(): " + optionalType + " { const h = this.held__." + name
+                               + "; if (h === undefined) return undefined; return <" + type + "><" + srcType + ">h; }\n"
+                               + "set " + name + "(v: " + optionalType + ") { "
+                               + (srcField->isConditional ? "if (v === undefined) this.held__." + name + " = undefined; else " : std::string())
+                               + "this.held__." + name + " = <" + srcType + ">v; }\n";
+                    continue;
+                }
+
                 auto type = nameOfType(field.type);
                 auto srcType = nameOfType(srcField->type);
                 members += "get " + name + "(): " + type + " { return <" + type + ">this.held__." + name + "; }\n"
@@ -5716,7 +5771,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         }
 
         auto isString = isa<mlir_ts::StringType>(baseValueType);
-        auto isClass = isa<mlir_ts::ClassType, mlir_ts::ObjectType, mlir_ts::TupleType>(baseValueType);
+        auto isClass = isa<mlir_ts::ClassType, mlir_ts::ObjectType, mlir_ts::TupleType, mlir_ts::InterfaceType>(baseValueType);
         auto ownModel = compileOptions.memoryModel == MemoryModelOwn;
         auto ownsCopy = !isString && ownModel;
         // info, we add "_" extra as scanner append "_" in front of "__";

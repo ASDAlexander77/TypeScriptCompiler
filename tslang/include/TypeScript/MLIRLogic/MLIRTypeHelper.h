@@ -812,6 +812,20 @@ class MLIRTypeHelper
 
     // TODO: can be static;
     // (none of a type not known yet: a variable declared further down, #3030)
+    // The T of a `T | null`, or null
+    static mlir::Type memberBesideNull(mlir::Type type)
+    {
+        auto unionType = dyn_cast_or_null<mlir_ts::UnionType>(type);
+        if (!unionType || unionType.getTypes().size() != 2)
+        {
+            return mlir::Type();
+        }
+
+        auto first = unionType.getTypes()[0];
+        auto second = unionType.getTypes()[1];
+        return isa<mlir_ts::NullType>(second) ? first : isa<mlir_ts::NullType>(first) ? second : mlir::Type();
+    }
+
     mlir::Type stripOptionalType(mlir::Type type)
     {
         if (auto optType = dyn_cast_or_null<mlir_ts::OptionalType>(type))
@@ -2140,6 +2154,15 @@ class MLIRTypeHelper
         return true;
     }
 
+    // can an object's accessor of the type fill an interface's field (`name?: T` where it is optional)? One of another type does by
+    // an accessor made for the slot (`get size() { return 3; }` for a `size: number`, #3043)
+    bool isAccessorTypeFor(mlir::Type accessorType, mlir::Type fieldType, bool isConditional)
+    {
+        accessorType = stripLiteralType(isConditional ? stripOptionalType(accessorType) : accessorType);
+        fieldType = stripLiteralType(isConditional ? stripOptionalType(fieldType) : fieldType);
+        return accessorType == fieldType || (isNumericType(accessorType) && isa<mlir_ts::NumberType>(fieldType));
+    }
+
     // the indexes of the object's `get_<name>` and `set_<name>` (its accessors of `name`), -1 for one it has not; both -1
     // when it has a field of the name
     std::pair<int, int> objectAccessorsForField(mlir_ts::TupleType tupleStorageType, mlir::Attribute id)
@@ -2309,11 +2332,14 @@ class MLIRTypeHelper
                         ? dyn_cast<mlir_ts::FunctionType>(tupleStorageType.getFieldInfo(accessors.first).type) : mlir_ts::FunctionType();
                     auto setType = accessors.second >= 0
                         ? dyn_cast<mlir_ts::FunctionType>(tupleStorageType.getFieldInfo(accessors.second).type) : mlir_ts::FunctionType();
-                    auto matches = !isConditional && !isa<mlir_ts::FunctionType>(fieldType)
+                    // (`{ get name() { return "x"; } }` for a `name?: string`, an accessor made for the slot gives the optional, #3025)
+                    auto matches = !isa<mlir_ts::FunctionType>(fieldType) && !(isConditional && getMissingValueElement(fieldType))
                         && (accessors.first < 0 || (getType && getType.getNumResults() == 1
-                                                     && stripLiteralType(getType.getResult(0)) == stripLiteralType(fieldType)))
+                                                     && isAccessorTypeFor(getType.getResult(0), fieldType, isConditional)))
                         && (accessors.second < 0 || (setType && setType.getNumInputs() > 0
-                                                      && stripLiteralType(setType.getInputs().back()) == stripLiteralType(fieldType)));
+                                                      // (`set name(v) { ... }`, no type written, takes an `any`)
+                                                      && (isa<mlir_ts::AnyType>(setType.getInputs().back())
+                                                          || isAccessorTypeFor(setType.getInputs().back(), fieldType, isConditional))));
                     if (matches)
                     {
                         return {mlir_ts::FieldInfo{id, fieldType, false, mlir_ts::AccessLevel::Public}, mlir::success()};
@@ -2323,8 +2349,7 @@ class MLIRTypeHelper
                     {
                         emitError(location) << TSLANG_CODE(20877) << "the object's accessors of '" << id
                                             << "' are not of the type of the field of interface '" << newInterfacePtr->fullName
-                                            << "', " << to_print(fieldType)
-                                            << (isConditional ? " (an optional field can't be filled by accessors)" : "");
+                                            << "', " << to_print(fieldType);
                         return {emptyFieldInfo, mlir::failure()};
                     }
 
