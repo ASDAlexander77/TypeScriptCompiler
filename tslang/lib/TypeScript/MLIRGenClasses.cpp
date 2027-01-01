@@ -6792,6 +6792,16 @@ genContext);
             bool isOptional = false;
         };
         llvm::SmallVector<AccessorsForField, 1> accessorsForFields;
+        // accessors of fields that hold less than the interface's (#3047). Made once the table is there: one that reads a
+        // `next: Node` as an interface needs the table itself
+        struct CheckedAccessor
+        {
+            StringRef fieldName;
+            StringRef funcName;
+            mlir::Type type;
+            bool isSetter;
+        };
+        llvm::SmallVector<CheckedAccessor, 1> checkedAccessors;
         // the class's accessor of a name, or its nearest base class's
         std::function<AccessorInfo *(ClassInfo::TypePtr, mlir::StringRef)> findAccessor =
             [&](ClassInfo::TypePtr classInfo, mlir::StringRef name) -> AccessorInfo * {
@@ -6833,6 +6843,57 @@ genContext);
                     return {emptyFieldInfo, mlir::failure()};
                 }
 
+                // what the slot gives and takes, and whether what the class has is one of that
+                auto slotType = isConditional && !isa<mlir_ts::OptionalType>(fieldType) && !MLIRTypeHelper::getMissingValueElement(fieldType)
+                    ? getOptionalType(fieldType) : fieldType;
+                std::function<bool(mlir::Type, mlir::Type)> isMemberOf = [&](mlir::Type given, mlir::Type wanted) {
+                    if (isConditional)
+                    {
+                        given = mth.stripOptionalType(given);
+                        wanted = mth.stripOptionalType(wanted);
+                    }
+
+                    if (given == wanted || isa<mlir_ts::AnyType, mlir_ts::UnknownType>(wanted) || (mth.isNumericType(mth.stripLiteralType(given)) && isa<mlir_ts::NumberType>(wanted)))
+                    {
+                        return true;
+                    }
+
+                    // (a string is not one of two literals)
+                    if (mth.stripLiteralType(wanted) != wanted || mth.isLiteralOfUntaggedUnion(location, given, wanted))
+                    {
+                        return mth.isLiteralOfUntaggedUnion(location, given, wanted);
+                    }
+
+                    if (auto givenClass = dyn_cast<mlir_ts::ClassType>(given))
+                    {
+                        auto plainWanted = mth.stripOptionalType(wanted);
+                        auto wantedUnion = dyn_cast<mlir_ts::UnionType>(plainWanted);
+                        // (a class that is not the interface is an error of the accessor made)
+                        if (isa<mlir_ts::InterfaceType>(plainWanted)
+                            || (wantedUnion && llvm::count_if(wantedUnion.getTypes(), [](mlir::Type member) { return isa<mlir_ts::InterfaceType>(member); }) == 1
+                                && llvm::none_of(wantedUnion.getTypes(), [](mlir::Type member) { return isa<mlir_ts::ClassType>(member); })))
+                        {
+                            return true;
+                        }
+
+                        std::function<bool(ClassInfo::TypePtr)> isWanted = [&](ClassInfo::TypePtr classInfo) {
+                            return classInfo && (llvm::is_contained(wantedUnion ? wantedUnion.getTypes() : llvm::ArrayRef<mlir::Type>(plainWanted),
+                                                                    mlir::Type(classInfo->classType))
+                                                 || llvm::any_of(classInfo->baseClasses, isWanted));
+                        };
+                        return isWanted(getClassInfoByFullName(givenClass.getName().getValue()));
+                    }
+
+                    if (mth.isOneOfResults(given, wanted))
+                    {
+                        return true;
+                    }
+
+                    // `next: Node | null` for a `next: INode | null` (mlirGenHeldOf takes the object out of the interface)
+                    auto classOrNull = MLIRTypeHelper::memberBesideNull(given);
+                    return isa_and_nonnull<mlir_ts::ClassType>(classOrNull) && isa_and_nonnull<mlir_ts::InterfaceType>(MLIRTypeHelper::memberBesideNull(wanted));
+                };
+
                 auto *foundAccessor = !found && accessorName && !isa<mlir_ts::FunctionType>(fieldType)
                     ? findAccessor(newClassPtr, accessorName.getValue()) : nullptr;
                 if (foundAccessor)
@@ -6842,40 +6903,6 @@ genContext);
                     // what the getter gives is one of what the interface reads, as another type (`get size() { return
                     // this.xs.length; }` for a `size: number`, `get b() { return this.dog; }` for a `b: Animal | null`), and
                     // what the interface is given one of what the setter takes: accessors made for the slot convert it (#3043)
-                    auto slotType = isConditional && !isa<mlir_ts::OptionalType>(fieldType) && !MLIRTypeHelper::getMissingValueElement(fieldType)
-                        ? getOptionalType(fieldType) : fieldType;
-                    auto isMemberOf = [&](mlir::Type given, mlir::Type wanted) {
-                        if (isConditional)
-                        {
-                            given = mth.stripOptionalType(given);
-                            wanted = mth.stripOptionalType(wanted);
-                        }
-
-                        if (given == wanted || isa<mlir_ts::AnyType, mlir_ts::UnknownType>(wanted) || (mth.isNumericType(mth.stripLiteralType(given)) && isa<mlir_ts::NumberType>(wanted)))
-                        {
-                            return true;
-                        }
-
-                        // (a string is not one of two literals)
-                        if (mth.stripLiteralType(wanted) != wanted || mth.isLiteralOfUntaggedUnion(location, given, wanted))
-                        {
-                            return mth.isLiteralOfUntaggedUnion(location, given, wanted);
-                        }
-
-                        if (auto givenClass = dyn_cast<mlir_ts::ClassType>(given))
-                        {
-                            auto plainWanted = mth.stripOptionalType(wanted);
-                            auto wantedUnion = dyn_cast<mlir_ts::UnionType>(plainWanted);
-                            std::function<bool(ClassInfo::TypePtr)> isWanted = [&](ClassInfo::TypePtr classInfo) {
-                                return classInfo && (llvm::is_contained(wantedUnion ? wantedUnion.getTypes() : llvm::ArrayRef<mlir::Type>(plainWanted),
-                                                                        mlir::Type(classInfo->classType))
-                                                     || llvm::any_of(classInfo->baseClasses, isWanted));
-                            };
-                            return isWanted(getClassInfoByFullName(givenClass.getName().getValue()));
-                        }
-
-                        return mth.isOneOfResults(given, wanted);
-                    };
                     auto isConverted = ((getType && getType != slotType) || (setType && setType != slotType))
                                        && (!getType || isMemberOf(getType, slotType))
                                        && (!setType || isMemberOf(slotType, setType)
@@ -7127,6 +7154,37 @@ genContext);
                         }
 
                         accessorsForFields.push_back({id, getter, setter});
+                    }
+
+                    return {mlir_ts::FieldInfo{id, fieldType, false, mlir_ts::AccessLevel::Public}, mlir::success()};
+                }
+
+                // a field that holds less than the interface's, `n = 1` for `n: number`, `v = "s"` for `v: string | null`: read as
+                // what the interface has, and what is written is checked (#3047)
+                auto isStoredAsSlot = found && (fieldType == foundField.type || slotType == foundField.type
+                                                || mth.isLiteralOfUntaggedUnion(location, foundField.type, fieldType));
+                if (found && accessorName && !isStoredAsSlot && !isa<mlir_ts::FunctionType>(fieldType)
+                    && !MLIRTypeHelper::getPlainValueForOptionalMember(fieldType, foundField.type) && isMemberOf(foundField.type, slotType))
+                {
+                    if (llvm::none_of(accessorsForFields, [&](auto &accessorsForField) { return accessorsForField.id == id; }))
+                    {
+                        auto accessorOf = [&](bool setter) {
+                            auto funcName = concat(interfaceVTableNameForClass(newClassPtr, newInterfacePtr),
+                                                   accessorName.getValue(), setter ? "set" : "get");
+                            MethodInfo methodInfo{};
+                            methodInfo.funcType = setter ? getFunctionType({getOpaqueType(), slotType}, {}, false)
+                                                         : getFunctionType({getOpaqueType()}, {slotType}, false);
+                            checkedAccessors.push_back({accessorName.getValue(), funcName, slotType, setter});
+                            methodInfo.name = funcName.str();
+                            methodInfo.funcName = funcName.str();
+                            methodInfo.virtualIndex = -1;
+                            methodInfo.accessLevel = mlir_ts::AccessLevel::Public;
+                            return methodInfo;
+                        };
+
+                        auto getter = accessorOf(false);
+                        auto setter = accessorOf(true);
+                        accessorsForFields.push_back({id, getter, setter, isConditional});
                     }
 
                     return {mlir_ts::FieldInfo{id, fieldType, false, mlir_ts::AccessLevel::Public}, mlir::success()};
@@ -7768,6 +7826,15 @@ genContext);
             if (auto globalOp = lookupModuleSymbol<mlir_ts::GlobalOp>(fullClassInterfaceVTableFieldName))
             {
                 globalOp->setAttr(FINAL_INTERFACE_ATTR_NAME, builder.getStringAttr(newInterfacePtr->fullName));
+            }
+        }
+
+        for (auto &accessor : checkedAccessors)
+        {
+            if (registeredType && !generateSynthFieldAccessor(location, newClassPtr->classType, accessor.fieldName, accessor.funcName,
+                                                              accessor.type, accessor.isSetter, genContext, true))
+            {
+                return mlir::failure();
             }
         }
 

@@ -30,6 +30,7 @@
 - An interface of one call signature that names itself through a union or an array, `interface F { (a: number | F): number | F }`, is one type everywhere, and is a function to `typeof` (#3042).
 - A getter fills an interface's field when it gives a whole number for a `number`, one member of a union, or a subclass (#3043).
 - WebAssembly: an optimized program that holds a function of a union's values no longer fails to load with a `CompileError` (#3046).
+- A class whose fields hold less than an interface's, `n = 1` for `n: number`, `v = "s"` for `v: string | null`, `pet = new Dog()` for `pet: Animal`, is given as that interface without `implements` (#3047).
 - A generator of a declared type, declared in a function, can use the function's variables; the program crashed (#3028).
 - A type parameter is found through the interface a generic class implements, `comp(new Ob(20))` of `comp<A>(a: R<A>)` (#3005). `const o: Opt<number> = new Some(2)` is
   made for a `number`; it was made for an integer and gave wrong values (#3021).

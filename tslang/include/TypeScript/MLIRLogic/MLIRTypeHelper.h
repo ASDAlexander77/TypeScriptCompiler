@@ -812,6 +812,20 @@ class MLIRTypeHelper
 
     // TODO: can be static;
     // (none of a type not known yet: a variable declared further down, #3030)
+    // The T of a `T | null`, or null
+    static mlir::Type memberBesideNull(mlir::Type type)
+    {
+        auto unionType = dyn_cast_or_null<mlir_ts::UnionType>(type);
+        if (!unionType || unionType.getTypes().size() != 2)
+        {
+            return mlir::Type();
+        }
+
+        auto first = unionType.getTypes()[0];
+        auto second = unionType.getTypes()[1];
+        return isa<mlir_ts::NullType>(second) ? first : isa<mlir_ts::NullType>(first) ? second : mlir::Type();
+    }
+
     mlir::Type stripOptionalType(mlir::Type type)
     {
         if (auto optType = dyn_cast_or_null<mlir_ts::OptionalType>(type))

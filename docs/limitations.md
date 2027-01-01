@@ -32,7 +32,7 @@ warning (20905), and storing a `number` in it is error 20904.
 | `let a = 100000; a * a` | `10000000000` | `1410065408` |
 | `let a = 1, z = 0; a %= z; a` | `NaN` | `0`: an integer can't hold `NaN` |
 | `parseInt("x")` | `NaN` | `0`, no warning: it gives an integer, so `isNaN(parseInt(s))` is never true. `Number(s)` and `parseFloat(s)` give `NaN` |
-| `class X { a = 1 }` given to `interface I { a: number }` | works | compile error 20433 |
+| `class X { a = 1 }` given to `interface I { a: number }` as `i`, then `i.a = v` with a fraction in `v` | stored | a `TypeError`: the field is an integer |
 
 Write the type and all of them give Node's result: `let s: number = 0`, `{ n: number }`, `a: number = 1`,
 `const a: number[] = [1, 2]`. Division always gives a fraction: `7 / 2` is `3.5`.
@@ -87,7 +87,7 @@ Write the type and all of them give Node's result: `let s: number = 0`, `{ n: nu
   `{ x: number } | { y: number }` (error 20907): add `{ x: number; y: number }` to the union. A union of *interfaces* takes
   it. There `"y" in v` of an object that has `y`, but not every member of the interface that names it, is a TypeError; and of an
   object made in another module, whose type is not known, `in` goes by the type it was given as.
-- An interface can be given as the same one of another type, `Box<string>` as `Box<unknown>`, but not one with an optional member (error 20361), and not under `-mm=own`.
+- An interface can be given as the same one of another type, `Box<string>` as `Box<unknown>`, but not under `-mm=own` (error 20361).
 - **A generator that returns another type than it yields** can be looped over and spread, but `next()` of it is error 20707: its result has no place for the
   other type.
 - **There are no prototypes.** `Object.getPrototypeOf`, `Object.create(proto)`, and adding methods to

@@ -3774,7 +3774,9 @@ class MLIRGenImpl
         auto writer = !genContext.immediatelyCalledIn.empty() ? StringRef(genContext.immediatelyCalledIn) : funcOp.getSymName();
         // (...and `readonly` is not there at run time: a key written through an `any` writes it, as JavaScript's does. Refused in
         // the adapter that reads and writes a class's keys, the class had none, and no key of it was read, #2246)
-        if (writer.starts_with((declaring->fullName + "." CONSTRUCTOR_NAME).str()) || writer.starts_with(".any_keys_"))
+        // (nor in the setter an interface's field reaches a `readonly n = 1` through: the interface's is not readonly)
+        if (writer.starts_with((declaring->fullName + "." CONSTRUCTOR_NAME).str()) || writer.starts_with(".any_keys_")
+            || writingFieldOfInterface)
         {
             return mlir::success();
         }
@@ -11424,6 +11426,8 @@ class MLIRGenImpl
                          const GenContext &genContext);
     mlir::Value unionHoldsAnyOf(mlir::Location location, mlir::Value value, mlir_ts::UnionType unionType, ArrayRef<mlir::Type> members);
     ValueOrLogicalResult holdsNarrowed(mlir::Location location, mlir::Value value, mlir::Type narrowedType, const GenContext &genContext);
+    ValueOrLogicalResult mlirGenHeldOf(mlir::Location location, ValueOrLogicalResult given, mlir::Type storedType, StringRef fieldName,
+                                       const GenContext &genContext);
     mlir::LogicalResult mlirGenCheckHolds(mlir::Location location, mlir::Value holds, StringRef name, StringRef message,
                                           const GenContext &genContext);
     mlir::LogicalResult checkStillNarrowed(mlir::Location location, mlir::Value value, const NarrowedPlaceType &narrowed,
@@ -23421,6 +23425,8 @@ class MLIRGenImpl
     // (InterfaceMethodInfo::genericSignature): the call unboxes its result (mlirGenCallExpression)
     llvm::DenseMap<mlir::Operation *, SignatureDeclarationBase> erasedGenericCallees;
 
+    // in a setter made by generateSynthFieldAccessor for a field that holds less than the interface's
+    bool writingFieldOfInterface = false;
     // the last OWNED_READ_ID_ATTR_NAME given
     int ownedReads = 0;
 
@@ -34143,10 +34149,11 @@ class MLIRGenImpl
     // `<name>(this) { return this.<fieldName>; }` or `<name>(this, p0) { this.<fieldName> = p0; }`, `this`
     // opaque: the getter and the setter an interface's field reaches a class's field through when it
     // is not stored as the interface has it - a base's field the class declared again with a type of
-    // its own (redeclaresBaseField), read and written as that type
+    // its own (redeclaresBaseField), read and written as that type. `isChecked`: the field holds less than the interface's (a
+    // whole number for a `number`, #3047), and what it can't hold is a TypeError
     mlir_ts::FunctionType generateSynthFieldAccessor(mlir::Location location, mlir::Type thisType, StringRef fieldName,
                                                      StringRef name, mlir::Type fieldType, bool setter,
-                                                     const GenContext &genContext)
+                                                     const GenContext &genContext, bool isChecked = false)
     {
         auto funcType = setter
             ? getFunctionType({getOpaqueType(), fieldType}, {}, false)
@@ -34179,8 +34186,20 @@ class MLIRGenImpl
                     nf.createToken(SyntaxKind::ThisKeyword), nf.createIdentifier(stows(fieldName.str())));
                 if (setter)
                 {
+                    auto given = S("p0");
+                    MLIRValueGuard<bool> writingGuard(writingFieldOfInterface, isChecked);
+                    if (isChecked)
+                    {
+                        given = S(".held");
+                        auto held = mlirGenHeldOf(location, mlirGen(nf.createIdentifier(S("p0")), genContext),
+                                                  evaluate(fieldAccess, genContext), fieldName, genContext);
+                        EXIT_IF_FAILED_OR_NO_VALUE(held);
+                        auto heldDecl = std::make_shared<VariableDeclarationDOM>(StringRef(".held"), V(held).getType(), location);
+                        DECLARE(heldDecl, V(held));
+                    }
+
                     auto assign = nf.createBinaryExpression(fieldAccess, nf.createToken(SyntaxKind::EqualsToken),
-                                                            nf.createIdentifier(S("p0")));
+                                                            nf.createIdentifier(given));
                     return mlir::failed(mlirGen(nf.createExpressionStatement(assign), genContext))
                         ? mlir::failure() : mlir::success();
                 }

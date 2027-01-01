@@ -3581,6 +3581,11 @@ namespace mlirgen
                 return mlirGenInstanceOfMaybeClass(location, value, classRef, genContext);
             }
 
+            if (isa<mlir_ts::InterfaceType>(type))
+            {
+                return mlirGenInstanceOfInterface(location, value, classRef, genContext);
+            }
+
             if (isa<mlir_ts::AnyType>(type))
             {
                 return mlirGenInstanceOfAny(location, value, classRef, genContext);
@@ -3699,6 +3704,108 @@ namespace mlirgen
         }
 
         return narrowedClass ? instanceOf(narrowedClass) : unknown;
+    }
+
+    // `given`, of a type that holds more, as what a field of `storedType` stores: a TypeError where it is none (#3047)
+    ValueOrLogicalResult MLIRGenImpl::mlirGenHeldOf(mlir::Location location, ValueOrLogicalResult given, mlir::Type storedType,
+                                                    StringRef fieldName, const GenContext &genContext)
+    {
+        EXIT_IF_FAILED_OR_NO_VALUE(given)
+        mlir::Value value = V(given);
+        if (!storedType || value.getType() == storedType)
+        {
+            return value;
+        }
+
+        auto message = ("the value is not of the type the field '" + fieldName + "' has in the class").str();
+        auto checkName = ("held_check_" + fieldName).str();
+        auto check = [&](mlir::Value holds) { return mlirGenCheckHolds(location, holds, checkName, message, genContext); };
+        auto plainStoredType = mth.stripLiteralType(storedType);
+        if (mth.isNumericType(plainStoredType) && !isa<mlir_ts::NumberType>(plainStoredType)
+            && isa<mlir_ts::NumberType>(mth.stripOptionalType(value.getType())))
+        {
+            if (isa<mlir_ts::OptionalType>(value.getType()))
+            {
+                if (mlir::failed(check(builder.create<mlir_ts::HasValueOp>(location, getBooleanType(), value))))
+                {
+                    return mlir::failure();
+                }
+
+                value = builder.create<mlir_ts::ValueOp>(location, getNumberType(), value);
+            }
+
+            auto whole = cast(location, plainStoredType, value, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(whole)
+            auto again = cast(location, getNumberType(), V(whole), genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(again)
+            auto isSame = V(builder.create<mlir_ts::LogicalBinaryOp>(
+                location, getBooleanType(), builder.getI32IntegerAttr((int)SyntaxKind::EqualsEqualsEqualsToken), V(again), value));
+            return mlir::failed(check(isSame)) ? ValueOrLogicalResult(mlir::failure()) : ValueOrLogicalResult(V(whole));
+        }
+
+        // an object held as an interface, `T`, `T | null` or `T | undefined`: its class is asked, and it is taken out of the
+        // interface (`I | null` read as `C | null` is the interface's table)
+        auto interfaceOf = [](mlir::Type type) {
+            auto member = MLIRTypeHelper::memberBesideNull(type);
+            return dyn_cast<mlir_ts::InterfaceType>(member ? member : type);
+        };
+        auto storedMember = MLIRTypeHelper::memberBesideNull(mth.stripOptionalType(plainStoredType));
+        auto storedClass = dyn_cast<mlir_ts::ClassType>(storedMember ? storedMember : mth.stripOptionalType(plainStoredType));
+        if (auto interfaceType = interfaceOf(mth.stripOptionalType(value.getType())); interfaceType && storedClass)
+        {
+            auto held = value;
+            if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(held.getType()))
+            {
+                held = builder.create<mlir_ts::ValueOrDefaultOp>(location, optionalType.getElementType(), held);
+            }
+
+            if (isa<mlir_ts::UnionType>(held.getType()))
+            {
+                held = builder.create<mlir_ts::GetValueFromUnionOp>(location, interfaceType, held);
+            }
+
+            mlir::Value object = builder.create<mlir_ts::CastOp>(
+                location, storedClass, builder.create<mlir_ts::ExtractInterfaceThisOp>(location, getOpaqueType(), held).getResult());
+            auto isInstance = holdsNarrowed(location, held, storedClass, genContext);
+            EXIT_IF_FAILED(isInstance)
+            auto mayBeMissing = storedMember || isa<mlir_ts::OptionalType>(plainStoredType);
+            if (isInstance.value)
+            {
+                auto isHeld = V(isInstance);
+                if (mayBeMissing)
+                {
+                    auto isSet = cast(location, getBooleanType(), held, genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(isSet)
+                    isHeld = builder.create<mlir_ts::LogicalBinaryOp>(
+                        location, getBooleanType(), builder.getI32IntegerAttr((int)SyntaxKind::BarBarToken), mlirGenNot(location, V(isSet)), isHeld);
+                }
+
+                if (mlir::failed(check(isHeld)))
+                {
+                    return mlir::failure();
+                }
+            }
+
+            // (of a `C | null` and a `C | undefined`, which of the two the missing object is)
+            if (isa<mlir_ts::OptionalType>(plainStoredType) && isa<mlir_ts::OptionalType>(value.getType()))
+            {
+                auto stored = cast(location, mth.stripOptionalType(plainStoredType), object, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(stored)
+                return V(builder.create<mlir_ts::OptionalValueOp>(location, plainStoredType, V(stored),
+                                                             builder.create<mlir_ts::HasValueOp>(location, getBooleanType(), value)));
+            }
+
+            return cast(location, plainStoredType, object, genContext);
+        }
+
+        auto holds = holdsNarrowed(location, value, plainStoredType, genContext);
+        EXIT_IF_FAILED(holds)
+        if (holds.value && mlir::failed(check(V(holds))))
+        {
+            return mlir::failure();
+        }
+
+        return cast(location, plainStoredType, value, genContext);
     }
 
     // A place a test narrowed, read after other code has run (a call, an accessor, an `await`), may hold a value of another type
