@@ -993,8 +993,10 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
 
     // The same for a `throw` into a handler of this function (`try { if (c) throw 1; } finally { .. }`): no normal path
     // leads on from it, so what it holds is what was held at the branch that led to it, as the other ways on from there
-    // say by releasing it, and nothing between the branch and the `throw` touched.
-    mlir::Operation *heldAtThrow(mlir::Operation *throwOp, mlir::Value resource)
+    // say by releasing it, and nothing between the branch and the `throw` touched. A `throw` in a handler (the exception none
+    // of its clauses takes, in Linux's layout) has only what the pad that leads there left to the handler, which is what the
+    // handler uses by one of its `names`: the rest is given back on the way in.
+    mlir::Operation *heldAtThrow(mlir::Operation *throwOp, mlir::Value resource, llvm::ArrayRef<mlir::Value> names)
     {
         // (each step up walks the ways on from there again)
         constexpr auto maxBranches = 8;
@@ -1025,6 +1027,23 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
             }
 
             from = pred->getTerminator();
+            if (landingPadOf(block))
+            {
+                // (the access that threw gave no value, and may have taken the one it was to store)
+                if (auto *access = from->getPrevNode(); mlir::isa<mlir_ts::AccessorUnwindEdgeOp>(from) && access &&
+                                                        (access == definingOp || touches(access, resource)))
+                {
+                    return nullptr;
+                }
+
+                if (!mlir::isa<mlir_ts::AccessorUnwindEdgeOp>(from) &&
+                    (!mlir::isa<mlir_ts::InvokeOp, mlir_ts::ThrowUnwindOp>(from) ||
+                     llvm::none_of(names, [&](mlir::Value name) { return usedAgainFrom(block, name); })))
+                {
+                    return nullptr;
+                }
+            }
+
             if (mlir::isa<mlir_ts::InvokeOp>(from))
             {
                 continue;
@@ -2438,7 +2457,7 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
                     return false;
                 }
 
-                if (auto *after = thrown ? heldAtThrow(invoke, resource) : releaseAfter(invoke, resource))
+                if (auto *after = thrown ? heldAtThrow(invoke, resource, names) : releaseAfter(invoke, resource))
                 {
                     release = release ? release : after;
                     return true;
@@ -2777,7 +2796,7 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
                     continue;
                 }
 
-                if (auto *release = thrown ? heldAtThrow(site.call, resource) : releaseAfter(site.call, resource))
+                if (auto *release = thrown ? heldAtThrow(site.call, resource, namesOfResource(resource)) : releaseAfter(site.call, resource))
                 {
                     plan.releases.push_back(release);
                 }
