@@ -727,7 +727,13 @@ namespace mlirgen
                 }
             }
 
-            auto result = mlirGen(body.as<Expression>(), receiverTypeGenContext);
+            auto bodyExpression = body.as<Expression>();
+            if (auto type = genContext.funcOp ? readonlyArrayResults.lookup(mlir_ts::FuncOp(genContext.funcOp).getName()) : TypeNode())
+            {
+                bodyExpression = tupleAsReadonlyArray(bodyExpression, type, genContext);
+            }
+
+            auto result = mlirGen(bodyExpression, receiverTypeGenContext);
             EXIT_IF_FAILED(result)
             auto resultValue = V(result);
             // a read with no value in a discovery pass is one not resolved yet (`() => this.prop`, a get
@@ -2412,8 +2418,13 @@ namespace mlirgen
             return mlirGen(branches.as<Statement>(), genContext);
         }
 
-        if (auto expression = returnStatementAST->expression)
+        if (Expression expression = returnStatementAST->expression)
         {
+            if (auto type = genContext.funcOp ? readonlyArrayResults.lookup(mlir_ts::FuncOp(genContext.funcOp).getName()) : TypeNode())
+            {
+                expression = tupleAsReadonlyArray(expression, type, genContext);
+            }
+
             GenContext receiverTypeGenContext(genContext);
             receiverTypeGenContext.clearReceiverTypes();
             auto exactReturnType = getExplicitReturnTypeOfCurrentFunction(genContext);

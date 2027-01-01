@@ -4,6 +4,7 @@
 #include "TypeScript/Passes.h"
 #include "TypeScript/TypeScriptDialect.h"
 #include "TypeScript/TypeScriptOps.h"
+#include "TypeScript/TypeScriptPassContext.h"
 
 #include "mlir/Dialect/Async/IR/Async.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
@@ -84,6 +85,8 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
     llvm::StringMap<mlir_ts::FuncOp> functions;
     llvm::DenseSet<mlir::Operation *> addressTaken;
     llvm::DenseSet<mlir::Operation *> mayThrow;
+    // the getters and setters that fill an interface's field, by its name
+    llvm::StringMap<llvm::SmallVector<mlir_ts::FuncOp, 2>> accessorsOf;
     // the module names keys adapters the default library has (ANY_KEYS_LIBRARY_ADAPTERS_ATTR_NAME)
     bool takesLibraryKeysAdapters = false;
     int nextTryId = 0x40000000;
@@ -473,6 +476,19 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
 
     bool callMayThrow(mlir::Operation *op)
     {
+        // `box.name`, `box.name = v` of an interface's field a class fills with accessors: the access calls one
+        if (mayCallInterfaceAccessor(op))
+        {
+            auto isLoad = mlir::isa<mlir_ts::LoadOp>(op);
+            auto refOp = (isLoad ? mlir::cast<mlir_ts::LoadOp>(op).getReference() : mlir::cast<mlir_ts::StoreOp>(op).getReference())
+                             .getDefiningOp<mlir_ts::InterfaceSymbolRefOp>();
+            auto fieldAttr = mlir::dyn_cast<mlir::StringAttr>(refOp.getIdentifier());
+            auto found = fieldAttr ? accessorsOf.find(fieldAttr.getValue()) : accessorsOf.end();
+            return found != accessorsOf.end() && llvm::any_of(found->second, [&](mlir_ts::FuncOp accessor) {
+                       return mayThrow.contains(accessor) && accessor.getName().rsplit('.').second.starts_with(isLoad ? "get_" : "set_");
+                   });
+        }
+
         if (auto symbolCall = mlir::dyn_cast<mlir_ts::SymbolCallInternalOp>(op))
         {
             return calleeMayThrow(symbolCall.getCallee());
@@ -595,6 +611,23 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
         takesLibraryKeysAdapters = module->hasAttr(ANY_KEYS_LIBRARY_ADAPTERS_ATTR_NAME);
 
         module.walk([&](mlir_ts::FuncOp funcOp) { functions[funcOp.getName()] = funcOp; });
+        // (the cell of a class's accessors for an interface's field: `<class>.<interface>..vtbl.<field>.accessor`)
+        accessorsOf.clear();
+        module.walk([&](mlir_ts::GlobalOp globalOp) {
+            auto name = globalOp.getSymName();
+            if (!name.consume_back(".accessor"))
+            {
+                return;
+            }
+
+            auto &accessors = accessorsOf[name.rsplit('.').second];
+            globalOp->walk([&](mlir_ts::SymbolRefOp symbolRefOp) {
+                if (auto it = functions.find(symbolRefOp.getIdentifier()); it != functions.end())
+                {
+                    accessors.push_back(it->second);
+                }
+            });
+        });
         auto reached = reachedSymbols(module);
         auto walkReached = [&](auto &&visit) {
             for (auto *op : reached)
@@ -819,6 +852,27 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
         return false;
     }
 
+    // where a call in a `try` goes on: an invoke, and an access of an interface's field that may call its accessor
+    static mlir::Block *normalDestOf(mlir::Operation *op)
+    {
+        auto invokeOp = mlir::dyn_cast<mlir_ts::InvokeOp>(op);
+        auto edgeOp = mlir::dyn_cast<mlir_ts::AccessorUnwindEdgeOp>(op);
+        return invokeOp ? invokeOp.getNormalDest() : edgeOp ? edgeOp.getNormalDest() : nullptr;
+    }
+
+    static mlir::Block *unwindDestOf(mlir::Operation *op)
+    {
+        auto invokeOp = mlir::dyn_cast<mlir_ts::InvokeOp>(op);
+        auto edgeOp = mlir::dyn_cast<mlir_ts::AccessorUnwindEdgeOp>(op);
+        return invokeOp ? invokeOp.getUnwindDest() : edgeOp ? edgeOp.getUnwindDest() : nullptr;
+    }
+
+    // the access `op` ends the block of, or `op` itself
+    static mlir::Operation *accessOf(mlir::Operation *op)
+    {
+        return mlir::isa<mlir_ts::AccessorUnwindEdgeOp>(op) && op->getPrevNode() ? op->getPrevNode() : op;
+    }
+
     // The release of `resource` every normal path out of `call` reaches, with nothing on the way
     // changing it - the first one found stands for them all - or none.
     // `starts`: the blocks the paths begin at, where not right after `call`.
@@ -839,9 +893,9 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
                 }
             }
         }
-        else if (auto invokeOp = mlir::dyn_cast<mlir_ts::InvokeOp>(call))
+        else if (auto *normalDest = normalDestOf(call))
         {
-            worklist.push_back(&invokeOp.getNormalDest()->front());
+            worklist.push_back(&normalDest->front());
         }
         else
         {
@@ -934,10 +988,10 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
                     return nullptr;
                 }
 
-                if (auto invokeOp = mlir::dyn_cast<mlir_ts::InvokeOp>(op))
+                if (auto *normalDest = normalDestOf(op))
                 {
                     // only the normal way on: an exception out of a later call is its own business
-                    enqueue(invokeOp.getNormalDest());
+                    enqueue(normalDest);
                     break;
                 }
 
@@ -991,12 +1045,61 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
         return false;
     }
 
+    // Is what `names` name left to the handler at `dest`, for it or what follows it uses one of them? If not, the pad
+    // in front of the handler gives it back
+    bool leftToHandler(mlir::Block *dest, llvm::ArrayRef<mlir::Value> names)
+    {
+        return llvm::any_of(names, [&](mlir::Value name) { return usedAgainFrom(dest, name); });
+    }
+
+    // ...at every way into the handler of `pad`, which was left it by each
+    mlir::Operation *heldAtPadOf(mlir::Block *pad, mlir::Value resource, llvm::ArrayRef<mlir::Value> names, int depth)
+    {
+        constexpr auto maxDepth = 4;
+        if (depth > maxDepth)
+        {
+            return nullptr;
+        }
+
+        auto *definingOp = resource.getDefiningOp();
+        mlir::Operation *release = nullptr;
+        for (auto *pred : pad->getPredecessors())
+        {
+            auto *from = pred->getTerminator();
+            auto *access = accessOf(from);
+            mlir::Operation *found = nullptr;
+            if (!leftToHandler(pad, names))
+            {
+                return nullptr;
+            }
+
+            if (mlir::isa<mlir_ts::ThrowUnwindOp>(from))
+            {
+                found = throwsIt(from, names) ? nullptr : heldAtThrow(from, resource, names, depth + 1);
+            }
+            else if (unwindDestOf(from) == pad && from != definingOp &&
+                     !(access != from && (access == definingOp || touches(access, resource))))
+            {
+                found = releaseAfter(from, resource);
+            }
+
+            if (!found)
+            {
+                return nullptr;
+            }
+
+            release = release ? release : found;
+        }
+
+        return release;
+    }
+
     // The same for a `throw` into a handler of this function (`try { if (c) throw 1; } finally { .. }`): no normal path
     // leads on from it, so what it holds is what was held at the branch that led to it, as the other ways on from there
     // say by releasing it, and nothing between the branch and the `throw` touched. A `throw` in a handler (the exception none
     // of its clauses takes, in Linux's layout) has only what the pad that leads there left to the handler, which is what the
     // handler uses by one of its `names`: the rest is given back on the way in.
-    mlir::Operation *heldAtThrow(mlir::Operation *throwOp, mlir::Value resource, llvm::ArrayRef<mlir::Value> names)
+    mlir::Operation *heldAtThrow(mlir::Operation *throwOp, mlir::Value resource, llvm::ArrayRef<mlir::Value> names, int depth = 0)
     {
         // (each step up walks the ways on from there again)
         constexpr auto maxBranches = 8;
@@ -1020,31 +1123,36 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
                 }
             }
 
-            auto *pred = block->getSinglePredecessor();
-            if (!pred || resource.getParentBlock() == block)
+            if (resource.getParentBlock() == block)
             {
                 return nullptr;
+            }
+
+            // a handler several calls lead to: held at each of them
+            auto *pred = block->getSinglePredecessor();
+            if (!pred)
+            {
+                return landingPadOf(block) ? heldAtPadOf(block, resource, names, depth) : nullptr;
             }
 
             from = pred->getTerminator();
             if (landingPadOf(block))
             {
-                // (the access that threw gave no value, and may have taken the one it was to store)
-                if (auto *access = from->getPrevNode(); mlir::isa<mlir_ts::AccessorUnwindEdgeOp>(from) && access &&
-                                                        (access == definingOp || touches(access, resource)))
+                // (an access that threw gave no value, and may have taken the one it was to store)
+                auto *access = accessOf(from);
+                if (access != from && (access == definingOp || touches(access, resource)))
                 {
                     return nullptr;
                 }
 
-                if (!mlir::isa<mlir_ts::AccessorUnwindEdgeOp>(from) &&
-                    (!mlir::isa<mlir_ts::InvokeOp, mlir_ts::ThrowUnwindOp>(from) ||
-                     llvm::none_of(names, [&](mlir::Value name) { return usedAgainFrom(block, name); })))
+                if (!mlir::isa<mlir_ts::InvokeOp, mlir_ts::AccessorUnwindEdgeOp, mlir_ts::ThrowUnwindOp>(from) ||
+                    !leftToHandler(block, names))
                 {
                     return nullptr;
                 }
             }
 
-            if (mlir::isa<mlir_ts::InvokeOp>(from))
+            if (normalDestOf(from))
             {
                 continue;
             }
@@ -1090,9 +1198,9 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
     static void normalSuccessors(mlir::Block *block, llvm::SmallVectorImpl<mlir::Block *> &successors)
     {
         auto *terminator = block->getTerminator();
-        if (auto invokeOp = mlir::dyn_cast<mlir_ts::InvokeOp>(terminator))
+        if (auto *normalDest = normalDestOf(terminator))
         {
-            successors.push_back(invokeOp.getNormalDest());
+            successors.push_back(normalDest);
             return;
         }
 
@@ -1189,7 +1297,7 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
             // unwinds, and one thrown from it takes over: a plain call there gets a pad as anywhere
             // else (on Windows, nested in the cleanup's funclet when it has an id to name). An
             // invoke there goes to the cleanup's retry machinery, and is left alone.
-            if (landingPadOp.getCleanup() && mlir::isa<mlir_ts::InvokeOp>(call))
+            if (landingPadOp.getCleanup() && unwindDestOf(call))
             {
                 return std::nullopt;
             }
@@ -1205,14 +1313,14 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
         }
 
         auto invokeOp = mlir::dyn_cast<mlir_ts::InvokeOp>(call);
-        if (!invokeOp)
+        auto *dest = unwindDestOf(call);
+        if (!dest)
         {
             return Site{call, nullptr, funcletPadId};
         }
 
-        auto *dest = invokeOp.getUnwindDest();
         auto destPadOp = landingPadOf(dest);
-        if (!destPadOp || !invokeOp.getUnwindDestOperands().empty())
+        if (!destPadOp || (invokeOp && !invokeOp.getUnwindDestOperands().empty()))
         {
             return std::nullopt;
         }
@@ -1698,7 +1806,9 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
         {
             if (user == nameRetain ||
                 mlir::isa<mlir_ts::PropertyRefOp, mlir_ts::ElementRefOp, mlir_ts::DebugVariableOp, mlir_ts::StringLengthOp,
-                          mlir_ts::StringCopyOp, mlir_ts::StringCompareOp, mlir_ts::LengthOfOp, mlir_ts::PrintOp,
+                          mlir_ts::StringCopyOp, mlir_ts::StringCompareOp, mlir_ts::StringConcatOp,
+                          mlir_ts::CharToStringOp, mlir_ts::ParseIntOp, mlir_ts::ParseFloatOp, mlir_ts::TypeOfOp,
+                          mlir_ts::TypeOfAnyOp, mlir_ts::AssertOp, mlir_ts::LengthOfOp, mlir_ts::PrintOp,
                           mlir_ts::ArithmeticBinaryOp, mlir_ts::LogicalBinaryOp>(user) ||
                 constructedObject(user) == object ||
                 (mlir::isa<mlir_ts::SymbolCallInternalOp, mlir_ts::CallInternalOp, mlir_ts::InvokeOp>(user) && !touches(user, value)))
@@ -1791,6 +1901,17 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
             else if (!op->hasAttr(OWNED_RESULT_ATTR_NAME) || !op->hasAttr(OWNED_RESULT_NAMED_ATTR_NAME))
             {
                 return;
+            }
+            // (read of an interface's field in a `try`: there once its getter has not thrown)
+            else if (auto edgeOp = mlir::dyn_cast<mlir_ts::AccessorUnwindEdgeOp>(op->getNextNode()))
+            {
+                auto *normalDest = edgeOp.getNormalDest();
+                if (!normalDest->hasOneUse() || normalDest->getNumArguments() > 0)
+                {
+                    return;
+                }
+
+                from = &normalDest->front();
             }
             else if (auto newOp = mlir::dyn_cast<mlir_ts::NewOp>(op))
             {
@@ -1957,9 +2078,12 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
                 continue;
             }
 
-            if (auto invokeOp = mlir::dyn_cast_or_null<mlir_ts::InvokeOp>(op))
+            // (an access of an interface's field in a `try`, by the edge behind it; any other value is there once it is made,
+            // whatever call comes next)
+            auto *edge = op ? op->getNextNode() : nullptr;
+            auto *leads = edge && mlir::isa<mlir_ts::AccessorUnwindEdgeOp>(edge) ? edge : op;
+            if (auto *normalDest = leads ? normalDestOf(leads) : nullptr)
             {
-                auto *normalDest = invokeOp.getNormalDest();
                 if (!normalDest->hasOneUse() || normalDest->getNumArguments() > 0)
                 {
                     continue;
@@ -2175,8 +2299,7 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
         for (auto *pred : code.pad->getPredecessors())
         {
             auto *terminator = pred->getTerminator();
-            auto invokeOp = mlir::dyn_cast<mlir_ts::InvokeOp>(terminator);
-            if (invokeOp && invokeOp.getUnwindDest() == code.pad && invokeOp.getNormalDest() != code.pad)
+            if (unwindDestOf(terminator) == code.pad && normalDestOf(terminator) != code.pad)
             {
                 if (!llvm::is_contained(code.invokes, terminator))
                 {
@@ -2236,9 +2359,9 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
                 continue;
             }
 
-            if (auto invokeOp = mlir::dyn_cast<mlir_ts::InvokeOp>(terminator); nested && invokeOp)
+            if (auto *normalDest = normalDestOf(terminator); nested && normalDest)
             {
-                worklist.push_back(invokeOp.getNormalDest());
+                worklist.push_back(normalDest);
                 continue;
             }
 
@@ -2446,7 +2569,8 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
                 });
             };
             auto heldAtInvoke = [&](mlir::Operation *invoke) {
-                if (!dominates(invoke))
+                if (!dominates(invoke) || (accessOf(invoke) != invoke &&
+                                           (accessOf(invoke) == definingOp || touches(accessOf(invoke), resource))))
                 {
                     return false;
                 }
@@ -2631,7 +2755,17 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
 
         auto keptParams = keptParamsOf(funcOp);
         keptParams.append(namedObjectsOf(funcOp));
-        if (resources.empty() && keptParams.empty())
+        // what a setter was given, and throws: owned by nothing once it does
+        auto setterGiven = [&](mlir::Operation *call) {
+            auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(accessOf(call));
+            return storeOp && MLIRTypeHelper(funcOp->getContext(), compileOptions).ownsHeapMemory(storeOp.getLoc(), storeOp.getValue().getType())
+                       ? storeOp.getValue()
+                       : mlir::Value();
+        };
+        if (resources.empty() && keptParams.empty() &&
+            !funcOp->walk([&](mlir_ts::StoreOp storeOp) {
+                         return callMayThrow(storeOp) ? mlir::WalkResult::interrupt() : mlir::WalkResult::advance();
+                     }).wasInterrupted())
         {
             return;
         }
@@ -2662,6 +2796,15 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
                     callMayThrow(&op))
                 {
                     if (auto site = siteOf(&op, handlers))
+                    {
+                        sites.push_back(*site);
+                    }
+                }
+                // (in a `try` the access ends its block with the edge to the handler)
+                else if (mayCallInterfaceAccessor(&op) && callMayThrow(&op))
+                {
+                    auto *edgeOp = op.getNextNode();
+                    if (auto site = siteOf(mlir::isa<mlir_ts::AccessorUnwindEdgeOp>(edgeOp) ? edgeOp : &op, handlers))
                     {
                         sites.push_back(*site);
                     }
@@ -2736,7 +2879,10 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
         };
 
         llvm::DenseMap<mlir::Value, mlir::Operation *> keptReleases;
+        // the releases of what setters were given, in no block: to copy
+        llvm::SmallVector<mlir::Operation *> givenReleases;
         auto keptReleasesGone = llvm::make_scope_exit([&]() {
+            llvm::for_each(givenReleases, [](mlir::Operation *release) { release->erase(); });
             for (auto &entry : keptReleases)
             {
                 entry.second->erase();
@@ -2753,7 +2899,7 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
                 auto *definingOp = resource.getDefiningOp();
                 auto available = definingOp ? dominance.properlyDominates(definingOp, site.call)
                                             : dominance.dominates(resource.getParentBlock(), site.call->getBlock());
-                if (!available)
+                if (!available || (accessOf(site.call) != site.call && accessOf(site.call) == definingOp))
                 {
                     continue;
                 }
@@ -2784,9 +2930,7 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
 
                 // the handler an invoke unwinds to now must have nothing more to do with it: the
                 // pad gives it back for good
-                if (site.dest && llvm::any_of(namesOfResource(resource), [&](mlir::Value alias) {
-                        return usedAgainFrom(site.dest, alias);
-                    }))
+                if (site.dest && leftToHandler(site.dest, namesOfResource(resource)))
                 {
                     continue;
                 }
@@ -2884,6 +3028,15 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
                 plan.releases.push_back(release);
             }
 
+            // the value a setter was given is the store's once the store is done: a setter that throws leaves it to nobody
+            // (not a release `givenBackBefore` may take for the frame's own)
+            if (auto given = setterGiven(site.call))
+            {
+                mlir::OpBuilder detached(funcOp->getContext());
+                givenReleases.push_back(detached.create<mlir_ts::ReleaseOp>(given.getLoc(), given));
+                plan.releases.push_back(givenReleases.back());
+            }
+
             if (!plan.releases.empty())
             {
                 plans.push_back(std::move(plan));
@@ -2898,7 +3051,7 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
         {
             for (auto *release : plan.releases)
             {
-                if (plan.site.dest && resourceOf(release))
+                if (plan.site.dest && resourceOf(release) && !llvm::is_contained(givenReleases, release))
                 {
                     givenBackBefore[resourceOf(release)].push_back(plan.site.dest);
                 }
@@ -3032,6 +3185,14 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
 
         auto *padBlock = cleanupPad(module, funcOp, state, location, continuation, nullptr, site.parentPadId, releases);
 
+        // an access of an interface's field: its accessor is called by an invoke once lowered, which the edge leads here
+        if (mayCallInterfaceAccessor(call))
+        {
+            auto edgeBuilder = mlir::OpBuilder::atBlockEnd(callBlock);
+            edgeBuilder.create<mlir_ts::AccessorUnwindEdgeOp>(location, continuation, padBlock);
+            return;
+        }
+
         // the call becomes an invoke into it
         mlir::OpBuilder builder(call);
         mlir_ts::InvokeOp invokeOp;
@@ -3068,8 +3229,8 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
     void chainPad(mlir::ModuleOp module, mlir::FunctionOpInterface funcOp, FunctionState &state, Site &site,
                   llvm::ArrayRef<mlir::Operation *> releases)
     {
-        auto invokeOp = mlir::cast<mlir_ts::InvokeOp>(site.call);
-        auto location = invokeOp.getLoc();
+        auto *invokeOp = site.call;
+        auto location = invokeOp->getLoc();
         auto *dest = site.dest;
 
         if (compileOptions.isWindows)

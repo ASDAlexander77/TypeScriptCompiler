@@ -2165,6 +2165,21 @@ namespace mlirgen
         auto location = loc(binaryExpressionAST);
 
         auto opCode = (SyntaxKind)binaryExpressionAST->operatorToken;
+        // `xs = t` of a tuple and an `xs: readonly T[]`
+        if (opCode == SyntaxKind::EqualsToken && isReadonlyArrayPlace(binaryExpressionAST->left))
+        {
+            if (auto array = tupleAsReadonlyArray(binaryExpressionAST->right, genContext);
+                array.operator->() != binaryExpressionAST->right.operator->())
+            {
+                NodeFactory nf(NodeFactoryFlags::None);
+                auto assignment = nf.createBinaryExpression(binaryExpressionAST->left, binaryExpressionAST->operatorToken, array);
+                assignment->pos = binaryExpressionAST->pos;
+                assignment->_end = binaryExpressionAST->_end;
+                assignment->parent = binaryExpressionAST->parent;
+                return mlirGen(assignment.as<BinaryExpression>(), genContext);
+            }
+        }
+
         if (opCode == SyntaxKind::EqualsEqualsEqualsToken || opCode == SyntaxKind::EqualsEqualsToken
             || opCode == SyntaxKind::ExclamationEqualsEqualsToken || opCode == SyntaxKind::ExclamationEqualsToken)
         {
@@ -7739,6 +7754,26 @@ namespace mlirgen
     {
         auto location = loc(callExpression);
 
+        // `Array.from(t)`, `xs.concat(t)` of a tuple: `Array.from([...t])`, and so `f(t)` of a `readonly T[]` parameter below.
+        // For this call only
+        auto writtenArguments = callExpression->arguments;
+        NodeArray<Expression> givenArguments;
+        auto restoreArguments = llvm::make_scope_exit([&]() {
+            putBackWritten(callExpression->arguments, writtenArguments, givenArguments); });
+        if (writtenArguments.size() > 0 && onlyReadsArrays(callExpression->expression, false, genContext))
+        {
+            NodeArray<Expression> arrays;
+            for (auto argument : writtenArguments)
+            {
+                arrays.push_back(tupleAsReadonlyArray(argument, genContext));
+            }
+
+            arrays.pos = writtenArguments.pos;
+            arrays._end = writtenArguments._end;
+            givenArguments = arrays;
+            callExpression->arguments = arrays;
+        }
+
         // `.holds_layout<T>(o)` (made by mlirGenMethodOfAny): whether the `any` o holds a value of the layout of T
         if (callExpression->expression == SyntaxKind::Identifier
             && MLIRHelper::getName(callExpression->expression.as<Identifier>()) == ".holds_layout"
@@ -9722,6 +9757,19 @@ namespace mlirgen
             }
         }
 
+        // `f(t)` of a tuple and a `readonly T[]` parameter: `f([...t])`
+        if (writtenArguments.size() > 0)
+        {
+            if (auto parameters = readonlyArrayParametersOfCallee(funcResult, callExpression->expression))
+            {
+                if (auto arrays = tuplesAsReadonlyArrays(*parameters, callExpression->arguments, genContext))
+                {
+                    givenArguments = *arrays;
+                    callExpression->arguments = *arrays;
+                }
+            }
+        }
+
         // so if method is generic and you need to infer types you can cast to generic types
         auto noReceiverTypesForGenericCall =
             mth.isGenericType(funcResult.getType()) 
@@ -11580,7 +11628,10 @@ namespace mlirgen
                 notePairLiterals(newExpression->arguments[0]);
             }
 
-            auto argumentType = evaluate(newExpression->arguments[0], genContext);
+            // (a tuple, `new Uint8Array(t)`: the array of its elements, #2975)
+            auto argument = isTypedArray && onlyReadsArrays(typeExpression, true, genContext)
+                ? tupleAsReadonlyArray(newExpression->arguments[0], genContext) : Expression(newExpression->arguments[0]);
+            auto argumentType = evaluate(argument, genContext);
             auto isIterable = [&]() -> bool {
                 if (auto classType = dyn_cast<mlir_ts::ClassType>(argumentType))
                 {
@@ -11596,11 +11647,16 @@ namespace mlirgen
             // (an array of other elements too, `new Uint8Array(numbers)`: `Uint8Array.from`, which converts each)
             auto arrayType = argumentType ? dyn_cast<mlir_ts::ArrayType>(argumentType) : mlir_ts::ArrayType();
             auto iterable = isTypedArray && argumentType && isIterable();
-            if (iterable || (isTypedArray && arrayType && newExpression->arguments[0] != SyntaxKind::ArrayLiteralExpression
-                             && isa<mlir_ts::NumberType, mlir::IntegerType, mlir::FloatType>(arrayType.getElementType())))
+            // (and a list with a spread, `new Uint8Array([...numbers])`, whose elements are of the type spread, #2985; a plain
+            // list is made with elements of the typed array's)
+            auto given = stripParentheses(argument);
+            auto isPlainList = given == SyntaxKind::ArrayLiteralExpression
+                && llvm::none_of(given.as<ArrayLiteralExpression>()->elements, [](auto item) { return item == SyntaxKind::SpreadElement; });
+            if (iterable || (isTypedArray && arrayType && !isPlainList
+                             && isa<mlir_ts::NumberType, mlir_ts::BigIntType, mlir::IntegerType, mlir::FloatType>(arrayType.getElementType())))
             {
                 NodeFactory nf(NodeFactoryFlags::None);
-                auto source = newExpression->arguments[0];
+                auto source = argument;
                 if (iterable)
                 {
                     NodeArray<Expression> spreadItems;
@@ -11609,9 +11665,34 @@ namespace mlirgen
                     arrayLiteral->pos = source->pos;
                     arrayLiteral->_end = source->_end;
                     source = arrayLiteral;
+                    arrayType = dyn_cast_or_null<mlir_ts::ArrayType>(evaluate(source, genContext));
                 }
 
                 NodeArray<Expression> arguments;
+                // `new BigInt64Array(bigints)`: each given as the integer the array keeps, `from` gives numbers
+                if (arrayType && isa<mlir_ts::BigIntType>(arrayType.getElementType()))
+                {
+                    auto placed = [&](auto node) {
+                        node->pos = source->pos;
+                        node->_end = source->_end;
+                        return node;
+                    };
+                    auto name = [&]() { return placed(nf.createIdentifier(S(".bigint"))); };
+                    NodeArray<ParameterDeclaration> parameters;
+                    parameters.push_back(placed(nf.createParameterDeclaration(undefined, undefined, name())));
+                    auto integer = placed(nf.createTypeReferenceNode(
+                        placed(nf.createIdentifier(StringRef(newClassName).starts_with("BigU") ? S("u64") : S("s64")))));
+                    NodeArray<Expression> mapArguments;
+                    mapArguments.push_back(placed(nf.createArrowFunction(undefined, undefined, parameters, undefined,
+                                                                         nf.createToken(SyntaxKind::EqualsGreaterThanToken),
+                                                                         placed(nf.createTypeAssertion(integer, name())))));
+                    arguments.push_back(placed(nf.createCallExpression(
+                        placed(nf.createPropertyAccessExpression(source, nf.createIdentifier(S("map")))), undefined, mapArguments)));
+                    auto made = placed(nf.createNewExpression(typeExpression, undefined, arguments));
+                    made->parent = newExpression->parent;
+                    return mlirGen(made.template as<NewExpression>(), genContext);
+                }
+
                 arguments.push_back(source);
                 auto call = nf.createCallExpression(nf.createPropertyAccessExpression(typeExpression, nf.createIdentifier(S("from"))),
                                                     undefined, arguments);
@@ -11881,6 +11962,62 @@ namespace mlirgen
         };
 
         auto classOfType = dyn_cast<mlir_ts::ClassType>(value.getType());
+        // (`new C(t)` as a call is)
+        auto writtenArguments = newExpression->arguments;
+        NodeArray<Expression> givenArguments;
+        auto restoreArguments = llvm::make_scope_exit([&]() {
+            putBackWritten(newExpression->arguments, writtenArguments, givenArguments); });
+        if (classOfType && writtenArguments.size() > 0 && onlyReadsArrays(newExpression->expression, true, genContext))
+        {
+            NodeArray<Expression> arrays;
+            for (auto argument : writtenArguments)
+            {
+                arrays.push_back(tupleAsReadonlyArray(argument, genContext));
+            }
+
+            arrays.pos = writtenArguments.pos;
+            arrays._end = writtenArguments._end;
+            givenArguments = arrays;
+            newExpression->arguments = arrays;
+        }
+        else if (classOfType && writtenArguments.size() > 0)
+        {
+            std::optional<ReadonlyArrayParameters> parameters;
+            if (auto genericClassInfo = getGenericClassInfoByFullName(classOfType.getName().getValue());
+                genericClassInfo && genericClassInfo->classDeclaration)
+            {
+                for (auto member : genericClassInfo->classDeclaration->members)
+                {
+                    if (member == SyntaxKind::Constructor)
+                    {
+                        parameters = readonlyArrayParametersOf(member.as<ConstructorDeclaration>()->parameters);
+                    }
+                }
+            }
+
+            for (auto classInfo = getClassInfoByFullName(classOfType.getName().getValue()); classInfo && !parameters;
+                 classInfo = classInfo->baseClasses.empty() ? ClassInfo::TypePtr() : classInfo->baseClasses.front())
+            {
+                if (auto index = classInfo->getMethodIndex(CONSTRUCTOR_NAME); index >= 0)
+                {
+                    auto found = readonlyArrayParameters.find(classInfo->methods[index].funcName);
+                    if (found != readonlyArrayParameters.end())
+                    {
+                        parameters = found->getValue();
+                    }
+
+                    break;
+                }
+            }
+
+            if (auto arrays = parameters ? tuplesAsReadonlyArrays(*parameters, writtenArguments, genContext)
+                                         : std::optional<NodeArray<Expression>>())
+            {
+                givenArguments = *arrays;
+                newExpression->arguments = *arrays;
+            }
+        }
+
         auto inferTypeArguments = newExpression->typeArguments.size() == 0 && !(classOfType && namesSpecializedAlias(classOfType));
         if (!inferTypeArguments)
         {
@@ -13509,6 +13646,475 @@ namespace mlirgen
                 notePairLiterals(argument, size);
             }
         }
+    }
+
+    // a type as written, without its parentheses and the aliases that name it (one of a union that may be missing: that one)
+    TypeNode MLIRGenImpl::withoutAlias(TypeNode type)
+    {
+        for (auto depth = 0; type && depth < 16; depth++)
+        {
+            if (type == SyntaxKind::ParenthesizedType)
+            {
+                type = type.as<ParenthesizedTypeNode>()->type;
+                continue;
+            }
+
+            if (type == SyntaxKind::TypeReference && type.as<TypeReferenceNode>()->typeName == SyntaxKind::Identifier)
+            {
+                if (auto named = typeAliasNodes.lookup(MLIRHelper::getName(type.as<TypeReferenceNode>()->typeName.as<Identifier>())))
+                {
+                    type = named;
+                    continue;
+                }
+            }
+
+            break;
+        }
+
+        return type;
+    }
+
+    // `T` of a `T[]`, a `readonly T[]`, an `Array<T>`; none of another type
+    TypeNode MLIRGenImpl::elementOfArrayType(TypeNode type)
+    {
+        type = withoutAlias(type);
+        if (type && type == SyntaxKind::TypeOperator && type.as<TypeOperatorNode>()->_operator == SyntaxKind::ReadonlyKeyword)
+        {
+            type = type.as<TypeOperatorNode>()->type;
+        }
+
+        if (type && type == SyntaxKind::ArrayType)
+        {
+            return type.as<ArrayTypeNode>()->elementType;
+        }
+
+        return type && type == SyntaxKind::TypeReference && type.as<TypeReferenceNode>()->typeArguments.size() == 1
+                && type.as<TypeReferenceNode>()->typeName == SyntaxKind::Identifier
+                && llvm::is_contained({"Array", "ReadonlyArray"}, MLIRHelper::getName(type.as<TypeReferenceNode>()->typeName.as<Identifier>()))
+            ? type.as<TypeReferenceNode>()->typeArguments.front() : TypeNode();
+    }
+
+    // is it such an array, or an array of them?
+    bool MLIRGenImpl::hasReadonlyArray(TypeNode type)
+    {
+        for (auto depth = 0; type && depth < 8; depth++)
+        {
+            if (isReadonlyArrayType(type))
+            {
+                return true;
+            }
+
+            type = elementOfArrayType(type);
+        }
+
+        return false;
+    }
+
+    // `readonly T[]`, `ReadonlyArray<T>`, an alias of one, or one of them that may be missing
+    bool MLIRGenImpl::isReadonlyArrayType(TypeNode type)
+    {
+        type = withoutAlias(type);
+        if (!type)
+        {
+            return false;
+        }
+
+        if (type == SyntaxKind::TypeOperator)
+        {
+            return type.as<TypeOperatorNode>()->_operator == SyntaxKind::ReadonlyKeyword
+                && type.as<TypeOperatorNode>()->type == SyntaxKind::ArrayType;
+        }
+
+        if (type == SyntaxKind::TypeReference && type.as<TypeReferenceNode>()->typeName == SyntaxKind::Identifier)
+        {
+            return MLIRHelper::getName(type.as<TypeReferenceNode>()->typeName.as<Identifier>()) == "ReadonlyArray";
+        }
+
+        if (type == SyntaxKind::UnionType)
+        {
+            auto arrays = 0;
+            for (auto member : type.as<UnionTypeNode>()->types)
+            {
+                if (isReadonlyArrayType(member))
+                {
+                    arrays++;
+                }
+                else if (member != SyntaxKind::UndefinedKeyword && member != SyntaxKind::NullKeyword
+                         && !(member == SyntaxKind::LiteralType
+                              && member.as<LiteralTypeNode>()->literal == SyntaxKind::NullKeyword))
+                {
+                    return false;
+                }
+            }
+
+            return arrays == 1;
+        }
+
+        return false;
+    }
+
+    MLIRGenImpl::ReadonlyArrayParameters MLIRGenImpl::readonlyArrayParametersOf(NodeArray<ParameterDeclaration> parameters)
+    {
+        ReadonlyArrayParameters result;
+        for (auto parameter : parameters)
+        {
+            if (parameter->name == SyntaxKind::Identifier && MLIRHelper::getName(parameter->name.as<Identifier>()) == THIS_NAME)
+            {
+                continue;
+            }
+
+            auto type = parameter->type;
+            if (parameter->dotDotDotToken)
+            {
+                result.hasRest = true;
+                type = elementOfArrayType(type);
+            }
+
+            result.types.push_back(hasReadonlyArray(type) ? type : TypeNode());
+        }
+
+        return result;
+    }
+
+    // ...of a function, a method or a signature, or of what a variable, a parameter or a field holds: by the type written for it,
+    // or by the function it is given. Nothing for another declaration
+    std::optional<MLIRGenImpl::ReadonlyArrayParameters> MLIRGenImpl::readonlyArrayParametersOfDeclaration(Node declaration)
+    {
+        auto ofTypeOrValue = [&](TypeNode type, Expression value) -> std::optional<ReadonlyArrayParameters> {
+            type = withoutAlias(type);
+            if (type)
+            {
+                return type == SyntaxKind::FunctionType
+                    ? std::optional(readonlyArrayParametersOf(type.as<FunctionTypeNode>()->parameters)) : std::nullopt;
+            }
+
+            return value && (value == SyntaxKind::ArrowFunction || value == SyntaxKind::FunctionExpression)
+                ? std::optional(readonlyArrayParametersOf(value.as<FunctionLikeDeclarationBase>()->parameters)) : std::nullopt;
+        };
+
+        if (!declaration)
+        {
+            return std::nullopt;
+        }
+
+        switch ((SyntaxKind)declaration)
+        {
+        case SyntaxKind::FunctionDeclaration:
+        case SyntaxKind::MethodDeclaration:
+            return readonlyArrayParametersOf(declaration.as<FunctionLikeDeclarationBase>()->parameters);
+        case SyntaxKind::MethodSignature:
+            return readonlyArrayParametersOf(declaration.as<MethodSignature>()->parameters);
+        case SyntaxKind::VariableDeclaration:
+            return ofTypeOrValue(declaration.as<VariableDeclaration>()->type, declaration.as<VariableDeclaration>()->initializer);
+        case SyntaxKind::Parameter:
+            return ofTypeOrValue(declaration.as<ParameterDeclaration>()->type, undefined);
+        case SyntaxKind::PropertyDeclaration:
+            return ofTypeOrValue(declaration.as<PropertyDeclaration>()->type, declaration.as<PropertyDeclaration>()->initializer);
+        case SyntaxKind::PropertySignature:
+            return ofTypeOrValue(declaration.as<PropertySignature>()->type, undefined);
+        default:
+            return std::nullopt;
+        }
+    }
+
+    std::optional<MLIRGenImpl::ReadonlyArrayParameters> MLIRGenImpl::readonlyArrayParametersOfCallee(mlir::Value callee,
+                                                                                                     Expression calleeExpression)
+    {
+        auto *calleeOp = callee ? callee.getDefiningOp() : nullptr;
+        if (auto getMethodOp = dyn_cast_or_null<mlir_ts::GetMethodOp>(calleeOp))
+        {
+            calleeOp = getMethodOp.getOperand().getDefiningOp();
+        }
+
+        // a function or a method by its name
+        if (isa_and_nonnull<mlir_ts::SymbolRefOp, mlir_ts::ThisSymbolRefOp, mlir_ts::ThisVirtualSymbolRefOp>(calleeOp))
+        {
+            if (auto info = genericFunctionOf(callee); info && info->functionDeclaration)
+            {
+                return readonlyArrayParametersOf(info->functionDeclaration->parameters);
+            }
+
+            auto found = readonlyArrayParameters.find(calleeOp->getAttrOfType<mlir::FlatSymbolRefAttr>("identifier").getValue());
+            // (`const g: F = (l) => l[0]`: by the type written for g)
+            if (found != readonlyArrayParameters.end() || stripParentheses(calleeExpression) != SyntaxKind::Identifier)
+            {
+                return found != readonlyArrayParameters.end() ? std::optional(found->getValue()) : std::nullopt;
+            }
+        }
+
+        // ...the constructor `super(...)` calls
+        if (auto classStorageType = dyn_cast_or_null<mlir_ts::ClassStorageType>(callee ? callee.getType() : mlir::Type()))
+        {
+            for (auto classInfo = getClassInfoByFullName(classStorageType.getName().getValue()); classInfo;
+                 classInfo = classInfo->baseClasses.empty() ? ClassInfo::TypePtr() : classInfo->baseClasses.front())
+            {
+                if (auto index = classInfo->getMethodIndex(CONSTRUCTOR_NAME); index >= 0)
+                {
+                    auto found = readonlyArrayParameters.find(classInfo->methods[index].funcName);
+                    return found != readonlyArrayParameters.end() ? std::optional(found->getValue()) : std::nullopt;
+                }
+            }
+
+            return std::nullopt;
+        }
+
+        // ...or one a variable, a field or an interface gives: by what this file declares
+        if (!sourceFile)
+        {
+            return std::nullopt;
+        }
+
+        calleeExpression = stripParentheses(calleeExpression);
+        if (calleeExpression == SyntaxKind::Identifier)
+        {
+            return readonlyArrayParametersOfDeclaration(declarationOf(calleeExpression));
+        }
+
+        if (calleeExpression != SyntaxKind::PropertyAccessExpression)
+        {
+            return std::nullopt;
+        }
+
+        // (only what every member of that name says)
+        std::optional<ReadonlyArrayParameters> result;
+        auto name = MLIRHelper::getName(calleeExpression.as<PropertyAccessExpression>()->name);
+        for (auto member : usesOfSourceFile().membersOf.lookup(name))
+        {
+            auto given = readonlyArrayParametersOfDeclaration(member);
+            if (!given || (result && (result->hasRest != given->hasRest
+                                      || result->types.size() != given->types.size())))
+            {
+                return std::nullopt;
+            }
+
+            if (!result)
+            {
+                result = given;
+                continue;
+            }
+
+            for (auto [all, one] : llvm::zip(result->types, given->types))
+            {
+                all = one ? all : one;
+            }
+        }
+
+        return result;
+    }
+
+    // is it a variable, or a field, declared a `readonly T[]`?
+    bool MLIRGenImpl::isReadonlyArrayPlace(Expression place)
+    {
+        place = stripParentheses(place);
+        if (!sourceFile || (place != SyntaxKind::Identifier && place != SyntaxKind::PropertyAccessExpression))
+        {
+            return false;
+        }
+
+        if (place == SyntaxKind::Identifier)
+        {
+            auto declaration = declarationOf(place);
+            return declaration
+                && ((declaration == SyntaxKind::VariableDeclaration && isReadonlyArrayType(declaration.as<VariableDeclaration>()->type))
+                    || (declaration == SyntaxKind::Parameter && isReadonlyArrayType(declaration.as<ParameterDeclaration>()->type)));
+        }
+
+        return isReadonlyArrayMember(MLIRHelper::getName(place.as<PropertyAccessExpression>()->name));
+    }
+
+    // is every field of that name the file declares such an array?
+    bool MLIRGenImpl::isReadonlyArrayMember(StringRef name)
+    {
+        auto members = sourceFile ? usesOfSourceFile().membersOf.lookup(name) : SmallVector<Node, 1>();
+        return !members.empty() && llvm::all_of(members, [&](Node member) {
+                   return (member == SyntaxKind::PropertyDeclaration && isReadonlyArrayType(member.as<PropertyDeclaration>()->type))
+                       || (member == SyntaxKind::PropertySignature && isReadonlyArrayType(member.as<PropertySignature>()->type));
+               });
+    }
+
+    // A function or a class of the default library that only reads the arrays it is given, as TypeScript declares it: `new Set(t)`,
+    // `Promise.all(t)`, `xs.concat(t)`. One the file declares by that name is another
+    bool MLIRGenImpl::onlyReadsArrays(Expression callee, bool isNew, const GenContext &genContext)
+    {
+        callee = stripParentheses(callee);
+        auto isOfLibrary = [&](Expression object) {
+            return object == SyntaxKind::Identifier && sourceFile && !isGeneratingDefaultLib() && !declarationOf(object)
+                && usesOfSourceFile().declared.lookup(MLIRHelper::getName(object.as<Identifier>())).empty();
+        };
+
+        // (a typed array; `new Array(t)` is a list of one tuple)
+        auto isTypedArray = [](StringRef name) { return name.size() > 5 && name.ends_with("Array"); };
+        if (isNew)
+        {
+            if (callee != SyntaxKind::Identifier)
+            {
+                return false;
+            }
+
+            auto name = MLIRHelper::getName(callee.as<Identifier>());
+            return (isTypedArray(name)
+                    || llvm::is_contained({"Set", "Map", "WeakSet", "WeakMap", "URLSearchParams", "AggregateError"}, name))
+                && isOfLibrary(callee);
+        }
+
+        if (callee != SyntaxKind::PropertyAccessExpression)
+        {
+            return false;
+        }
+
+        auto object = stripParentheses(callee.as<PropertyAccessExpression>()->expression);
+        auto method = MLIRHelper::getName(callee.as<PropertyAccessExpression>()->name);
+        if (method == "concat")
+        {
+            auto objectType = evaluate(object, genContext);
+            return objectType && isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType>(objectType);
+        }
+
+        if (object != SyntaxKind::Identifier)
+        {
+            return false;
+        }
+
+        auto name = MLIRHelper::getName(object.as<Identifier>());
+        auto isNamed = method == "from" ? name == "Array" || isTypedArray(name)
+            : method == "all" || method == "allSettled" || method == "any" || method == "race" ? name == "Promise"
+            : (method == "fromEntries" || method == "groupBy") && (name == "Object" || name == "Map");
+        return isNamed && isOfLibrary(object);
+    }
+
+    // what is given for the type `type`, or the elements of a literal given for an array of such arrays (`[t, u]`)
+    Expression MLIRGenImpl::tupleAsReadonlyArray(Expression expression, TypeNode type, const GenContext &genContext)
+    {
+        auto value = stripParentheses(expression);
+        if (value != SyntaxKind::ArrayLiteralExpression)
+        {
+            return isReadonlyArrayType(type) ? tupleAsReadonlyArray(expression, genContext) : expression;
+        }
+
+        auto elementType = elementOfArrayType(type);
+        if (!hasReadonlyArray(elementType))
+        {
+            return expression;
+        }
+
+        NodeArray<Expression> elements;
+        auto changed = false;
+        for (auto element : value.as<ts::ArrayLiteralExpression>()->elements)
+        {
+            auto given = element == SyntaxKind::SpreadElement ? element : tupleAsReadonlyArray(element, elementType, genContext);
+            changed |= given.operator->() != element.operator->();
+            elements.push_back(given);
+        }
+
+        if (!changed)
+        {
+            return expression;
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        auto array = nf.createArrayLiteralExpression(elements, false);
+        array->pos = value->pos;
+        array->_end = value->_end;
+        array->parent = value->parent;
+        return array.as<Expression>();
+    }
+
+    // is a function written in it?
+    bool MLIRGenImpl::makesFunction(Node node)
+    {
+        auto found = false;
+        std::function<Node(Node)> visitNode = [&](Node child) -> Node {
+            if (child == SyntaxKind::ArrowFunction || child == SyntaxKind::FunctionExpression)
+            {
+                found = true;
+            }
+
+            return found ? child : makesFunction(child) ? (found = true, child) : Node();
+        };
+        std::function<Node(NodeArray<Node>)> visitArray = [&](NodeArray<Node> nodes) -> Node {
+            for (auto child : nodes)
+            {
+                if (visitNode(child))
+                {
+                    return child;
+                }
+            }
+
+            return Node();
+        };
+        if (node)
+        {
+            ts::forEachChild(node, visitNode, visitArray);
+        }
+
+        return found;
+    }
+
+    // `[...t]` of a tuple `t`, and anything else as it is
+    Expression MLIRGenImpl::tupleAsReadonlyArray(Expression expression, const GenContext &genContext)
+    {
+        auto value = stripParentheses(expression);
+        switch ((SyntaxKind)value)
+        {
+        case SyntaxKind::Identifier:
+        case SyntaxKind::PropertyAccessExpression:
+        case SyntaxKind::ElementAccessExpression:
+        case SyntaxKind::CallExpression:
+        case SyntaxKind::AwaitExpression:
+        case SyntaxKind::AsExpression:
+        case SyntaxKind::NonNullExpression:
+        case SyntaxKind::ConditionalExpression:
+            break;
+        default:
+            return expression;
+        }
+
+        // (not one with a function in it, `new Map(xs.map((x) => [x.id, x]))`: made now, before the function is known to give
+        // pairs, it is given a type for good)
+        if (makesFunction(value))
+        {
+            return expression;
+        }
+
+        auto type = evaluate(value, genContext);
+        auto tupleType = type ? dyn_cast<mlir_ts::TupleType>(mth.convertConstTupleTypeToTupleType(type)) : mlir_ts::TupleType();
+        if (!tupleType || tupleType.size() == 0 || !isTupleOfElements(tupleType) || tupleType.getFields().back().isRest)
+        {
+            return expression;
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        NodeArray<Expression> elements;
+        elements.push_back(nf.createSpreadElement(expression));
+        elements.back()->pos = expression->pos;
+        elements.back()->_end = expression->_end;
+        auto array = nf.createArrayLiteralExpression(elements, false);
+        array->pos = expression->pos;
+        array->_end = expression->_end;
+        array->parent = expression->parent;
+        return array.as<Expression>();
+    }
+
+    std::optional<NodeArray<Expression>> MLIRGenImpl::tuplesAsReadonlyArrays(const ReadonlyArrayParameters &parameters,
+                                                                             NodeArray<Expression> arguments, const GenContext &genContext)
+    {
+        NodeArray<Expression> result;
+        auto changed = false;
+        for (auto [index, argument] : llvm::enumerate(arguments))
+        {
+            // (`f(...args, t)`: which parameter t is given for is not known here)
+            auto known = llvm::none_of(llvm::make_range(arguments.begin(), arguments.begin() + index),
+                                       [](Expression before) { return before == SyntaxKind::SpreadElement; });
+            auto at = parameters.hasRest ? std::min(index, parameters.types.size() - 1) : index;
+            auto type = known && at < parameters.types.size() ? TypeNode(parameters.types[at]) : TypeNode();
+            auto given = type ? tupleAsReadonlyArray(argument, type, genContext) : argument;
+            changed |= given.operator->() != argument.operator->();
+            result.push_back(given);
+        }
+
+        result.pos = arguments.pos;
+        result._end = arguments._end;
+        return changed ? std::optional(result) : std::nullopt;
     }
 
     // an array literal that may be one of integers: of no element that is anything else as written, and of arrays of such ones
@@ -17062,6 +17668,10 @@ namespace mlirgen
 
         // an object type (object-literal references) types the literal as its fields' tuple: the literal is built as
         // that tuple, and given to the object type it is cast to it (a union of them: tupleMemberFitting)
+        auto writtenProperties = objectLiteral->properties;
+        NodeArray<ObjectLiteralElementLike> givenProperties;
+        auto restoreProperties = llvm::make_scope_exit([&]() {
+            putBackWritten(objectLiteral->properties, writtenProperties, givenProperties); });
         oli.receiverType = objectTypesAsTuples(genContext.receiverType);
         if (!oli.receiverType && genContext.receiverFuncType && !mth.isAnyFunctionType(genContext.receiverFuncType))
         {
@@ -17118,6 +17728,45 @@ namespace mlirgen
             }
 
             LLVM_DEBUG(llvm::dbgs() << "\n!! Recevier type: " << oli.receiverType << "\n";);
+
+            // (`{ l: t }` of a tuple t and a field `l: readonly T[]`: `{ l: [...t] }`, while this literal is made)
+            SmallVector<mlir_ts::FieldInfo> wantedFields;
+            if (isa<mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::InterfaceType>(oli.receiverType)
+                && llvm::any_of(writtenProperties, [&](auto property) {
+                       return (property == SyntaxKind::PropertyAssignment || property == SyntaxKind::ShorthandPropertyAssignment)
+                           && isReadonlyArrayMember(MLIRHelper::getName(property.template as<NamedDeclaration>()->name)); })
+                && mlir::succeeded(mth.getFields(oli.receiverType, wantedFields, true)))
+            {
+                NodeFactory nf(NodeFactoryFlags::None);
+                NodeArray<ObjectLiteralElementLike> properties;
+                for (auto property : writtenProperties)
+                {
+                    auto isShorthand = property == SyntaxKind::ShorthandPropertyAssignment;
+                    auto name = isShorthand || property == SyntaxKind::PropertyAssignment ? property.as<NamedDeclaration>()->name : undefined;
+                    auto id = name && isReadonlyArrayMember(MLIRHelper::getName(name)) ? TupleFieldName(name, genContext) : mlir::Attribute();
+                    auto isArray = id && llvm::any_of(wantedFields, [&](auto &field) {
+                        return field.id == id && isa<mlir_ts::ArrayType>(mth.stripOptionalType(field.type)); });
+                    auto value = isShorthand ? name.template as<Expression>()
+                        : property == SyntaxKind::PropertyAssignment ? property.as<PropertyAssignment>()->initializer : Expression();
+                    auto given = isArray ? tupleAsReadonlyArray(value, genContext) : value;
+                    if (given.operator->() != value.operator->())
+                    {
+                        auto assignment = nf.createPropertyAssignment(name.template as<PropertyName>(), given);
+                        assignment->pos = property->pos;
+                        assignment->_end = property->_end;
+                        assignment->parent = objectLiteral;
+                        property = assignment;
+                    }
+
+                    properties.push_back(property);
+                }
+
+                properties.pos = writtenProperties.pos;
+                properties._end = writtenProperties._end;
+                givenProperties = properties;
+                objectLiteral->properties = properties;
+            }
+
 
             EXIT_IF_FAILED(nameFunctionValues())
 

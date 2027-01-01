@@ -3,6 +3,8 @@
 
 #include "OwnershipInferencePass.h"
 
+#include "TypeScript/TypeScriptPassContext.h"
+
 #define DEBUG_TYPE "own"
 
 namespace own_inference
@@ -71,6 +73,16 @@ namespace own_inference
         if (!isPlace(ref))
         {
             return false;
+        }
+
+        // a field a class fills with a setter keeps nothing: what the setter was given is gone when it returns (#2984)
+        if (isInterfaceAccessorCellRef(ref))
+        {
+            auto fieldAttr = mlir::dyn_cast<mlir::StringAttr>(ref.getDefiningOp<mlir_ts::InterfaceSymbolRefOp>().getIdentifier());
+            if (fieldAttr && !accessorFiller(fieldAttr.getValue()).empty())
+            {
+                return false;
+            }
         }
 
         chain = chainOf(nullptr, ref);

@@ -1097,6 +1097,26 @@ namespace mlirgen
 
         auto fullName = funcProto->getName();
         functionLengths[fullName] = functionLengthOf(functionLikeDeclarationBaseAST->parameters);
+        // (tuplesAsReadonlyArrays)
+        if (auto given = readonlyArrayParametersOf(functionLikeDeclarationBaseAST->parameters);
+            llvm::any_of(given.types, [](auto type) { return !!type; }))
+        {
+            readonlyArrayParameters[fullName] = given;
+        }
+
+        // (`async function f(): Promise<readonly number[]>` returns one)
+        auto returnedType = functionLikeDeclarationBaseAST->type;
+        if (returnedType && returnedType == SyntaxKind::TypeReference && returnedType.as<TypeReferenceNode>()->typeArguments.size() == 1
+            && hasModifier(functionLikeDeclarationBaseAST, SyntaxKind::AsyncKeyword))
+        {
+            returnedType = returnedType.as<TypeReferenceNode>()->typeArguments.front();
+        }
+
+        if (hasReadonlyArray(returnedType))
+        {
+            readonlyArrayResults[fullName] = returnedType;
+        }
+
         if (functionLikeDeclarationBaseAST == SyntaxKind::FunctionDeclaration
             || functionLikeDeclarationBaseAST == SyntaxKind::FunctionExpression
             || functionLikeDeclarationBaseAST == SyntaxKind::ArrowFunction)

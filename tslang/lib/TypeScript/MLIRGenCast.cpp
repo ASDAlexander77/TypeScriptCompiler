@@ -10169,7 +10169,15 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         if (isa<mlir_ts::ArrayType>(type) && isa<mlir_ts::TupleType>(valueType)
             || isa<mlir_ts::TupleType>(type) && isa<mlir_ts::ArrayType>(valueType))
         {
-            emitError(location) << TSLANG_CODE(20364) << "invalid cast from " << to_print(valueType) << " to " << to_print(type);
+            auto error = emitError(location);
+            error << TSLANG_CODE(20364) << "invalid cast from " << to_print(valueType) << " to " << to_print(type);
+            // (tupleAsReadonlyArray)
+            if (isTupleOfElements(valueType))
+            {
+                error << ": a tuple is a value, so the array is a copy of it, and what is written to it is not seen in the tuple. "
+                         "Write `[...t]` to give a copy, or declare what it is given for as `readonly`";
+            }
+
             return mlir::failure();
         }
 

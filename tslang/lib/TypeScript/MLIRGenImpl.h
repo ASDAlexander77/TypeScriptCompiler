@@ -7277,7 +7277,8 @@ class MLIRGenImpl
             item->initializer = converterAsArrow(item->initializer, undefined);
         }
 
-        if (auto initializer = item->initializer)
+        if (Expression initializer = item->initializer && hasReadonlyArray(item->type)
+                ? tupleAsReadonlyArray(item->initializer, item->type, genContext) : Expression(item->initializer))
         {
             GenContext genContextWithTypeReceiver(genContext);
             genContextWithTypeReceiver.clearReceiverTypes();
@@ -25203,6 +25204,54 @@ class MLIRGenImpl
     void notePairLiterals(Expression entries, size_t size = 2);
     void noteReturnedTupleLiteral(Expression callback, size_t size, bool inList = false);
     void noteTupleLiteralsGiven(NodeArray<ParameterDeclaration> parameters, NodeArray<Expression> arguments);
+
+    // A tuple given where a `readonly T[]` is asked for is given as `[...t]`, an array of its elements (#2975). A tuple is a
+    // value, so for a `T[]` what is written to the array would be lost: that stays an error. An array type does not say that
+    // it is `readonly`, so the declaration is asked: the types written for a function's parameters (`this` left out) that
+    // are such arrays, or arrays of them; the last one, where it is a rest parameter, its elements'
+    struct ReadonlyArrayParameters
+    {
+        SmallVector<TypeNode, 4> types;
+        bool hasRest = false;
+    };
+    // (by the full name of the function)
+    llvm::StringMap<ReadonlyArrayParameters> readonlyArrayParameters;
+    // the functions declared to return one, with the type written, and the types the aliases name: none where two of a name
+    // are declared
+    llvm::StringMap<TypeNode> readonlyArrayResults;
+    llvm::StringMap<TypeNode> typeAliasNodes;
+    TypeNode withoutAlias(TypeNode type);
+    bool isReadonlyArrayType(TypeNode type);
+    TypeNode elementOfArrayType(TypeNode type);
+    bool hasReadonlyArray(TypeNode type);
+    ReadonlyArrayParameters readonlyArrayParametersOf(NodeArray<ParameterDeclaration> parameters);
+    std::optional<ReadonlyArrayParameters> readonlyArrayParametersOfDeclaration(Node declaration);
+    std::optional<ReadonlyArrayParameters> readonlyArrayParametersOfCallee(mlir::Value callee, Expression calleeExpression);
+    bool isReadonlyArrayPlace(Expression place);
+    bool isReadonlyArrayMember(StringRef name);
+    static bool makesFunction(Node node);
+    bool onlyReadsArrays(Expression callee, bool isNew, const GenContext &genContext);
+    Expression tupleAsReadonlyArray(Expression expression, const GenContext &genContext);
+    // What was given in place of what is written is taken out again; anything else done to the list meanwhile stays (a function
+    // a member was given by a choice is made once: `{ run: c ? (a) => a : undefined }`)
+    template <typename ListTy> static void putBackWritten(ListTy &items, ListTy &written, ListTy &given)
+    {
+        for (auto &item : items)
+        {
+            for (auto [was, is] : llvm::zip(written, given))
+            {
+                if (item.operator->() == is.operator->())
+                {
+                    item = was;
+                    break;
+                }
+            }
+        }
+    }
+
+    Expression tupleAsReadonlyArray(Expression expression, TypeNode type, const GenContext &genContext);
+    std::optional<NodeArray<Expression>> tuplesAsReadonlyArrays(const ReadonlyArrayParameters &parameters,
+                                                                NodeArray<Expression> arguments, const GenContext &genContext);
     GenericFunctionInfo::TypePtr genericFunctionOf(mlir::Value funcResult);
 
     // `print` or `console.log` given for a function of N parameters: `(a, b) => print(a, b)`. Neither is a function value: each
@@ -32709,6 +32758,11 @@ class MLIRGenImpl
         if (!namePtr.empty())
         {
             auto hasExportModifier = getExportModifier(typeAliasDeclarationAST);
+            if (auto [alias, isNew] = typeAliasNodes.try_emplace(namePtr, typeAliasDeclarationAST->type);
+                !isNew && alias->getValue().operator->() != typeAliasDeclarationAST->type.operator->())
+            {
+                alias->getValue() = undefined;
+            }
 
             if (typeAliasDeclarationAST->typeParameters.size() > 0)
             {
