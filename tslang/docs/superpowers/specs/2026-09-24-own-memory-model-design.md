@@ -923,7 +923,7 @@ drop-free `.instanceOf` call, the payload is borrowed for as long as the box liv
   - calls that drop: `own_err_call_drops_indirectly`, `own_counted_call_given_borrow` (counted since TSLANG 240),
     `own_counted_call_this_borrow` (counted since TSLANG 240), `own_err_exported_virtual_call`;
   - borrowed results: `own_err_borrowed_result_stored`, `own_err_borrowed_result_outlives`,
-    `own_err_borrowed_result_let_outlives`, `own_err_borrowed_result_escapes`,
+    `own_counted_borrowed_result_let_outlives`, `own_err_borrowed_result_escapes`,
     `own_err_borrowed_result_family`;
   - kept parameters: `own_err_param_kept_used`, `own_err_param_kept_some_paths`,
     `own_err_param_kept_loop`, `own_err_param_kept_not_owned`;

@@ -37,6 +37,11 @@
   TypeScript. `typeof u[0] === "number"` narrows `u[0]`, `[null, string]` is a type, and an `as const` tuple is taken as a `readonly T[]` (#2974).
 - `-mm=rc`: `for (const k of t.kids) yield* walk(k)` compiles where `kids` is an `any[]` and `walk` takes an object with text or arrays in it; it was
   "operand #0 does not dominate this use" (#2977).
+- `-mm=own`: `const t = list.sort()` at the top level of a file compiles, and so does any other result that is what the call was given (`reverse()`, `fill()`,
+  `function id(l) { return l; }`, a method that returns `this`) kept in a variable, returned or stored in a field: an array or an object is counted there. It
+  was "'t' borrows the result of ... and cannot be stored" (#2978).
+- `-mm=rc`, `-mm=own`: a `throw` inside a `try` with a `finally`, or a `catch` that throws on, gives back what the function made before the `try` and holds in a
+  `const` or as a temporary. It leaked once per throw (#2979).
 - `-mm=own`: a function can return an object literal with arrows that capture, as a declared type: `(a): O => ({ r: b => a + b })` (#2959).
 - `"b" in v` narrows `v` wherever it is written: after `!`, in `||` and `&&`, for a union of classes, and for a field or an element, `"b" in h.v`. So does a type
   predicate, `if (!isB(v))`. Each was "Interface member 'b' can't be found" (#2930).
