@@ -25229,6 +25229,7 @@ class MLIRGenImpl
     std::optional<ReadonlyArrayParameters> readonlyArrayParametersOfCallee(mlir::Value callee, Expression calleeExpression);
     bool isReadonlyArrayPlace(Expression place);
     bool isReadonlyArrayMember(StringRef name);
+    bool onlyReadsArrays(Expression callee, bool isNew, const GenContext &genContext);
     Expression tupleAsReadonlyArray(Expression expression, const GenContext &genContext);
     Expression tupleAsReadonlyArray(Expression expression, TypeNode type, const GenContext &genContext);
     std::optional<NodeArray<Expression>> tuplesAsReadonlyArrays(const ReadonlyArrayParameters &parameters,

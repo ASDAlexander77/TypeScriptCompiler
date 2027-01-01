@@ -7754,6 +7754,23 @@ namespace mlirgen
     {
         auto location = loc(callExpression);
 
+        // `Array.from(t)`, `xs.concat(t)` of a tuple: `Array.from([...t])`, and so `f(t)` of a `readonly T[]` parameter below.
+        // For this call only
+        auto writtenArguments = callExpression->arguments;
+        auto restoreArguments = llvm::make_scope_exit([&]() { callExpression->arguments = writtenArguments; });
+        if (writtenArguments.size() > 0 && onlyReadsArrays(callExpression->expression, false, genContext))
+        {
+            NodeArray<Expression> arrays;
+            for (auto argument : writtenArguments)
+            {
+                arrays.push_back(tupleAsReadonlyArray(argument, genContext));
+            }
+
+            arrays.pos = writtenArguments.pos;
+            arrays._end = writtenArguments._end;
+            callExpression->arguments = arrays;
+        }
+
         // `.holds_layout<T>(o)` (made by mlirGenMethodOfAny): whether the `any` o holds a value of the layout of T
         if (callExpression->expression == SyntaxKind::Identifier
             && MLIRHelper::getName(callExpression->expression.as<Identifier>()) == ".holds_layout"
@@ -9737,14 +9754,12 @@ namespace mlirgen
             }
         }
 
-        // `f(t)` of a tuple and a `readonly T[]` parameter: `f([...t])`, for this call only
-        auto writtenArguments = callExpression->arguments;
-        auto restoreArguments = llvm::make_scope_exit([&]() { callExpression->arguments = writtenArguments; });
+        // `f(t)` of a tuple and a `readonly T[]` parameter: `f([...t])`
         if (writtenArguments.size() > 0)
         {
             if (auto parameters = readonlyArrayParametersOfCallee(funcResult, callExpression->expression))
             {
-                if (auto arrays = tuplesAsReadonlyArrays(*parameters, writtenArguments, genContext))
+                if (auto arrays = tuplesAsReadonlyArrays(*parameters, callExpression->arguments, genContext))
                 {
                     callExpression->arguments = *arrays;
                 }
@@ -11913,7 +11928,19 @@ namespace mlirgen
         // (`new C(t)` as a call is)
         auto writtenArguments = newExpression->arguments;
         auto restoreArguments = llvm::make_scope_exit([&]() { newExpression->arguments = writtenArguments; });
-        if (classOfType && writtenArguments.size() > 0)
+        if (classOfType && writtenArguments.size() > 0 && onlyReadsArrays(newExpression->expression, true, genContext))
+        {
+            NodeArray<Expression> arrays;
+            for (auto argument : writtenArguments)
+            {
+                arrays.push_back(tupleAsReadonlyArray(argument, genContext));
+            }
+
+            arrays.pos = writtenArguments.pos;
+            arrays._end = writtenArguments._end;
+            newExpression->arguments = arrays;
+        }
+        else if (classOfType && writtenArguments.size() > 0)
         {
             std::optional<ReadonlyArrayParameters> parameters;
             if (auto genericClassInfo = getGenericClassInfoByFullName(classOfType.getName().getValue());
@@ -13862,6 +13889,56 @@ namespace mlirgen
                    return (member == SyntaxKind::PropertyDeclaration && isReadonlyArrayType(member.as<PropertyDeclaration>()->type))
                        || (member == SyntaxKind::PropertySignature && isReadonlyArrayType(member.as<PropertySignature>()->type));
                });
+    }
+
+    // A function or a class of the default library that only reads the arrays it is given, as TypeScript declares it: `new Set(t)`,
+    // `Promise.all(t)`, `xs.concat(t)`. One the file declares by that name is another
+    bool MLIRGenImpl::onlyReadsArrays(Expression callee, bool isNew, const GenContext &genContext)
+    {
+        callee = stripParentheses(callee);
+        auto isOfLibrary = [&](Expression object) {
+            return object == SyntaxKind::Identifier && sourceFile && !isGeneratingDefaultLib() && !declarationOf(object)
+                && usesOfSourceFile().declared.lookup(MLIRHelper::getName(object.as<Identifier>())).empty();
+        };
+
+        // (a typed array; `new Array(t)` is a list of one tuple)
+        auto isTypedArray = [](StringRef name) { return name.size() > 5 && name.ends_with("Array"); };
+        if (isNew)
+        {
+            if (callee != SyntaxKind::Identifier)
+            {
+                return false;
+            }
+
+            auto name = MLIRHelper::getName(callee.as<Identifier>());
+            return (isTypedArray(name)
+                    || llvm::is_contained({"Set", "Map", "WeakSet", "WeakMap", "URLSearchParams", "AggregateError"}, name))
+                && isOfLibrary(callee);
+        }
+
+        if (callee != SyntaxKind::PropertyAccessExpression)
+        {
+            return false;
+        }
+
+        auto object = stripParentheses(callee.as<PropertyAccessExpression>()->expression);
+        auto method = MLIRHelper::getName(callee.as<PropertyAccessExpression>()->name);
+        if (method == "concat")
+        {
+            auto objectType = evaluate(object, genContext);
+            return objectType && isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType>(objectType);
+        }
+
+        if (object != SyntaxKind::Identifier)
+        {
+            return false;
+        }
+
+        auto name = MLIRHelper::getName(object.as<Identifier>());
+        auto isNamed = method == "from" ? name == "Array" || isTypedArray(name)
+            : method == "all" || method == "allSettled" || method == "any" || method == "race" ? name == "Promise"
+            : (method == "fromEntries" || method == "groupBy") && (name == "Object" || name == "Map");
+        return isNamed && isOfLibrary(object);
     }
 
     // what is given for the type `type`, or the elements of a literal given for an array of such arrays (`[t, u]`)
