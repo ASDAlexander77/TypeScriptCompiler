@@ -2987,6 +2987,7 @@ namespace mlirgen
             genericTypeGenContext.cleanUps = nullptr;
             genericTypeGenContext.cleanUpOps = nullptr;
             leaveInstantiatingCode(genericClassInfo, genericTypeGenContext);
+            shadowMethodTypeParameters(genericClassInfo->classDeclaration, genericTypeGenContext);
             auto typeParams = genericClassInfo->typeParams;
             shadowTypeParameters(typeParams, genericTypeGenContext);
             auto [result, hasAnyNamedGenericType] = zipTypeParametersWithArguments(
@@ -3105,6 +3106,7 @@ namespace mlirgen
             genericTypeGenContext.cleanUps = nullptr;
             genericTypeGenContext.cleanUpOps = nullptr;
             leaveInstantiatingCode(genericClassInfo, genericTypeGenContext);
+            shadowMethodTypeParameters(genericClassInfo->classDeclaration, genericTypeGenContext);
             auto typeParams = genericClassInfo->typeParams;
             auto [result, hasAnyNamedGenericType] = zipTypeParametersWithArguments(
                 location, typeParams, typeArguments, genericTypeGenContext.typeParamsWithArgs, genContext);

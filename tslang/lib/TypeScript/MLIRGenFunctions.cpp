@@ -1258,7 +1258,11 @@ namespace mlirgen
                                                   GENERATOR_SELF_METHOD_ORDER, mlir_ts::AccessLevel::Public, std::string()});
                 }
             }
-            else if (wrapperKind == SyntaxKind::FunctionDeclaration && !getFunctionMap().count(funcProto->getNameWithoutNamespace()))
+            // (one declared in a function may capture: discoverWithItself takes its entry back then, #3028)
+            else if (wrapperKind == SyntaxKind::FunctionDeclaration
+                     && (!genContext.funcOp || genContext.funcOp == genContext.rootStatementsFuncOp)
+                     && (functionLikeDeclarationBaseAST->internalFlags & InternalFlags::InModuleBlock) != InternalFlags::InModuleBlock
+                     && !getFunctionMap().count(funcProto->getNameWithoutNamespace()))
             {
                 getFunctionMap().insert({funcProto->getNameWithoutNamespace(), FunctionEntry{fullName.str(), funcType, std::string()}});
             }

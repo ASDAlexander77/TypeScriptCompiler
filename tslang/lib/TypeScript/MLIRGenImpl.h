@@ -36382,6 +36382,24 @@ class MLIRGenImpl
         }
     }
 
+    // The type parameters of a class's own methods are theirs too: `m<U>` of a class a function declares, made while the
+    // prototype of `g<U>` was, was taken for an instance given g's U, and no generic `m` was there to call (#3029)
+    void shadowMethodTypeParameters(ClassDeclaration classDeclaration, GenContext &genContext)
+    {
+        for (auto member : classDeclaration->members)
+        {
+            if (member == SyntaxKind::MethodDeclaration)
+            {
+                for (auto typeParameter : member.as<MethodDeclaration>()->typeParameters)
+                {
+                    auto name = MLIRHelper::getName(typeParameter->name);
+                    genContext.typeParamsWithArgs.erase(name);
+                    genContext.typeAliasMap.erase(name);
+                }
+            }
+        }
+    }
+
     // What the prototype of a generic function names its own parameters (each an alias of itself, looked up first) is not
     // for the body of another generic it names with types known in full. True where there were any.
     bool leavePrototypeOfGeneric(GenContext &genContext)

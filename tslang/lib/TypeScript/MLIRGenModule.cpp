@@ -1068,12 +1068,32 @@ namespace mlirgen
         aliasesVisitor.visit(sourceFile);
         for (auto declared : interfaces)
         {
-            // (one declared inside a function is not known to a function of the file)
             auto interfaceName = MLIRHelper::getName(declared->name);
-            if (named.lookup(interfaceName) != 1
-                || llvm::none_of(sourceFile->statements, [&](auto statement) { return Node(statement) == Node(declared); }))
+            if (named.lookup(interfaceName) != 1)
             {
                 continue;
+            }
+
+            // (one declared in a function is not known to a function of the file: its own is declared after it, where the
+            // classes are known, #3029)
+            auto isIn = [](auto &statements, Node node) {
+                return llvm::any_of(statements, [&](auto statement) { return Node(statement) == node; });
+            };
+            auto isOfFile = isIn(sourceFile->statements, declared);
+            ts::Block block;
+            if (!isOfFile)
+            {
+                FilterVisitorAST<ts::Block> blocksVisitor(SyntaxKind::Block, [&](auto node) {
+                    if (isIn(node->statements, declared))
+                    {
+                        block = node;
+                    }
+                });
+                blocksVisitor.visit(sourceFile);
+                if (!block)
+                {
+                    continue;
+                }
             }
 
             std::vector<std::string> typeParameters;
@@ -1160,6 +1180,17 @@ namespace mlirgen
                     continue;
                 }
 
+                auto isKnown = [&](auto &target) {
+                    return isOfFile || llvm::any_of(classes, [&](auto &found) {
+                        return MLIRHelper::getName(found.node->name) == target.className
+                            && (isIn(block->statements, found.node) || isIn(sourceFile->statements, found.node));
+                    });
+                };
+                if (!llvm::all_of(targets, isKnown))
+                {
+                    continue;
+                }
+
                 auto calls = callsOf("self__", targets, methodName, method->typeParameters, method->parameters);
                 if (!calls)
                 {
@@ -1186,8 +1217,27 @@ namespace mlirgen
                 }
 
                 function->type = method->type;
-                function->parent = sourceFile;
-                sourceFile->statements.push_back(function);
+                if (isOfFile)
+                {
+                    function->parent = sourceFile;
+                    sourceFile->statements.push_back(function);
+                }
+                else
+                {
+                    function->parent = block;
+                    NodeArray<Statement> statements;
+                    for (auto statement : block->statements)
+                    {
+                        statements.push_back(statement);
+                        if (Node(statement) == Node(declared))
+                        {
+                            statements.push_back(function);
+                        }
+                    }
+
+                    block->statements = statements;
+                }
+
                 genericInterfaceMethods[interfaceName + "." + methodName] = functionName;
                 dispatchedMethods.insert(Node(method).operator->());
                 if (readFacts)
