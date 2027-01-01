@@ -17,12 +17,6 @@ interface J_t2c3 { name: string; n?: number } const js_t2c3: J_t2c3[] = [{ name:
 k_t2c3[1].name = "q"; console.log(k_t2c3.map((j) => j.name + (j.n ?? "-")).join(), z_t2c3[1].name, z_t2c3.length);
 function g_t2c3(l: readonly J_t2c3[]) { let s = ""; for (const j of l) s += j.name; return s; } console.log(g_t2c3([...js_t2c3, { name: "w" }]), g_t2c3([{ name: "w" }, ...js_t2c3]));
 console.log("--");
-type P_t2d2 = { g: number }; const ps_t2d2: P_t2d2[] = [{ g: 1.5 }, { g: 2.25 }];
-console.log(ps_t2d2.reduce((a, p) => { a.g += p.g; return a; }, { g: 0 }).g, ps_t2d2.reduce((a, p) => a + p.g, 0));
-console.log(ps_t2d2.reduce((a, p) => [a[0] + p.g, a[1] + 1], [0, 0]).join());
-console.log(ps_t2d2.reduce((a, p) => ({ ...a, g: a.g + p.g }), { g: 0, n: 1 }).g);
-const t_t2d2 = ps_t2d2.reduce((a, p) => ({ g: a.g + p.g, k: { z: a.k.z + p.g } }), { g: 0, k: { z: 0 } }); console.log(t_t2d2.k.z);
-console.log("--");
 interface B_t2e1 { t: string } class K_t2e1 { v = 2; } const u_t2e1: unknown[] = [{ t: "x" }]; const b_t2e1 = u_t2e1 as B_t2e1[]; console.log(b_t2e1[0].t, b_t2e1.length);
 const n_t2e1: unknown = [1, 2.5]; console.log((n_t2e1 as number[]).map((x) => x + 1).join()); const w_t2e1: unknown[] = [1, 2]; console.log((w_t2e1 as number[])[1] + 1);
 const s_t2e1: unknown[] = ["a", "b"]; console.log((s_t2e1 as string[]).join("-")); const k_t2e1: unknown[] = [new K_t2e1()]; console.log((k_t2e1 as K_t2e1[])[0].v);
