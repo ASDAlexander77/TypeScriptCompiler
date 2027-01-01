@@ -14731,6 +14731,25 @@ namespace mlirgen
             parent = givenArgument->parent;
         }
 
+        auto numbersOfList = [&]() {
+            mlir::Type type = getNumberType();
+            for (Node list = objectLiteral; list && list == SyntaxKind::ArrayLiteralExpression;)
+            {
+                type = getArrayType(type);
+                auto elements = list.as<ArrayLiteralExpression>()->elements;
+                list = elements.empty() ? Node() : Node(elements.front());
+            }
+
+            return type;
+        };
+        // (`xs.reduce((a, x) => [a[0] + x, a[1] + 1], [0, 0])`, #2992)
+        if (Node call = numberArray && givenPlace.empty() && sourceFile ? usesOfSourceFile().argumentOf.lookup(givenArgument.operator->()) : Node();
+            call && call == SyntaxKind::CallExpression && startsFold(call.as<CallExpression>(), givenArgument, genContext))
+        {
+            *numberArray = numbersOfList();
+            return;
+        }
+
         auto isInList = llvm::is_contained(givenPlace, "[]");
         if (!givenPlace.empty() && !parent && sourceFile)
         {
@@ -14922,14 +14941,7 @@ namespace mlirgen
         {
             if (numberArray)
             {
-                *numberArray = getNumberType();
-                for (Node list = objectLiteral; list && list == SyntaxKind::ArrayLiteralExpression;)
-                {
-                    *numberArray = getArrayType(*numberArray);
-                    auto elements = list.as<ArrayLiteralExpression>()->elements;
-                    list = elements.empty() ? Node() : Node(elements.front());
-                }
-
+                *numberArray = numbersOfList();
                 return;
             }
 

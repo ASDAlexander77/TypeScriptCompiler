@@ -35631,6 +35631,10 @@ class MLIRGenImpl
         mlir_ts::InterfaceType interfaceType, const GenContext &genContext);
     mlir::Type elementTypeOfIterated(mlir::Type type);
     bool returnTakesAny(mlir::Location location, mlir::Value iterator, const GenContext &genContext);
+    std::optional<ValueOrLogicalResult> castInterfaceByView(mlir::Location location, mlir::Value value,
+        const InterfaceInfo::TypePtr &srcInterfaceInfo, mlir_ts::InterfaceType srcInterfaceType,
+        const InterfaceInfo::TypePtr &interfaceInfo, mlir_ts::InterfaceType interfaceType, const GenContext &genContext);
+
     std::optional<ValueOrLogicalResult> castIteratorToIterator(mlir::Location location, mlir::Value value,
         mlir::Type srcType, mlir_ts::InterfaceType interfaceType, const GenContext &genContext);
     ValueOrLogicalResult castTupleToDictionary(mlir::Location location, mlir::Value value, mlir_ts::TupleType srcTupleType,

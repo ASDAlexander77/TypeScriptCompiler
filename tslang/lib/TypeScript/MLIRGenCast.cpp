@@ -5408,6 +5408,140 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         return elementType;
     }
 
+    // `const u: Box<unknown> = b` of a `b: Box<string>`: a string is not held as an `unknown` is, so what reads the one can't read the
+    // other (it crashed, #3014). Given instead is an object that reads and writes the members of the one it is made of, converted:
+    // a class made from source, once for the members' names. No value where there is no such class
+    std::optional<ValueOrLogicalResult> MLIRGenImpl::castInterfaceByView(mlir::Location location, mlir::Value value,
+        const InterfaceInfo::TypePtr &srcInterfaceInfo, mlir_ts::InterfaceType srcInterfaceType,
+        const InterfaceInfo::TypePtr &interfaceInfo, mlir_ts::InterfaceType interfaceType, const GenContext &genContext)
+    {
+        // (own frees what a getter gives where it is read)
+        if (compileOptions.memoryModel == MemoryModelOwn)
+        {
+            return std::nullopt;
+        }
+
+        std::string members;
+        SmallVector<std::pair<std::string, mlir::Type>> types{{"S", srcInterfaceType}, {"I", interfaceType}};
+        auto nameOfType = [&](mlir::Type type) {
+            types.push_back({"T" + std::to_string(types.size()), type});
+            return types.back().first;
+        };
+        auto isIdentifier = [](StringRef name) {
+            return !name.empty() && !isDigit(name.front()) && llvm::all_of(name, [](char c) { return isAlnum(c) || c == '_' || c == '$'; });
+        };
+
+        std::function<bool(const InterfaceInfo::TypePtr &)> add = [&](const InterfaceInfo::TypePtr &info) {
+            for (auto &extent : info->extends)
+            {
+                if (!add(std::get<1>(extent)))
+                {
+                    return false;
+                }
+            }
+
+            for (auto &method : info->methods)
+            {
+                auto srcOffset = 0;
+                auto *srcMethod = srcInterfaceInfo->findMethod(method.name, srcOffset);
+                if (!srcMethod || method.isConditional || srcMethod->isConditional || method.genericSignature || !isIdentifier(method.name)
+                    || method.funcType.isVarArg() || srcMethod->funcType.isVarArg()
+                    || srcMethod->funcType.getNumInputs() > method.funcType.getNumInputs())
+                {
+                    return false;
+                }
+
+                std::string parameters;
+                std::string arguments;
+                for (auto [index, input] : enumerate(method.funcType.getInputs().drop_front()))
+                {
+                    auto name = "a" + std::to_string(index);
+                    parameters += (index ? ", " : "") + name + ": " + nameOfType(input);
+                    if (index + 1 < srcMethod->funcType.getNumInputs())
+                    {
+                        arguments += (index ? std::string(", <") : std::string("<")) + nameOfType(srcMethod->funcType.getInput(index + 1)) + ">" + name;
+                    }
+                }
+
+                auto givesValue = method.funcType.getNumResults() > 0 && !mth.isNoneType(method.funcType.getResult(0))
+                                  && !isa<mlir_ts::VoidType>(method.funcType.getResult(0));
+                auto resultName = givesValue ? nameOfType(method.funcType.getResult(0)) : std::string("void");
+                members += method.name + "(" + parameters + "): " + resultName + " { "
+                           + (givesValue ? "return <" + resultName + ">this.held__." : std::string("this.held__.")) + method.name
+                           + "(" + arguments + "); }\n";
+            }
+
+            for (auto &field : info->fields)
+            {
+                auto fieldName = dyn_cast<mlir::StringAttr>(field.id);
+                auto *srcField = srcInterfaceInfo->findField(field.id);
+                if (!fieldName || !srcField || field.isConditional || srcField->isConditional || !isIdentifier(fieldName.getValue()))
+                {
+                    return false;
+                }
+
+                auto name = fieldName.getValue().str();
+                auto type = nameOfType(field.type);
+                auto srcType = nameOfType(srcField->type);
+                members += "get " + name + "(): " + type + " { return <" + type + ">this.held__." + name + "; }\n"
+                           + "set " + name + "(v: " + type + ") { this.held__." + name + " = <" + srcType + ">v; }\n";
+            }
+
+            return true;
+        };
+        if (!add(interfaceInfo))
+        {
+            return std::nullopt;
+        }
+
+        auto id = llvm::utohexstr(llvm::xxh3_64bits(members));
+        auto funcName = ".interface_view" + id;
+        auto funcRef = resolveIdentifier(location, funcName, genContext);
+        if (!funcRef)
+        {
+            std::string parameters;
+            for (auto &[name, type] : types)
+            {
+                parameters += (parameters.empty() ? "" : ", ") + name;
+            }
+
+            auto src = "class __InterfaceView" + id + "<" + parameters + "> {\nheld__: S;\nconstructor(held: S) { this.held__ = held; }\n" + members + "}\n"
+                       + "function __interface_view" + id + "<" + parameters + ">(g: S): I { return <I>new __InterfaceView" + id + "<" + parameters + ">(g); }\n";
+            MLIRLocationGuard vgLoc(overwriteLoc);
+            overwriteLoc = location;
+            if (mlir::failed(parsePartialStatements(stows(src))))
+            {
+                return ValueOrLogicalResult(mlir::failure());
+            }
+
+            funcRef = resolveIdentifier(location, funcName, genContext);
+            if (!funcRef)
+            {
+                return ValueOrLogicalResult(mlir::failure());
+            }
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        GenContext viewGenContext(genContext);
+        viewGenContext.clearReceiverTypes();
+        NodeArray<TypeNode> typeArguments;
+        for (auto &[name, type] : types)
+        {
+            auto alias = ".VIEW_" + name;
+            viewGenContext.typeAliasMap.insert_or_assign(alias, type);
+            typeArguments.push_back(nf.createTypeReferenceNode(nf.createIdentifier(stows(alias)).as<Node>()));
+        }
+
+        SmallVector<mlir::Value, 4> operands{value};
+        auto result = mlirGenCallExpression(location, funcRef, typeArguments, operands, viewGenContext);
+        if (result.failed_or_no_value())
+        {
+            return ValueOrLogicalResult(mlir::failure());
+        }
+
+        return result;
+    }
+
     // is it `return(value: any)`, a generator's with no type written? (one of a `Generator<T>` takes a T)
     bool MLIRGenImpl::returnTakesAny(mlir::Location location, mlir::Value iterator, const GenContext &genContext)
     {
@@ -5828,7 +5962,12 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 return isa<mlir_ts::ClassType, mlir_ts::InterfaceType, mlir_ts::ArrayType, mlir_ts::StringType,
                            mlir_ts::AnyType, mlir_ts::UnknownType, mlir_ts::ObjectType>(t);
             };
-            return isReference(a) && isReference(b);
+            // (`P<unknown>` of a `P<string>`: a string is no box, and a class no interface, #3014)
+            auto kindOf = [](mlir::Type t) {
+                return isa<mlir_ts::AnyType, mlir_ts::UnknownType>(t) ? 1 : isa<mlir_ts::InterfaceType>(t) ? 2 : isa<mlir_ts::StringType>(t) ? 3
+                    : isa<mlir_ts::ArrayType>(t) ? 4 : 5;
+            };
+            return isReference(a) && isReference(b) && kindOf(a) == kindOf(b);
         };
         auto otherArity = [&](mlir::Type srcType, mlir::Type type) {
             auto srcFuncType = dyn_cast<mlir_ts::FunctionType>(srcType);
@@ -5911,7 +6050,12 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                         && !mth.isLiteralOfUntaggedUnion(location, srcField->type, field.type))
                     {
                         cannotCast(field.id, "has another type");
-                        if (!refusedMember && otherArity(srcField->type, field.type))
+                        auto isBoxed = [](mlir::Type type) { return isa<mlir_ts::AnyType, mlir_ts::UnknownType>(type); };
+                        auto isInterface = [](mlir::Type type) { return isa<mlir_ts::InterfaceType>(type); };
+                        if (!refusedMember && (otherArity(srcField->type, field.type) || isBoxed(srcField->type) != isBoxed(field.type)
+                                               || (isInterface(srcField->type) != isInterface(field.type)
+                                                   && isa<mlir_ts::ClassType, mlir_ts::ObjectType, mlir_ts::InterfaceType>(srcField->type)
+                                                   && isa<mlir_ts::ClassType, mlir_ts::ObjectType, mlir_ts::InterfaceType>(field.type))))
                         {
                             refusedMember = field.id;
                         }
@@ -5958,6 +6102,14 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 if (auto iterated = castIteratorToIterator(location, value, srcInterfaceType, interfaceType, genContext))
                 {
                     return *iterated;
+                }
+            }
+
+            if (problem == "has another type")
+            {
+                if (auto seen = castInterfaceByView(location, value, srcInterfaceInfo, srcInterfaceType, interfaceInfo, interfaceType, genContext))
+                {
+                    return *seen;
                 }
             }
 
@@ -6142,7 +6294,8 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                           });
             }
 
-            return isa<mlir::IntegerType>(type) || isa<mlir::FloatType>(type) || isNumericLiteral(type);
+            // (a list of lengths is of `index`)
+            return isa<mlir::IntegerType, mlir::IndexType>(type) || isa<mlir::FloatType>(type) || isNumericLiteral(type);
         };
 
         // what a number can be assigned to: another number type, `any`, or a union holding a number
