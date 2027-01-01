@@ -57,3 +57,4 @@
 {
     class C { items = [1, 2]; *all(): Generator<number> { const self = this; function* in2(): Generator<number> { for (const i of self.items) yield i * 2; } yield* in2(); } } console.log([...new C().all()].join());
 }
+console.log("done.");
