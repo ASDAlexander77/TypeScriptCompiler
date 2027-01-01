@@ -1135,6 +1135,17 @@ export function createHost(options = {})
 
         return stdinBuffer.bytes[stdinBuffer.pos++];
     };
+    const readLine = () =>
+    {
+        const bytes = [];
+        let c;
+        let read = false;
+        while ((c = stdinByte()) >= 0) { read = true; if (c === 10) break; bytes.push(c); }
+        if (!read) return -1;
+        if (bytes.length && bytes[bytes.length - 1] === 13) bytes.pop();
+        stdinLine = Uint8Array.from(bytes);
+        return stdinLine.length;
+    };
 
     const env = {
         // memory
@@ -1232,17 +1243,7 @@ export function createHost(options = {})
         fflush: () => 0,
         stdio_write: (fd, s, count) => { if (count > 0) writeBytes(fd === 2 ? 2 : 1, bytesOf(N(s), count)); },
         stdio_write_bytes: (fd, s, count) => { if (count > 0) writeBytes(fd === 2 ? 2 : 1, bytesOf(N(s), count)); return Math.max(0, count); },
-        stdio_read_line: () =>
-        {
-            const bytes = [];
-            let c;
-            let read = false;
-            while ((c = stdinByte()) >= 0) { read = true; if (c === 10) break; bytes.push(c); }
-            if (!read) return -1;
-            if (bytes.length && bytes[bytes.length - 1] === 13) bytes.pop();
-            stdinLine = Uint8Array.from(bytes);
-            return stdinLine.length;
-        },
+        stdio_read_line: () => readLine(),
         stdio_line_copy_to: (buffer, count) => { if (N(buffer) && count > 0) u8().set(stdinLine.subarray(0, count), N(buffer)); },
         stdio_read: (buffer, count) =>
         {
@@ -1631,6 +1632,20 @@ export function createHost(options = {})
             return count;
         },
         tslang_console_count_reset: (name) => (consoleCounts.delete(readStr(name)) ? 1 : 0),
+
+        // the terminal (the library's wrappers/console.cpp): a program run here has none, so only FORCE_COLOR gives it styles
+        tslang_console_is_terminal: () => 0,
+        tslang_console_columns: () => 0,
+        tslang_console_clear: () => {},
+        tslang_console_style: (style) =>
+        {
+            const force = node?.process.env.FORCE_COLOR;
+            if (!force || force === "0") return 0;
+            const styles = { bold: 122, dim: 222, italic: 323, underline: 424, inverse: 727, red: 3139, green: 3239, yellow: 3339,
+                             blue: 3439, magenta: 3539, cyan: 3639, white: 3739, gray: 9039 };
+            return styles[readStr(style)] ?? 0;
+        },
+        tslang_console_read_hidden: () => readLine(),
         tslang_process_exit: (code) => { throw new ExitSignal(code); },
         tslang_fs_read_file: (path) =>
         {
