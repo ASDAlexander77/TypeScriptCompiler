@@ -1,7 +1,12 @@
 # What's new
 
 - A tuple is taken where a `readonly T[]` is asked for, as an array of its elements: a parameter, a field, a result, a list of them. For a `T[]` it stays an error,
-  which now says why and what to write, `[...t]` (#2975).
+  which now says why and what to write, `[...t]` (#2975). The library's own functions that only read take one too: `new Set(t)`, `Promise.all(t)`, `xs.concat(t)`.
+- `-mm=rc`, `-mm=own`: what a function holds is given back when the getter or the setter of an interface's field throws, and so is the value the setter was given.
+  Each throw leaked them (#2982).
+- `-mm=rc`: a `const` joined with two or more texts, `g(s + "-" + i)`, leaked when `g` threw (#2983).
+- `-mm=own`: `b.name = s; return s.length` read `s` after it was freed where a class fills the interface's `name` with a setter. A text is copied now, and an object
+  used after it is an error that says so (#2984).
 - `v.length` of `v: string | number[]` is the length of what `v` holds, and so are `v[i]` and `for (const x of v)`. The length was a wrong number, or the
   compiler crashed (#2957).
 - A field of `v: A | B` can be assigned, `v.n = 7`, `v.n++`; and one that holds a function can be called, which crashed the compiler (#2957).
