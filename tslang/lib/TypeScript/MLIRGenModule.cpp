@@ -4825,6 +4825,18 @@ namespace mlirgen
         if (isMain)
         {
             makeMemberTables(genContext);
+
+            // ...and by the casts made since: a function of these can box a value, whose adapter has casts again
+            while (llvm::any_of(heldObjectCalls, [&](auto &call) { return !!theModule.lookupSymbol(call.declaredName); }))
+            {
+                if (mlir::failed(makeHeldObjectCalls(genContext)))
+                {
+                    outputDiagnosticsOnFailure();
+                    return mlir::failure();
+                }
+
+                makePendingAnyKeysAdapters(genContext);
+            }
         }
 
         clearTempModule();

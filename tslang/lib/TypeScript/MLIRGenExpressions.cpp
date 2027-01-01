@@ -8011,6 +8011,11 @@ namespace mlirgen
             {
                 return mlirGenHeldVTable(location, callExpression, genContext);
             }
+
+            if (calleeName == ".seen_as")
+            {
+                return mlirGenSeenAs(location, callExpression, genContext);
+            }
         }
 
         // gpuMap, gpuFilter, gpuFold, and gpuSort with a compare or values: snippets of arrow kernels that have the

@@ -5591,6 +5591,13 @@ struct CastOpLowering : public TsLlvmPattern<mlir_ts::CastOp>
             return success();
         }
 
+        // an interface value out of an `any`: the vtable of the object it holds, where that is known (#2928)
+        if (auto heldVTable = op->getAttrOfType<mlir::FlatSymbolRefAttr>(INTERFACE_HELD_VTABLE_ATTR_NAME))
+        {
+            rewriter.replaceOp(op, withHeldVTable(loc, heldVTable, in, in, rewriter));
+            return success();
+        }
+
         // a closure given as another function type: its captures with the adapter's code
         if (auto adapter = op->getAttrOfType<mlir::FlatSymbolRefAttr>(CLOSURE_ADAPTER_ATTR_NAME))
         {

@@ -12390,24 +12390,25 @@ class MLIRGenImpl
         return addSafeCastStatement(exprVal, literalType, inverse, elseSafeCase, genContext);
     }
 
-    mlir::LogicalResult checkSafeCastTypePredicate(Expression expr, mlir_ts::TypePredicateType typePredicateType, bool inverse, ElseSafeCase *elseSafeCase, const GenContext &genContext)
+    bool narrowsToItsType(mlir_ts::TypePredicateType typePredicateType)
     {
         // a guard to a type tslang computed as `never` (`this is State<C> & { value: V }`, an intersection it can't
         // express) is not a test that nothing passes: it narrows nothing, rather than the value to nothing
         if (isa<mlir_ts::NeverType>(typePredicateType.getElementType()))
         {
-            return mlir::success();
+            return false;
         }
 
         // nor is one to a union with `any` in it, which every value is of (the default library's reduce asks whether an
         // element is of the accumulator's type: `(acc: any, k) => acc?.[k]` from an `{ a: 1 }`)
-        if (auto unionType = dyn_cast<mlir_ts::UnionType>(mth.stripOptionalType(typePredicateType.getElementType()));
-            unionType && llvm::any_of(unionType.getTypes(), llvm::IsaPred<mlir_ts::AnyType>))
-        {
-            return mlir::success();
-        }
+        auto unionType = dyn_cast<mlir_ts::UnionType>(mth.stripOptionalType(typePredicateType.getElementType()));
+        return !unionType || llvm::none_of(unionType.getTypes(), llvm::IsaPred<mlir_ts::AnyType>);
+    }
 
-        return addSafeCastStatement(expr, typePredicateType.getElementType(), inverse, elseSafeCase, genContext);
+    mlir::LogicalResult checkSafeCastTypePredicate(Expression expr, mlir_ts::TypePredicateType typePredicateType, bool inverse, ElseSafeCase *elseSafeCase, const GenContext &genContext)
+    {
+        return narrowsToItsType(typePredicateType)
+            ? addSafeCastStatement(expr, typePredicateType.getElementType(), inverse, elseSafeCase, genContext) : mlir::success();
     }
 
     // Narrows the then branch of a condition here, and gathers into elseSafeCases what narrows its
@@ -12573,6 +12574,13 @@ class MLIRGenImpl
         if (expr == SyntaxKind::PrefixUnaryExpression && expr.as<PrefixUnaryExpression>()->_operator == SyntaxKind::ExclamationToken)
         {
             auto operand = stripParentheses(expr.as<PrefixUnaryExpression>()->operand);
+            // `!!test` is the test
+            if (operand == SyntaxKind::PrefixUnaryExpression
+                && operand.as<PrefixUnaryExpression>()->_operator == SyntaxKind::ExclamationToken)
+            {
+                return checkSafeCast(operand.as<PrefixUnaryExpression>()->operand, conditionValue, elseSafeCases, genContext);
+            }
+
             if (auto asTypeOf = arrayIsArrayAsTypeOf(operand, genContext))
             {
                 operand = asTypeOf;
@@ -12609,12 +12617,44 @@ class MLIRGenImpl
                     return checkSafeCast(negated, conditionValue, elseSafeCases, genContext);
                 }
 
+                // `!(a || b)` is `!a && !b`, and `!(a && b)` is `!a || !b`
+                if (op == SyntaxKind::BarBarToken || op == SyntaxKind::AmpersandAmpersandToken)
+                {
+                    NodeFactory nf(NodeFactoryFlags::None);
+                    auto negate = [&](Expression part) {
+                        auto negated = nf.createPrefixUnaryExpression(nf.createToken(SyntaxKind::ExclamationToken),
+                                                                      nf.createParenthesizedExpression(part));
+                        negated->pos = part->pos;
+                        negated->_end = part->_end;
+                        return negated;
+                    };
+                    auto parts = nf.createBinaryExpression(
+                        negate(binExpr->left),
+                        nf.createToken(op == SyntaxKind::BarBarToken ? SyntaxKind::AmpersandAmpersandToken : SyntaxKind::BarBarToken),
+                        negate(binExpr->right));
+                    parts->pos = binExpr->pos;
+                    parts->_end = binExpr->_end;
+                    return checkSafeCast(parts, mlir::Value(), elseSafeCases, genContext);
+                }
+
+                // `!("b" in v)`, as `!(x instanceof C)` below
+                if (auto safeType = typeWithKeyTested(binExpr, genContext))
+                {
+                    narrowWhereFalse(operand, conditionValue, genContext);
+                    if (elseSafeCases)
+                    {
+                        ElseSafeCase elseCase{stripParentheses(binExpr->right), safeType};
+                        elseCase.checkedByInstanceOf = isOfClasses(safeType);
+                        elseSafeCases->push_back(elseCase);
+                    }
+
+                    return mlir::success();
+                }
+
                 if (op == SyntaxKind::InstanceOfKeyword)
                 {
                     // no operator says `!(x instanceof C)`: its then branch has what `x instanceof C` being false gives
-                    ElseSafeCases whenFalse;
-                    collectElseSafeCases(operand, conditionValue, whenFalse, genContext);
-                    addElseSafeCastStatements(whenFalse, genContext);
+                    narrowWhereFalse(operand, conditionValue, genContext);
 
                     // ...and its else branch (and the code after `if (!(x instanceof C)) return;`) has x as a C
                     if (elseSafeCases)
@@ -12630,6 +12670,29 @@ class MLIRGenImpl
                                 elseSafeCases->push_back(elseCase);
                             }
                         }
+                    }
+
+                    return mlir::success();
+                }
+            }
+
+            // `!isB(v)` of a type predicate
+            if (operand == SyntaxKind::CallExpression)
+            {
+                auto notOp = conditionValue ? conditionValue.getDefiningOp<mlir_ts::ArithmeticUnaryOp>() : mlir_ts::ArithmeticUnaryOp();
+                auto called = notOp ? notOp.getOperand1() : mlir::Value();
+                while (called && called.getDefiningOp<mlir_ts::CastOp>())
+                {
+                    called = called.getDefiningOp<mlir_ts::CastOp>().getIn();
+                }
+
+                Expression tested;
+                if (auto predicateType = predicateOfCall(operand.as<CallExpression>(), called, tested, genContext))
+                {
+                    narrowWhereFalse(operand, called, genContext);
+                    if (elseSafeCases && narrowsToItsType(predicateType))
+                    {
+                        elseSafeCases->push_back(ElseSafeCase{stripParenthesesAndUntangleEquals(tested), predicateType.getElementType()});
                     }
 
                     return mlir::success();
@@ -12724,6 +12787,96 @@ class MLIRGenImpl
         return result;
     }
 
+    // what the test's being false gives, from here on
+    void narrowWhereFalse(Expression test, mlir::Value conditionValue, const GenContext &genContext)
+    {
+        ElseSafeCases whenFalse;
+        collectElseSafeCases(test, conditionValue, whenFalse, genContext);
+        addElseSafeCastStatements(whenFalse, genContext);
+    }
+
+    // `"swim" in a` for `a: Fish | Bird`, a union of interfaces or of classes: the members that have the key, which `a` is where
+    // the test is true. Null where it narrows nothing
+    mlir::Type typeWithKeyTested(BinaryExpression binExpr, const GenContext &genContext)
+    {
+        auto keyExpr = stripParentheses(binExpr->left);
+        auto tested = stripParentheses(binExpr->right);
+        if ((SyntaxKind)binExpr->operatorToken != SyntaxKind::InKeyword
+            || (keyExpr != SyntaxKind::StringLiteral && keyExpr != SyntaxKind::NoSubstitutionTemplateLiteral)
+            || (tested != SyntaxKind::Identifier && tested != SyntaxKind::PropertyAccessExpression && !isElementAtNumber(tested, genContext))
+            || !isNarrowableReference(tested))
+        {
+            return mlir::Type();
+        }
+
+        auto unionType = dyn_cast_or_null<mlir_ts::UnionType>(evaluate(tested, genContext));
+        if (!unionType)
+        {
+            return mlir::Type();
+        }
+
+        auto key = builder.getStringAttr(convertWideToUTF8(keyExpr.as<LiteralLikeNode>()->text));
+        SmallVector<mlir::Type> withKey;
+        if (isOfClasses(unionType))
+        {
+            llvm::copy_if(unionType.getTypes(), std::back_inserter(withKey),
+                          [&](mlir::Type member) { return withScopeHasProperty(member, key.getValue()); });
+        }
+        else if (!interfacesWithKey(loc(binExpr), unionType, key, withKey))
+        {
+            return mlir::Type();
+        }
+
+        return withKey.empty() || withKey.size() == unionType.getTypes().size() ? mlir::Type()
+               : withKey.size() == 1                                            ? withKey.front()
+                                                                                : getUnionType(withKey);
+    }
+
+    // a class, or a union of classes
+    static bool isOfClasses(mlir::Type type)
+    {
+        auto unionType = dyn_cast<mlir_ts::UnionType>(type);
+        return unionType ? llvm::all_of(unionType.getTypes(), llvm::IsaPred<mlir_ts::ClassType>) : isa<mlir_ts::ClassType>(type);
+    }
+
+    // the type predicate a call gives, and the argument (or the object, `this is T`) it says it of
+    mlir_ts::TypePredicateType predicateOfCall(CallExpression callExpr, mlir::Value called, Expression &tested, const GenContext &genContext)
+    {
+        auto callInd = called ? called.getDefiningOp<mlir_ts::CallIndirectOp>() : mlir_ts::CallIndirectOp();
+        mlir_ts::TypePredicateType predicateType;
+        if (callInd)
+        {
+            predicateType = dyn_cast_or_null<mlir_ts::TypePredicateType>(mth.getReturnTypeFromFuncRef(callInd.getCallee().getType()));
+        }
+        // the call is a part of the condition (`isB(v) || w`), whose value does not say what it is of: asked of its type. Only
+        // where it is given places and nothing that is made for it
+        else if (llvm::all_of(callExpr->arguments, [&](auto argument) { return isNarrowableReference(argument); })
+                 && (callExpr->expression == SyntaxKind::Identifier
+                     || (callExpr->expression == SyntaxKind::PropertyAccessExpression && isNarrowableReference(callExpr->expression))))
+        {
+            predicateType = dyn_cast_or_null<mlir_ts::TypePredicateType>(evaluate(callExpr, genContext));
+        }
+
+        if (!predicateType)
+        {
+            return predicateType;
+        }
+
+        if (predicateType.getParameterName().getValue() == THIS_NAME)
+        {
+            if (callExpr->expression == SyntaxKind::PropertyAccessExpression)
+            {
+                tested = callExpr->expression.as<PropertyAccessExpression>()->expression;
+            }
+        }
+        else if (auto index = predicateType.getParameterIndex(); index >= 0 && callExpr->arguments.size() > (size_t)index)
+        {
+            tested = callExpr->arguments[index];
+        }
+
+        return tested ? predicateType : mlir_ts::TypePredicateType();
+    }
+
     // what a field that may be null or undefined is where it is there; null for any other expression
     mlir::Type presentTypeOf(Expression expr, const GenContext &genContext)
     {
@@ -12802,7 +12955,7 @@ class MLIRGenImpl
         {
             LLVM_DEBUG(llvm::dbgs() << "\n!! SafeCast: condition: " << conditionValue << "\n");
 
-            if (auto callInd = conditionValue.getDefiningOp<mlir_ts::CallIndirectOp>())
+            if (auto callInd = conditionValue ? conditionValue.getDefiningOp<mlir_ts::CallIndirectOp>() : mlir_ts::CallIndirectOp())
             {
                 auto funcType = callInd.getCallee().getType();
 
@@ -12845,9 +12998,13 @@ class MLIRGenImpl
                         return mlir::failure();
                     }
                 }
+
+                return mlir::success();
             }
 
-            return mlir::success();
+            Expression tested;
+            auto predicateType = predicateOfCall(expr.as<CallExpression>(), mlir::Value(), tested, genContext);
+            return predicateType ? checkSafeCastTypePredicate(tested, predicateType, false, elseSafeCase, genContext) : mlir::success();
         }
         else if (expr == SyntaxKind::PropertyAccessExpression)
         {
@@ -12855,7 +13012,10 @@ class MLIRGenImpl
 
             // TODO: check if we need to do samething for SafeCastOp
             mlir_ts::TypePredicateType propertyType;
-            if (auto loadOp = conditionValue.getDefiningOp<mlir_ts::LoadOp>())
+            if (!conditionValue)
+            {
+            }
+            else if (auto loadOp = conditionValue.getDefiningOp<mlir_ts::LoadOp>())
             {
                 if (auto typePredicateType = dyn_cast<mlir_ts::TypePredicateType>(loadOp.getType()))
                 {
@@ -12997,22 +13157,17 @@ class MLIRGenImpl
             }
 
             // `"swim" in a` for `a: Fish | Bird`: `a` is the members that have the key
-            if (op == SyntaxKind::InKeyword && binExpr->right == SyntaxKind::Identifier &&
-                (binExpr->left == SyntaxKind::StringLiteral || binExpr->left == SyntaxKind::NoSubstitutionTemplateLiteral))
+            if (op == SyntaxKind::InKeyword)
             {
-                if (auto unionType = dyn_cast_or_null<mlir_ts::UnionType>(evaluate(binExpr->right, genContext)))
+                auto safeType = typeWithKeyTested(binExpr, genContext);
+                if (!safeType)
                 {
-                    auto key = builder.getStringAttr(convertWideToUTF8(binExpr->left.as<LiteralLikeNode>()->text));
-                    SmallVector<mlir::Type> withKey;
-                    if (interfacesWithKey(loc(binExpr), unionType, key, withKey) && !withKey.empty() &&
-                        withKey.size() < unionType.getTypes().size())
-                    {
-                        auto safeType = withKey.size() == 1 ? withKey.front() : getUnionType(withKey);
-                        return addSafeCastStatement(binExpr->right, safeType, false, elseSafeCase, genContext);
-                    }
+                    return mlir::success();
                 }
 
-                return mlir::success();
+                MLIRValueGuard<bool> checkedGuard(castCheckedByInstanceOf);
+                castCheckedByInstanceOf = isOfClasses(safeType);
+                return addSafeCastStatement(stripParentheses(binExpr->right), safeType, false, elseSafeCase, genContext);
             }
 
             if (op == SyntaxKind::InstanceOfKeyword)
@@ -25501,6 +25656,10 @@ class MLIRGenImpl
     void typesAskedFor(const HeldObjectCall &call, SmallVectorImpl<mlir::Type> &types, SmallVectorImpl<mlir::Type> &heldBy,
                        const GenContext &genContext);
     ValueOrLogicalResult mlirGenHeldVTable(mlir::Location location, CallExpression callExpression, const GenContext &genContext);
+    // `__seen_as<T>(i)`: an interface value out of an `any` as a T, by the vtable of the object it holds
+    ValueOrLogicalResult mlirGenSeenAs(mlir::Location location, CallExpression callExpression, const GenContext &genContext);
+    std::string missingMember(mlir::Type type, mlir::Type interfaceType);
+    size_t heldObjectFunctionsMade = 0;
     // what interface values are made of, and the casts of one interface to another: what an `i` can hold
     SmallVector<std::pair<InterfaceInfo::TypePtr, mlir::Type>> heldObjectTypes;
     SmallVector<std::pair<InterfaceInfo::TypePtr, InterfaceInfo::TypePtr>> interfaceCasts;

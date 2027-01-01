@@ -11150,7 +11150,8 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
            << nameInGeneratedString(interfaceInfo->fullName) << S("'\";\n");
         // null and undefined have a box of their own under the counting models, not the null pair
         ss << S("if (typeof a == 'null' || typeof a == 'undefined') {\nconst n: TYPE_ANY_INTERFACE_ALIAS | null = null;\nreturn <TInterface>n;\n}\n");
-        ss << S("return <TInterface><TYPE_ANY_INTERFACE_ALIAS>a;\n}\n");
+        // (the value was made for an interface not known here: the object it holds is asked for this one's members, #2928)
+        ss << S("return __seen_as<TInterface>(<TYPE_ANY_INTERFACE_ALIAS>a);\n}\n");
 
         auto src = ss.str();
 
@@ -15071,7 +15072,8 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             known = std::prev(heldObjectCalls.end());
         }
 
-        if (!lookupModuleSymbol(known->declaredName))
+        // (asked of the module: its index still has one that makeHeldObjectCalls erased)
+        if (!theModule.lookupSymbol(known->declaredName))
         {
             mlir::OpBuilder::InsertionGuard guard(builder);
             auto funcOp = mlir_ts::FuncOp::create(mlir::UnknownLoc::get(builder.getContext()), known->declaredName,
@@ -15257,6 +15259,65 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         return V(builder.create<mlir_ts::ExtractInterfaceVTableOp>(location, getOpaqueType(), viewed));
     }
 
+    ValueOrLogicalResult MLIRGenImpl::mlirGenSeenAs(mlir::Location location, CallExpression callExpression, const GenContext &genContext)
+    {
+        auto interfaceType = getType(callExpression->typeArguments.front(), genContext);
+        auto object = mlirGen(callExpression->arguments.front(), genContext);
+        EXIT_IF_FAILED_OR_NO_VALUE(object)
+        auto castOp = builder.create<mlir_ts::CastOp>(location, interfaceType, V(object));
+        if (!genContext.allowPartialResolve)
+        {
+            HeldObjectCall call{"", "", currentNamespace, InterfaceInfo::TypePtr(), V(object).getType(), getOpaqueType(), location, interfaceType,
+                                mlir::StringAttr(), {}};
+            castOp->setAttr(INTERFACE_HELD_VTABLE_ATTR_NAME, heldObjectFunction(call));
+        }
+
+        return V(castOp);
+    }
+
+    // a member that `interfaceType` requires and an object of `type` does not have
+    std::string MLIRGenImpl::missingMember(mlir::Type type, mlir::Type interfaceType)
+    {
+        auto tupleType = dyn_cast<mlir_ts::TupleType>(objectTypesAsTuples(type));
+        auto has = [&](mlir::Attribute id) {
+            auto name = dyn_cast_or_null<mlir::StringAttr>(id);
+            return tupleType ? tupleType.getIndex(id) >= 0 : !name || withScopeHasProperty(type, name.getValue());
+        };
+        std::function<std::string(InterfaceInfo::TypePtr)> missing = [&](InterfaceInfo::TypePtr info) -> std::string {
+            if (!info)
+            {
+                return "";
+            }
+
+            for (auto &field : info->fields)
+            {
+                if (auto name = dyn_cast_or_null<mlir::StringAttr>(field.id); name && !field.isConditional && !has(name))
+                {
+                    return name.getValue().str();
+                }
+            }
+
+            for (auto &method : info->methods)
+            {
+                if (!method.isConditional && !has(builder.getStringAttr(method.name)))
+                {
+                    return method.name;
+                }
+            }
+
+            for (auto &extent : info->extends)
+            {
+                if (auto name = missing(std::get<1>(extent)); !name.empty())
+                {
+                    return name;
+                }
+            }
+
+            return "";
+        };
+        return missing(getInterfaceInfoByFullName(mlir::cast<mlir_ts::InterfaceType>(interfaceType).getName().getValue()));
+    }
+
     ValueOrLogicalResult MLIRGenImpl::mlirGenHeldObjectAs(mlir::Location location, CallExpression callExpression, bool isTest,
                                                           const GenContext &genContext)
     {
@@ -15351,7 +15412,6 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         // a function made may read another interface (a field's), and its code make values of one of those before it: again
         // until what each can hold is what it was made for
         SmallVector<std::pair<size_t, std::string>> made;
-        auto version = 0;
         for (auto changed = true; changed;)
         {
             changed = false;
@@ -15374,12 +15434,22 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 else if (call.interfaceInfo)
                 {
                     types = typesHeldBy(call.interfaceInfo);
-                    if (call.viewedAs)
+                }
+                // what an `any` held, a value of some interface: a class was asked for before (castAnyToInterface)
+                else if (call.viewedAs)
+                {
+                    for (auto &[made, madeOf] : heldObjectTypes)
                     {
-                        // (an object that lacks a member of the interface is seen as it was: that member absent)
-                        llvm::erase_if(types, [&](mlir::Type type) { return !castCompiles(call.location, type, call.viewedAs, genContext); });
+                        auto type = TypeOfOpHelper::typeOfBaseType(madeOf);
+                        if (!isa<mlir_ts::ClassType>(type) && !llvm::is_contained(types, type))
+                        {
+                            types.push_back(type);
+                        }
                     }
                 }
+
+                // (of an object that lacks a member the interface requires, or has it as another type: a TypeError, below. One of a
+                // type not known here is seen as it was)
                 else if (auto unionType = dyn_cast<mlir_ts::UnionType>(call.interfaceType))
                 {
                     llvm::copy_if(unionType.getTypes(), std::back_inserter(types),
@@ -15398,7 +15468,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
 
                 changed = true;
 
-                auto name = "held_object_" + std::to_string(index) + "_" + std::to_string(version++);
+                auto name = "held_object_" + std::to_string(index) + "_" + std::to_string(heldObjectFunctionsMade++);
                 std::string typeParameters = call.viewedAs ? "I, R, V" : "I, R";
                 std::string body;
                 NodeFactory nf(NodeFactoryFlags::None);
@@ -15424,6 +15494,11 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 // an object with the interface's members, one of them of another type (an int[] for a number[]): it can't be read
                 // as the interface where it is, and a copy would not be it
                 auto viewOf = [&](mlir::Type type, std::string vtable) {
+                    if (auto missing = missingMember(type, call.viewedAs); !missing.empty())
+                    {
+                        return throwTypeErrorSource("the object can't be seen as '" + to_print(call.viewedAs) + "': it has no '" + missing + "'");
+                    }
+
                     return isSeenAsItIs(call.location, type, call.viewedAs, genContext)
                         ? "return " + vtable + ";"
                         : throwTypeErrorSource("the object can't be seen as '" + to_print(call.viewedAs) + "': a field of it has another type");
