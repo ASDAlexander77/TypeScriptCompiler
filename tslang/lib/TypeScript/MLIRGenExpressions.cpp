@@ -14035,7 +14035,9 @@ namespace mlirgen
             for (auto &field : integerFields)
             {
                 auto fieldId = MLIRHelper::TupleFieldName(field.getKey().str(), builder.getContext());
-                if (auto fieldType = mth.getFieldTypeByFieldName(type, fieldId); fieldType && isa<mlir_ts::NumberType>(fieldType))
+                auto fieldType = mth.getFieldTypeByFieldName(type, fieldId);
+                // (one that an interface does not name as well: the object may be seen as another that does, #2927)
+                if (fieldType ? isa<mlir_ts::NumberType>(fieldType) : isa<mlir_ts::InterfaceType>(type))
                 {
                     fields.insert(field.getKey());
                 }

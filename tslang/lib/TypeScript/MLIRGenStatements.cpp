@@ -1525,7 +1525,18 @@ namespace mlirgen
         else if (kind == SyntaxKind::LabeledStatement)
         {
             EXIT_IF_FAILED(mlirGen(statementAST.as<LabeledStatement>(), genContext))
-            widenWrittenNames(loc(statementAST), {Node(statementAST)}, genContext);
+            auto labelled = statementAST.as<LabeledStatement>()->statement;
+            while (labelled == SyntaxKind::LabeledStatement)
+            {
+                labelled = labelled.as<LabeledStatement>()->statement;
+            }
+
+            // (these see to what they write, and narrow what follows them)
+            if (labelled != SyntaxKind::WhileStatement && labelled != SyntaxKind::DoStatement && labelled != SyntaxKind::ForStatement)
+            {
+                widenWrittenNames(loc(statementAST), {Node(statementAST)}, genContext);
+            }
+
             return mlir::success();
         }
         else if (kind == SyntaxKind::DoStatement)
@@ -3878,12 +3889,79 @@ namespace mlirgen
         return mlirGenScopeExit(location, DisposeDepth::CurrentScope, {}, &branchContext);
     }
 
+    // a `break` out of the loop `body` is of: its own, or one that names `loopLabel`
+    static bool breaksOutOfLoop(Node body, StringRef loopLabel)
+    {
+        llvm::SmallVector<std::pair<Node, bool>> work{{body, false}};
+        while (!work.empty())
+        {
+            auto [node, inInner] = work.pop_back_val();
+            if (!node)
+            {
+                continue;
+            }
+
+            if (node == SyntaxKind::BreakStatement)
+            {
+                auto breakLabel = node.as<BreakStatement>()->label;
+                if (breakLabel ? MLIRHelper::getName(breakLabel) == loopLabel : !inInner)
+                {
+                    return true;
+                }
+
+                continue;
+            }
+
+            auto inner = inInner || node == SyntaxKind::SwitchStatement || node == SyntaxKind::WhileStatement
+                         || node == SyntaxKind::DoStatement || node == SyntaxKind::ForStatement || node == SyntaxKind::ForInStatement
+                         || node == SyntaxKind::ForOfStatement;
+            llvm::SmallVector<Node> children;
+            pushChildren(node, children);
+            for (auto child : children)
+            {
+                work.push_back({child, inner});
+            }
+        }
+
+        return false;
+    }
+
+    void MLIRGenImpl::narrowAfterLoop(Expression condition, Node initializer, Statement body, StringRef loopLabel,
+                                      const GenContext &genContext)
+    {
+        if (!condition || condition == SyntaxKind::TrueKeyword || breaksOutOfLoop(body, loopLabel))
+        {
+            return;
+        }
+
+        // (a name the loop declares is not the one of that name after it)
+        if (initializer == SyntaxKind::VariableDeclarationList
+            && (initializer.as<VariableDeclarationList>()->flags & NodeFlags::BlockScoped) != NodeFlags::None)
+        {
+            llvm::StringSet<> declared;
+            for (auto declaration : initializer.as<VariableDeclarationList>()->declarations)
+            {
+                collectNames(declaration->name, [&](StringRef name) { declared.insert(name); });
+            }
+
+            auto ofLoop = false;
+            collectNames(condition, [&](StringRef name) { ofLoop |= declared.contains(name); });
+            if (ofLoop)
+            {
+                return;
+            }
+        }
+
+        checkSafeCast(negated(condition), mlir::Value(), nullptr, genContext);
+    }
+
     mlir::LogicalResult MLIRGenImpl::mlirGen(DoStatement doStatementAST, const GenContext &genContext)
     {
         // (before the loop's scope: the name is the variable after the loop too)
         unnarrowWrittenInLoop(loc(doStatementAST), {doStatementAST->statement, doStatementAST->expression}, genContext);
 
-        SymbolTableScopeT varScope(symbolTable);
+        std::optional<SymbolTableScopeT> varScope;
+        varScope.emplace(symbolTable);
 
         auto location = loc(doStatementAST);
 
@@ -3928,6 +4006,12 @@ namespace mlirgen
         builder.create<mlir_ts::ConditionOp>(location, conditionValue, mlir::ValueRange{});
 
         builder.setInsertionPointAfter(doWhileOp);
+        varScope.reset();
+        if (!getStaticBoolean(V(result)))
+        {
+            narrowAfterLoop(doStatementAST->expression, Node(), doStatementAST->statement, loopLabel, genContext);
+        }
+
         return mlir::success();
     }
 
@@ -3936,7 +4020,8 @@ namespace mlirgen
         // (before the loop's scope: the name is the variable after the loop too)
         unnarrowWrittenInLoop(loc(whileStatementAST), {whileStatementAST->expression, whileStatementAST->statement}, genContext);
 
-        SymbolTableScopeT varScope(symbolTable);
+        std::optional<SymbolTableScopeT> varScope;
+        varScope.emplace(symbolTable);
 
         auto location = loc(whileStatementAST);
 
@@ -3995,6 +4080,12 @@ namespace mlirgen
         builder.create<mlir_ts::ResultOp>(location);
 
         builder.setInsertionPointAfter(whileOp);
+        varScope.reset();
+        if (!getStaticBoolean(V(result)))
+        {
+            narrowAfterLoop(whileStatementAST->expression, Node(), whileStatementAST->statement, loopLabel, genContext);
+        }
+
         return mlir::success();
     }
 
@@ -4211,7 +4302,10 @@ namespace mlirgen
             NodeFactory nf(NodeFactoryFlags::None);
             NodeArray<Statement> statements;
             statements.push_back(forStatementAST);
-            return mlirGen(nf.createBlock(statements), genContext);
+            auto blockLabel = label;
+            EXIT_IF_FAILED(mlirGen(nf.createBlock(statements), genContext))
+            narrowAfterLoop(forStatementAST->condition, forStatementAST->initializer, forStatementAST->statement, blockLabel, genContext);
+            return mlir::success();
         }
 
         // (before the loop's scope: the name is the variable after the loop too; again after the initializer below,
@@ -4221,7 +4315,8 @@ namespace mlirgen
                                forStatementAST->statement},
                               genContext);
 
-        SymbolTableScopeT varScope(symbolTable);
+        std::optional<SymbolTableScopeT> varScope;
+        varScope.emplace(symbolTable);
 
         auto location = loc(forStatementAST);
 
@@ -4542,6 +4637,11 @@ namespace mlirgen
         builder.create<mlir_ts::ResultOp>(location);
 
         builder.setInsertionPointAfter(forOp);
+        varScope.reset();
+        if (testedValue && !getStaticBoolean(testedValue))
+        {
+            narrowAfterLoop(forStatementAST->condition, forStatementAST->initializer, forStatementAST->statement, loopLabel, genContext);
+        }
 
         return mlir::success();
     }

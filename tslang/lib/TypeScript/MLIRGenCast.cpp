@@ -14145,6 +14145,19 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                     auto name = dyn_cast<mlir::StringAttr>(id);
                     return !recorded || !name || thisFields->second.contains(name.getValue()) || thisFields->second.contains("");
                 };
+                // (a field the interface does not name is a number in the copy, as in castTupleToInterface: it may be seen as another)
+                if (llvm::none_of(storageTuple.getFields(), [&](auto &field) { return isMethod(field.type); }))
+                {
+                    for (auto &field : fields)
+                    {
+                        if (field.id && field.type == builder.getIntegerType(32, true)
+                            && !mth.getFieldTypeByFieldName(interfaceInfo->interfaceType, field.id))
+                        {
+                            field.type = getNumberType();
+                        }
+                    }
+                }
+
                 // (what a member captured is read through its `this` as well, from where the object as it is has it)
                 auto capturesMove = capturedFieldMoves(storageTuple.getFields(), fields, compileOptions.sizeBits() / 8);
                 if (recorded || llvm::any_of(storageTuple.getFields(), [&](auto &field) { return isMethod(field.type); }))
@@ -15255,6 +15268,9 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         auto object = mlirGen(callExpression->arguments.front(), genContext);
         EXIT_IF_FAILED_OR_NO_VALUE(object)
         auto thisPtr = builder.create<mlir_ts::ExtractInterfaceThisOp>(location, getOpaqueType(), V(object));
+        // (a member the object lacks is none that is read: makeHeldObjectCalls. Its slot is as an optional one's)
+        auto missing = missingMembers(type, interfaceType);
+        MissingAsOptional missingAsOptional(*this, missing);
         CAST_A(viewed, location, interfaceType, builder.create<mlir_ts::CastOp>(location, type, thisPtr), genContext);
         return V(builder.create<mlir_ts::ExtractInterfaceVTableOp>(location, getOpaqueType(), viewed));
     }
@@ -15275,47 +15291,51 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         return V(castOp);
     }
 
-    // a member that `interfaceType` requires and an object of `type` does not have
-    std::string MLIRGenImpl::missingMember(mlir::Type type, mlir::Type interfaceType)
+    // the members that `interfaceType` requires and an object of `type` does not have
+    SmallVector<MLIRGenImpl::MissingMember> MLIRGenImpl::missingMembers(mlir::Type type, mlir::Type interfaceType)
     {
         auto tupleType = dyn_cast<mlir_ts::TupleType>(objectTypesAsTuples(type));
-        auto has = [&](mlir::Attribute id) {
-            auto name = dyn_cast_or_null<mlir::StringAttr>(id);
-            return tupleType ? tupleType.getIndex(id) >= 0 : !name || withScopeHasProperty(type, name.getValue());
+        auto has = [&](mlir::StringAttr name) {
+            return tupleType ? tupleType.getIndex(name) >= 0 : withScopeHasProperty(type, name.getValue());
         };
-        std::function<std::string(InterfaceInfo::TypePtr)> missing = [&](InterfaceInfo::TypePtr info) -> std::string {
+        SmallVector<MissingMember> missing;
+        std::function<void(InterfaceInfo::TypePtr)> addOf = [&](InterfaceInfo::TypePtr info) {
             if (!info)
             {
-                return "";
+                return;
+            }
+
+            for (auto &extent : info->extends)
+            {
+                addOf(std::get<1>(extent));
             }
 
             for (auto &field : info->fields)
             {
                 if (auto name = dyn_cast_or_null<mlir::StringAttr>(field.id); name && !field.isConditional && !has(name))
                 {
-                    return name.getValue().str();
+                    missing.push_back({name, &field.isConditional});
                 }
             }
 
             for (auto &method : info->methods)
             {
-                if (!method.isConditional && !has(builder.getStringAttr(method.name)))
+                if (auto name = builder.getStringAttr(method.name); !method.isConditional && !has(name))
                 {
-                    return method.name;
+                    missing.push_back({name, &method.isConditional});
                 }
             }
-
-            for (auto &extent : info->extends)
-            {
-                if (auto name = missing(std::get<1>(extent)); !name.empty())
-                {
-                    return name;
-                }
-            }
-
-            return "";
         };
-        return missing(getInterfaceInfoByFullName(mlir::cast<mlir_ts::InterfaceType>(interfaceType).getName().getValue()));
+        addOf(getInterfaceInfoByFullName(mlir::cast<mlir_ts::InterfaceType>(interfaceType).getName().getValue()));
+        return missing;
+    }
+
+    // the members read or written through any interface in the module
+    llvm::DenseSet<mlir::Attribute> MLIRGenImpl::membersReadByInterface()
+    {
+        llvm::DenseSet<mlir::Attribute> names;
+        theModule.walk([&](mlir_ts::InterfaceSymbolRefOp op) { names.insert(op.getIdentifierAttr()); });
+        return names;
     }
 
     ValueOrLogicalResult MLIRGenImpl::mlirGenHeldObjectAs(mlir::Location location, CallExpression callExpression, bool isTest,
@@ -15412,6 +15432,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         // a function made may read another interface (a field's), and its code make values of one of those before it: again
         // until what each can hold is what it was made for
         SmallVector<std::pair<size_t, std::string>> made;
+        std::optional<llvm::DenseSet<mlir::Attribute>> readByInterface;
         for (auto changed = true; changed;)
         {
             changed = false;
@@ -15447,9 +15468,6 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                         }
                     }
                 }
-
-                // (of an object that lacks a member the interface requires, or has it as another type: a TypeError, below. One of a
-                // type not known here is seen as it was)
                 else if (auto unionType = dyn_cast<mlir_ts::UnionType>(call.interfaceType))
                 {
                     llvm::copy_if(unionType.getTypes(), std::back_inserter(types),
@@ -15491,14 +15509,27 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                     aliases.push_back(".HELD_T" + std::to_string(position));
                 }
 
-                // an object with the interface's members, one of them of another type (an int[] for a number[]): it can't be read
-                // as the interface where it is, and a copy would not be it
+                // an object that lacks a member the interface requires is seen as it while nothing in the program reads that member
+                // (a Ball given as a Tube, for its diameter): a read of it was a crash (#2929).
+                // One that has a member of another type (an int[] for a number[]) can't be read as the interface where it is, and a
+                // copy would not be it. (An object of a type not known here is seen as it was)
                 auto viewOf = [&](mlir::Type type, std::string vtable) {
-                    if (auto missing = missingMember(type, call.viewedAs); !missing.empty())
+                    auto missing = missingMembers(type, call.viewedAs);
+                    if (!missing.empty() && !readByInterface)
                     {
-                        return throwTypeErrorSource("the object can't be seen as '" + to_print(call.viewedAs) + "': it has no '" + missing + "'");
+                        readByInterface = membersReadByInterface();
                     }
 
+                    for (auto &member : missing)
+                    {
+                        if (readByInterface->contains(member.name))
+                        {
+                            return throwTypeErrorSource("the object can't be seen as '" + to_print(call.viewedAs) + "': it has no '"
+                                                        + member.name.getValue().str() + "'");
+                        }
+                    }
+
+                    MissingAsOptional missingAsOptional(*this, missing);
                     return isSeenAsItIs(call.location, type, call.viewedAs, genContext)
                         ? "return " + vtable + ";"
                         : throwTypeErrorSource("the object can't be seen as '" + to_print(call.viewedAs) + "': a field of it has another type");

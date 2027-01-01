@@ -4,7 +4,9 @@
   predicate, `if (!isB(v))`. Each was "Interface member 'b' can't be found" (#2930).
 - An interface value cast to another interface by way of `any` or `unknown`, `v as unknown as B`, reads the members of the object it holds; it read the first
   interface's members in their place (#2928).
-- An object cast to an interface that requires a member it does not have is a TypeError that names it. Reading that member crashed (#2929).
+- An object cast to an interface that requires a member it does not have is a TypeError that names it, where the program reads that member. Reading it
+  crashed (#2929).
+- What follows a loop is narrowed by its condition, which is false there: `while (typeof v != "string") { ... } v.length`. It was an error (#2932).
 - `"b" in v` of a union of interfaces is true of an object that has `b`, also where the union takes it for another of its types: a class that implements both
   `A` and `B`, given to an `A | B`, was an `A` only, and `v.b()` was never called. Such an object is then read as the type tested for, in a type predicate too.
   Under `-mm=own`, `"b" in v` of one interface asks the object as well (#2927).

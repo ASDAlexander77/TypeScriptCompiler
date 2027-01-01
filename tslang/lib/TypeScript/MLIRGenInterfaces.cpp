@@ -324,6 +324,12 @@ namespace mlirgen
                     auto index = mth.getFieldIndexByFieldName(storeType, fieldId);
                     if (index == -1)
                     {
+                        // (none that is read: its slot needs no mark)
+                        if (unreadMissing.contains(&method.isConditional))
+                        {
+                            continue;
+                        }
+
                         // Failed here, the cast failed with nothing said ("failed statement"). An optional method
                         // (`b?(): number`) the object hasn't got has no absent mark in its slot yet - a test of it
                         // reads as present - while an optional property of a function type has one.

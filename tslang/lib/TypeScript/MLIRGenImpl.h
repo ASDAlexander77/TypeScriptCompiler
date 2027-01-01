@@ -10490,6 +10490,20 @@ class MLIRGenImpl
         return isNarrowableReference(stripParentheses(expr)) && symbolTable.count(anyKnownToBeArrayKey(expr));
     }
 
+    // `!(condition)`
+    static Expression negated(Expression condition)
+    {
+        NodeFactory nf(NodeFactoryFlags::None);
+        auto result = nf.createPrefixUnaryExpression(nf.createToken(SyntaxKind::ExclamationToken),
+                                                     nf.createParenthesizedExpression(condition));
+        result->pos = condition->pos;
+        result->_end = condition->_end;
+        return result;
+    }
+
+    // what follows a loop sees its condition false, unless a `break` leaves it
+    void narrowAfterLoop(Expression condition, Node initializer, Statement body, StringRef loopLabel, const GenContext &genContext);
+
     // what a false condition narrows: one test gives one case, `a || b` (false when both are) gives
     // the cases of both
     using ElseSafeCases = SmallVector<ElseSafeCase, 2>;
@@ -12621,17 +12635,10 @@ class MLIRGenImpl
                 if (op == SyntaxKind::BarBarToken || op == SyntaxKind::AmpersandAmpersandToken)
                 {
                     NodeFactory nf(NodeFactoryFlags::None);
-                    auto negate = [&](Expression part) {
-                        auto negated = nf.createPrefixUnaryExpression(nf.createToken(SyntaxKind::ExclamationToken),
-                                                                      nf.createParenthesizedExpression(part));
-                        negated->pos = part->pos;
-                        negated->_end = part->_end;
-                        return negated;
-                    };
                     auto parts = nf.createBinaryExpression(
-                        negate(binExpr->left),
+                        negated(binExpr->left),
                         nf.createToken(op == SyntaxKind::BarBarToken ? SyntaxKind::AmpersandAmpersandToken : SyntaxKind::BarBarToken),
-                        negate(binExpr->right));
+                        negated(binExpr->right));
                     parts->pos = binExpr->pos;
                     parts->_end = binExpr->_end;
                     return checkSafeCast(parts, mlir::Value(), elseSafeCases, genContext);
@@ -25658,7 +25665,38 @@ class MLIRGenImpl
     ValueOrLogicalResult mlirGenHeldVTable(mlir::Location location, CallExpression callExpression, const GenContext &genContext);
     // `__seen_as<T>(i)`: an interface value out of an `any` as a T, by the vtable of the object it holds
     ValueOrLogicalResult mlirGenSeenAs(mlir::Location location, CallExpression callExpression, const GenContext &genContext);
-    std::string missingMember(mlir::Type type, mlir::Type interfaceType);
+    struct MissingMember
+    {
+        mlir::StringAttr name;
+        bool *isConditional;
+    };
+    SmallVector<MissingMember> missingMembers(mlir::Type type, mlir::Type interfaceType);
+    llvm::DenseSet<mlir::Attribute> membersReadByInterface();
+
+    llvm::SmallPtrSet<const bool *, 4> unreadMissing;
+    // the interface's members an object lacks are optional while its table is made
+    struct MissingAsOptional
+    {
+        MLIRGenImpl &gen;
+        ArrayRef<MissingMember> members;
+        MissingAsOptional(MLIRGenImpl &gen, ArrayRef<MissingMember> members) : gen(gen), members(members)
+        {
+            for (auto &member : members)
+            {
+                *member.isConditional = true;
+                gen.unreadMissing.insert(member.isConditional);
+            }
+        }
+        ~MissingAsOptional()
+        {
+            for (auto &member : members)
+            {
+                *member.isConditional = false;
+                gen.unreadMissing.erase(member.isConditional);
+            }
+        }
+        MissingAsOptional(const MissingAsOptional &) = delete;
+    };
     size_t heldObjectFunctionsMade = 0;
     // what interface values are made of, and the casts of one interface to another: what an `i` can hold
     SmallVector<std::pair<InterfaceInfo::TypePtr, mlir::Type>> heldObjectTypes;

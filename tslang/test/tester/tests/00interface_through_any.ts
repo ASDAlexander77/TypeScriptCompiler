@@ -1,5 +1,5 @@
 // an interface value cast to another interface by way of `any` or `unknown` is the object it holds seen as that one (#2928); an object
-// that lacks a member it requires, or has it as another type, is a TypeError (#2929)
+// that lacks a member the program reads, or has it as another type, is a TypeError (#2929)
 
 let said = "";
 function note(text: string) { said += text + ";"; }
@@ -30,6 +30,15 @@ let message = "";
 try { asB2(part); } catch (e) { message = "refused"; }
 assert(message == "refused");
 assert(asB2(whole) == 23);
+
+// while nothing in the program reads the member an object lacks, the object is seen as the interface: its other members are read
+interface Long { extra: number; b: number; length2: number }
+interface Longer extends Long { more: number; twice(): number }
+function bOf(v: A) { return (v as Long).b; }
+function bOfAny(v: A) { return (v as any as Longer).b; }
+assert(bOf(part) == 2);
+assert(bOfAny(part) == 2);
+assert(bOf({ a: 1, b: 3, length2: 5 } as A) == 3);
 
 print(said);
 assert(said == "2 2 2;1;20;10;true false;true;2.5;refused;refused;refused;");
