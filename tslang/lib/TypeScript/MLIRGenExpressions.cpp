@@ -6241,6 +6241,7 @@ namespace mlirgen
 
         // (a callback whose parameters are not typed keeps the types the call gave it, the implementation's: asked again, as
         // `pipe(5, String).padStart(4, "0")` asks, the call gave an `unknown`. What was said first is said again, #3052)
+        // (types by their addresses: they are unique)
         std::string answerKey;
         if (llvm::is_contained(argumentTypes, mlir::Type()))
         {
@@ -6248,14 +6249,14 @@ namespace mlirgen
             keyStream << static_cast<const void *>(callExpression.operator->()) << ":" << callExpression->pos.pos << ":" << name;
             for (auto argumentType : argumentTypes)
             {
-                keyStream << "|" << argumentType;
+                keyStream << "|" << argumentType.getAsOpaquePointer();
             }
 
             SmallVector<StringRef> typeParamNames(genContext.typeParamsWithArgs.keys());
             llvm::sort(typeParamNames);
             for (auto typeParamName : typeParamNames)
             {
-                keyStream << "|" << typeParamName << "=" << genContext.typeParamsWithArgs.lookup(typeParamName).second;
+                keyStream << "|" << typeParamName << "=" << genContext.typeParamsWithArgs.lookup(typeParamName).second.getAsOpaquePointer();
             }
 
             if (auto answered = overloadAnswers.find(answerKey); answered != overloadAnswers.end())

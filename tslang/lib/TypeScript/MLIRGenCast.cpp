@@ -7802,8 +7802,11 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                                 && (adaptableSignature(inputsOf(valueType), mth.GetFunctionType(valueType).getResults(), inputsOf(member),
                                                        mth.GetFunctionType(member).getResults(), dropResult)
                                     // (a closure of the member's own type, which has what it captured before its parameters: nothing
-                                    // to adapt, `const f: number | ((a: number) => number) = add(0.5)`, #3053)
+                                    // to adapt, `const f: number | ((a: number) => number) = add(0.5)`, #3053; two results that are
+                                    // not known, `{ [k: string]: Missing }`, are not the same one)
                                     || (isa<mlir_ts::BoundFunctionType>(valueType) && inputsOf(valueType) == inputsOf(member)
+                                        && llvm::all_of(inputsOf(member), [](mlir::Type input) { return !!input; })
+                                        && llvm::all_of(mth.GetFunctionType(member).getResults(), [](mlir::Type result) { return !!result; })
                                         && mth.GetFunctionType(valueType).getResults() == mth.GetFunctionType(member).getResults())))
                             {
                                 CAST(value, location, member, value, genContext);
@@ -9301,9 +9304,8 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         }
 
         // (or of arrays of other elements, `(...a: number[]) => number` as `(...a: any[]) => any`: the copy converts each, #2751)
-        // (or of the same parameters with another result, `(...a: V[]) => number` as `(...a: V[]) => V`, #3051)
         bool dropsNothing;
-        if (sourceRest == restArray ? srcInputs.size() == destInputs.size() && srcResults == destResults
+        if (sourceRest == restArray ? srcInputs.size() == destInputs.size()
                                     : !adaptableSignature(cast<mlir_ts::ArrayType>(sourceRest).getElementType(), {},
                                                           cast<mlir_ts::ArrayType>(restArray).getElementType(), {}, dropsNothing))
         {
@@ -9894,8 +9896,14 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         auto sourceRest = restArrayOf(srcType);
         // ...and one given as a type with the same rest parameter, its result not wanted (`f as (...a: any[]) => void` of a
         // `Function`): the array is passed on as it is (#1652)
-        auto sameRest = sourceRest && restArray && srcType.getInputs() == destType.getInputs()
-            && isa<mlir_ts::FunctionType, mlir_ts::HybridFunctionType>(valueType) && isa<mlir_ts::HybridFunctionType>(type);
+        // (a closure's captures come before its parameters: `(...a: V[]) => a.length + k` as a `(...a: V[]) => V`, #3051)
+        auto sourceInputs = srcType ? srcType.getInputs() : mlir::ArrayRef<mlir::Type>();
+        if (isa<mlir_ts::BoundFunctionType>(valueType) && !sourceInputs.empty())
+        {
+            sourceInputs = sourceInputs.drop_front();
+        }
+
+        auto sameRest = sourceRest && restArray && sourceInputs == destType.getInputs() && isa<mlir_ts::HybridFunctionType>(type);
         if (sameRest)
         {
             sourceRest = {};
@@ -10298,8 +10306,8 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 auto guardAsBoolean = false;
                 if (auto srcFuncType = mth.GetFunctionType(valueType), destFuncType = mth.GetFunctionType(type);
                     srcFuncType && destFuncType && srcFuncType.getNumResults() == 1 && destFuncType.getNumResults() == 1
-                    && isa<mlir_ts::TypePredicateType>(srcFuncType.getResult(0))
-                    && isa<mlir_ts::BooleanType>(destFuncType.getResult(0)))
+                    && isa_and_nonnull<mlir_ts::TypePredicateType>(srcFuncType.getResult(0))
+                    && isa_and_nonnull<mlir_ts::BooleanType>(destFuncType.getResult(0)))
                 {
                     guardAsBoolean = true;
                 }
