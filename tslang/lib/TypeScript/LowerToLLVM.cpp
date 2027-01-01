@@ -9859,7 +9859,15 @@ struct InterfaceSymbolRefOpLowering : public TsLlvmPattern<mlir_ts::InterfaceSym
                                                          rewriter.getIntegerAttr(intPtrType, INTERFACE_METHOD_CELL_TAG));
             auto tagBit = rewriter.create<LLVM::AndOp>(loc, intPtrType, slotValue, tag);
             auto zero = rewriter.create<LLVM::ConstantOp>(loc, intPtrType, rewriter.getIntegerAttr(intPtrType, 0));
-            auto isMethodCell = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::ne, tagBit, zero);
+            mlir::Value isMethodCell = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::ne, tagBit, zero);
+            // (an optional field the object has no place for: -1, which has the tag's bit)
+            if (isOptional)
+            {
+                auto missing = rewriter.create<LLVM::ConstantOp>(loc, intPtrType, rewriter.getIntegerAttr(intPtrType, -1));
+                auto isPresent = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::ne, slotValue, missing);
+                isMethodCell = rewriter.create<LLVM::AndOp>(loc, isMethodCell, isPresent);
+            }
+
             auto classFieldAddrFunc = [&](OpBuilder &builder, Location location) -> mlir::Value {
                 // the cell is {method, flag offset, field offset}
                 auto cellInt = rewriter.create<LLVM::SubOp>(loc, intPtrType, slotValue, tag);

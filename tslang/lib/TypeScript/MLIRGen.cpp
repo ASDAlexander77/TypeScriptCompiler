@@ -239,6 +239,8 @@ static mlir::OwningOpRef<mlir::ModuleOp> mlirGenOfSource(
     auto generateDebugInfo = compileOptions.generateDebugInfo;
     std::set<std::pair<std::string, std::string>> places;
     const auto closuresPlace = mlirgen::MLIRGenImpl::closuresInPlacesKey();
+    const auto literalClosures = mlirgen::MLIRGenImpl::literalsHoldClosuresKey();
+    const auto interfaceFields = mlirgen::MLIRGenImpl::interfaceFunctionFieldsWrittenKey();
     for (auto generation = 1;; generation++)
     {
         compileOptions.generateDebugInfo = generateDebugInfo;
@@ -260,6 +262,8 @@ static mlir::OwningOpRef<mlir::ModuleOp> mlirGenOfSource(
         mlirGenImpl.wholeNumberFile = convertWideToUTF8(sourceFile->fileName);
         mlirGenImpl.wholeNumberPlacesAreFinal = generation == maxGenerations;
         mlirGenImpl.closuresInPlaces = places.count(closuresPlace) || generation == maxGenerations;
+        mlirGenImpl.literalsHoldClosures = places.count(literalClosures) || generation == maxGenerations;
+        mlirGenImpl.interfaceFunctionFieldsWritten = places.count(interfaceFields) || generation == maxGenerations;
         auto module = mlirGenImpl.mlirGenSourceFile(sourceFile, includeFiles);
         // (an error may be of a closure where a plain function was: what the generation that has room for one says is said)
         if (!module && places == known && mlirGenImpl.madePlainPlaces)

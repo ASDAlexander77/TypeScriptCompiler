@@ -13,6 +13,12 @@
 - The statements of an imported file run among its variables, in the order of the file: `const xs = [1]; xs.push(2); export const n = xs.length;` gave 1 (#2952).
 - An arrow function given to a field, a static field or a parameter of a function type is typed by it, in a list and beside `null` too (#2949, #2953). One that
   captures can be assigned to an interface's field (#2954).
+- A function field of an interface can be assigned where the object is a literal, `const h: H = { on: () => {} }; h.on = () => ...`, and an optional one too,
+  `const h: H = {}; h.on = ...`. The first stopped the program, the second did not compile (#2954).
+- A function read from an interface's field stays what it was: `const old = i.f; i.f = a => old(a) + 1`. It was the field's later function, and this called itself
+  for ever (#2965).
+- An object literal with arrows that capture, given where another literal gave the type, `let p = a => ({ r: b => a + b }); p = a => ({ r: b => a * b * k })`, keeps its
+  own captures. Under `-mm=rc` and `-mm=own` they were read or freed as the other one's (#2964).
 - `-mm=own`: a function can return an object literal with arrows that capture, as a declared type: `(a): O => ({ r: b => a + b })` (#2959).
 - `"b" in v` narrows `v` wherever it is written: after `!`, in `||` and `&&`, for a union of classes, and for a field or an element, `"b" in h.v`. So does a type
   predicate, `if (!isB(v))`. Each was "Interface member 'b' can't be found" (#2930).

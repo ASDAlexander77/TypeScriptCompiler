@@ -266,6 +266,38 @@ class MLIRGenImpl
         }
     }
 
+    // The program assigns a function field through an interface: an object literal made for one holds such a function in a
+    // field, as a class does (markClosureMembers), and not as a method of its own, which has no place to write (#2954)
+    bool interfaceFunctionFieldsWritten = false;
+    static std::pair<std::string, std::string> interfaceFunctionFieldsWrittenKey()
+    {
+        return {".interfaceFunctionFields", "()"};
+    }
+
+    void noteInterfaceFunctionFieldWritten()
+    {
+        if (wholeNumberPlaces && !interfaceFunctionFieldsWritten && !wholeNumberPlacesAreFinal)
+        {
+            wholeNumberPlaces->insert(interfaceFunctionFieldsWrittenKey());
+        }
+    }
+
+    // The program gives an object literal where another one's type is expected (`let p = a => ({ r: b => a + b })`, `p = a => ({ r: b =>
+    // a * b * k })`): an arrow in one is a closure, whose captures are its own, where it was a method reading the literal's (#2964)
+    bool literalsHoldClosures = false;
+    static std::pair<std::string, std::string> literalsHoldClosuresKey()
+    {
+        return {".literalsHoldClosures", "()"};
+    }
+
+    void noteLiteralsHoldClosures()
+    {
+        if (wholeNumberPlaces && !literalsHoldClosures && !wholeNumberPlacesAreFinal)
+        {
+            wholeNumberPlaces->insert(literalsHoldClosuresKey());
+        }
+    }
+
     // The trees are not used again: they say what this generation found (makeNumbers), and the next one is given it anew
     void dropParses()
     {
@@ -16957,7 +16989,16 @@ class MLIRGenImpl
     // `ts.If(it holds a function) { ts.OptionalValue(ts.CreateBoundFunction(this, ts.Value(v))) }`.
     mlir_ts::InterfaceSymbolRefOp interfaceFunctionFieldOf(mlir::Value value)
     {
-        if (auto ifOp = value.getDefiningOp<mlir_ts::IfOp>(); ifOp && !ifOp.getThenRegion().empty())
+        // (read as a value, InterfaceFunctionFieldValue: its `else` has the bound one)
+        if (auto ifOp = value.getDefiningOp<mlir_ts::IfOp>(); ifOp && isa<mlir_ts::HybridFunctionType>(value.getType())
+            && !ifOp.getElseRegion().empty())
+        {
+            auto resultOp = dyn_cast<mlir_ts::ResultOp>(ifOp.getElseRegion().front().getTerminator());
+            auto castOp = resultOp && resultOp->getNumOperands() == 1 ? resultOp->getOperand(0).getDefiningOp<mlir_ts::CastOp>()
+                                                                      : mlir_ts::CastOp();
+            value = castOp ? castOp.getIn() : mlir::Value();
+        }
+        else if (ifOp && !ifOp.getThenRegion().empty())
         {
             auto resultOp = dyn_cast<mlir_ts::ResultOp>(ifOp.getThenRegion().front().getTerminator());
             auto index = mlir::cast<mlir::OpResult>(value).getResultNumber();
@@ -16982,37 +17023,84 @@ class MLIRGenImpl
                                                                                : mlir_ts::InterfaceSymbolRefOp();
     }
 
+    // The field of the object that fills an interface's function-typed field, as a function with its captures, and whether there
+    // is one: null where the object has a method there, or holds the function as another type
+    std::pair<mlir_ts::InterfaceSymbolRefOp, mlir::Value> placeOfInterfaceFunctionField(mlir::Location location,
+                                                                                        mlir_ts::InterfaceSymbolRefOp interfaceSymbolRefOp)
+    {
+        auto fieldType = mlir::cast<mlir_ts::FunctionType>(
+            mlir::cast<mlir_ts::RefType>(interfaceSymbolRefOp.getType()).getElementType());
+        mlir::Type placeType = mth.getInterfaceFieldFunctionAsHybrid(fieldType);
+        // (`f?: () => void` is stored with its flag)
+        if (interfaceSymbolRefOp.getOptional().value_or(false))
+        {
+            placeType = mlir_ts::OptionalType::get(placeType);
+        }
+
+        auto placeOp = mlir::cast<mlir_ts::InterfaceSymbolRefOp>(builder.clone(*interfaceSymbolRefOp));
+        placeOp.getResult().setType(mlir_ts::RefType::get(placeType));
+        placeOp->setAttr(INTERFACE_FUNCTION_FIELD_WRITE_ATTR, builder.getUnitAttr());
+
+        auto ptrIntType = builder.getIntegerType(compileOptions.sizeBits());
+        auto address = builder.create<mlir_ts::CastOp>(location, ptrIntType, placeOp.getResult());
+        auto zero = builder.create<mlir_ts::ConstantOp>(location, ptrIntType, builder.getIntegerAttr(ptrIntType, 0));
+        auto exists = builder.create<mlir_ts::LogicalBinaryOp>(
+            location, getBooleanType(), builder.getI32IntegerAttr((int)SyntaxKind::ExclamationEqualsToken), address, zero);
+        return {placeOp, exists};
+    }
+
+    // set while the callee of a call, or what is assigned, is made: an interface's function field is the function bound to the
+    // object there, called as it is then. Read as a value (`const old = i.f`) it is what the field holds now: a bound one called
+    // the field's later function, and one that wraps it, `i.f = a => old(a) + 1`, itself for ever (#2965)
+    bool interfaceFunctionForCall = false;
+    const void *calleeAccess = nullptr;
+
+    mlir::Value interfaceFunctionFieldValue(mlir::Location location, mlir_ts::InterfaceSymbolRefOp interfaceSymbolRefOp, mlir::Value bound)
+    {
+        // (-mm=own refuses to keep one, 20779)
+        if (interfaceFunctionForCall || compileOptions.memoryModel == MemoryModelOwn)
+        {
+            return bound;
+        }
+
+        noteClosureInPlace();
+        auto [placeOp, exists] = placeOfInterfaceFunctionField(location, interfaceSymbolRefOp);
+        auto hybridType = mlir::cast<mlir_ts::RefType>(placeOp.getType()).getElementType();
+        MLIRCodeLogicHelper mclh(builder, location, compileOptions);
+        auto result = mclh.conditionalValue(
+            exists, [&, place = V(placeOp.getResult())]() -> ValueOrLogicalResult {
+                return V(builder.create<mlir_ts::LoadOp>(location, hybridType, place));
+            },
+            [&](mlir::Type) -> ValueOrLogicalResult {
+                return bound.getType() == hybridType ? bound : V(builder.create<mlir_ts::CastOp>(location, hybridType, bound));
+            });
+        return V(result);
+    }
+
     // `h.f = g` of an interface's function-typed field stores to the class field filling it, held there as
     // the field's function made a hybrid (INTERFACE_FUNCTION_FIELD_WRITE_ATTR). Which object is behind the
-    // interface is known only at run time: one filling the field with a method, or an object literal,
-    // has nothing to store to, and the write stops the program.
+    // interface is known only at run time: one filling the field with a method, or an object literal that holds
+    // it as another type, has nothing to store to, and the write stops the program.
     ValueOrLogicalResult mlirGenSaveInterfaceFunctionField(mlir::Location location,
                                                            mlir_ts::InterfaceSymbolRefOp interfaceSymbolRefOp,
                                                            mlir::Value savingValue, const GenContext &genContext)
     {
-        if (interfaceSymbolRefOp.getOptional().value_or(false))
+        if (interfaceSymbolRefOp.getOptional().value_or(false) && compileOptions.memoryModel == MemoryModelOwn)
         {
             emitError(location) << TSLANG_CODE(20590) << "an optional function-typed interface field can't be assigned through the "
                                 "interface; assign it on the object";
             return mlir::failure();
         }
 
-        auto fieldType = mlir::cast<mlir_ts::FunctionType>(
-            mlir::cast<mlir_ts::RefType>(interfaceSymbolRefOp.getType()).getElementType());
-        auto hybridType = mth.getInterfaceFieldFunctionAsHybrid(fieldType);
-        auto writeOp = mlir::cast<mlir_ts::InterfaceSymbolRefOp>(builder.clone(*interfaceSymbolRefOp));
-        writeOp.getResult().setType(mlir_ts::RefType::get(hybridType));
-        writeOp->setAttr(INTERFACE_FUNCTION_FIELD_WRITE_ATTR, builder.getUnitAttr());
-
-        auto ptrIntType = builder.getIntegerType(compileOptions.sizeBits());
-        auto address = builder.create<mlir_ts::CastOp>(location, ptrIntType, writeOp.getResult());
-        auto zero = builder.create<mlir_ts::ConstantOp>(location, ptrIntType, builder.getIntegerAttr(ptrIntType, 0));
-        auto writable = builder.create<mlir_ts::LogicalBinaryOp>(
-            location, getBooleanType(), builder.getI32IntegerAttr((int)SyntaxKind::ExclamationEqualsToken), address, zero);
+        // (a literal behind the interface holds the function in a place that has room for captures, #2954)
+        noteClosureInPlace();
+        noteInterfaceFunctionFieldWritten();
+        auto [writeOp, writable] = placeOfInterfaceFunctionField(location, interfaceSymbolRefOp);
+        auto hybridType = mlir::cast<mlir_ts::RefType>(writeOp.getType()).getElementType();
         builder.create<mlir_ts::AssertOp>(
             location, writable, mlir::Value(),
             builder.getStringAttr("an interface's function field can't be assigned when the object fills it with a "
-                                  "method or is an object literal; only a class field holding the function can be"));
+                                  "method, or holds it as another type; a field holding a function of the interface's type can be"));
 
         auto fieldValue = builder.create<mlir_ts::LoadOp>(location, hybridType, writeOp.getResult());
         return mlirGenSaveLogicOneItem(location, fieldValue, savingValue, genContext);
@@ -22976,16 +23064,21 @@ class MLIRGenImpl
                         auto funcValue =
                             builder.create<mlir_ts::ValueOp>(location, optionalType.getElementType(), optionalValue);
                         auto boundFuncValue = bindThis(funcValue);
+                        if (!interfaceFunctionForCall && compileOptions.memoryModel != MemoryModelOwn)
+                        {
+                            boundFuncValue = builder.create<mlir_ts::CastOp>(location, mth.getInterfaceFieldFunctionAsHybrid(funcType), boundFuncValue);
+                        }
+
                         return V(builder.create<mlir_ts::OptionalValueOp>(
                             location, getOptionalType(boundFuncValue.getType()), boundFuncValue));
                     },
                     [&](mlir::Type trueValueType) -> ValueOrLogicalResult {
                         return V(builder.create<mlir_ts::OptionalUndefOp>(location, trueValueType));
                     });
-                return V(result);
+                return interfaceFunctionFieldValue(location, interfaceSymbolRefValue, V(result));
             }
 
-            value = bindThis(value);
+            value = interfaceFunctionFieldValue(location, interfaceSymbolRefValue, bindThis(value));
         }
 
         return value;
@@ -23324,6 +23417,14 @@ class MLIRGenImpl
     void convertersAsCallbacks(CallExpression callExpression, const GenContext &genContext);
     void takeAllParametersOfMethod(ObjectLiteralElementLike property, mlir_ts::TupleType receiverTuple, const GenContext &genContext);
     void methodAsFunctionField(ObjectLiteralElementLike &property, mlir_ts::TupleType receiverTuple, const GenContext &genContext);
+    // (the value of an optional field a literal made for an interface has a place for: `undefined as .OPTIONAL_FIELD_0`)
+    static bool isPlaceOfOptionalField(Node value)
+    {
+        Node typeNode = value == SyntaxKind::AsExpression ? Node(value.as<AsExpression>()->type) : Node();
+        return typeNode && typeNode == SyntaxKind::TypeReference && typeNode.as<TypeReferenceNode>()->typeName == SyntaxKind::Identifier
+            && StringRef(MLIRHelper::getName(typeNode.as<TypeReferenceNode>()->typeName.as<Identifier>())).starts_with(".OPTIONAL_FIELD_");
+    }
+
     mlir::LogicalResult functionValuesAsMethods(ObjectLiteralExpression objectLiteral, mlir::Type receiverType,
                                                 SmallVector<std::pair<mlir::Attribute, mlir::Value>> &mayBeEmpty,
                                                 const GenContext &genContext);
@@ -29961,8 +30062,12 @@ class MLIRGenImpl
         oli.closureMembers.clear();
         auto receiverType = oli.receiverType ? oli.receiverType : oli.memberReceiverType;
         auto untypedVariable = !receiverType && !!(oli.objectLiteral->internalFlags & InternalFlags::UntypedVariableInitializer);
+        // a literal made for an interface, in a program that assigns function fields through one (interfaceFunctionFieldsWritten)
+        auto interfaceType = receiverType && interfaceFunctionFieldsWritten && compileOptions.memoryModel != MemoryModelOwn
+                                 ? dyn_cast<mlir_ts::InterfaceType>(MLIRTypeHelper::stripValueType(receiverType)) : mlir_ts::InterfaceType();
+        auto interfaceInfo = interfaceType ? getInterfaceInfoByFullName(interfaceType.getName().getValue()) : InterfaceInfo::TypePtr();
         auto objectTypeReceiver = receiverType ? isa<mlir_ts::TupleType>(MLIRTypeHelper::stripValueType(receiverType))
-                                               : untypedVariable;
+                                               : untypedVariable || literalsHoldClosures;
         for (auto &item : oli.objectLiteral->properties)
         {
             auto closure = false;
@@ -29988,7 +30093,12 @@ class MLIRGenImpl
                 }
             }
 
-            if (item == SyntaxKind::PropertyAssignment && objectTypeReceiver)
+            auto isInterfaceField = [&](PropertyAssignment assignment) {
+                int offset;
+                auto fieldInfo = interfaceInfo ? interfaceInfo->findField(TupleFieldName(assignment->name, genContext), offset) : nullptr;
+                return fieldInfo && isa<mlir_ts::FunctionType>(fieldInfo->type);
+            };
+            if (item == SyntaxKind::PropertyAssignment && (objectTypeReceiver || isInterfaceField(item.as<PropertyAssignment>())))
             {
                 auto propertyAssignment = item.as<PropertyAssignment>();
                 Node initializer = propertyAssignment->initializer;
@@ -30013,7 +30123,7 @@ class MLIRGenImpl
                         && isa_and_nonnull<mlir_ts::HybridFunctionType>(mth.stripOptionalType(
                                getTypeByFieldNameFromReceiverType(TupleFieldName(propertyAssignment->name, genContext), receiverType)));
                     if ((untypedVariable && !objectTypesAreReferences)
-                        || (compileOptions.memoryModel == MemoryModelOwn && !returnedAsType))
+                        || (compileOptions.memoryModel == MemoryModelOwn && !returnedAsType && !literalsHoldClosures))
                     {
                         FilterVisitorAST<Node> localVisitor(SyntaxKind::Identifier, [&](auto identifier) {
                             bound = bound || symbolTable.count(MLIRHelper::getName(identifier.template as<Identifier>()));
@@ -30179,6 +30289,14 @@ class MLIRGenImpl
         // the value does not - a closure, whose `this` is its captures (MLIRTypeHelper::isObjectFieldFunctionWithoutThis):
         // cast, it would lose them. It keeps its own type, and the object's cast to the interface calls it through a
         // thunk (mlirGenObjectVirtualTableDefinitionForInterface)
+        // (a place made for an optional one, `f?: () => void`, keeps its type too, #2954)
+        if (auto receiverFuncType = dyn_cast_or_null<mlir_ts::FunctionType>(receiverElementType);
+            receiverFuncType && isa<mlir_ts::OptionalType>(type)
+            && mth.isInterfaceFieldFunctionPlace(mth.stripOptionalType(type), receiverFuncType))
+        {
+            receiverElementType = mlir::Type();
+        }
+
         if (auto receiverFuncType = dyn_cast_or_null<mlir_ts::FunctionType>(receiverElementType))
         {
             if (!mth.isObjectFieldFunctionWithoutThis(receiverFuncType) && mth.isObjectFieldFunctionWithoutThis(type))

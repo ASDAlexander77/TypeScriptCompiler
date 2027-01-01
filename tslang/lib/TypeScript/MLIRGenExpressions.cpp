@@ -3374,6 +3374,7 @@ namespace mlirgen
         auto propAccessStrRef = mlir::StringRef(placeOf(propertyAccessExpression)).copy(stringAllocator);
 
         auto isConditional = propertyAccessExpression->questionDotToken && !optionalChainPresent.contains(optionalChainKey(expression));
+        llvm::SaveAndRestore<bool> forCall(interfaceFunctionForCall, calleeAccess == Node(propertyAccessExpression).operator->());
         auto fieldResult = mlirGenPropertyAccessExpression(location, expressionValue, namePtr, isConditional, genContext);
 
         // a narrowed field: read as it is now, cast to the type the test narrowed it to
@@ -3427,6 +3428,7 @@ namespace mlirgen
             return *entry;
         }
 
+        llvm::SaveAndRestore<bool> forCall(interfaceFunctionForCall, true);
         return mlirGenPropertyAccessExpression(location, V(result), namePtr,
                                                !!propertyAccessExpression->questionDotToken, genContext);
     }
@@ -5314,6 +5316,12 @@ namespace mlirgen
             }
 
             if (!value || (name && !receiverTuple))
+            {
+                continue;
+            }
+
+            // (given a place of its own, where the program writes the member through an interface, #2954)
+            if (givenForInterface && isPlaceOfOptionalField(value))
             {
                 continue;
             }
@@ -7246,6 +7254,15 @@ namespace mlirgen
 
     ValueOrLogicalResult MLIRGenImpl::mlirGen(CallExpression callExpression, const GenContext &genContext)
     {
+        // (`i.f(x)`, `i.f!(x)`, `(i.f)(x)`: an interface's function field is called, not kept)
+        Node calleeNode = callExpression->expression;
+        while (calleeNode == SyntaxKind::NonNullExpression || calleeNode == SyntaxKind::ParenthesizedExpression)
+        {
+            calleeNode = calleeNode == SyntaxKind::NonNullExpression ? Node(calleeNode.as<NonNullExpression>()->expression)
+                                                                     : Node(calleeNode.as<ParenthesizedExpression>()->expression);
+        }
+
+        llvm::SaveAndRestore<const void *> callee(calleeAccess, calleeNode.operator->());
         llvm::SaveAndRestore<bool> notLiteralElements(castsLiteralElements, false);
         if (callExpression->questionDotToken)
         {
@@ -16635,18 +16652,31 @@ namespace mlirgen
             }
 
             SmallVector<std::pair<std::string, mlir::Type>> missing;
+            // (an optional function has a place too where the program writes one through an interface, and one the literal
+            // gives an arrow is stored as such, #2954)
+            auto placesForFunctions = interfaceFunctionFieldsWritten && compileOptions.memoryModel != MemoryModelOwn;
+            llvm::StringMap<mlir::Type> optionalFunctions;
             std::function<void(InterfaceInfo::TypePtr)> collect = [&](InterfaceInfo::TypePtr info) {
                 for (auto &field : info->fields)
                 {
                     auto id = dyn_cast_or_null<mlir::StringAttr>(field.id);
-                    if (!field.isConditional || !id || written.contains(id.getValue()) || !field.type
-                        || isa<mlir_ts::FunctionType, mlir_ts::HybridFunctionType, mlir_ts::BoundFunctionType>(field.type))
+                    auto fieldType = field.type;
+                    if (auto funcType = dyn_cast_or_null<mlir_ts::FunctionType>(fieldType);
+                        funcType && placesForFunctions && field.isConditional && id)
+                    {
+                        fieldType = mth.getInterfaceFieldFunctionAsHybrid(funcType);
+                        optionalFunctions.try_emplace(id.getValue(), mlir_ts::OptionalType::get(fieldType));
+                    }
+
+                    if (!field.isConditional || !id || written.contains(id.getValue()) || !fieldType
+                        || isa<mlir_ts::FunctionType, mlir_ts::BoundFunctionType>(fieldType)
+                        || (isa<mlir_ts::HybridFunctionType>(fieldType) && !placesForFunctions))
                     {
                         continue;
                     }
 
                     written.insert(id.getValue());
-                    missing.push_back({id.getValue().str(), field.type});
+                    missing.push_back({id.getValue().str(), fieldType});
                 }
 
                 for (auto &extent : info->extends)
@@ -16660,17 +16690,44 @@ namespace mlirgen
                 collect(interfaceInfo);
             }
 
-            if (!missing.empty())
+            // (not one that says `this`, the literal's: a method)
+            auto givesFunction = [&](ObjectLiteralElementLike property) {
+                return property == SyntaxKind::ShorthandPropertyAssignment
+                    ? optionalFunctions.contains(MLIRHelper::getName(property.as<ShorthandPropertyAssignment>()->name.as<Identifier>()))
+                    : property == SyntaxKind::PropertyAssignment
+                          && stripParentheses(property.as<PropertyAssignment>()->initializer) != SyntaxKind::FunctionExpression
+                          && !isPlaceOfOptionalField(property.as<PropertyAssignment>()->initializer)
+                          && property.as<PropertyAssignment>()->name == SyntaxKind::Identifier
+                          && optionalFunctions.contains(MLIRHelper::getName(property.as<PropertyAssignment>()->name.as<Identifier>()));
+            };
+            if (!missing.empty() || llvm::any_of(objectLiteral->properties, givesFunction))
             {
                 NodeFactory nf(NodeFactoryFlags::None);
                 GenContext placesGenContext(genContext);
                 NodeArray<ObjectLiteralElementLike> properties;
+                auto index = 0;
                 for (auto property : objectLiteral->properties)
                 {
+                    if (givesFunction(property))
+                    {
+                        auto shorthand = property == SyntaxKind::ShorthandPropertyAssignment;
+                        auto name = shorthand ? property.as<ShorthandPropertyAssignment>()->name.as<Identifier>()
+                                              : property.as<PropertyAssignment>()->name.as<Identifier>();
+                        auto given = shorthand ? name.as<Expression>() : property.as<PropertyAssignment>()->initializer;
+                        auto alias = ".OPTIONAL_FIELD_" + std::to_string(index++);
+                        placesGenContext.typeAliasMap.insert_or_assign(alias, optionalFunctions.lookup(MLIRHelper::getName(name)));
+                        auto value = nf.createAsExpression(given, nf.createTypeReferenceNode(nf.createIdentifier(stows(alias)).as<Node>()));
+                        value->pos = given->pos;
+                        value->_end = given->_end;
+                        auto assignment = nf.createPropertyAssignment(name, value);
+                        assignment->pos = property->pos;
+                        assignment->_end = property->_end;
+                        property = assignment;
+                    }
+
                     properties.push_back(property);
                 }
 
-                auto index = 0;
                 for (auto &[name, type] : missing)
                 {
                     auto alias = ".OPTIONAL_FIELD_" + std::to_string(index++);

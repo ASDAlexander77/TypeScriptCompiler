@@ -6977,7 +6977,8 @@ genContext);
                         {
                             optionalFieldsForCells.push_back(id);
                         }
-                        else if (foundField.type == mth.getInterfaceFieldFunctionAsHybrid(funcType))
+
+                        if (mth.isInterfaceFieldFunctionPlace(mth.stripOptionalType(foundField.type), funcType))
                         {
                             writableFieldsForCells.push_back(id);
                         }
