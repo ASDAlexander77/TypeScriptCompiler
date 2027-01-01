@@ -56,6 +56,28 @@ namespace mlirgen
             currentType = functionType;
             results[name] = currentType;
         }
+        else if (existType && existType != currentType && inferringCallbackParameters && givenFitsCallbackParameter(existType, currentType))
+        {
+            // `each([1, 2], (v: number | string) => ...)`, `each(dogs, (a: Animal) => ...)`: a callback may take more than it is
+            // given, and T is what it is given, as TypeScript has it. T was the union of both: the array of integers was read as
+            // one of that union, and the callback did not take it (#2950, #2956)
+            currentType = existType;
+        }
+        else if (existType && existType != currentType && !inferringCallbackParameters && inferredFromCallback.contains(name)
+                 && givenFitsCallbackParameter(currentType, existType))
+        {
+            // ...in either order: `each((a: Animal) => ..., dogs)`
+            inferredFromCallback.erase(name);
+            results[name] = currentType;
+        }
+        else if (existType && existType != currentType && !inferringCallbackParameters && isa<mlir_ts::ClassType>(existType)
+                 && isa<mlir_ts::ClassType>(currentType)
+                 && (givenFitsCallbackParameter(existType, currentType) || givenFitsCallbackParameter(currentType, existType)))
+        {
+            // `pair(new Dog(), new Animal())`: the base is both
+            currentType = givenFitsCallbackParameter(existType, currentType) ? currentType : existType;
+            results[name] = currentType;
+        }
         else if (existType)
         {
             auto merged = false;
@@ -70,11 +92,86 @@ namespace mlirgen
             // currentType = mth.wideStorageType(currentType);
             LLVM_DEBUG(llvm::dbgs() << "\n!! type: " << name << " = " << currentType << "\n";);
             results.insert({name, currentType});
+            if (inferringCallbackParameters)
+            {
+                inferredFromCallback.insert(name);
+            }
+        }
+
+        // (a T that the callback gives too is not one it takes only)
+        if (!inferringCallbackParameters)
+        {
+            inferredFromCallback.erase(name);
         }
 
         assert(results.lookup(name) == currentType);
 
         return true;
+    }
+
+    // Can a callback whose parameter is a `taken` be given each `given`? Of a union, `object`, a base class or an interface only:
+    // integers given for a `number` make numbers of them, as before
+    bool MLIRGenImpl::givenFitsCallbackParameter(mlir::Type given, mlir::Type taken)
+    {
+        // (a literal given where its own type is taken says nothing new: T kept as the literal `0`, the callback was made again
+        // for it at each level of `m(0, x => m(1, y => ...))`, twice as often with each)
+        return mth.stripLiteralType(given) != mth.stripLiteralType(taken) && givenFits(given, taken);
+    }
+
+    bool MLIRGenImpl::givenFits(mlir::Type given, mlir::Type taken)
+    {
+        given = mth.stripLiteralType(given);
+        taken = mth.stripLiteralType(taken);
+        if (given == taken)
+        {
+            return true;
+        }
+
+        if (auto givenUnion = dyn_cast<mlir_ts::UnionType>(given))
+        {
+            return llvm::all_of(givenUnion.getTypes(), [&](mlir::Type type) { return givenFits(type, taken); });
+        }
+
+        if (auto takenUnion = dyn_cast<mlir_ts::UnionType>(taken))
+        {
+            return llvm::any_of(takenUnion.getTypes(), [&](mlir::Type type) {
+                return givenFits(given, type)
+                    || (isa<mlir_ts::NumberType>(type) && mth.isNumericType(given) && given != getBooleanType());
+            });
+        }
+
+        // `T | undefined` given what is never undefined
+        if (auto takenOptional = dyn_cast<mlir_ts::OptionalType>(taken))
+        {
+            auto givenOptional = dyn_cast<mlir_ts::OptionalType>(given);
+            return givenFits(givenOptional ? givenOptional.getElementType() : given, takenOptional.getElementType());
+        }
+
+        if (mth.isAnyFunctionType(given) && mth.isAnyFunctionType(taken))
+        {
+            return !isa<mlir_ts::BoundFunctionType>(given) && mth.getParamsFromFuncRef(given) == mth.getParamsFromFuncRef(taken)
+                && (mth.getReturnsFromFuncRef(given) == mth.getReturnsFromFuncRef(taken) || mth.getReturnsFromFuncRef(taken).empty()
+                    || isa<mlir_ts::VoidType>(mth.getReturnsFromFuncRef(taken).front()));
+        }
+
+        if (taken == getObjectType(getAnyType()))
+        {
+            return isa<mlir_ts::ClassType, mlir_ts::InterfaceType, mlir_ts::ObjectType, mlir_ts::TupleType, mlir_ts::ConstTupleType,
+                       mlir_ts::ArrayType, mlir_ts::ConstArrayType>(given);
+        }
+
+        if (auto givenClass = dyn_cast<mlir_ts::ClassType>(given))
+        {
+            if (isa<mlir_ts::ClassType>(taken))
+            {
+                auto classInfo = getClassInfoByFullName(givenClass.getName().getValue());
+                return classInfo && classInfo->hasBase(mlir::cast<mlir_ts::ClassType>(taken));
+            }
+
+            return isa<mlir_ts::InterfaceType>(taken);
+        }
+
+        return false;
     }
 
     bool MLIRGenImpl::tryInferClass(mlir::Location location, mlir::Type templateType, mlir::Type concreteType,
@@ -560,7 +657,11 @@ namespace mlirgen
                 isa<mlir_ts::NamedGenericType>(tempfuncType.back()) && funcType.size() >= tempfuncType.size() - 1)
             {
                 auto fixed = tempfuncType.size() - 1;
-                inferTypeFuncType(location, tempfuncType.take_front(fixed), funcType.take_front(fixed), results, genContext);
+                {
+                    MLIRValueGuard<bool> parametersGuard(inferringCallbackParameters);
+                    inferringCallbackParameters = !inferringCallbackParameters;
+                    inferTypeFuncType(location, tempfuncType.take_front(fixed), funcType.take_front(fixed), results, genContext);
+                }
 
                 // ...a tuple of them where their types differ (`(a: number, b: string) => ...`: A `[number, string]`,
                 // TSLANG 184), as tsc infers it - an array of their union would take either at each place
@@ -620,7 +721,11 @@ namespace mlirgen
                     funcType = restExpanded;
                 }
 
-                inferTypeFuncType(location, tempfuncType, funcType, results, genContext);
+                {
+                    MLIRValueGuard<bool> parametersGuard(inferringCallbackParameters);
+                    inferringCallbackParameters = !inferringCallbackParameters;
+                    inferTypeFuncType(location, tempfuncType, funcType, results, genContext);
+                }
 
                 // lambda(return) -> lambda(return)
                 auto tempfuncRetType = mth.getReturnsFromFuncRef(templateType);
@@ -1571,6 +1676,56 @@ namespace mlirgen
 
             auto typeParam = (*found);
 
+            // what one argument takes and another gives: T is what is given, where the callback can be given that (#2950, #2956)
+            auto fromCallback = inferredFromCallback.contains(typeParamName);
+            auto known = genericTypeGenContext.typeParamsWithArgs.find(typeParamName);
+            auto isKnown = known != genericTypeGenContext.typeParamsWithArgs.end() && known->getValue().second
+                && !isa<mlir_ts::NamedGenericType>(known->getValue().second);
+            if (isKnown && !arrayMerge && inferredType && !isa<mlir_ts::NamedGenericType>(inferredType)
+                && known->getValue().second != inferredType)
+            {
+                auto knownType = known->getValue().second;
+                auto knownFromCallback = typeParamsFromCallbacks.contains(typeParamName);
+                // (`[[1, 2], [3]]` given with a `(v: number[] | string) => ...`: its integers are numbers, #2090)
+                auto arrayOfNumbersIn = [&](mlir::Type integers, mlir::Type taken) {
+                    auto takenUnion = dyn_cast<mlir_ts::UnionType>(taken);
+                    auto types = takenUnion ? takenUnion.getTypes() : ArrayRef<mlir::Type>();
+                    auto found = llvm::find_if(types, [&](mlir::Type type) { return mth.arrayIntegersWiden(integers, type); });
+                    return found == types.end() ? mlir::Type() : *found;
+                };
+                if (auto numbers = fromCallback && !knownFromCallback ? arrayOfNumbersIn(knownType, inferredType) : mlir::Type())
+                {
+                    inferredType = numbers;
+                }
+                else if (auto numbers = !fromCallback && knownFromCallback ? arrayOfNumbersIn(inferredType, knownType) : mlir::Type())
+                {
+                    known->getValue().second = inferredType = numbers;
+                }
+
+                // (`pair(new Dog(), new Animal())`: the base is both)
+                auto bothGivenClasses = !fromCallback && !knownFromCallback && isa<mlir_ts::ClassType>(knownType)
+                    && isa<mlir_ts::ClassType>(inferredType);
+                if (fromCallback && !knownFromCallback ? givenFitsCallbackParameter(knownType, inferredType)
+                                                       : bothGivenClasses && givenFitsCallbackParameter(inferredType, knownType))
+                {
+                    inferredType = knownType;
+                }
+                else if (!fromCallback && knownFromCallback ? givenFitsCallbackParameter(inferredType, knownType)
+                                                            : bothGivenClasses && givenFitsCallbackParameter(knownType, inferredType))
+                {
+                    known->getValue().second = inferredType;
+                }
+            }
+
+            if (!fromCallback)
+            {
+                typeParamsFromCallbacks.erase(typeParamName);
+            }
+            else if (!isKnown)
+            {
+                typeParamsFromCallbacks.insert(typeParamName);
+            }
+
             // we need to find out type and constrains is not allowing to do it
             auto [result, hasAnyNamedGenericType] =
                 zipTypeParameterWithArgument(location, genericTypeGenContext.typeParamsWithArgs, typeParam,
@@ -1806,6 +1961,11 @@ namespace mlirgen
                                                              const ReferenceScope &referredIn,
                                                              const GenContext &callerGenContext)
     {
+        // (this call's own: its arguments may hold such calls)
+        llvm::StringSet<> typeParamsOfThisCall;
+        std::swap(typeParamsOfThisCall, typeParamsFromCallbacks);
+        auto restoreTypeParams = llvm::make_scope_exit([&] { std::swap(typeParamsOfThisCall, typeParamsFromCallbacks); });
+
         // add provided type arguments, ignoring defaults
         auto typeParams = functionGenericTypeInfo->typeParams;
         // `xs.reduce<Record<string, number>>(f, {})` of `reduce<T, V = T>(this: T[], ...)`: T is the array's, which the call

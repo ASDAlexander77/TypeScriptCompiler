@@ -2656,6 +2656,9 @@ namespace mlirgen
             }
         }
 
+        auto isConstVariable = varClass.type == VariableType::Const || varClass.type == VariableType::ConstRef
+            || (item->internalFlags & InternalFlags::ForceConst) == InternalFlags::ForceConst
+            || (item->internalFlags & InternalFlags::ForceConstRef) == InternalFlags::ForceConstRef;
         if (!item->type && item->initializer == SyntaxKind::ObjectLiteralExpression)
         {
             item->initializer->internalFlags |= InternalFlags::UntypedVariableInitializer;
@@ -2663,12 +2666,11 @@ namespace mlirgen
 
         if (!item->type && item->initializer && inferredPlacesHoldClosures())
         {
-            markUntypedLiterals(item->initializer);
+            auto initializer = stripParentheses(item->initializer);
+            auto isFunction = initializer == SyntaxKind::ArrowFunction || initializer == SyntaxKind::FunctionExpression;
+            markUntypedLiterals(item->initializer, !isFunction || !(isConstVariable || varClass.declaredConst || varClass.writtenOnce));
         }
 
-        auto isConstVariable = varClass.type == VariableType::Const || varClass.type == VariableType::ConstRef
-            || (item->internalFlags & InternalFlags::ForceConst) == InternalFlags::ForceConst
-            || (item->internalFlags & InternalFlags::ForceConstRef) == InternalFlags::ForceConstRef;
         // `let total = 0` a `number` is written into is one, as if it said so (USER RULING 2026-12-31)
         std::pair<std::string, std::string> placesKey;
         if (!item->type && item->initializer && item->name == SyntaxKind::Identifier)

@@ -86,6 +86,7 @@
 // on the read of `c[k]` with `k` a union of the class's member names (MLIRGenImpl::mlirGenClassKeyRead): a write
 // to it is the same switch, of stores
 #define CLASS_KEY_READ_ATTR_NAME "__class_key_read"
+#define UNION_FIELD_READ_ATTR_NAME "__union_field_read"
 
 // On a `ts.ValueOrDefault`: an explicit cast in the source (`<T>data` of a `T | undefined`) made
 // it, so its lowering does not warn that an optional value is read as it is.

@@ -1,5 +1,19 @@
 # What's new
 
+- `v.length` of `v: string | number[]` is the length of what `v` holds, and so are `v[i]` and `for (const x of v)`. The length was a wrong number, or the
+  compiler crashed (#2957).
+- A field of `v: A | B` can be assigned, `v.n = 7`, `v.n++`; and one that holds a function can be called, which crashed the compiler (#2957).
+- `v.m(3)` of `v: A | B` calls the method of the class `v` holds where the two methods take different parameters. The first class's was called, with an object of
+  the other (#2958).
+- A callback may take more than it is given: `each([1, 2], (v: number | string) => ...)`, `show(dogs, (a: Animal) => ...)`. The first gave wrong values, the
+  second did not compile (#2950, #2956).
+- `pick([{ id: 1, n: "a" }], 1)` of `pick<T extends { id: number }>(xs: T[], id: number)`: the numbers of a literal in a list, in a list of lists, in a field of
+  another literal or given to a rest parameter are `number`, as the constraint says. They were whole numbers, and the call read wrong values (#2963).
+- The code of a namespace, and the static fields of its classes, run where the namespace is written, among the file's own statements (#2948, #2960).
+- The statements of an imported file run among its variables, in the order of the file: `const xs = [1]; xs.push(2); export const n = xs.length;` gave 1 (#2952).
+- An arrow function given to a field, a static field or a parameter of a function type is typed by it, in a list and beside `null` too (#2949, #2953). One that
+  captures can be assigned to an interface's field (#2954).
+- `-mm=own`: a function can return an object literal with arrows that capture, as a declared type: `(a): O => ({ r: b => a + b })` (#2959).
 - `"b" in v` narrows `v` wherever it is written: after `!`, in `||` and `&&`, for a union of classes, and for a field or an element, `"b" in h.v`. So does a type
   predicate, `if (!isB(v))`. Each was "Interface member 'b' can't be found" (#2930).
 - An interface value cast to another interface by way of `any` or `unknown`, `v as unknown as B`, reads the members of the object it holds; it read the first

@@ -5291,6 +5291,12 @@ namespace mlirgen
                     return getTypeOnly(propertyDeclaration, getType(propertyDeclaration->type, genContext), genContext);
                 }
 
+                GenContext initializerGenContext(genContext);
+                if (propertyDeclaration->type)
+                {
+                    setReceiverOfStaticField(initializerGenContext, getType(propertyDeclaration->type, genContext));
+                }
+
                 evaluate(
                     propertyDeclaration->initializer,
                     [&](mlir::Value val) {
@@ -5312,7 +5318,7 @@ namespace mlirgen
                             isConst = false;
                         }
                     },
-                    genContext);
+                    initializerGenContext);
 
                 // `static n = (log("init"), 3)`: the value is a constant, but what comes before it is run (#2301)
                 auto written = stripParentheses(propertyDeclaration->initializer);
@@ -8491,10 +8497,17 @@ genContext);
                 if (staticConstructor)
                 {
                     auto written = stripParentheses(propertyDeclaration->initializer);
+                    // (by the field's type, as it is made: an arrow asked of without it was a generic function, which nothing made)
+                    GenContext initializerGenContext(genContext);
+                    if (propertyDeclaration->type)
+                    {
+                        setReceiverOfStaticField(initializerGenContext, getType(propertyDeclaration->type, genContext));
+                    }
+
                     auto isConst = !isRunTimeStaticInitializer(propertyDeclaration, genContext)
                         && !(written == SyntaxKind::BinaryExpression
                              && (SyntaxKind)written.as<BinaryExpression>()->operatorToken == SyntaxKind::CommaToken)
-                        && isConstValue(propertyDeclaration->initializer, genContext);
+                        && isConstValue(propertyDeclaration->initializer, initializerGenContext);
                     if (isConst)
                     {
                         continue;
@@ -9214,7 +9227,6 @@ genContext);
     bool MLIRGenImpl::unionMethodMembers(mlir::Location location, mlir_ts::UnionType unionType, StringRef name,
                                          SmallVectorImpl<ClassInfo::TypePtr> &memberClassInfos)
     {
-        mlir_ts::FunctionType firstFuncType;
         for (auto member : unionType.getTypes())
         {
             // `A | B | null`: a call of a member of null is null's own fault, as it is of `A | null`
@@ -9243,20 +9255,8 @@ genContext);
                 return false;
             }
 
-            // the same parameters after `this`, and one result or none
-            auto funcType = methodInfo->funcType;
-            if (funcType.getResults().size() > 1)
-            {
-                return false;
-            }
-
-            if (!firstFuncType)
-            {
-                firstFuncType = funcType;
-            }
-            else if (funcType.getInputs().drop_front() != firstFuncType.getInputs().drop_front()
-                     || funcType.getResults().size() != firstFuncType.getResults().size()
-                     || funcType.isVarArg() != firstFuncType.isVarArg())
+            // (their parameters may differ: unionMethodArguments)
+            if (methodInfo->funcType.getResults().size() > 1)
             {
                 return false;
             }
@@ -9279,6 +9279,83 @@ genContext);
                          [&](ClassInfo::TypePtr a, ClassInfo::TypePtr b) { return depthOf(a) > depthOf(b); });
 
         return memberClassInfos.size() > 1;
+    }
+
+    // What the arguments of a call of a method of each of these classes are made for (`v.m(3)` of `m(x: number)` and `m(x: number,
+    // y = 50)`): the methods' parameters where they are alike, or what each of them takes. With unlike parameters the first
+    // class's method was called, whichever object it was (#2958). Null where no argument suits all
+    mlir_ts::FunctionType MLIRGenImpl::unionMethodArguments(ArrayRef<ClassInfo::TypePtr> memberClassInfos, StringRef name, size_t count)
+    {
+        auto first = memberClassInfos.front()->findMethod(name)->funcType;
+        if (llvm::all_of(memberClassInfos, [&](ClassInfo::TypePtr classInfo) {
+                auto funcType = classInfo->findMethod(name)->funcType;
+                return funcType.getInputs().drop_front() == first.getInputs().drop_front() && funcType.isVarArg() == first.isVarArg();
+            }))
+        {
+            return first;
+        }
+
+        SmallVector<mlir::Type> inputs{first.getInput(0)};
+        for (size_t index = 1; index <= count; index++)
+        {
+            SmallVector<mlir::Type> taken;
+            for (auto classInfo : memberClassInfos)
+            {
+                auto funcType = classInfo->findMethod(name)->funcType;
+                auto types = funcType.getInputs();
+                auto restType = funcType.isVarArg() ? dyn_cast<mlir_ts::ArrayType>(types.back()) : mlir_ts::ArrayType();
+                if (funcType.isVarArg() && !restType)
+                {
+                    return {};
+                }
+
+                if (index + (restType ? 1 : 0) < types.size())
+                {
+                    taken.push_back(types[index]);
+                }
+                else if (restType)
+                {
+                    taken.push_back(restType.getElementType());
+                }
+            }
+
+            if (taken.empty())
+            {
+                break;
+            }
+
+            // (or a part of one: a number of `number | undefined` and `number | null`)
+            SmallVector<mlir::Type> candidates(taken);
+            for (auto type : taken)
+            {
+                auto present = mth.stripOptionalType(type);
+                candidates.push_back(present);
+                if (auto unionType = dyn_cast<mlir_ts::UnionType>(present))
+                {
+                    llvm::append_range(candidates, unionType.getTypes());
+                }
+            }
+
+            // (a number for an integer and a number: the call converts it)
+            auto suits = [&](mlir::Type type, mlir::Type other) {
+                auto present = mth.stripOptionalType(other);
+                auto isPresent = !isa<mlir_ts::OptionalType>(type) || isa<mlir_ts::OptionalType>(other);
+                return type == other || givenFitsCallbackParameter(type, other)
+                    || (isPresent && isa<mlir_ts::NumberType>(mth.stripOptionalType(type)) && mth.isNumericType(present)
+                        && present != getBooleanType());
+            };
+            auto suitsAll = llvm::find_if(candidates, [&](mlir::Type type) {
+                return llvm::all_of(taken, [&](mlir::Type other) { return suits(type, other); });
+            });
+            if (suitsAll == candidates.end())
+            {
+                return {};
+            }
+
+            inputs.push_back(*suitsAll);
+        }
+
+        return mlir_ts::FunctionType::get(builder.getContext(), inputs, first.getResults(), false);
     }
 
     ValueOrLogicalResult MLIRGenImpl::mlirGenUnionMethodCall(mlir::Location location, mlir::Value funcResult,
@@ -9318,9 +9395,22 @@ genContext);
         eraseUnused(funcResult.getDefiningOp());
 
         // the arguments once, for the parameters every member's method takes
-        auto *firstMethodInfo = memberClassInfos.front()->findMethod(name);
+        auto argumentsType = unionMethodArguments(memberClassInfos, name, callExpression->arguments.size());
+        auto sameParameters = argumentsType && llvm::all_of(memberClassInfos, [&](ClassInfo::TypePtr classInfo) {
+            auto funcType = classInfo->findMethod(name)->funcType;
+            return funcType.getInputs().drop_front() == argumentsType.getInputs().drop_front()
+                && funcType.isVarArg() == argumentsType.isVarArg();
+        });
+        if (!argumentsType || (!sameParameters && llvm::any_of(callExpression->arguments, [](auto argument) {
+                return argument == SyntaxKind::SpreadElement; })))
+        {
+            emitError(location) << TSLANG_CODE(20455) << "can't call '" << name << "' of '" << to_print(unionType)
+                                << "': no argument suits the parameters of each";
+            return mlir::failure();
+        }
+
         SmallVector<mlir::Value, 4> operands;
-        if (mlir::failed(mlirGenOperands(callExpression->arguments, operands, firstMethodInfo->funcType, genContext, 1/*this*/)))
+        if (mlir::failed(mlirGenOperands(callExpression->arguments, operands, argumentsType, genContext, 1/*this*/)))
         {
             return mlir::failure();
         }
@@ -9335,8 +9425,13 @@ genContext);
             }
         }
 
-        auto hasResult = resultTypes.size() == memberClassInfos.size();
+        auto hasResult = !resultTypes.empty();
         auto resultType = hasResult ? mth.getUnionTypeWithMerge(location, resultTypes) : mlir::Type();
+        // (and undefined, of one that returns nothing)
+        if (hasResult && resultTypes.size() < memberClassInfos.size() && !isa<mlir_ts::OptionalType>(resultType))
+        {
+            resultType = getOptionalType(resultType);
+        }
 
         // the class of the object is asked of it, as `instanceof` asks: a union's tag names a member's
         // layout, which every class shares (a pointer), so it can't tell A from B
@@ -9362,6 +9457,13 @@ genContext);
             auto method = mlirGenPropertyAccessExpression(location, memberValue, name, false, genContext);
             EXIT_IF_FAILED_OR_NO_VALUE(method)
             SmallVector<mlir::Value, 4> callOperands(operands.begin(), operands.end());
+            // (one that takes fewer)
+            auto methodType = memberClassInfos[index]->findMethod(name)->funcType;
+            if (!sameParameters && !methodType.isVarArg() && callOperands.size() + 1 > methodType.getNumInputs())
+            {
+                callOperands.truncate(methodType.getNumInputs() - 1);
+            }
+
             auto result = mlirGenCallExpression(location, V(method), callExpression->typeArguments, callOperands, genContext);
             EXIT_IF_FAILED(result)
             if (!hasResult)
@@ -9369,7 +9471,11 @@ genContext);
                 return mlir::success();
             }
 
-            EXIT_IF_FAILED_OR_NO_VALUE(result)
+            if (!result.value)
+            {
+                return V(builder.create<mlir_ts::OptionalUndefOp>(location, resultType));
+            }
+
             if (V(result).getType() == resultType)
             {
                 return result;
@@ -9420,7 +9526,8 @@ genContext);
     }
 
     ValueOrLogicalResult MLIRGenImpl::mlirGenUnionFieldRead(mlir::Location location, mlir::Value unionValue,
-                                                            StringRef name, const GenContext &genContext, CallExpression called)
+                                                            StringRef name, const GenContext &genContext, CallExpression called,
+                                                            mlir::Value written)
     {
         auto unionType = dyn_cast<mlir_ts::UnionType>(unionValue.getType());
         if (!unionType)
@@ -9434,6 +9541,7 @@ genContext);
             return mlir::Value();
         }
 
+        auto hasTextOrArray = false;
         // the members a value may be: shapes and interfaces told apart by the tag, classes by instanceof
         // (every class has the same layout id), a subclass before its bases
         SmallVector<mlir::Type> members;
@@ -9465,6 +9573,12 @@ genContext);
                 {
                     return mlir::Value();
                 }
+            }
+            // the length of a text or an array (`v.length` of `string | number[]`): read as the first member's, it was wrong for
+            // the others, or not compiled (#2957)
+            else if (name == LENGTH_FIELD_NAME && isa<mlir_ts::StringType, mlir_ts::ArrayType>(mth.stripLiteralType(member)))
+            {
+                hasTextOrArray = true;
             }
             // (an object type over a tuple as the tuple is: object-literal references)
             else if (!isa<mlir_ts::TupleType, mlir_ts::InterfaceType>(objectTypesAsTuples(member)))
@@ -9522,8 +9636,11 @@ genContext);
             return mlir::Value();
         }
 
-        std::stable_sort(members.begin(), members.end(),
-                         [&](mlir::Type a, mlir::Type b) { return depthOf(a) > depthOf(b); });
+        // (what is no class first: what is left is an object of a class, which can be asked for its class)
+        std::stable_sort(members.begin(), members.end(), [&](mlir::Type a, mlir::Type b) {
+            auto isClassA = isa<mlir_ts::ClassType>(a);
+            return isClassA != isa<mlir_ts::ClassType>(b) ? !isClassA : depthOf(a) > depthOf(b);
+        });
 
         // a field some shapes have and another has not (`v.msg` of `{ valid } | { valid; msg }`, read where the value is
         // narrowed to one that has it in ways not followed here - `switch (true)` clauses, a truthy discriminant): read
@@ -9566,7 +9683,9 @@ genContext);
         mlir::Type functionType;
         if (llvm::any_of(fieldTypes, isFunction))
         {
-            if (!llvm::all_of(fieldTypes, isFunction) || llvm::all_of(members, llvm::IsaPred<mlir_ts::ClassType>))
+            // (a field of each that holds a function is read as any field is: `v.f()` of two classes stopped the compiler, #2957)
+            SmallVector<ClassInfo::TypePtr> classesOfMethod;
+            if (!llvm::all_of(fieldTypes, isFunction) || unionMethodMembers(location, unionType, name, classesOfMethod))
             {
                 return mlir::Value();
             }
@@ -9593,7 +9712,7 @@ genContext);
             }
         }
 
-        auto resultType = functionType ? functionType : mth.getUnionTypeWithMerge(location, fieldTypes);
+        auto resultType = written ? mlir::Type() : functionType ? functionType : mth.getUnionTypeWithMerge(location, fieldTypes);
 
         // called: the arguments once, for the parameters of the one that takes the most
         SmallVector<mlir::Value, 4> operands;
@@ -9629,10 +9748,9 @@ genContext);
             return value.getType() == resultType ? ValueOrLogicalResult(value) : cast(location, resultType, value, genContext);
         };
 
-        // (a class beside a shape is told by the tag: what the union holds may be no object of a class to ask, #2707)
-        auto onlyObjects = llvm::none_of(members, [&](mlir::Type member) { return isa<mlir_ts::TupleType>(objectTypesAsTuples(member)); });
+        // (a class is asked for when what is no class is not what the union holds: that is no object to ask, #2707)
         auto holdsMember = [&](mlir::Type member) -> ValueOrLogicalResult {
-            if (auto classType = onlyObjects ? dyn_cast<mlir_ts::ClassType>(member) : mlir_ts::ClassType())
+            if (auto classType = dyn_cast<mlir_ts::ClassType>(member))
             {
                 auto object = builder.create<mlir_ts::GetValueFromUnionOp>(location, classType, unionValue);
                 auto thisPtr = builder.create<mlir_ts::CastOp>(location, getOpaqueType(), object);
@@ -9655,6 +9773,16 @@ genContext);
             if (called)
             {
                 return callOfMember(member);
+            }
+
+            if (written)
+            {
+                auto memberValue = builder.create<mlir_ts::GetValueFromUnionOp>(location, member, unionValue);
+                auto place = mlirGenPropertyAccessExpression(location, memberValue, name, false, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(place)
+                auto saved = mlirGenSaveLogicOneItem(location, V(place), written, genContext);
+                EXIT_IF_FAILED(saved)
+                return mlir::success();
             }
 
             auto memberValue = builder.create<mlir_ts::GetValueFromUnionOp>(location, member, unionValue);
@@ -9730,6 +9858,17 @@ genContext);
         if (functionType && !called && !read.failed() && read.value)
         {
             unionFunctionReads[V(read)] = {unionValue, name.str()};
+        }
+
+        // `v.n = 7` of `v: A | B`: written in the one it holds (mlirGenSaveLogicOneItem), where each is a reference
+        if (!called && !written && !read.failed() && read.value && !hasTextOrArray && !someLack
+            && llvm::all_of(members, llvm::IsaPred<mlir_ts::ClassType, mlir_ts::ObjectType, mlir_ts::InterfaceType>))
+        {
+            if (auto ifOp = V(read).getDefiningOp<mlir_ts::IfOp>())
+            {
+                ifOp->setAttr(UNION_FIELD_READ_ATTR_NAME, builder.getUnitAttr());
+                unionFieldReads[V(read)] = {unionValue, name.str()};
+            }
         }
 
         return read;

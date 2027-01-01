@@ -7680,7 +7680,8 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                     // an object literal or a tuple given to a union with `Object` (`object`), `any` or `unknown` in it
                     // (`const x: Object | string = { x: 0 }`): that member takes it (it was "'ts.Cast' op type
                     // [const_tuple] can't be stored")
-                    if (isa<mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::ObjectType>(valueType))
+                    // (and an object of a class: no class or interface of the union takes it, seen above, #2950)
+                    if (isa<mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::ObjectType, mlir_ts::ClassType>(valueType))
                     {
                         for (auto subType : types)
                         {

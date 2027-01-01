@@ -1456,7 +1456,8 @@ namespace mlirgen
                 return mlirGenAccessorIncrement(location, opCode, expressionValue, true, genContext);
             }
 
-            if (auto choice = expressionValue.getDefiningOp<mlir_ts::IfOp>(); choice && choice->hasAttr(CLASS_KEY_READ_ATTR_NAME))
+            if (auto choice = expressionValue.getDefiningOp<mlir_ts::IfOp>();
+                choice && (choice->hasAttr(CLASS_KEY_READ_ATTR_NAME) || choice->hasAttr(UNION_FIELD_READ_ATTR_NAME)))
             {
                 return mlirGenKeyChoiceIncrement(location, opCode, expression, true, genContext);
             }
@@ -1523,7 +1524,8 @@ namespace mlirgen
                 return mlirGenAccessorIncrement(location, opCode, expressionValue, false, genContext);
             }
 
-            if (auto choice = expressionValue.getDefiningOp<mlir_ts::IfOp>(); choice && choice->hasAttr(CLASS_KEY_READ_ATTR_NAME))
+            if (auto choice = expressionValue.getDefiningOp<mlir_ts::IfOp>();
+                choice && (choice->hasAttr(CLASS_KEY_READ_ATTR_NAME) || choice->hasAttr(UNION_FIELD_READ_ATTR_NAME)))
             {
                 return mlirGenKeyChoiceIncrement(location, opCode, expression, false, genContext);
             }
@@ -10095,7 +10097,8 @@ namespace mlirgen
     // n: number }>(m: M)`), or no type: `index` is the parameter's place among the declared ones. One that names another
     // type parameter (`M extends { c: (x: T) => void }`) has the type the call's other `arguments` give it (#1515).
     mlir::Type MLIRGenImpl::constraintOfGenericParameter(mlir::Value funcResult, size_t index, const GenContext &genContext,
-                                                         NodeArray<Expression> arguments, mlir::Type *plainType, bool *isMapped)
+                                                         NodeArray<Expression> arguments, mlir::Type *plainType, bool *isMapped,
+                                                         bool ofRest)
     {
         // a function, or a method of a class
         StringRef funcName;
@@ -10121,8 +10124,16 @@ namespace mlirgen
 
         auto params = info->funcOp->getParams();
         auto declarationParams = info->functionDeclaration->parameters;
+        // (one of the rest, `...xs: T[]`: an element of the parameter's type)
+        auto isOfRest = ofRest && declarationParams.size() > 0 && index + 1 >= declarationParams.size()
+            && declarationParams[declarationParams.size() - 1]->dotDotDotToken;
+        if (isOfRest)
+        {
+            index = declarationParams.size() - 1;
+        }
+
         if (params.size() < declarationParams.size() || index >= declarationParams.size()
-            || declarationParams[index]->dotDotDotToken)
+            || (!isOfRest && declarationParams[index]->dotDotDotToken))
         {
             return mlir::Type();
         }
@@ -10181,6 +10192,15 @@ namespace mlirgen
             if (genContext.postponedMessages)
             {
                 rollbackPostponedErrorMessages(genContext.postponedMessages, savedErrorMessagesCount);
+            }
+
+            if (auto restType = isOfRest ? dyn_cast_or_null<mlir_ts::ArrayType>(type) : mlir_ts::ArrayType())
+            {
+                type = restType.getElementType();
+            }
+            else if (isOfRest)
+            {
+                return mlir::Type();
             }
 
             return type && !mth.isNoneType(type) && !mth.isGenericType(type) ? type : mlir::Type();
@@ -13670,9 +13690,10 @@ namespace mlirgen
         std::string returnedBy;
         // the call the literal itself is an argument of
         Node givenTo;
-        // the argument it is in, and the properties it is reached by there (`f({ props: { c: 1 } })`, #1594)
+        // the argument it is in, and where it is there, from outside: the property `.c` of an object, or `[]`, an element of an
+        // array (`f({ props: { c: 1 } })`, #1594; `sum([{ unit: 12.5, qty: 2 }])`, #1786; `f({ rows: [{ c: 1 }] })`, #2963)
         Expression givenArgument = objectLiteral;
-        SmallVector<std::string> givenPath;
+        SmallVector<std::string> givenPlace;
 
         // (each node of a tree from a work list: a recursion overflowed the stack on a long `a + b + c ...`, #1439)
         auto visitAll = [](Node from, std::function<void(Node)> each) {
@@ -13683,79 +13704,56 @@ namespace mlirgen
         };
 
         Node parent = objectLiteral->parent;
-        while (parent && parent == SyntaxKind::PropertyAssignment
-               && parent.as<PropertyAssignment>()->initializer == givenArgument
-               && parent.as<PropertyAssignment>()->name == SyntaxKind::Identifier
-               && parent->parent && parent->parent == SyntaxKind::ObjectLiteralExpression)
+        while (true)
         {
-            givenPath.insert(givenPath.begin(), MLIRHelper::getName(parent.as<PropertyAssignment>()->name));
-            givenArgument = parent->parent.as<Expression>();
-            parent = parent->parent->parent;
-        }
-
-        // (a literal outside a call has no parent set)
-        if (!parent && sourceFile)
-        {
-            auto &properties = usesOfSourceFile().propertyOf;
-            for (auto found = properties.lookup(givenArgument.operator->()); found.first;
-                 found = properties.lookup(givenArgument.operator->()))
+            // (a literal outside a call has no parent set: what holds it is found in the file)
+            if (parent && parent == SyntaxKind::PropertyAssignment && parent.as<PropertyAssignment>()->initializer == givenArgument
+                && parent.as<PropertyAssignment>()->name == SyntaxKind::Identifier && parent->parent
+                && parent->parent == SyntaxKind::ObjectLiteralExpression)
             {
-                auto property = found.first.as<PropertyAssignment>();
-                if (property->initializer != givenArgument)
+                givenPlace.insert(givenPlace.begin(), "." + MLIRHelper::getName(parent.as<PropertyAssignment>()->name));
+                givenArgument = parent->parent.as<Expression>();
+            }
+            else if (!parent && sourceFile)
+            {
+                auto &uses = usesOfSourceFile();
+                auto property = uses.propertyOf.lookup(givenArgument.operator->());
+                auto list = uses.arrayOf.lookup(givenArgument.operator->());
+                if (property.first && property.first.as<PropertyAssignment>()->initializer == givenArgument)
+                {
+                    givenPlace.insert(givenPlace.begin(), "." + MLIRHelper::getName(property.first.as<PropertyAssignment>()->name));
+                    givenArgument = property.second.as<Expression>();
+                }
+                else if (list && llvm::is_contained(list.as<ArrayLiteralExpression>()->elements, givenArgument))
+                {
+                    givenPlace.insert(givenPlace.begin(), "[]");
+                    givenArgument = list.as<Expression>();
+                }
+                else
                 {
                     break;
                 }
-
-                givenPath.insert(givenPath.begin(), MLIRHelper::getName(property->name));
-                givenArgument = found.second.as<Expression>();
             }
-        }
-
-        if (!givenPath.empty() && !parent && sourceFile)
-        {
-            auto found = usesOfSourceFile().variableOf.lookup(givenArgument.operator->());
-            if (found && found.as<VariableDeclaration>()->initializer == givenArgument)
+            else
             {
-                parent = found;
+                break;
             }
+
+            parent = givenArgument->parent;
         }
 
-        // (an array in a literal a variable holds, `const o = { k: [3, 1, 2] }; f(o)` of an `f(i: I)`, #2802)
-        auto isField = !numberArray && !parent && sourceFile && usesOfSourceFile().fieldOf.count(givenArgument.operator->());
-        if (!givenPath.empty() && !isField && (!parent || (parent != SyntaxKind::CallExpression && parent != SyntaxKind::VariableDeclaration)))
-        {
-            return;
-        }
-
-        // ...or an element of an array literal (`const lines = [{ unit: 12.5, qty: 2 }]; sum(lines)` of `sum(l: Line[])`,
-        // #1786): what is expected of the array's elements, as many arrays down as it is in. (An element has no parent
-        // set: the array literal holding it is found in the file, and the declaration holding that one.)
-        size_t arrayDepth = 0;
-        if (!parent && givenPath.empty() && sourceFile)
+        auto isInList = llvm::is_contained(givenPlace, "[]");
+        if (!givenPlace.empty() && !parent && sourceFile)
         {
             auto &uses = usesOfSourceFile();
-            auto findHolder = [&](Expression element) -> Node {
-                auto found = uses.arrayOf.lookup(element.operator->());
-                return found && llvm::is_contained(found.as<ArrayLiteralExpression>()->elements, element) ? found : Node();
-            };
-
-            for (Node holder = findHolder(givenArgument); holder; holder = findHolder(givenArgument))
+            if (auto variable = uses.variableOf.lookup(givenArgument.operator->());
+                variable && variable.as<VariableDeclaration>()->initializer == givenArgument)
             {
-                givenArgument = holder.as<Expression>();
-                arrayDepth++;
+                parent = variable;
             }
-
-            if (arrayDepth)
+            else if (auto call = uses.argumentOf.lookup(givenArgument.operator->()))
             {
-                parent = givenArgument->parent;
-                if (!parent)
-                {
-                    auto found = uses.variableOf.lookup(givenArgument.operator->());
-                    if (found && found.as<VariableDeclaration>()->initializer == givenArgument)
-                    {
-                        parent = found;
-                    }
-                }
+                parent = call;
             }
         }
 
@@ -13773,8 +13771,8 @@ namespace mlirgen
             auto &uses = usesOfSourceFile();
             auto name = MLIRHelper::getName(field->name);
             auto isGiven = (uses.exportsNames && !hasModifier(field, SyntaxKind::PrivateKeyword)) || uses.objectsGiven.contains(name)
-                || (arrayDepth && (uses.listsGiven.contains(name) || uses.innerListsGiven.contains(name)))
-                || llvm::any_of(givenPath, [&](const std::string &part) { return uses.objectsGiven.contains(part); });
+                || (isInList && (uses.listsGiven.contains(name) || uses.innerListsGiven.contains(name)))
+                || llvm::any_of(givenPlace, [&](const std::string &part) { return uses.objectsGiven.contains(StringRef(part).drop_front()); });
             for (auto property : isGiven ? objectLiteral.as<ObjectLiteralExpression>()->properties : NodeArray<ObjectLiteralElementLike>())
             {
                 if (property == SyntaxKind::PropertyAssignment)
@@ -13803,32 +13801,39 @@ namespace mlirgen
         }
         // ...or given itself to a generic function (`test({ n: 2 })`): its type parameter's constraint says what the
         // fields are (#1516). A parameter of a known type is the literal's receiver already.
-        else if (parent && parent == SyntaxKind::CallExpression && !arrayDepth
+        else if (parent && parent == SyntaxKind::CallExpression
                  && llvm::any_of(parent.as<CallExpression>()->arguments, [&](Expression argument) { return argument == givenArgument; }))
         {
             givenTo = parent;
         }
         // ...or returned by a function declared without a result type (`function make() { return { hp: 100 }; }`): the
         // calls of it the file makes, and the untyped variables declared from them, are where it goes
-        else if (Node body = genContext.functionBody; genContext.funcOp && body && sourceFile && !arrayDepth)
+        else if (Node body = genContext.functionBody; genContext.funcOp && body && sourceFile)
         {
-            // (`() => ({ n: 2 })`: the body is the literal)
-            Node bodyValue = body;
-            while (bodyValue == SyntaxKind::ParenthesizedExpression)
+            // (what a function returns is asked of each literal in it: found once)
+            auto [found, isNew] = usesOfSourceFile().returnedIn.try_emplace(body.operator->());
+            auto &returned = found->second;
+            if (isNew)
             {
-                bodyValue = bodyValue.as<ParenthesizedExpression>()->expression;
+                auto add = [&](Expression yielded) {
+                    returned.insert(yielded.operator->());
+                    return false;
+                };
+                // (`() => ({ n: 2 })`: the body is the literal)
+                if (body != SyntaxKind::Block)
+                {
+                    yieldsExpression(body.as<Expression>(), add);
+                }
+
+                visitAll(body, [&](Node node) {
+                    if (node == SyntaxKind::ReturnStatement && node.as<ReturnStatement>()->expression)
+                    {
+                        yieldsExpression(node.as<ReturnStatement>()->expression, add);
+                    }
+                });
             }
 
-            auto isGiven = [&](Expression yielded) { return yielded == objectLiteral; };
-            auto returned = bodyValue != SyntaxKind::Block && yieldsExpression(bodyValue.as<Expression>(), isGiven);
-            visitAll(genContext.functionBody, [&](Node node) {
-                if (node == SyntaxKind::ReturnStatement && node.as<ReturnStatement>()->expression
-                    && yieldsExpression(node.as<ReturnStatement>()->expression, isGiven))
-                {
-                    returned = true;
-                }
-            });
-            if (!returned)
+            if (!returned.contains(givenArgument.operator->()))
             {
                 return;
             }
@@ -13946,15 +13951,22 @@ namespace mlirgen
         std::function<void(mlir::Type)> expectsShape;
         // (a literal in an array literal: the element type of the array type expected, #1786)
         auto expects = [&](mlir::Type type) {
-            for (size_t depth = 0; !givenTo && depth < givenPath.size() && type; depth++)
+            for (auto &step : givenPlace)
             {
-                type = memberExpected(type, givenPath[depth]);
-            }
+                if (!type)
+                {
+                    break;
+                }
 
-            for (size_t depth = 0; depth < arrayDepth && type; depth++)
-            {
-                auto arrayType = dyn_cast<mlir_ts::ArrayType>(mth.stripOptionalType(type));
-                type = arrayType ? arrayType.getElementType() : mlir::Type();
+                if (step == "[]")
+                {
+                    auto arrayType = dyn_cast<mlir_ts::ArrayType>(mth.stripOptionalType(type));
+                    type = arrayType ? arrayType.getElementType() : mlir::Type();
+                }
+                else
+                {
+                    type = memberExpected(type, StringRef(step).drop_front());
+                }
             }
 
             expectsShape(type);
@@ -14153,15 +14165,15 @@ namespace mlirgen
         // the variable given, or in a literal that is: `const h: Holder = { items: xs }`, `rows.push([xs])`
         // the array itself, `f(o.k)` of a `const o = { k: [3, 1, 2] }`
         auto isTheMember = [&](Node node) {
-            if (!numberArray || givenPath.empty() || givenTo)
+            if (!numberArray || givenPlace.empty() || isInList || givenTo)
             {
                 return false;
             }
 
-            for (auto name = givenPath.rbegin(); name != givenPath.rend(); ++name)
+            for (auto name = givenPlace.rbegin(); name != givenPlace.rend(); ++name)
             {
                 if (!node || node != SyntaxKind::PropertyAccessExpression
-                    || MLIRHelper::getName(node.as<PropertyAccessExpression>()->name) != *name)
+                    || MLIRHelper::getName(node.as<PropertyAccessExpression>()->name) != StringRef(*name).drop_front())
                 {
                     return false;
                 }
@@ -14252,23 +14264,17 @@ namespace mlirgen
             return given == SyntaxKind::ObjectLiteralExpression || given == SyntaxKind::ArrayLiteralExpression;
         };
 
-        // a generic function's parameter typed by a type parameter: what its constraint says
-        auto expectsConstraint = [&](Expression callee, size_t index) {
+        // a generic function's parameter typed by a type parameter, or of a type with one in it (`xs: T[]`, #2963): what its
+        // constraint says
+        auto constraintAt = [&](Expression callee, size_t index) {
             mlir::Type constraintType;
-            evaluate(callee, [&](mlir::Value value) { constraintType = constraintOfGenericParameter(value, index, evalGenContext); },
+            evaluate(callee, [&](mlir::Value value) {
+                         constraintType = constraintOfGenericParameter(value, index, evalGenContext, undefined, nullptr, nullptr,
+                                                                        /*ofRest*/ true);
+                     },
                      evalGenContext);
             // (none: a type parameter with no constraint, or not a generic function)
-            for (auto &name : givenPath)
-            {
-                constraintType = constraintType ? mth.stripOptionalType(constraintType) : constraintType;
-                constraintType = constraintType && isa<mlir_ts::InterfaceType, mlir_ts::ObjectType, mlir_ts::TupleType, mlir_ts::ClassType>(constraintType)
-                    ? mth.getFieldTypeByFieldName(constraintType, MLIRHelper::TupleFieldName(name, builder.getContext())) : mlir::Type();
-            }
-
-            if (constraintType)
-            {
-                expects(constraintType);
-            }
+            return constraintType;
         };
 
         if (givenTo)
@@ -14278,7 +14284,7 @@ namespace mlirgen
             {
                 if (argument == givenArgument)
                 {
-                    expectsConstraint(call->expression, index);
+                    expects(constraintAt(call->expression, index));
                 }
             }
 
@@ -14287,14 +14293,9 @@ namespace mlirgen
 
         // where in the variable the literal is
         std::string literalPlace;
-        for (auto &name : givenPath)
+        for (auto &step : givenPlace)
         {
-            literalPlace += "." + name;
-        }
-
-        for (size_t depth = 0; depth < arrayDepth; depth++)
-        {
-            literalPlace += "[]";
+            literalPlace += step;
         }
 
         // the variable is given, at the place, a value with a `number` at the paths: the literal has it there too
@@ -14495,11 +14496,18 @@ namespace mlirgen
                         auto params = mth.getParamsFromFuncRef(calleeType);
                         // (a method's own `this` comes first)
                         auto at = index + (isa<mlir_ts::BoundFunctionType>(calleeType) ? 1 : 0);
-                        if (at < params.size())
+                        // (one of the rest, `f(...us: Unit[])`: an element of it)
+                        if (mth.getVarArgFromFuncRef(calleeType) && at + 1 >= params.size() && !params.empty())
+                        {
+                            auto restType = dyn_cast<mlir_ts::ArrayType>(mth.stripOptionalType(params.back()));
+                            auto isGeneric = mth.isGenericType(params.back());
+                            expectsOf(argument, isGeneric ? constraintAt(callee, index) : restType ? restType.getElementType() : mlir::Type());
+                        }
+                        else if (at < params.size())
                         {
                             if (isa<mlir_ts::NamedGenericType>(mth.stripOptionalType(params[at])))
                             {
-                                expectsConstraint(callee, index);
+                                expectsOf(argument, constraintAt(callee, index));
                             }
                             // (`set(xs, 1.5)` of `set<T>(a: T[], v: T)`: T is what the other argument is)
                             else if (auto listType = dyn_cast<mlir_ts::ArrayType>(mth.stripOptionalType(params[at]));
@@ -14514,6 +14522,10 @@ namespace mlirgen
                                         expectsOf(argument, getArrayType(getNumberType()));
                                     }
                                 }
+                            }
+                            else if (mth.isGenericType(params[at]))
+                            {
+                                expectsOf(argument, constraintAt(callee, index));
                             }
                             else
                             {
@@ -16176,6 +16188,11 @@ namespace mlirgen
             case SyntaxKind::CallExpression:
                 uses.uses.push_back(node);
                 uses.calls.push_back(node);
+                for (auto argument : node.as<CallExpression>()->arguments)
+                {
+                    uses.argumentOf.try_emplace(argument.operator->(), node);
+                }
+
                 // (`xs.push(v)`, `xs.fill(v)`)
                 if (Node callee = node.as<CallExpression>()->expression; callee == SyntaxKind::PropertyAccessExpression)
                 {

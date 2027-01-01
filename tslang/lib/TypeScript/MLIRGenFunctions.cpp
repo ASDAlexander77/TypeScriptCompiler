@@ -478,6 +478,7 @@ namespace mlirgen
             {
                 GenContext defaultGenContext(genContext);
                 defaultGenContext.evaluatingParameterDefault = true;
+                setReceiverOfFunctionType(defaultGenContext, type);
                 auto evalType = evaluate(initializer, defaultGenContext);
                 // a default of no value (`x: number = (() => { throw e; })()`, a call of a function returning nothing)
                 // with its type written: the parameter may still be left out (it was "Expected 1 arguments", #1911)
@@ -2210,6 +2211,22 @@ namespace mlirgen
             {
                 genContextWithPassResult.dryRunReturnType = functionLikeDeclarationBaseAST->type;
                 genContextWithPassResult.dryRunReturnTypeOf = dummyFuncOp.getOperation();
+            }
+            // `const p: (a: number) => { r: (b: number) => number } = a => ({ r: b => a + b })`: the literal is made by the type
+            // `p` says it returns. Found without it, its functions were methods reading what they captured of the literal, and
+            // where it was made, closures (#2949)
+            else if (!functionLikeDeclarationBaseAST->type && !functionLikeDeclarationBaseAST->asteriskToken
+                     && (functionLikeDeclarationBaseAST == SyntaxKind::ArrowFunction
+                         || functionLikeDeclarationBaseAST == SyntaxKind::FunctionExpression))
+            {
+                auto given = genContext.receiverFuncType ? mth.stripOptionalType(genContext.receiverFuncType) : mlir::Type();
+                auto givenResult = given && mth.isAnyFunctionType(given) ? mth.getReturnTypeFromFuncRef(given) : mlir::Type();
+                if (givenResult && !mth.isNoneType(givenResult) && !isa<mlir_ts::VoidType>(givenResult) && !mth.isGenericType(givenResult)
+                    && !holdsCapturesOfLiteral(givenResult))
+                {
+                    genContextWithPassResult.dryRunReceiverResult = givenResult;
+                    genContextWithPassResult.dryRunReturnTypeOf = dummyFuncOp.getOperation();
+                }
             }
 
             genContextWithPassResult.thisType = genContext.thisType;
