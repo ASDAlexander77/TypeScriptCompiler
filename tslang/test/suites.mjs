@@ -112,7 +112,7 @@ export const loadSkips = (file, isTarget) =>
     if (!fs.existsSync(file)) return skips;
     for (const line of fs.readFileSync(file, "utf8").split(/\r?\n/))
     {
-        const m = /^\s*([^#\s]+)(?:\s+([\w,-]+))?\s*(?:#\s*(.*))?$/.exec(line);
+        const m = /^\s*([^#\s]+)(?:\s+([\w,@-]+))?\s*(?:#\s*(.*))?$/.exec(line);
         if (!m) continue;
         const only = m[2] ? m[2].split(",") : [];
         // a file may be listed more than once, for legs of different reasons (each line's targets and models are
@@ -128,11 +128,11 @@ export const loadSkips = (file, isTarget) =>
     return skips;
 };
 
-// leg: { target, mm, ... }
+// leg: { target, mm, ... }. A target may name the system the tests run on: `emscripten-pthread@win32`
 export const skipReason = (skips, suite, file, source, leg) =>
 {
     const skip = (skips.get(file) ?? []).find((s) =>
-        (!s.targets.length || s.targets.includes(leg.target)) && (!s.models.length || s.models.includes(leg.mm)));
+        (!s.targets.length || s.targets.includes(leg.target) || s.targets.includes(`${leg.target}@${process.platform}`)) && (!s.models.length || s.models.includes(leg.mm)));
     if (skip)
     {
         return skip.reason;
