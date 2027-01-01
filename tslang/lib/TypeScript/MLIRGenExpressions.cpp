@@ -18893,7 +18893,10 @@ namespace mlirgen
         // (while the call is made only: it may be made again, for another type)
         auto function = callback.as<FunctionLikeDeclarationBase>();
         function->type = nf.createTypeReferenceNode(nf.createIdentifier(convertUTF8toWide(name)).as<Node>()).as<TypeNode>();
+        // (its names are from its place: another than the one it was made for where what it gives was not asked)
+        function->pos = function->pos + 1;
         auto result = mlirGen(callExpression.as<Expression>(), typedGenContext);
+        function->pos = function->pos - 1;
         function->type = undefined;
         return result;
     }

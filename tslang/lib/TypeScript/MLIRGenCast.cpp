@@ -5446,6 +5446,41 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             return !name.empty() && !isDigit(name.front()) && llvm::all_of(name, [](char c) { return isAlnum(c) || c == '_' || c == '$'; });
         };
 
+        // (a string is no number, nor is an `any` known to be one: what TypeScript refuses stays the error it was)
+        std::function<bool(mlir::Type, mlir::Type)> isGiven = [&](mlir::Type from, mlir::Type to) {
+            if (from == to || !from || !to || isa<mlir_ts::AnyType, mlir_ts::UnknownType>(to))
+            {
+                return true;
+            }
+
+            if (isa<mlir_ts::AnyType, mlir_ts::UnknownType>(from) || (isa<mlir_ts::OptionalType>(from) && !isa<mlir_ts::OptionalType>(to)))
+            {
+                return false;
+            }
+
+            auto fromValue = mth.stripLiteralType(mth.stripOptionalType(from));
+            auto toValue = mth.stripLiteralType(mth.stripOptionalType(to));
+            if (mth.isAnyFunctionType(fromValue) != mth.isAnyFunctionType(toValue))
+            {
+                return isa<mlir_ts::UnionType>(toValue);
+            }
+
+            if (mth.isAnyFunctionType(toValue))
+            {
+                auto fromInputs = mth.getParamsFromFuncRef(fromValue);
+                auto toInputs = mth.getParamsFromFuncRef(toValue);
+                return fromInputs.size() == toInputs.size()
+                    && llvm::all_of(llvm::zip(fromInputs, toInputs), [&](auto pair) { return isGiven(std::get<1>(pair), std::get<0>(pair)); })
+                    && isGiven(mth.getReturnTypeFromFuncRef(fromValue), mth.getReturnTypeFromFuncRef(toValue));
+            }
+
+            if (mth.isNumericType(toValue))
+            {
+                return mth.isNumericType(fromValue);
+            }
+
+            return !isa<mlir_ts::StringType, mlir_ts::BooleanType, mlir_ts::BigIntType>(toValue) || fromValue == toValue;
+        };
         std::function<bool(const InterfaceInfo::TypePtr &)> add = [&](const InterfaceInfo::TypePtr &info) {
             for (auto &extent : info->extends)
             {
@@ -5461,7 +5496,10 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 auto *srcMethod = srcInterfaceInfo->findMethod(method.name, srcOffset);
                 if (!srcMethod || method.isConditional || srcMethod->isConditional || method.genericSignature || !isIdentifier(method.name)
                     || method.funcType.isVarArg() || srcMethod->funcType.isVarArg()
-                    || srcMethod->funcType.getNumInputs() > method.funcType.getNumInputs())
+                    || srcMethod->funcType.getNumInputs() > method.funcType.getNumInputs()
+                    || (srcMethod->funcType.getNumResults() > 0 && method.funcType.getNumResults() > 0
+                        && !isa<mlir_ts::VoidType>(method.funcType.getResult(0))
+                        && !isGiven(srcMethod->funcType.getResult(0), method.funcType.getResult(0))))
                 {
                     return false;
                 }
@@ -5490,7 +5528,8 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             {
                 auto fieldName = dyn_cast<mlir::StringAttr>(field.id);
                 auto *srcField = srcInterfaceInfo->findField(field.id);
-                if (!fieldName || !srcField || field.isConditional || srcField->isConditional || !isIdentifier(fieldName.getValue()))
+                if (!fieldName || !srcField || field.isConditional || srcField->isConditional || !isIdentifier(fieldName.getValue())
+                    || !isGiven(srcField->type, field.type))
                 {
                     return false;
                 }

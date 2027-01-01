@@ -262,13 +262,22 @@ namespace mlirgen
             return;
         }
 
+        // (`interface Error { code?: number }` of a file that is no module adds to the one of the language)
+        auto isModule = llvm::any_of(module->statements, [](auto statement) {
+            return statement == SyntaxKind::ImportDeclaration || statement == SyntaxKind::ExportDeclaration
+                || statement == SyntaxKind::ExportAssignment || hasModifier(statement, SyntaxKind::ExportKeyword);
+        });
+        static const llvm::StringSet<> ofLanguage{"Array", "ArrayBuffer", "Boolean", "DataView", "Date", "Error", "EvalError", "Function",
+            "Generator", "Iterable", "Iterator", "Map", "Number", "Object", "Promise", "RangeError", "ReadonlyArray", "ReferenceError",
+            "RegExp", "Set", "String", "Symbol", "SyntaxError", "TypeError", "URIError", "WeakMap", "WeakRef", "WeakSet", "AggregateError"};
+
         llvm::StringSet<> names;
         for (auto statement : module->statements)
         {
             if (statement == SyntaxKind::InterfaceDeclaration && !hasModifier(statement, SyntaxKind::DeclareKeyword))
             {
                 auto name = MLIRHelper::getName(statement.as<InterfaceDeclaration>()->name);
-                if (defaultLibClassNames.contains(name))
+                if (defaultLibClassNames.contains(name) && (isModule || !ofLanguage.contains(name)))
                 {
                     names.insert(name);
                 }
@@ -947,6 +956,11 @@ namespace mlirgen
             return text;
         };
 
+        // (the library's classes are not there without it)
+        auto throwMissing = [&](const std::string &methodName) {
+            auto message = "\"" + methodName + " is not a function\"";
+            return compileOptions.noDefaultLib ? "throw " + message + ";" : "throw new TypeError(" + message + ");";
+        };
         NodeFactory nf(NodeFactoryFlags::None);
         for (auto &declared : classes)
         {
@@ -986,7 +1000,7 @@ namespace mlirgen
                 }
 
                 auto body = functionFrom("function f() {\n" + *calls
-                                             + (isAbstract ? "throw new TypeError(\"" + methodName + " is not a function\");" : "") + "}", method)
+                                             + (isAbstract ? throwMissing(methodName) : std::string()) + "}", method)
                                 ->body.template as<ts::Block>();
                 if (!isAbstract)
                 {
@@ -1048,6 +1062,10 @@ namespace mlirgen
             }
         }
 
+        llvm::StringMap<TypeAliasDeclaration> aliases;
+        FilterVisitorAST<TypeAliasDeclaration> aliasesVisitor(SyntaxKind::TypeAliasDeclaration,
+                                                              [&](auto node) { aliases[MLIRHelper::getName(node->name)] = node; });
+        aliasesVisitor.visit(sourceFile);
         for (auto declared : interfaces)
         {
             auto interfaceName = MLIRHelper::getName(declared->name);
@@ -1073,17 +1091,55 @@ namespace mlirgen
                 // (one whose type parameters are whole types only, `get<T>(key: string, initial: T): T`, has a slot, its types
                 // erased to `any`, which an object literal fills too)
                 auto method = member.as<MethodSignature>();
+                // (through an alias too: `type Same<L> = L`, and a member of a type, `Targets<A>[F]`, whose T no call says)
                 auto isPartOfType = false;
-                auto checkPlace = [&](TypeNode type) {
-                    FilterVisitorAST<Identifier> names(SyntaxKind::Identifier, [&](auto identifier) {
-                        isPartOfType = isPartOfType || llvm::any_of(method->typeParameters, [&](auto typeParameter) {
-                            return MLIRHelper::getName(typeParameter->name) == MLIRHelper::getName(identifier); });
-                    });
-                    if (type && !(type == SyntaxKind::TypeReference && type.template as<TypeReferenceNode>()->typeArguments.size() == 0))
-                    {
-                        names.visit(type);
-                    }
+                auto mentions = [](Node type, const llvm::StringSet<> &names) {
+                    auto found = false;
+                    FilterVisitorAST<Identifier> visitor(SyntaxKind::Identifier,
+                                                         [&](auto identifier) { found = found || names.contains(MLIRHelper::getName(identifier)); });
+                    visitor.visit(type);
+                    return found;
                 };
+                std::function<bool(TypeNode, const llvm::StringSet<> &, unsigned)> isPart = [&](TypeNode type, const llvm::StringSet<> &names, unsigned depth) {
+                    if (!type || type == SyntaxKind::IndexedAccessType
+                        || (type == SyntaxKind::TypeReference && type.template as<TypeReferenceNode>()->typeArguments.size() == 0))
+                    {
+                        return false;
+                    }
+
+                    if (type == SyntaxKind::TypeReference && type.template as<TypeReferenceNode>()->typeName == SyntaxKind::Identifier && depth < 10)
+                    {
+                        auto reference = type.template as<TypeReferenceNode>();
+                        auto alias = aliases.find(MLIRHelper::getName(reference->typeName.template as<Identifier>()));
+                        if (alias != aliases.end())
+                        {
+                            llvm::StringSet<> inAlias;
+                            for (auto [parameter, argument] : llvm::zip(alias->getValue()->typeParameters, reference->typeArguments))
+                            {
+                                if (isPart(argument, names, depth + 1))
+                                {
+                                    return true;
+                                }
+
+                                if (mentions(argument, names))
+                                {
+                                    inAlias.insert(MLIRHelper::getName(parameter->name));
+                                }
+                            }
+
+                            return !inAlias.empty() && isPart(alias->getValue()->type, inAlias, depth + 1);
+                        }
+                    }
+
+                    return mentions(type, names);
+                };
+                llvm::StringSet<> ofMethod;
+                for (auto typeParameter : method->typeParameters)
+                {
+                    ofMethod.insert(MLIRHelper::getName(typeParameter->name));
+                }
+
+                auto checkPlace = [&](TypeNode type) { isPartOfType = isPartOfType || isPart(type, ofMethod, 0); };
                 checkPlace(method->type);
                 for (auto parameter : method->parameters)
                 {
@@ -1111,7 +1167,7 @@ namespace mlirgen
                 auto functionName = interfaceName + "__" + methodName;
                 auto function = functionFrom("function " + functionName + "(self__: " + interfaceName
                                                  + (typeParameters.empty() ? "" : "<" + llvm::join(typeParameters, ", ") + ">") + ") {\n"
-                                                 + *calls + "throw new TypeError(\"" + methodName + " is not a function\");}", method);
+                                                 + *calls + throwMissing(methodName) + "}", method);
                 for (auto parameter : method->parameters)
                 {
                     function->parameters.push_back(parameter);

@@ -2088,9 +2088,20 @@ namespace mlirgen
                     return false;
                 }
 
+                // (one that says its type, `(a: any, k) => a[k]`, does not wait to be told)
+                auto callbackInfo = genericFunctionOf(genericTypeGenContext.callOperands[paramIndex]);
+                auto saysType = [&](size_t index) {
+                    return callbackInfo && callbackInfo->functionDeclaration && index < callbackInfo->functionDeclaration->parameters.size()
+                        && callbackInfo->functionDeclaration->parameters[index]->type;
+                };
                 llvm::StringSet<> unknown;
-                for (auto input : mth.getParamsFromFuncRef(paramType))
+                for (auto [index, input] : llvm::enumerate(mth.getParamsFromFuncRef(paramType)))
                 {
+                    if (saysType(index))
+                    {
+                        continue;
+                    }
+
                     mth.forEachTypes(input, [&](mlir::Type type) {
                         if (auto namedGeneric = dyn_cast_or_null<mlir_ts::NamedGenericType>(type);
                             namedGeneric && !genericTypeGenContext.typeParamsWithArgs.count(namedGeneric.getName().getValue()))

@@ -712,7 +712,7 @@ In the text, `…` stands for the parts of the message made at compile time (nam
 | 20704 | error | 'export =' is not supported…'export default <expression>' is not supported here: only at a file's top level | MLIRGenStatements.cpp |
 | 20705 | error | this kind of statement is not supported | MLIRGenStatements.cpp |
 | 20706 | error | 'with' over a value of type '…' is not supported: which names in it are its properties is known from its type only; give it a class, an interface or an object type | MLIRGenStatements.cpp |
-| 20707 | error | a value returned by a generator typed Generator<T, TReturn> with a TReturn other than T is not supported: next() gives `{ value: T }` - return it as a T, or yield it | MLIRGenStatements.cpp |
+| 20707 | error | next() of a generator typed Generator<T, TReturn> that returns a value of a TReturn other than T: next() gives `{ value: T }`, which has no place for it - return it as a T, or yield it | MLIRGenExpressions.cpp |
 | 20708 | error | No return value | MLIRGenStatements.cpp |
 | 20709 | error | the type of the value 'for...in' walks is not known | MLIRGenStatements.cpp |
 | 20710 | error | 'for...in' of a value of type '…' is not supported under -mm=own: the keys are those of the object it holds, known at run time only | MLIRGenStatements.cpp |
