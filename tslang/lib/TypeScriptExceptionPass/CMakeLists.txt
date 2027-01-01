@@ -11,6 +11,7 @@ add_llvm_library(TypeScriptExceptionPass
   ItaniumEndCatchPass.cpp
   CxxThrowCallingConvPass.cpp
   WasmExceptionPass.cpp
+  WasmCallSignaturePass.cpp
 
   ADDITIONAL_HEADER_DIRS
 

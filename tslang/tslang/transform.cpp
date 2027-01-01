@@ -16,6 +16,7 @@
 #include "TypeScript/Pass/ItaniumEndCatchPass.h"
 #include "TypeScript/Pass/Win32ExceptionPass.h"
 #include "TypeScript/Pass/WasmExceptionPass.h"
+#include "TypeScript/Pass/WasmCallSignaturePass.h"
 #include "TypeScript/Pass/CxxThrowCallingConvPass.h"
 #endif
 #include "TypeScript/Pass/ExportFixPass.h"
@@ -2260,6 +2261,13 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
             mpm.addPass(pb.buildO0DefaultPipeline(*ol));
         else
             mpm.addPass(pb.buildPerModuleDefaultPipeline(*ol));
+
+        if (compileOptions.isWasm)
+        {
+            // what inlining made a direct call of a function of other parameters (#3046)
+            mpm.addPass(ts::WasmCallSignaturePass());
+        }
+
         // `f === g` of functions given as another function type, over every file and library of the program (#2723).
         // An executable's files are linked together, and know of one another without the runtime.
         // (a wasm program loads no library)
