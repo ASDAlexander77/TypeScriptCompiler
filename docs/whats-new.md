@@ -1,5 +1,7 @@
 # What's new
 
+- A tuple is taken where a `readonly T[]` is asked for, as an array of its elements: a parameter, a field, a result, a list of them. For a `T[]` it stays an error,
+  which now says why and what to write, `[...t]` (#2975).
 - `v.length` of `v: string | number[]` is the length of what `v` holds, and so are `v[i]` and `for (const x of v)`. The length was a wrong number, or the
   compiler crashed (#2957).
 - A field of `v: A | B` can be assigned, `v.n = 7`, `v.n++`; and one that holds a function can be called, which crashed the compiler (#2957).

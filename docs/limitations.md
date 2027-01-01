@@ -61,6 +61,9 @@ Write the type and all of them give Node's result: `let s: number = 0`, `{ n: nu
   what is pushed there is lost: write `items: number[] = [3, 1]`.
 - **A tuple is a value, not a reference.** `const q = p; q[0] = 9` does not change `p`. A write that would be lost
   like that is compile error 20895; copy with `[...p]` if you want a copy.
+  Given for a `readonly T[]` a tuple is copied to an array of its elements. For a `T[]` it is an error: what is written
+  to the array would be lost. Write `[...p]`. A field that is `readonly T[]` in one class of the file and `T[]` in another
+  of the same name needs it too.
 
 ## Strings
 
