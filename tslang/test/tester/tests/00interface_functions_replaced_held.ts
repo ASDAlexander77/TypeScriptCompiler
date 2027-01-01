@@ -27,6 +27,9 @@ check("ie7", "8|function|");
 interface I_ie8 { f: () => string } class A_ie8 { f: () => string = () => "a"; } class B_ie8 { f: () => string = () => "b"; } const xs_ie8: I_ie8[] = [new A_ie8(), new B_ie8()]; const t_ie8 = xs_ie8[0].f; xs_ie8[0].f = xs_ie8[1].f; xs_ie8[1].f = t_ie8; note(xs_ie8[0].f(), xs_ie8[1].f());
 check("ie8", "b a|");
 
+interface I_ie9 { f: () => string } class A_ie9 { f: () => string = () => "a"; } class B_ie9 { f: () => string = () => "b"; } function swap_ie9(x: I_ie9, y: I_ie9) { [x.f, y.f] = [y.f, x.f]; } const a_ie9 = new A_ie9(); const b_ie9 = new B_ie9(); swap_ie9(a_ie9, b_ie9); note(a_ie9.f(), b_ie9.f());
+check("ie9", "b a|");
+
 interface I_ie10 { f: (a: string) => string } function mk_ie10(p: string): I_ie10 { return { f: a => p + a }; } const i_ie10 = mk_ie10("x" + 1); const keep_ie10 = i_ie10.f; i_ie10.f = a => "new" + a; note(keep_ie10("q"), i_ie10.f("q"));
 check("ie10", "x1q newq|");
 
@@ -123,7 +126,7 @@ check("ig3", "first|second|");
 interface H_ig5 { on?: () => void } const h_ig5: H_ig5 = {}; h_ig5.on = undefined; note(h_ig5.on === undefined); h_ig5.on = () => { note("x"); }; h_ig5.on();
 check("ig5", "true|x|");
 
-interface H_ig7 { on?: (s: string) => string } class K_ig7 { p = "k_ig7"; m(s: string) { return this.p + s; } } const k_ig7 = new K_ig7(); const h_ig7: H_ig7 = { on: s => k_ig7.m(s) }; const old_ig7 = h_ig7.on; h_ig7.on = s => old_ig7!(s) + "+"; k_ig7.p = "z"; note(h_ig7.on("1")); const { on } = h_ig7; h_ig7.on = undefined; note(on!("2"), h_ig7.on === undefined, h_ig7.on?.("3") === undefined);
+interface H_ig7 { on?: (s: string) => string } class K_ig7 { p = "k"; m(s: string) { return this.p + s; } } const k_ig7 = new K_ig7(); const h_ig7: H_ig7 = { on: s => k_ig7.m(s) }; const old_ig7 = h_ig7.on; h_ig7.on = s => old_ig7!(s) + "+"; k_ig7.p = "z"; note(h_ig7.on("1")); const { on } = h_ig7; h_ig7.on = undefined; note(on!("2"), h_ig7.on === undefined, h_ig7.on?.("3") === undefined);
 check("ig7", "z1+|z2+ true true|");
 
 interface H_ig8 { a?: () => number; b: () => number } class C_ig8 implements H_ig8 { a?: () => number; b: () => number = () => 1; } function all_ig8(hs: H_ig8[]) { let t = 0; for (const h of hs) { t += h.b(); if (h.a) t += h.a(); h.a = () => 10; h.b = () => 100; } for (const h of hs) { t += h.b() + h.a!(); } return t; } note(all_ig8([new C_ig8(), { b: () => 2 }, { a: () => 3, b: () => 4 }]));

@@ -2205,9 +2205,8 @@ inline bool holdsNoBlock(mlir::Value value)
             return true;
         }
 
-        // a function made a hybrid one (`f(double)`, `f((x) => x * 2)`): its `this` is null
-        if (auto castOp = mlir::dyn_cast<mlir_ts::CastOp>(def);
-            castOp && castOp.getIn().getDefiningOp<mlir_ts::SymbolRefOp>() && mlir::isa<mlir_ts::FunctionType>(castOp.getIn().getType()))
+        // a function made a hybrid one (`f(double)`, `f((x) => x * 2)`): its `this` is null. Whichever function it is, `cur = c ? inc : neg` (#2955)
+        if (auto castOp = mlir::dyn_cast<mlir_ts::CastOp>(def); castOp && mlir::isa<mlir_ts::FunctionType>(castOp.getIn().getType()))
         {
             return true;
         }

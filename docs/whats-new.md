@@ -19,6 +19,13 @@
   for ever (#2965).
 - An object literal with arrows that capture, given where another literal gave the type, `let p = a => ({ r: b => a + b }); p = a => ({ r: b => a * b * k })`, keeps its
   own captures. Under `-mm=rc` and `-mm=own` they were read or freed as the other one's (#2964).
+- Text is taken apart by its characters wherever it is: `for (const c of v)` and `[...v]` of a `string | string[]` or a `string | null`, `const [a, b] = "éx"`,
+  `[a, b] = "éx"`, a parameter `([a, b]: string)`. A character outside ASCII came out as its bytes (#2966).
+- `for...of` over a string or a union goes over what it began with when its body assigns the variable, `for (const c of s) s = rest`, as over an array (#2967).
+- The static fields of a generic class are made where the class is written, after the variables before it, and its static blocks run once, not for each type it is
+  used with (#2968). Under `-mm=own` a static arrow function of one used with two types did not compile (#2961).
+- `-mm=own`: `cur = c ? inc : neg` of plain functions compiles in a file that exports, too (#2955).
+- `const h = c ? nope : g` with an unknown name is an error, not a crash of the compiler (#2969).
 - `-mm=own`: a function can return an object literal with arrows that capture, as a declared type: `(a): O => ({ r: b => a + b })` (#2959).
 - `"b" in v` narrows `v` wherever it is written: after `!`, in `||` and `&&`, for a union of classes, and for a field or an element, `"b" in h.v`. So does a type
   predicate, `if (!isB(v))`. Each was "Interface member 'b' can't be found" (#2930).

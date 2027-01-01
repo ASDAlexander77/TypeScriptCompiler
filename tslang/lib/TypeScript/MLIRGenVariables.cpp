@@ -1340,6 +1340,20 @@ namespace mlirgen
             type = typeRef;
         }
 
+        // `const [a, b] = "éx"`: its characters (#2966)
+        {
+            auto takesRest = llvm::any_of(arrayBindingPattern->elements, [](auto element) {
+                return element == SyntaxKind::BindingElement && !!element.template as<BindingElement>()->dotDotDotToken; });
+            auto characters = textAsCharacters(location, init, takesRest ? -1 : (int)arrayBindingPattern->elements.size(), genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(characters)
+            if (V(characters) != init)
+            {
+                init = V(characters);
+                typeRef = init.getType();
+                type = typeRef;
+            }
+        }
+
         mlir::Value arrayLikeLengthValue;
         mlir::Type arrayLikeElementType;
         auto isIterator = false;

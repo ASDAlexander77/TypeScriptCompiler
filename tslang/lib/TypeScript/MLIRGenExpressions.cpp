@@ -2010,13 +2010,20 @@ namespace mlirgen
         {
             // to support partial result
             auto partialResult = resultTrue ? resultTrue : resultFalse;
-            if (partialResult)
-            {
-                ifOp.getResult(0).setType(partialResult.getType());
-            }
-            else
+            if (!partialResult)
             {
                 return mlir::failure();
+            }
+
+            // (each branch gives a value, the one not known too: what reads the choice's branches found an empty one, and
+            // `const h = c ? nope : g` of an unknown name crashed the compiler, #2969)
+            auto partialType = partialResult.getType();
+            ifOp.getResult(0).setType(partialType);
+            for (auto [region, branchResult] : {std::make_pair(&ifOp.getThenRegion(), resultTrue), std::make_pair(&ifOp.getElseRegion(), resultFalse)})
+            {
+                builder.setInsertionPointToEnd(&region->back());
+                builder.create<mlir_ts::ResultOp>(
+                    location, mlir::ValueRange{branchResult ? branchResult : V(builder.create<mlir_ts::UndefOp>(location, partialType))});
             }
         }
 

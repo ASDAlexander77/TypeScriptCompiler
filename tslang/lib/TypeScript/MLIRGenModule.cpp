@@ -3767,6 +3767,39 @@ namespace mlirgen
         }
     }
 
+    static constexpr const char *GENERIC_CLASS_PLACE_ATTR_NAME = "generic_class_place";
+
+    void MLIRGenImpl::markGenericClassPlace(Statement statement)
+    {
+        auto place = builder.create<mlir_ts::UndefOp>(loc(statement), getUndefinedType());
+        place->setAttr(GENERIC_CLASS_PLACE_ATTR_NAME, builder.getI64IntegerAttr(genericClassPlaces.size()));
+        genericClassPlaces.push_back(statement);
+    }
+
+    void MLIRGenImpl::runGenericStaticConstructors()
+    {
+        if (genericClassPlaces.empty())
+        {
+            return;
+        }
+
+        SmallVector<mlir_ts::UndefOp> places;
+        theModule.walk([&](mlir_ts::UndefOp place) {
+            if (place->hasAttr(GENERIC_CLASS_PLACE_ATTR_NAME))
+            {
+                places.push_back(place);
+            }
+        });
+
+        mlir::OpBuilder::InsertionGuard insertGuard(builder);
+        for (auto place : places)
+        {
+            builder.setInsertionPoint(place);
+            runStaticConstructorsHere(genericClassPlaces[place->getAttrOfType<mlir::IntegerAttr>(GENERIC_CLASS_PLACE_ATTR_NAME).getInt()]);
+            place.erase();
+        }
+    }
+
     // The statements of the file's own code, or of a namespace in it, in the order of the source: the variables are made where
     // they are written, and what a namespace runs is run where it is
     mlir::LogicalResult MLIRGenImpl::generateStatementsInOrder(NodeArray<Statement> statements, const GenContext &rootGenContext, bool ofNamespace)
@@ -3784,6 +3817,11 @@ namespace mlirgen
             // (a namespace that is not run here reads nothing of the file's, runsInFileOrder: no class is made for it before)
             if (statement == SyntaxKind::ClassDeclaration && anyCodeBefore)
             {
+                if (!statement.as<ClassDeclaration>()->typeParameters.empty())
+                {
+                    markGenericClassPlace(statement);
+                }
+
                 runStaticConstructorsHere(statement);
             }
 
@@ -5150,6 +5188,7 @@ namespace mlirgen
         // Verify the module after we have finished constructing it, this will check
         // the structural properties of the IR and invoke any specific verifiers we
         // have on the TypeScript operations.
+        runGenericStaticConstructors();
         if (validate && failed(mlir::verify(theModule)))
         {
             LLVM_DEBUG(llvm::dbgs() << "\n!! broken module: \n" << theModule << "\n";);

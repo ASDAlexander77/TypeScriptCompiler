@@ -3238,6 +3238,13 @@ namespace mlirgen
             {
                 orderWeight++;
 
+                // (the static constructor made for it: mlirGenClassDefaultStaticConstructor)
+                if (newClassPtr->staticsMadeByAnother && classMember == SyntaxKind::Constructor
+                    && hasModifier(classMember, SyntaxKind::StaticKeyword))
+                {
+                    continue;
+                }
+
                 if (!isMade(mlirGenClassMethodMember(classDeclarationAST, newClassPtr, classMember, orderWeight, genContext)))
                 {
                     notResolved++;
@@ -3258,6 +3265,13 @@ namespace mlirgen
         // the static blocks, after the static constructor that makes the static fields (mlirGenClassStaticBlockMember)
         for (auto &[location, name] : staticBlockConstructors)
         {
+            // (a generic class's block runs once, not for each of its types, #2968)
+            if (llvm::any_of(theModule.getBody()->getOps<mlir_ts::GlobalConstructorOp>(),
+                             [&](auto existing) { return existing.getGlobalName() == name; }))
+            {
+                continue;
+            }
+
             addGlobalConstructor(location, name);
             noteStaticConstructor(classDeclarationAST.operator->(), name);
         }
@@ -5238,6 +5252,14 @@ namespace mlirgen
 
         if (existingType)
         {
+            // the class's types share the static fields: one's static constructor makes them. Another's, which had made them in a
+            // run that only finds types, made them again, and their arrows ("redefinition of symbol", #2961)
+            if (sharedGenericStatic)
+            {
+                auto maker = sharedGenericStaticMakers.find(fullClassStaticFieldName);
+                newClassPtr->staticsMadeByAnother = maker != sharedGenericStaticMakers.end() && maker->second != newClassPtr->fullName;
+            }
+
             auto &staticFieldInfos = newClassPtr->staticFields;
             pushStaticField(staticFieldInfos, fieldId, existingType, fullClassStaticFieldName, -1, accessLevel);
             if (isAccessor)
@@ -5248,6 +5270,12 @@ namespace mlirgen
             }
 
             return mlir::success();
+        }
+
+        if (sharedGenericStatic)
+        {
+            sharedGenericStaticMakers[fullClassStaticFieldName] = newClassPtr->fullName.str();
+            newClassPtr->staticsMadeByAnother = false;
         }
 
         auto staticFieldType = registerVariable(
@@ -5907,7 +5935,7 @@ genContext);
                                                              const GenContext &genContext)
     {
         // if we do not have constructor but have initializers we need to create empty dummy constructor
-        if (newClassPtr->hasStaticInitializers && !newClassPtr->hasStaticConstructor)
+        if (newClassPtr->hasStaticInitializers && !newClassPtr->hasStaticConstructor && !newClassPtr->staticsMadeByAnother)
         {
             // create constructor
             newClassPtr->hasStaticConstructor = true;

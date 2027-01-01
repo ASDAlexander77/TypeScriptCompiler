@@ -685,6 +685,11 @@ class MLIRGenImpl
         }
     }
     void runStaticConstructorsHere(Statement statement);
+    // a generic class's are made where it is used, after: their place among the file's code is marked, and found when the module
+    // is done (#2968)
+    SmallVector<Statement> genericClassPlaces;
+    void markGenericClassPlace(Statement statement);
+    void runGenericStaticConstructors();
 
     // The file has code of its own, which runs its namespaces where they are (generateNamespacesInOrder)
     bool fileRunsCode = false;
@@ -13688,8 +13693,11 @@ class MLIRGenImpl
             assignedNamesOf(forOfStatementAST->statement, assignedNames, nullptr);
             return assignedNames.contains(MLIRHelper::getName(iterated.as<Identifier>()));
         };
-        auto heldByLoop = isa<mlir_ts::ArrayType>(exprValue.getType()) && !forOfStatementAST->awaitModifier
-            && (readFromObject() || assignedInBody());
+        // (a string too, `for (const c of s) s = rest`, and a union: the loop went on over what the variable was given, #2967)
+        auto isOtherList = isa<mlir_ts::StringType, mlir_ts::UnionType, mlir_ts::AnyType>(exprValue.getType());
+        auto heldByLoop = !forOfStatementAST->awaitModifier
+            && ((isa<mlir_ts::ArrayType>(exprValue.getType()) && (readFromObject() || assignedInBody()))
+                || (isOtherList && (assignedInBody() || readFromObject())));
         if (!heldByLoop)
         {
             arrayVar->internalFlags |= InternalFlags::ForceConstRef;
@@ -13735,7 +13743,11 @@ class MLIRGenImpl
         auto walksCharacters = isa<mlir_ts::StringType>(mth.stripLiteralType(exprValue.getType())) && !forOfStringBytes
                                && !(compileOptions.memoryModel == MemoryModelOwn && genContext.allocateVarsInContextThis);
         forOfStringBytes = false;
-        if (walksCharacters)
+        // (one that may be a string, `string | string[]`, an `any`: which, asked at each step, #2966)
+        auto mayWalkCharacters = (isa<mlir_ts::AnyType>(exprValue.getType()) || isTextOrList(location, exprValue.getType()))
+                                 && !forOfStatementAST->awaitModifier
+                                 && !(compileOptions.memoryModel == MemoryModelOwn && genContext.allocateVarsInContextThis);
+        if (walksCharacters || mayWalkCharacters)
         {
             // (generic, so made in the module that calls them, as the library's are: one made in a dry run's module was gone)
             if (!existGenericFunctionMap(".utf8_char_at"))
@@ -13763,12 +13775,20 @@ class MLIRGenImpl
             NodeArray<Expression> lenArguments;
             lenArguments.push_back(_a);
             lenArguments.push_back(_i);
+            auto ofText = [&](Expression whenText, Expression otherwise) -> Expression {
+                return !mayWalkCharacters ? whenText : (Expression)nf.createConditionalExpression(
+                    nf.createBinaryExpression(nf.createTypeOfExpression(_a), nf.createToken(SyntaxKind::EqualsEqualsEqualsToken),
+                                              nf.createStringLiteral(S("string"))),
+                    nf.createToken(SyntaxKind::QuestionToken), whenText, nf.createToken(SyntaxKind::ColonToken), otherwise);
+            };
             incr = nf.createBinaryExpression(_i, nf.createToken(SyntaxKind::PlusEqualsToken),
-                                             nf.createCallExpression(nf.createIdentifier(S(".utf8_len")), undefined, lenArguments));
+                                             ofText(nf.createCallExpression(nf.createIdentifier(S(".utf8_len")), undefined, lenArguments),
+                                                    nf.createNumericLiteral(S("1"))));
             NodeArray<Expression> charArguments;
             charArguments.push_back(_a);
             charArguments.push_back(_ci);
-            element = nf.createCallExpression(nf.createIdentifier(S(".utf8_char_at")), undefined, charArguments);
+            element = ofText(nf.createCallExpression(nf.createIdentifier(S(".utf8_char_at")), undefined, charArguments),
+                             nf.createElementAccessExpression(_a, _ci));
         }
         else
         {
@@ -15480,6 +15500,62 @@ class MLIRGenImpl
                                                             "for (const c of s) r.push(c);\n"
                                                             "return r;\n"
                                                             "}\n";
+
+    // a union with a string beside lists, `string | string[]`
+    bool isTextOrList(mlir::Location location, mlir::Type type)
+    {
+        auto unionType = dyn_cast<mlir_ts::UnionType>(type);
+        return unionType && llvm::any_of(unionType.getTypes(), llvm::IsaPred<mlir_ts::StringType>)
+            && llvm::all_of(unionType.getTypes(), llvm::IsaPred<mlir_ts::StringType, mlir_ts::ArrayType, mlir_ts::TupleType>)
+            && isUnionToldApartByTag(location, unionType);
+    }
+
+    // A string taken apart, `const [a, b] = "éx"`, is the array of its characters (`count` of them, all where it is negative), as
+    // `for...of` walks them (#1777); so is the string of a union, `[...v]` of a `string | string[]`. Any other value is as it is (#2966)
+    ValueOrLogicalResult textAsCharacters(mlir::Location location, mlir::Value value, int count, const GenContext &genContext)
+    {
+        auto type = value.getType();
+        if (isTextOrNothing(type))
+        {
+            CAST(value, location, getStringType(), value, genContext);
+            type = value.getType();
+        }
+
+        if (isa<mlir_ts::StringType>(mth.stripLiteralType(type)))
+        {
+            CAST(value, location, getStringType(), value, genContext);
+            auto countValue = builder.create<mlir_ts::ConstantOp>(location, builder.getI32Type(), builder.getI32IntegerAttr(count));
+            return callInspectHelper(location, "utf8_first",
+                "function __utf8_first<TText, TCount>(__s: TText, __count: TCount): string[] {\n"
+                "    const __r: string[] = [];\n"
+                "    if (__count == 0) return __r;\n"
+                "    for (const __c of __s) { __r.push(__c); if (__r.length == __count) break; }\n"
+                "    return __r;\n"
+                "}\n", {value, countValue}, genContext);
+        }
+
+        if (!isTextOrList(location, type))
+        {
+            return value;
+        }
+
+        auto charactersType = getArrayType(getStringType());
+        SmallVector<mlir::Type> members;
+        for (auto member : mlir::cast<mlir_ts::UnionType>(type).getTypes())
+        {
+            auto asList = isa<mlir_ts::StringType>(member) ? mlir::Type(charactersType) : member;
+            if (!llvm::is_contained(members, asList))
+            {
+                members.push_back(asList);
+            }
+        }
+
+        auto resultType = members.size() == 1 ? members.front() : mlir::Type(getUnionType(members));
+        return mlirGenOfUnionMember(location, resultType, value, [&](mlir::Value memberValue) -> ValueOrLogicalResult {
+            return isa<mlir_ts::StringType>(memberValue.getType()) ? textAsCharacters(location, memberValue, count, genContext)
+                                                                   : ValueOrLogicalResult(memberValue);
+        }, genContext);
+    }
 
     // `ofMember` of the member a tagged union holds, each member tested for in turn by its tag (isUnionToldApartByTag)
     ValueOrLogicalResult mlirGenOfUnionMember(mlir::Location location, mlir::Type resultType, mlir::Value unionValue,
@@ -19121,6 +19197,15 @@ class MLIRGenImpl
             && mlir::failed(matchAsArrayForPattern(location, rightExpressionValue, genContext)))
         {
             return mlir::failure();
+        }
+
+        // `[a, b] = "éx"`: its characters (#2966)
+        {
+            auto takesRest = llvm::any_of(arrayLiteralExpression->elements, [](auto item) { return item == SyntaxKind::SpreadElement; });
+            auto characters = textAsCharacters(location, rightExpressionValue,
+                                               takesRest ? -1 : (int)arrayLiteralExpression->elements.size(), genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(characters)
+            rightExpressionValue = V(characters);
         }
 
         // a union of tuples and arrays: a tuple of the elements the targets take, of the member it holds (#1642)
@@ -28092,6 +28177,14 @@ class MLIRGenImpl
             auto iterated = mlirGenIteratedAny(location, itemValue, genContext);
             EXIT_IF_FAILED_OR_NO_VALUE(iterated)
             return processArrayValuesSpreadElement(location, V(iterated), values, arrayInfo, genContext);
+        }
+
+        // `[...v]` of a `string | string[]` (#2966)
+        if (isTextOrNothing(type) || isTextOrList(location, type))
+        {
+            auto characters = textAsCharacters(location, itemValue, -1, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(characters)
+            return processArrayValuesSpreadElement(location, V(characters), values, arrayInfo, genContext);
         }
 
         if (auto constArray = dyn_cast<mlir_ts::ConstArrayType>(type))
@@ -40172,6 +40265,8 @@ class MLIRGenImpl
     // a generic class's shared static field -> its declaration, past the scope of fullNameGlobalsMap it was put in
     // (a dry run's): mlirGenClassStaticFieldMember finds its global in the module and names it again
     llvm::StringMap<VariableDeclarationDOM::TypePtr> sharedGenericStaticDeclarations;
+    // ...and the class (`B<number>`) whose static constructor makes it
+    llvm::StringMap<std::string> sharedGenericStaticMakers;
     // ...and an object literal's table of an interface (mlirGenCreateInterfaceVTableForObject)
     llvm::StringMap<VariableDeclarationDOM::TypePtr> objectVTableDeclarations;
 

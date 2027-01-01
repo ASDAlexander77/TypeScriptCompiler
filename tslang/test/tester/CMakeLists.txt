@@ -4480,6 +4480,11 @@ add_test(NAME test-compile-computed-name-failed-error
          COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/computed_name_failed_error.ts")
 set_tests_properties(test-compile-computed-name-failed-error PROPERTIES PASS_REGULAR_EXPRESSION "Can't resolve property 'x'"
                                                               FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+# an unknown name in the first branch of a choice: an error, it crashed the compiler (#2969)
+add_test(NAME test-compile-unknown-name-in-choice-error
+         COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/unknown_name_in_choice_error.ts")
+set_tests_properties(test-compile-unknown-name-in-choice-error PROPERTIES PASS_REGULAR_EXPRESSION "can't resolve name: undefinedName"
+                                                              FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed|Exception Code")
 # TSLANG 192: a failing getter beside a setter, instanceof on a union with a failed class, break/continue outside a loop
 add_test(NAME test-compile-accessor-failed-getter-error
          COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/accessor_failed_getter_error.ts")
@@ -7878,10 +7883,9 @@ set_tests_properties(test-compile-diagnostic-location-rest-parameter-type
                      PROPERTIES PASS_REGULAR_EXPRESSION "rest_parameter_type\\.ts:6:12: error: A rest parameter must be of an array type, not 's32'"
                                 FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed|rest_parameter_type\\.ts:1:|rest_parameter_type\\.ts:4:|verification")
 
-# An optional function-typed interface field cannot be written through the interface: the write would
-# have to set the instance's presence flag as well.
+# -mm=own: an optional function-typed interface field cannot be written through the interface.
 add_test(NAME test-compile-interface-function-field-write
-         COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=none
+         COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=own
                  "${PROJECT_SOURCE_DIR}/test/tester/interface-errors/function_field_write.ts"
                  -o "${CMAKE_CURRENT_BINARY_DIR}/interface-function-field-write.obj")
 set_tests_properties(test-compile-interface-function-field-write
@@ -12348,6 +12352,10 @@ endforeach()
 # holding the function has storage to write. Which object it is is known only at run time.
 foreach(function_field_write_name method literal)
     foreach(function_field_write_model gc rc none own)
+        # (a literal's is a field that can be written in the other models, #2954)
+        if(function_field_write_name STREQUAL "literal" AND NOT function_field_write_model STREQUAL "own")
+            continue()
+        endif()
         add_test(NAME test-jit-${function_field_write_model}-interface-function-field-write-${function_field_write_name}
                  COMMAND $<TARGET_FILE:tslang> --emit=jit --no-default-lib -mm=${function_field_write_model}
                          --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
@@ -14295,13 +14303,13 @@ endforeach()
 # try/finally in a file's own code (#2768, #2776), a null given to a wider union (#2779), stores at a step (#2770), a variable a
 # closure assigns and narrows (#2771, #2772, #2778), and arrays of texts and of several kinds given as wider ones (#2769, #2774, #2777)
 foreach(round_test 00try_finally_at_top 00null_in_wider_union 00steps_marked 00in_of_two_interfaces 00narrowed_by_in 00narrowed_by_in_class 00narrowed_after_loop 00narrowed_after_loop_objects
-        00narrowed_after_block 00jump_to_label 00return_number_or_literals 00chosen_literals_in_fields 00assigned_narrows 00nested_arrows 00deep_nesting 00lists_of_literals_given 00interface_functions_replaced 00literals_by_another_type 00callbacks_taking_more 00union_members 00union_methods 00returned_closures 00functions_by_declared_type 00namespace_order 00closures_in_inferred_places 00function_results_as_numbers 00own_module_variables_over_calls 00plain_functions_in_places 00closures_after_plain_functions)
+        00narrowed_after_block 00jump_to_label 00return_number_or_literals 00chosen_literals_in_fields 00assigned_narrows 00nested_arrows 00deep_nesting 00lists_of_literals_given 00interface_functions_replaced 00literals_by_another_type 00text_by_characters 00generic_class_statics 00plain_functions_chosen 00callbacks_taking_more 00union_members 00union_methods 00returned_closures 00functions_by_declared_type 00namespace_order 00closures_in_inferred_places 00function_results_as_numbers 00own_module_variables_over_calls 00plain_functions_in_places 00closures_after_plain_functions)
 foreach(mm gc rc none own)
     tslang_add_test(NAME test-jit-${round_test}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${round_test}.ts")
     tslang_add_test(NAME test-compile-${round_test}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${round_test}.ts")
 endforeach()
 endforeach()
-foreach(round_test 00closures_in_inferred_places_held 00lists_of_literals_given_held 00interface_functions_replaced_held 00literals_by_another_type_held 00callbacks_taking_more_held 00union_members_held 00returned_closures_held 00functions_by_declared_type_held 00namespace_order_held 00plain_functions_in_places_held 00closures_after_plain_functions_held 00function_results_as_numbers_held 00own_module_variables_over_calls_held 00assigned_narrows_in_closure 00nested_arrows_held 00swap_of_getters 00names_of_blocks 00using_of_call 00interface_table_generic 00same_text_twice 00getter_narrowed_once 00any_cast_to_function 00number_storage_chosen 00integer_parameter_given 00field_list_of_numbers 00field_list_kept_integers 00list_assigned_unwritten_result 00object_of_integers_replaced 00chosen_function_members 00chosen_literals 00chosen_literals_object_type 00narrowed_in_closure 00texts_and_kinds_widened 00element_written_by_replacing_call 00generic_first_in_for_in 00union_of_object_types_given 00in_of_two_interfaces_fields 00interface_through_any)
+foreach(round_test 00closures_in_inferred_places_held 00lists_of_literals_given_held 00interface_functions_replaced_held 00literals_by_another_type_held 00text_by_characters_held 00generic_class_statics_held 00plain_functions_chosen_held 00callbacks_taking_more_held 00union_members_held 00returned_closures_held 00functions_by_declared_type_held 00namespace_order_held 00plain_functions_in_places_held 00closures_after_plain_functions_held 00function_results_as_numbers_held 00own_module_variables_over_calls_held 00assigned_narrows_in_closure 00nested_arrows_held 00swap_of_getters 00names_of_blocks 00using_of_call 00interface_table_generic 00same_text_twice 00getter_narrowed_once 00any_cast_to_function 00number_storage_chosen 00integer_parameter_given 00field_list_of_numbers 00field_list_kept_integers 00list_assigned_unwritten_result 00object_of_integers_replaced 00chosen_function_members 00chosen_literals 00chosen_literals_object_type 00narrowed_in_closure 00texts_and_kinds_widened 00element_written_by_replacing_call 00generic_first_in_for_in 00union_of_object_types_given 00in_of_two_interfaces_fields 00interface_through_any)
 foreach(mm gc rc none)
     tslang_add_test(NAME test-jit-${round_test}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${round_test}.ts")
     tslang_add_test(NAME test-compile-${round_test}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${round_test}.ts")
