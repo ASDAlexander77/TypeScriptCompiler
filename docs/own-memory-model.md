@@ -163,6 +163,8 @@ gives it on (`return e`, `throw e`, storing it), also with a `finally` or inside
 Inside a module the compiler also infers each function's facts from its body: a function that
 stores a parameter keeps it, so its callers have to move the argument in; a function that
 returns a field of its argument returns a borrow, so its callers may only borrow the result.
+An object or an array returned so and kept all the same (`const t = list.sort()` at the top level of a file, or returned, or
+stored in a field) is counted there, with a warning: a cycle through it is never freed.
 Callers in other modules cannot see the body, which is what the [decorators](#decorators) are for.
 
 ## Assigned parameters and `delete`
