@@ -6,6 +6,8 @@
 00stdcall_winapi.ts             # calls the Windows API (GetCurrentProcessId, MulDiv from kernel32): Windows only, as in ctest
 fetch.ts                        # (default library) fetch(): Android's default library has no HTTP (no libcurl in the NDK), so the request throws
 http_server.ts                # (default library) its client is fetch(), which Android's default library does not have
+until_stopped.ts              # (default library) stops a fetch() and an http.Server asked by one: Android's default library has no fetch()
+path.ts                       # (default library) asks for its own source file, tests/path.ts, which is not on the device
 json.ts none                    # (default library) builds a 100000-character string a character at a time: -mm=none frees none of the ~5 GB
 
 # fails natively under the same model too (not run natively under it by ctest)
