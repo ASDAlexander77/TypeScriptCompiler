@@ -1389,6 +1389,36 @@ class CastLogicHelper
                       });
         }
 
+        // (`(Node | null)[]` given as `Node[]`, or back, of an interface: null is one of its values, #2993)
+        auto elementInterface = [](mlir::Type type) {
+            auto unionType = dyn_cast<mlir_ts::UnionType>(type);
+            if (!unionType)
+            {
+                return dyn_cast<mlir_ts::InterfaceType>(type);
+            }
+
+            mlir_ts::InterfaceType found;
+            for (auto member : unionType.getTypes())
+            {
+                auto interfaceType = dyn_cast<mlir_ts::InterfaceType>(member);
+                if (isa<mlir_ts::NullType>(member) || (interfaceType && !found))
+                {
+                    found = interfaceType ? interfaceType : found;
+                    continue;
+                }
+
+                return mlir_ts::InterfaceType();
+            }
+
+            return found;
+        };
+        if (auto interfaceType = elementInterface(srcArrayType.getElementType());
+            interfaceType && dstArrayType && interfaceType == elementInterface(dstArrayType.getElementType())
+            && tch.convertType(srcArrayType.getElementType()) == tch.convertType(dstArrayType.getElementType()))
+        {
+            return true;
+        }
+
         // (`any[]` given as `unknown[]`, or back: the same boxes)
         auto isBox = [](mlir::Type type) { return isa<mlir_ts::AnyType, mlir_ts::UnknownType>(type); };
         if (dstArrayType && isBox(srcArrayType.getElementType()) && isBox(dstArrayType.getElementType()))

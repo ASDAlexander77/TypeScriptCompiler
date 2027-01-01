@@ -2041,10 +2041,51 @@ namespace mlirgen
 
             auto callOpsCount = genericTypeGenContext.callOperands.size();
             auto totalProcessed = 0;
+            // an arrow of untyped parameters is given what the other arguments say of its type parameters, as in TypeScript:
+            // `xs.reduce((a, x) => ({ ...a, n: a.n + x }), { n: 0, s: "" })` was asked first, and spread an `a` of no type (#2992)
+            llvm::SmallPtrSet<void *, 4> putOff;
+            auto waitsForOthers = [&](mlir::Type paramType, int paramIndex) {
+                if (!mth.isAnyFunctionType(paramType) || !isGenericFunctionReference(genericTypeGenContext.callOperands[paramIndex]))
+                {
+                    return false;
+                }
+
+                llvm::StringSet<> unknown;
+                for (auto input : mth.getParamsFromFuncRef(paramType))
+                {
+                    mth.forEachTypes(input, [&](mlir::Type type) {
+                        if (auto namedGeneric = dyn_cast_or_null<mlir_ts::NamedGenericType>(type);
+                            namedGeneric && !genericTypeGenContext.typeParamsWithArgs.count(namedGeneric.getName().getValue()))
+                        {
+                            unknown.insert(namedGeneric.getName().getValue());
+                        }
+
+                        return true;
+                    });
+                }
+
+                auto params = ArrayRef<FunctionParamDOM::TypePtr>(funcOp->getParams()).drop_front(skipThisParam ? 1 : 0);
+                for (size_t index = paramIndex + 1; !unknown.empty() && index < params.size() && index < callOpsCount; index++)
+                {
+                    auto saysOne = false;
+                    mth.forEachTypes(params[index]->getType(), [&](mlir::Type type) {
+                        auto namedGeneric = dyn_cast_or_null<mlir_ts::NamedGenericType>(type);
+                        saysOne = saysOne || (namedGeneric && unknown.contains(namedGeneric.getName().getValue()));
+                        return !saysOne;
+                    });
+                    if (saysOne && !params[index]->processed && !isGenericFunctionReference(genericTypeGenContext.callOperands[index]))
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+            };
             do
             {
                 auto paramIndex = -1;
                 auto processed = 0;
+                auto putOffNow = false;
                 auto startParamIndex = skipThisParam ? 1 : 0;
                 auto skipCount = startParamIndex;
                 for (auto paramInfo : funcOp->getParams())
@@ -2092,6 +2133,12 @@ namespace mlirgen
 
                     if (!paramInfo->getIsMultiArgsParam())
                     {
+                        if (waitsForOthers(paramType, paramIndex) && putOff.insert(paramInfo.get()).second)
+                        {
+                            putOffNow = true;
+                            continue;
+                        }
+
                         auto [result, cont] = resolveGenericParamFromFunctionCall(
                             location, paramType, argOp, paramIndex + startParamIndex, functionGenericTypeInfo, anyNamedGenericType, genericTypeGenContext);
                         keepGivenTypes();
@@ -2190,7 +2237,7 @@ namespace mlirgen
                     }
                 }
 
-                if (processed == 0)
+                if (processed == 0 && !putOffNow)
                 {
                     // no progress in a full round: some params (e.g. a callback typed by a
                     // type param that only gets its value from a default) can't be inferred
@@ -3451,8 +3498,9 @@ namespace mlirgen
             }
 
             // (one with no parameters says what it returns: `new Lazy(() => { return "v"; })` of `f: () => T`, #2133)
+            // (`new Seq(function* () { yield 1; })` too, #3013)
             auto isFunctionWithParameters = argument == SyntaxKind::ArrowFunction && !argument.as<ArrowFunction>()->parameters.empty()
-                || argument == SyntaxKind::FunctionExpression;
+                || argument == SyntaxKind::FunctionExpression && !argument.as<FunctionExpression>()->parameters.empty();
             argumentTypes.push_back(isFunctionWithParameters
                                         ? mlir::Type()
                                         : evaluate(argument, genContext));

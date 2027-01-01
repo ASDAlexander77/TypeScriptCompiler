@@ -8251,6 +8251,16 @@ class MLIRGenImpl
     // `let answer: "no" | "yes" = "maybe"`, or a `string` given to it: TypeScript rejects them (TS2322),
     // the values it allows being those literals only. A literal, or a union of literals, it allows
     // each of passes.
+    // The string literals a name is one of where it is read: in `if (op === "push") ...`, `case "load": case "store": ...`
+    // (#3000). None when no test around it says so, or the name
+    // is assigned in the file. `place`: the expression the name is in, of a name that knows no parent
+    SmallVector<mlir::Type> literalsTestedFor(Node name, Node place = Node());
+    // `{ op, value }` there, for a union of which `op` tells the members: each such name as the literals it is one of
+    ts::ObjectLiteralExpression withTestedLiterals(ts::ObjectLiteralExpression objectLiteral, const GenContext &genContext);
+    llvm::DenseMap<const void *, Node> literalsWithTested;
+    // what each node of a file is in, by the file (literalsTestedFor)
+    llvm::DenseMap<const void *, llvm::DenseMap<const void *, Node>> parentsInFile;
+
     bool isStringLiteralMismatch(mlir::Type valueType, mlir::Type destType)
     {
         llvm::SmallVector<mlir::Type> allowed;
@@ -11484,7 +11494,16 @@ class MLIRGenImpl
     {
         auto optType = dyn_cast<mlir_ts::OptionalType>(type);
         auto unionType = optType ? dyn_cast<mlir_ts::UnionType>(optType.getElementType()) : mlir_ts::UnionType();
-        if (!unionType || !isTaggedMemberBesidesNull(location, unionType, excluded))
+        // (or without several: `typeof v === "object"` of a list and a dictionary, #2998)
+        auto excludedUnion = unionType ? dyn_cast<mlir_ts::UnionType>(excluded) : mlir_ts::UnionType();
+        auto isExcluded = [&](mlir::Type member) {
+            return member == excluded || (excludedUnion && llvm::is_contained(excludedUnion.getTypes(), member));
+        };
+        if (!unionType
+            || (excludedUnion ? llvm::all_of(unionType.getTypes(), isExcluded)
+                                    || !llvm::all_of(excludedUnion.getTypes(), [&](mlir::Type member) {
+                                           return isTaggedMemberBesidesNull(location, unionType, member); })
+                              : !isTaggedMemberBesidesNull(location, unionType, excluded)))
         {
             return mlir::Type();
         }
@@ -11492,7 +11511,7 @@ class MLIRGenImpl
         SmallVector<mlir::Type> rest;
         for (auto member : unionType.getTypes())
         {
-            if (member != excluded)
+            if (!isExcluded(member))
             {
                 rest.push_back(member);
             }
@@ -12769,7 +12788,8 @@ class MLIRGenImpl
                 return mlir::failure();
             }
 
-            auto typeOfObject = evaluate(objAccessExpression, genContext);
+            // (`top?.kind === "op"`: `top` is there, #2995)
+            auto typeOfObject = mth.stripOptionalType(evaluate(objAccessExpression, genContext));
 
             LLVM_DEBUG(llvm::dbgs() << "\n!! SafeCastCheck: " << typeOfObject << "");
 
@@ -13165,10 +13185,14 @@ class MLIRGenImpl
                             return isNarrowableReference(leftCase.expr) && isNarrowableReference(rightCase.expr)
                                 && print(leftCase.expr) == print(rightCase.expr);
                         });
-                        auto leftUnion = dyn_cast<mlir_ts::UnionType>(leftCase.safeType);
-                        auto rightUnion = same != rightCases.end() ? dyn_cast<mlir_ts::UnionType>(same->safeType) : mlir_ts::UnionType();
+                        // (of a value that may be undefined, `typeof v !== "object" || Array.isArray(v)`: the right one's may
+                        // be undefined still, #2998)
+                        auto leftUnion = dyn_cast<mlir_ts::UnionType>(mth.stripOptionalType(leftCase.safeType));
+                        auto rightUnion = same != rightCases.end() ? dyn_cast<mlir_ts::UnionType>(mth.stripOptionalType(same->safeType))
+                                                                   : mlir_ts::UnionType();
                         if (leftUnion && rightUnion && !leftCase.checkedByInstanceOf && !same->checkedByInstanceOf)
                         {
+                            auto isOptional = isa<mlir_ts::OptionalType>(leftCase.safeType) && isa<mlir_ts::OptionalType>(same->safeType);
                             SmallVector<mlir::Type> left;
                             for (auto member : leftUnion.getTypes())
                             {
@@ -13181,6 +13205,11 @@ class MLIRGenImpl
                             if (!left.empty())
                             {
                                 same->safeType = getUnionType(left);
+                                if (isOptional)
+                                {
+                                    same->safeType = mlir_ts::OptionalType::get(same->safeType);
+                                }
+
                                 continue;
                             }
                         }
@@ -16443,6 +16472,13 @@ class MLIRGenImpl
             && !own_facts::isCopyableValue(type) && !MLIRTypeHelper::isSharedHandleType(type)
             && mth.ownsHeapMemory(location, type);
     }
+
+    // `xs.map((x) => ({ kind: "circle", r: x }))` where a `Shape[]` is expected: the callback's literal is made the shape, as
+    // TypeScript's inference from the return type has it. No value where the call is not one
+    std::optional<ValueOrLogicalResult> mlirGenCallGivingExpected(CallExpression callExpression, const GenContext &genContext);
+
+    // `start` is what a fold starts from: a callback of the call is given it, and gives the next (`xs.reduce(f, start)`)
+    bool startsFold(CallExpression call, Expression start, const GenContext &genContext);
 
     // calls of `filter`, `find` and `findLast` whose result is converted already (mlirGenFilterByPredicate)
     llvm::DenseSet<const void *> narrowedFilterCalls;

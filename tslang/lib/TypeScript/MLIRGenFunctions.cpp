@@ -3398,9 +3398,11 @@ namespace mlirgen
                     // Generator<T, TReturn, TNext>: next(value?: TNext), the value what the resumed `yield` is
                     if (typeName == "Generator" && typeReference->typeArguments.size() >= 3)
                     {
+                        // (`Generator<K, number, void>`: next() is given nothing, #3007)
+                        auto sentType = typeReference->typeArguments[2] == SyntaxKind::VoidKeyword
+                            ? nf.createToken(SyntaxKind::UndefinedKeyword).as<TypeNode>() : TypeNode(typeReference->typeArguments[2]);
                         nextParameters.push_back(nf.createParameterDeclaration(
-                            undefined, undefined, sentName(typeReference->typeArguments[2]),
-                            nf.createToken(SyntaxKind::QuestionToken), typeReference->typeArguments[2]));
+                            undefined, undefined, sentName(sentType), nf.createToken(SyntaxKind::QuestionToken), sentType));
                     }
                 }
                 // a program's own iterator interface (`interface It<T> { next(): { value: T; done: boolean } }`,

@@ -518,7 +518,10 @@ class LLVMCodeHelper : public LLVMCodeHelperBase
         {
             llvm_unreachable("it should be process in constant with denseattr value");
         }
-        else if (isa<mlir_ts::StringType, mlir_ts::SymbolType>(originalElementType))
+        // (or `"a" | "b"`, of `["a", "b"] as const`: the texts)
+        else if (isa<mlir_ts::StringType, mlir_ts::SymbolType>(originalElementType)
+                 || (isa<mlir_ts::LiteralType, mlir_ts::UnionType>(originalElementType)
+                     && llvm::all_of(value, llvm::IsaPred<StringAttr>)))
         {
             auto position = 0;
             for (auto item : arrayAttr.getValue())

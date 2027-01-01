@@ -5856,7 +5856,23 @@ struct GetValueFromUnionOpLowering : public TsLlvmPattern<mlir_ts::GetValueFromU
         }
         else
         {
-            rewriter.replaceOp(op, ValueRange{transformed.getIn()});
+            // (`typeof v === "number"` of a `v: 1 | 2`, whose members are integers: the number of it, #2990, #2994)
+            mlir::Value value = transformed.getIn();
+            auto valueType = tch.convertType(op.getType());
+            mlir::Type baseType;
+            auto unionType = cast<mlir_ts::UnionType>(op.getIn().getType());
+            if (value.getType() != valueType && !mth.isUnionTypeNeedsTag(loc, unionType, baseType) && baseType
+                && mth.isNumericType(baseType) && mth.isNumericType(op.getType()))
+            {
+                CastLogicHelper castLogic(op, rewriter, tch, tsLlvmContext->compileOptions);
+                value = castLogic.cast(value, baseType, tch.convertType(baseType), op.getType(), valueType);
+                if (!value)
+                {
+                    return mlir::failure();
+                }
+            }
+
+            rewriter.replaceOp(op, ValueRange{value});
         }
 
         return success();

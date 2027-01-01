@@ -6259,9 +6259,21 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             }
 
             // (and class objects, `ps: P[]` given as `Named[]`, #1983: each the interface over the object)
-            auto objectType = dyn_cast<mlir_ts::ObjectType>(srcElementType);
-            return (objectType && isa<mlir_ts::TupleType>(objectType.getStorageType()))
-                || isa<mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::ClassType>(srcElementType);
+            auto fits = [](mlir::Type type) {
+                auto objectType = dyn_cast<mlir_ts::ObjectType>(type);
+                return (objectType && isa<mlir_ts::TupleType>(objectType.getStorageType()))
+                    || isa<mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::ClassType>(type);
+            };
+            // (and the interface's own values beside them, `[...jobs, { name: "z" }]`, or objects of several kinds, `[{ get },
+            // { get, align }]`: #2999, #3009, #3017)
+            if (auto unionType = dyn_cast<mlir_ts::UnionType>(srcElementType))
+            {
+                mlir::Type baseType;
+                return mth.isUnionTypeNeedsTag(location, unionType, baseType)
+                    && llvm::all_of(unionType.getTypes(), [&](mlir::Type member) { return member == elementType || fits(member); });
+            }
+
+            return fits(srcElementType);
         };
 
         // `Object.keys(x) as (keyof typeof x)[]`: a key is a string, whatever its type says, and the array is the same one
@@ -6318,7 +6330,9 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         // ...and an array of `any` given as an array of a type (`const ns: number[] = xs` of an `any[]`, #1840): each element
         // is read out of its box as that type, checked at run time
         auto unboxesElements = [&]() {
-            return isa<mlir_ts::AnyType>(srcElementType) && !isa<mlir_ts::AnyType, mlir_ts::UnknownType>(elementType);
+            // (and an `unknown[]` said to be one, #3002)
+            return (isa<mlir_ts::AnyType>(srcElementType) || (asserted && isa<mlir_ts::UnknownType>(srcElementType)))
+                && !isa<mlir_ts::AnyType, mlir_ts::UnknownType>(elementType);
         };
 
         // ...and an array of objects whose numbers are integers given as an array of objects of numbers (`lines: [{ qty: 2 }]`
