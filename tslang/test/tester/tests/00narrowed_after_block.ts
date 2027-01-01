@@ -67,6 +67,13 @@ function in_x3() {
 in_x3();
 check("x3", "2 6|");
 
+function in_x4() {
+    function f(v: string | number) { { if (typeof v == "string") { return 5; } v = "abc"; } return v.length; }
+    note(f(1), f("ab"));
+}
+in_x4();
+check("x4", "3 5|");
+
 function in_x5() {
     function f(v: string | number) { { const v = 3; if (v > 2) { } } return typeof v; }
     note(f(1), f("ab"));

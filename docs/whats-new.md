@@ -10,6 +10,7 @@
 - `break label` in a loop inside the labelled `switch` leaves the switch. It left the loop only and went on into the next case (#2935).
 - A function that returns a number in one place and `c ? 1 : 0` in another returns a `number`, beside `null` too. It did not compile (#2936).
 - A field or an element made from `b ? 1 : 0` is a number, in which another can be stored, as `let` has it: `o.n = 5` was refused for `{ n: b ? 1 : 0 }` (#2940).
+- What is assigned to a parameter narrows it, as it does a variable: `function f(v: string | number) { v = "abc"; return v.length; }` did not compile under `-mm=gc`. So does one of two values (`b ? "abc" : "de"`), and what a block, a `try` without a `catch` or both branches of an `if` leave (#2941).
 - An `if` that returns narrows what follows the block, the label or the `try` without a `catch` it stands in: `{ if (typeof v != "string") return 5; } v.length`. It was an error, and with a label a compiler failure (#2937, #2938).
 - `"b" in v` of a union of interfaces is true of an object that has `b`, also where the union takes it for another of its types: a class that implements both
   `A` and `B`, given to an `A | B`, was an `A` only, and `v.b()` was never called. Such an object is then read as the type tested for, in a type predicate too.

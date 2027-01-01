@@ -2085,6 +2085,14 @@ class MLIRGenImpl
         // clear states to be able to run second time
         clearState(blockAST->statements);
 
+        if (endOfBlock && endOfBlock->block == static_cast<const void *>(blockAST.operator->()))
+        {
+            for (auto &[name, type] : endOfBlock->types)
+            {
+                type = narrowedTypeOf(name);
+            }
+        }
+
         return mlir::success();
     }
 
@@ -13270,8 +13278,18 @@ class MLIRGenImpl
 
     mlir::LogicalResult mlirGen(IfStatement ifStatementAST, const GenContext &genContext);
     llvm::SmallVector<std::pair<std::string, Expression>> assignedOnceInBranch(Statement branch);
+    // a block being made, and what the variables it writes are at its end
+    struct EndOfBlock
+    {
+        const void *block = nullptr;
+        llvm::SmallVector<std::pair<std::string, mlir::Type>> types;
+    };
+    EndOfBlock *endOfBlock = nullptr;
+    std::vector<std::string> namesWrittenBy(Node node);
+    EndOfBlock writtenByBlock(Statement statement, const GenContext &genContext);
+    void narrowToEndOfBlock(mlir::Location location, const EndOfBlock &end, const GenContext &genContext);
     void mergedAfterIf(mlir::Location location, StringRef name, mlir::Type thenType, const ElseSafeCases &elseSafeCases,
-                       const GenContext &genContext);
+                       const GenContext &genContext, bool always = false);
     std::shared_ptr<LoopWritesOfNode> loopWritesOf(Node part);
     void unnarrowWrittenInLoop(mlir::Location location, std::initializer_list<Node> loopParts, const GenContext &genContext);
     void widenWrittenNames(mlir::Location location, llvm::ArrayRef<Node> parts, const GenContext &genContext);
@@ -17695,6 +17713,66 @@ class MLIRGenImpl
         return mlir_ts::LoadOp();
     }
 
+    // what a variable of `declaredType`, a union or one that may be missing, is known to be once it is given a value of
+    // `assignedType`: that member, or those of its members; none where it is as it is declared
+    mlir::Type knownAfterAssignment(mlir::Type declaredType, mlir::Type assignedType)
+    {
+        auto givenType = mth.wideStorageType(assignedType);
+        // (`b ? "abc" : "de"`: a string)
+        if (isa<mlir_ts::UnionType>(givenType))
+        {
+            givenType = widenLiterals(mlir::UnknownLoc::get(builder.getContext()), givenType, NumberLiterals | StringLiterals | BooleanLiterals);
+        }
+
+        auto optionalType = dyn_cast<mlir_ts::OptionalType>(declaredType);
+        if (optionalType && optionalType.getElementType() == givenType)
+        {
+            return givenType;
+        }
+
+        // `x?: number | string` given a string: a string (addSafeCastStatement takes the union out of the optional)
+        auto unionType = dyn_cast<mlir_ts::UnionType>(optionalType ? optionalType.getElementType() : declaredType);
+        if (!unionType)
+        {
+            return mlir::Type();
+        }
+
+        auto members = unionType.getTypes();
+        // (an integer, `z = i` of a `let i = 0`, is stored as the union's number)
+        if (mth.isNumericType(givenType) && !llvm::is_contained(members, givenType) && llvm::is_contained(members, mlir::Type(getNumberType())))
+        {
+            return getNumberType();
+        }
+
+        if (auto givenUnion = dyn_cast<mlir_ts::UnionType>(givenType))
+        {
+            auto narrower = !optionalType && givenUnion.getTypes().size() < members.size()
+                            && llvm::all_of(givenUnion.getTypes(), [&](mlir::Type member) { return llvm::is_contained(members, member); });
+            return narrower ? givenType : mlir::Type();
+        }
+
+        return llvm::is_contained(members, givenType) ? givenType : mlir::Type();
+    }
+
+    // what the variable `name` is narrowed to here: none where it is as it is declared
+    mlir::Type narrowedTypeOf(StringRef name)
+    {
+        auto [value, variable] = symbolTable.lookup(name);
+        if (value && value.getDefiningOp<mlir_ts::SafeCastOp>())
+        {
+            return narrowedVariableLoad(value) ? value.getType() : mlir::Type();
+        }
+
+        return value && variable ? variable->getNarrowedType() : mlir::Type();
+    }
+
+    // the place of a variable or a parameter of the function being made
+    static bool isPlaceOfVariable(mlir::Value reference)
+    {
+        auto *definingOp = reference.getDefiningOp();
+        return definingOp && isa<mlir_ts::VariableOp, mlir_ts::ParamOp, mlir_ts::ParamOptionalOp>(definingOp);
+    }
+
     void renarrowAfterAssignment(mlir::Location location, StringRef name, mlir::Value narrowedValue, mlir::Type assignedType,
                                  const GenContext &genContext)
     {
@@ -17702,16 +17780,9 @@ class MLIRGenImpl
         if (!safeCastOp)
         {
             // a union local no test narrowed, given one of its members (`let x: number | string = 5; x = "five";
-            // x.length`): that member from here on, as TypeScript narrows it; `x.length` was a number's (#2073)
+            // x.length`): that member from here on, as TypeScript narrows it; `x.length` was a number's (#2073).
+            // So a parameter (#2941)
             auto plainLoad = narrowedValue.getDefiningOp<mlir_ts::LoadOp>();
-            auto unionType = plainLoad ? dyn_cast<mlir_ts::UnionType>(plainLoad.getType()) : mlir_ts::UnionType();
-            auto givenType = mth.wideStorageType(assignedType);
-            // (an integer, `z = i` of a `let i = 0`, is stored as the union's number)
-            if (unionType && mth.isNumericType(givenType) && !llvm::is_contained(unionType.getTypes(), givenType) &&
-                llvm::is_contained(unionType.getTypes(), mlir::Type(getNumberType())))
-            {
-                givenType = getNumberType();
-            }
 
             // (not null or undefined: `hn = null; if (hn) hn()` tests the variable as before, which a null type could
             // not be tested for truth)
@@ -17721,9 +17792,14 @@ class MLIRGenImpl
                 return;
             }
 
-            if (!unionType || genContext.allocateVarsInContextThis || !plainLoad.getReference().getDefiningOp<mlir_ts::VariableOp>() ||
-                !llvm::is_contained(unionType.getTypes(), givenType) ||
-                isa<mlir_ts::NullType, mlir_ts::UndefinedType>(givenType))
+            if (!plainLoad || genContext.allocateVarsInContextThis || !isPlaceOfVariable(plainLoad.getReference())
+                || !isa<mlir_ts::UnionType>(mth.stripOptionalType(plainLoad.getType())))
+            {
+                return;
+            }
+
+            auto givenType = knownAfterAssignment(plainLoad.getType(), assignedType);
+            if (!givenType || isa<mlir_ts::NullType, mlir_ts::UndefinedType>(givenType))
             {
                 return;
             }
@@ -17741,32 +17817,8 @@ class MLIRGenImpl
 
         auto fresh = builder.create<mlir_ts::LoadOp>(location, loadOp.getType(), loadOp.getReference());
         auto declaredType = fresh.getType();
-        auto givenType = mth.wideStorageType(assignedType);
-        // (an integer is the union's number, as above)
-        if (auto unionType = dyn_cast<mlir_ts::UnionType>(mth.stripOptionalType(declaredType));
-            unionType && mth.isNumericType(givenType) && !llvm::is_contained(unionType.getTypes(), givenType)
-            && llvm::is_contained(unionType.getTypes(), mlir::Type(getNumberType())))
-        {
-            givenType = getNumberType();
-        }
-
-        mlir::Type narrowedType = declaredType;
-        if (auto unionType = dyn_cast<mlir_ts::UnionType>(declaredType); unionType && llvm::is_contained(unionType.getTypes(), givenType))
-        {
-            narrowedType = givenType;
-        }
-        else if (auto optType = dyn_cast<mlir_ts::OptionalType>(declaredType); optType && optType.getElementType() == givenType)
-        {
-            narrowedType = givenType;
-        }
-        // `x?: number | string` given a string: a string (addSafeCastStatement takes the union out of the optional)
-        else if (auto optType = dyn_cast<mlir_ts::OptionalType>(declaredType);
-                 optType && isa<mlir_ts::UnionType>(optType.getElementType()) &&
-                 llvm::is_contained(mlir::cast<mlir_ts::UnionType>(optType.getElementType()).getTypes(), givenType))
-        {
-            narrowedType = givenType;
-        }
-
+        auto knownType = knownAfterAssignment(declaredType, assignedType);
+        auto narrowedType = knownType ? knownType : declaredType;
         if (narrowedType != declaredType)
         {
             (void)addSafeCastStatement(location, name, fresh, narrowedType, false, nullptr, genContext);
@@ -24645,6 +24697,39 @@ class MLIRGenImpl
         // (work lists, not recursion: a body's long binary expression, `0 + 1 + ... + 999`, is as deep as it is long, #1439)
         auto names = std::make_shared<llvm::StringSet<>>();
         auto inClosure = false;
+        // what the closure a node is in declares for the whole of it, as those around it do: its parameters, and the
+        // variables its body begins with. Assigned there, it is not the variable of that name outside (#2941)
+        std::shared_ptr<llvm::StringSet<>> ownNames;
+        auto ownNamesOf = [&](Node closure) {
+            auto own = ownNames ? std::make_shared<llvm::StringSet<>>(*ownNames) : std::make_shared<llvm::StringSet<>>();
+            auto add = [&](Node name) {
+                if (name == SyntaxKind::Identifier)
+                {
+                    own->insert(MLIRHelper::getName(name.as<Identifier>()));
+                }
+            };
+            auto function = closure.as<FunctionLikeDeclarationBase>();
+            for (auto parameter : function->parameters)
+            {
+                add(parameter->name);
+            }
+
+            if (function->body == SyntaxKind::Block)
+            {
+                for (auto statement : function->body.as<ts::Block>()->statements)
+                {
+                    if (statement == SyntaxKind::VariableStatement)
+                    {
+                        for (auto declaration : statement.as<VariableStatement>()->declarationList->declarations)
+                        {
+                            add(declaration->name);
+                        }
+                    }
+                }
+            }
+
+            return own;
+        };
         auto namesIn = [&](Node target) {
             SmallVector<Node> targets{target};
             while (!targets.empty())
@@ -24660,7 +24745,7 @@ class MLIRGenImpl
                 {
                     auto name = MLIRHelper::getName(node.as<Identifier>());
                     names->insert(name);
-                    if (inClosure)
+                    if (inClosure && !(ownNames && ownNames->contains(name)))
                     {
                         closureNames.insert(name);
                     }
@@ -24683,15 +24768,16 @@ class MLIRGenImpl
             }
         };
 
-        SmallVector<std::pair<Node, bool>> work{{body, false}};
+        SmallVector<std::tuple<Node, bool, std::shared_ptr<llvm::StringSet<>>>> work{{body, false, nullptr}};
         while (!work.empty())
         {
-            auto [node, nodeInClosure] = work.pop_back_val();
+            auto [node, nodeInClosure, nodeOwnNames] = work.pop_back_val();
             if (!node)
             {
                 continue;
             }
 
+            ownNames = nodeOwnNames;
             switch ((SyntaxKind)node)
             {
             case SyntaxKind::ArrowFunction:
@@ -24702,12 +24788,14 @@ class MLIRGenImpl
             case SyntaxKind::GetAccessor:
             case SyntaxKind::SetAccessor:
                 nodeInClosure = true;
+                ownNames = ownNamesOf(node);
                 break;
             default:
                 break;
             }
             inClosure = nodeInClosure;
             auto childInClosure = inClosure;
+            auto childOwnNames = ownNames;
 
             if (node == SyntaxKind::BinaryExpression)
             {
@@ -24739,7 +24827,7 @@ class MLIRGenImpl
                 }
             }
 
-            ts::FuncT<> visitNode = [&](Node child) -> Node { work.push_back({child, childInClosure}); return undefined; };
+            ts::FuncT<> visitNode = [&](Node child) -> Node { work.push_back({child, childInClosure, childOwnNames}); return undefined; };
             // (no callback for arrays: each was copied for it, VisitorASTBase)
             ts::forEachChild(node, visitNode);
         }
