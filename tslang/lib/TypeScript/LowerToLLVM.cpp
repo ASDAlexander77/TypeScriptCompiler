@@ -5550,6 +5550,19 @@ static mlir::Value remapInterfaceVTable(Operation *op, mlir::Value interfaceValu
                                                 ArrayRef<int64_t>{DATA_VALUE_INDEX});
 }
 
+// The vtable a function gives (INTERFACE_HELD_VTABLE_ATTR_NAME) for `in`, that of the object held; null: `value`'s own stays
+static mlir::Value withHeldVTable(mlir::Location loc, mlir::FlatSymbolRefAttr heldVTable, mlir::Value in, mlir::Value value,
+                                  ConversionPatternRewriter &rewriter)
+{
+    auto ptrType = LLVM::LLVMPointerType::get(rewriter.getContext());
+    mlir::Value held = rewriter.create<LLVM::CallOp>(loc, TypeRange{ptrType}, heldVTable, ValueRange{in}).getResult();
+    mlir::Value nullPtr = rewriter.create<LLVM::ZeroOp>(loc, ptrType);
+    mlir::Value isKnown = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::ne, held, nullPtr);
+    mlir::Value own = rewriter.create<LLVM::ExtractValueOp>(loc, value, ArrayRef<int64_t>{DATA_VALUE_INDEX});
+    mlir::Value vtable = rewriter.create<LLVM::SelectOp>(loc, isKnown, held, own);
+    return rewriter.create<LLVM::InsertValueOp>(loc, value, vtable, ArrayRef<int64_t>{DATA_VALUE_INDEX});
+}
+
 struct CastOpLowering : public TsLlvmPattern<mlir_ts::CastOp>
 {
     using TsLlvmPattern<mlir_ts::CastOp>::TsLlvmPattern;
@@ -5571,13 +5584,7 @@ struct CastOpLowering : public TsLlvmPattern<mlir_ts::CastOp>
             // the vtable of the object it holds, where that is known: the value's own lacks a member (#2789)
             if (auto heldVTable = op->getAttrOfType<mlir::FlatSymbolRefAttr>(INTERFACE_HELD_VTABLE_ATTR_NAME))
             {
-                auto ptrType = LLVM::LLVMPointerType::get(rewriter.getContext());
-                mlir::Value held = rewriter.create<LLVM::CallOp>(loc, TypeRange{ptrType}, heldVTable, ValueRange{in}).getResult();
-                mlir::Value nullPtr = rewriter.create<LLVM::ZeroOp>(loc, ptrType);
-                mlir::Value isKnown = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::ne, held, nullPtr);
-                mlir::Value own = rewriter.create<LLVM::ExtractValueOp>(loc, remapped, ArrayRef<int64_t>{DATA_VALUE_INDEX});
-                mlir::Value vtable = rewriter.create<LLVM::SelectOp>(loc, isKnown, held, own);
-                remapped = rewriter.create<LLVM::InsertValueOp>(loc, remapped, vtable, ArrayRef<int64_t>{DATA_VALUE_INDEX});
+                remapped = withHeldVTable(loc, heldVTable, in, remapped, rewriter);
             }
 
             rewriter.replaceOp(op, remapped);
@@ -5830,6 +5837,13 @@ struct GetValueFromUnionOpLowering : public TsLlvmPattern<mlir_ts::GetValueFromU
             }
 
             auto val1 = rewriter.create<LLVM::ExtractValueOp>(loc, valueType, casted, MLIRHelper::getStructIndex(rewriter, UNION_VALUE_INDEX));
+
+            // (an object its tag names as another interface's: #2927)
+            if (auto heldVTable = op->getAttrOfType<mlir::FlatSymbolRefAttr>(INTERFACE_HELD_VTABLE_ATTR_NAME))
+            {
+                rewriter.replaceOp(op, withHeldVTable(loc, heldVTable, in, val1, rewriter));
+                return success();
+            }
 
             rewriter.replaceOp(op, ValueRange{val1});
         }

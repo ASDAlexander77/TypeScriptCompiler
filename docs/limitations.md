@@ -79,9 +79,9 @@ Write the type and all of them give Node's result: `let s: number = 0`, `{ n: nu
 - A class held in a field without a written type (`const m = { sq: Square }`) cannot be given as a constructor type (`new (n: number)
   => Shape`): error 20341. Write the type, `const m: { sq: new (n: number) => Shape } = { sq: Square }`.
 - **A value of a union of object types is one of them.** `{ x: 1, y: 2 }` can't be given to a
-  `{ x: number } | { y: number }` (error 20907): add `{ x: number; y: number }` to the union. An object that is two
-  *interfaces* of a union is taken for the first, so `"y" in v` is false
-  ([#2927](https://github.com/ASDAlexander77/TypeScriptCompiler/issues/2927)).
+  `{ x: number } | { y: number }` (error 20907): add `{ x: number; y: number }` to the union. A union of *interfaces* takes
+  it. There `"y" in v` of an object that has `y`, but not every member of the interface that names it, is a TypeError; and of an
+  object made in another module, whose type is not known, `in` goes by the type it was given as.
 - **There are no prototypes.** `Object.getPrototypeOf`, `Object.create(proto)`, and adding methods to
   `Array.prototype` are compile errors.
 - **A key that `{ ... } as T` leaves out is there all the same**, unless it is optional: `{} as Record<"a" | "b", number>` prints as
