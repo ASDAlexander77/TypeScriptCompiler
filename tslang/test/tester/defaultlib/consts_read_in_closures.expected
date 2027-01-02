@@ -1,0 +1,81 @@
+local 1 2
+outer 1 2
+param 1 2
+generic 1 2
+global 1 2
+field 1 2
+element 1 2
+late 1 2
+loop 1,2
+1 12
+local a b
+outer a b
+param a b
+generic a b
+global a b
+field a b
+element a b
+late a b
+loop a,b
+a ab
+local {"n":1} {"n":2}
+outer {"n":1} {"n":2}
+param {"n":1} {"n":2}
+generic {"n":1} {"n":2}
+global {"n":1} {"n":2}
+field {"n":1} {"n":2}
+element {"n":1} {"n":2}
+late {"n":1} {"n":2}
+loop {"n":1},{"n":2}
+{"n":1} {"n":1}{"n":2}
+local [1] [2]
+outer [1] [2]
+param [1] [2]
+generic [1] [2]
+global [1] [2]
+field [1] [2]
+element [1] [2]
+late [1] [2]
+loop [1],[2]
+[1] [1][2]
+local [1,"x"] [2,"y"]
+outer [1,"x"] [2,"y"]
+param [1,"x"] [2,"y"]
+generic [1,"x"] [2,"y"]
+global [1,"x"] [2,"y"]
+field [1,"x"] [2,"y"]
+element [1,"x"] [2,"y"]
+late [1,"x"] [2,"y"]
+loop [1,"x"],[2,"y"]
+[1,"x"] [1,"x"][2,"y"]
+local 1 z
+outer 1 z
+param 1 z
+generic 1 z
+global 1 z
+field 1 z
+element 1 z
+late 1 z
+loop 1,z
+1 1z
+local true false
+outer true false
+param true false
+generic true false
+global true false
+field true false
+element true false
+late true false
+loop true,false
+true truefalse
+local 1 2
+outer 1 2
+param 1 2
+generic 1 2
+global 1 2
+field 1 2
+element 1 2
+late 1 2
+loop 1,2
+1 12
+done.

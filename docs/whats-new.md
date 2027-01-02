@@ -1,5 +1,25 @@
 # What's new
 
+- A class whose grandparent implements an interface compiles (#3068), and so does one whose method gives a class where the interface gives an interface or a base
+  class, `clone(): Point` for `clone(): Cloneable` (#3063).
+- `const` arrows that call ones declared after them may leave out their result types and read `this`, as a parser of `expr`, `term` and `atom` does (#3069). An arrow
+  that declares its result may call a local function that reads variables around it (#3070), and a closure reads a `const` by its own value, not through the variable it was
+  made of (#3060).
+- `if (typeof x !== "string") ... else ...` of an `unknown` has the string in the `else` (#3062). A Record is read out of an array held as `unknown` (#3074), an `object`
+  is spread (#3064) and asked for its class, `o instanceof A` (#3075), and `Op[op]` in the `default` of a switch with a case for every member compiles (#3073).
+- A list is given for an `Iterable<T>` (#3061), and `new Set(items)` takes an `items?: Iterable<T>`. A function type that gives a union which holds itself,
+  `type Code = (env: Env) => Value`, gives the union, not an `any` (#3076).
+- `x instanceof Rect` of an `x` that may be missing, what `Map.get`, `find` and `pop` give for a list of an interface, asks the object. It was false of every one
+  (#3083). `"key" in o` of an `o: object` looks the key up. It was true of every one (#3085).
+- `Base & Scalable<Base>`, a class and an interface together, has the class's fields, accessors and methods (#3082).
+- Functions in arrays and unions are found and compared: `handlers.indexOf(f)`, `includes`, and `===` of a `number | (() => number)` (#3081). So is a text in a
+  `(string | null)[]`.
+- `v as A | B` of a `v` that may also be a string, a number or an array compiles, and throws a TypeError where it is one (#3086).
+- `for...in`, `Object.keys` and `JSON.stringify` of an object held as its base class give the keys of its own class (#3067), and those of a list of several classes
+  compile (#3066, #3077). An object beside a class in a `Named | object` keeps its keys in an `any` (#3087).
+- A generic class first made inside a function: a method that returns `this` as its interface (#3078), and a static list of the class itself (#3079). `Box<string>`
+  given as `Box<any>` inside such a class is refused, as elsewhere. It crashed (#3080).
+- The texts of `--help` are corrected.
 - What a test says of a name is known where an object of a union is made of it: `if (op === "push") return { op, v }`, the cases of a `switch`, and the field of
   `top?.kind === "op"` (#2995, #3000). What follows `if (typeof cur !== "object" || Array.isArray(cur)) return;` is the object (#2998).
 - `xs.map((x) => ({ kind: "circle", r: x }))` given to a list of a union, of an interface or of tuples makes objects of that type (#2996), and so does a list of

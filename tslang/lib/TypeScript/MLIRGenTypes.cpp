@@ -4877,12 +4877,12 @@ namespace mlirgen
         // type of its own, but an `any` too (a `Map<string, any>` is not the Map given, #3012)
         auto typeInAlias = [&](TypeNode typeNode, const GenContext &typesGenContext) -> mlir::Type {
             auto around = aliasNamedInFunction;
-            aliasNamedInFunction = false;
+            aliasNamedInFunction = NO_ALIAS_NAMED;
             auto type = getType(typeNode, typesGenContext);
             auto keepsIt = !typeNode || typeNode == SyntaxKind::FunctionType || typeNode == SyntaxKind::ArrayType || typeNode == SyntaxKind::TypeLiteral
                            || typeNode == SyntaxKind::ParenthesizedType;
-            type = type && aliasNamedInFunction && !keepsIt ? mlir::Type(getAnyType()) : type;
-            aliasNamedInFunction = aliasNamedInFunction || around;
+            type = type && aliasNamedInFunction != NO_ALIAS_NAMED && !keepsIt ? mlir::Type(getAnyType()) : type;
+            aliasNamedInFunction = std::min(aliasNamedInFunction, around);
             return type;
         };
         auto buildFunctionType = [&](const GenContext &typesGenContext) -> mlir::Type {
@@ -5143,6 +5143,11 @@ namespace mlirgen
 
             newInterfaceInfo->extends.push_back({-1, srcInterfaceInfo});
         }
+        else if (auto classType = dyn_cast<mlir_ts::ClassType>(type))
+        {
+            auto classInfo = getClassInfoByFullName(classType.getName().getValue());
+            return classInfo ? addClassMembers(newInterfaceInfo, classInfo) : mlir::failure();
+        }
         else if (auto tupleType = dyn_cast<mlir_ts::TupleType>(type))
         {
             mergeInterfaces(newInterfaceInfo, tupleType, conditional);
@@ -5313,6 +5318,68 @@ namespace mlirgen
     }
 
     // the members of an interface, and of those it extends, as another one's own
+    // `Base & Scalable<Base>`: what the class gives to all - its fields, its accessors as fields, its methods, those of its base
+    // classes too (#3082)
+    mlir::LogicalResult MLIRGenImpl::addClassMembers(InterfaceInfo::TypePtr dest, ClassInfo::TypePtr src)
+    {
+        auto isOwn = [&](StringRef name) { return dest->findMethod(name) || dest->findField(MLIRHelper::TupleFieldName(name, builder.getContext())); };
+        auto isCompilers = [](StringRef name) { return name.starts_with(".") || name == CONSTRUCTOR_NAME; };
+        for (auto &method : src->methods)
+        {
+            StringRef name = method.name;
+            if (method.isStatic || method.accessLevel != mlir_ts::AccessLevel::Public || isCompilers(name) || name.ends_with("..adapt") || isOwn(name)
+                || llvm::any_of(src->accessors, [&](auto &accessor) { return accessor.get.name == method.funcName || accessor.set.name == method.funcName; }))
+            {
+                continue;
+            }
+
+            if (!method.funcType || method.funcType.getNumInputs() == 0)
+            {
+                return mlir::failure();
+            }
+
+            SmallVector<mlir::Type> inputs(method.funcType.getInputs());
+            inputs.front() = getOpaqueType();
+            auto funcType = getFunctionType(inputs, method.funcType.getResults(), method.funcType.isVarArg());
+            dest->methods.push_back({name.str(), funcType, false, dest->getNextVTableMemberIndex(), -1, {}});
+        }
+
+        for (auto &accessor : src->accessors)
+        {
+            auto getType = accessor.get.funcType;
+            if (accessor.isStatic || accessor.getAccessLevel != mlir_ts::AccessLevel::Public || !getType || getType.getNumResults() == 0
+                || isOwn(accessor.name))
+            {
+                continue;
+            }
+
+            dest->fields.push_back({MLIRHelper::TupleFieldName(accessor.name, builder.getContext()), getType.getResult(0), false, 0,
+                                    dest->getNextVTableMemberIndex()});
+        }
+
+        for (auto &field : mlir::cast<mlir_ts::ClassStorageType>(src->classType.getStorageType()).getFields())
+        {
+            auto name = dyn_cast_or_null<mlir::StringAttr>(field.id);
+            if (!name || isCompilers(name.getValue()) || field.accessLevel != mlir_ts::AccessLevel::Public || isOwn(name.getValue())
+                || llvm::any_of(src->baseClasses, [&](auto &base) { return base->fullName == name.getValue(); }))
+            {
+                continue;
+            }
+
+            dest->fields.push_back({field.id, field.type, field.isConditional, 0, dest->getNextVTableMemberIndex()});
+        }
+
+        for (auto &base : src->baseClasses)
+        {
+            if (mlir::failed(addClassMembers(dest, base)))
+            {
+                return mlir::failure();
+            }
+        }
+
+        return mlir::success();
+    }
+
     void MLIRGenImpl::addInterfaceMembers(InterfaceInfo::TypePtr dest, InterfaceInfo::TypePtr src)
     {
         for (auto &extent : src->extends)
@@ -5506,6 +5573,35 @@ namespace mlirgen
             if (llvm::all_of(types, entriesOf))
             {
                 return dictionaryType;
+            }
+        }
+
+        // `Base & Sized` of a class that implements Sized: the class. And one still being made has no members to give yet
+        if (baseInterfaceType && llvm::any_of(types, llvm::IsaPred<mlir_ts::ClassType>))
+        {
+            llvm::StringMap<std::pair<ts::TypeParameterDOM::TypePtr, mlir::Type>> typeParamsWithArgs;
+            auto location = loc(intersectionTypeNode);
+            for (auto type : types)
+            {
+                if (isa<mlir_ts::ClassType>(type)
+                    && llvm::all_of(types, [&](mlir::Type other) {
+                           return other == type || isTrue(mth.extendsType(location, type, other, typeParamsWithArgs));
+                       }))
+                {
+                    return type;
+                }
+            }
+
+            for (auto type : types)
+            {
+                auto classType = dyn_cast<mlir_ts::ClassType>(type);
+                auto classInfo = classType ? getClassInfoByFullName(classType.getName().getValue()) : ClassInfo::TypePtr();
+                if (classType && (!classInfo || std::max(classInfo->processing, classInfo->processingAtEvaluation) < ProcessingStages::ProcessedBody))
+                {
+                    emitError(location) << TSLANG_CODE(20908) << "'" << to_print(type) << "' is still being declared: "
+                                        << "it can't be joined with an interface by '&' here";
+                    return mlir::Type();
+                }
             }
         }
 

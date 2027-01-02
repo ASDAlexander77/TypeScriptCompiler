@@ -320,6 +320,27 @@ namespace mlirgen
     {
         // a module is at the top, whichever module imports it
         currentNamespace = rootNamespace;
+        // (the classes another extends, mayHoldSubclass)
+        VisitorAST extendedClasses([&](Node node) {
+            if (node == SyntaxKind::HeritageClause && node.as<HeritageClause>()->token == SyntaxKind::ExtendsKeyword)
+            {
+                for (auto type : node.as<HeritageClause>()->types)
+                {
+                    auto name = type->expression;
+                    while (name == SyntaxKind::PropertyAccessExpression)
+                    {
+                        name = name.as<PropertyAccessExpression>()->name.as<Expression>();
+                    }
+
+                    if (name == SyntaxKind::Identifier)
+                    {
+                        extendedClassNames.insert(MLIRHelper::getName(name.as<Identifier>()));
+                    }
+                }
+            }
+        });
+        extendedClasses.visit(module);
+
         if (!isModuleFile(module))
         {
             renameInterfacesNamedAsLibraryClasses(module);

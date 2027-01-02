@@ -1383,6 +1383,14 @@ namespace mlirgen
         if (mlir::succeeded(mlirGenClassType(newClassPtr, genContext)))
         {
             newClassPtr->typeParamsWithArgs = genContext.typeParamsWithArgs;
+            // (known to its own members too: `R.one = this`, an R<number> given as an R<any>, is refused there as it is elsewhere -
+            // in a class made in a function it was not, and the program crashed, #3080)
+            auto genericName = newClassPtr->fullName.take_until([](char c) { return c == '<'; });
+            if (auto genericClassInfo = genericName.size() < newClassPtr->fullName.size() ? getGenericClassInfoByFullName(genericName)
+                                                                                          : GenericClassInfo::TypePtr())
+            {
+                newClassPtr->originClassType = genericClassInfo->classType;
+            }
             // here, before anything of the type is generated: whether a reference owns anything
             // (MLIRTypeHelper::ownsHeapMemory) is read off the type, and a retain placed while it
             // still said yes would never pair with a release
@@ -3195,6 +3203,13 @@ namespace mlirgen
                 {
                     notResolved++;
                 }
+            }
+
+            // the slots again, now that it has its `.instanceOf`, which is the first of them: a method giving `this` as an interface reads
+            // the interface's (of a generic class made in a function it read slot 0, and the program crashed, #3078)
+            {
+                llvm::SmallVector<VirtualMethodOrInterfaceVTableInfo, 1> slots;
+                newClassPtr->getVirtualTable(slots);
             }
 
             for (auto &classMember : classDeclarationAST->members)
@@ -5275,6 +5290,12 @@ namespace mlirgen
             fullNameGlobalsMap.insert(kept->getKey(), kept->getValue());
             existingType = kept->getValue()->getType();
         }
+        else if (sharedGenericStatic && existingGlobal && propertyDeclaration->type)
+        {
+            // `static all: Registry<any>[] = []` of a Registry<number> being made: its value names Registry<any>, which has the same
+            // field, and the global is here with no name yet (#3079)
+            existingType = getType(propertyDeclaration->type, genContext);
+        }
 
         if (existingType)
         {
@@ -6814,6 +6835,16 @@ genContext);
             bool isSetter;
         };
         llvm::SmallVector<CheckedAccessor, 1> checkedAccessors;
+        // adapters of methods that give a class where the interface gives an interface, `clone(): Point` for `clone(): Cloneable`:
+        // made once the table is there too, which may be the one the result is given with
+        struct MethodAdapter
+        {
+            std::string methodName;
+            std::string adapterName;
+            mlir_ts::FunctionType type;
+            mlir_ts::FunctionType methodType;
+        };
+        llvm::SmallVector<MethodAdapter, 1> methodAdapters;
         // the class's accessor of a name, or its nearest base class's
         std::function<AccessorInfo *(ClassInfo::TypePtr, mlir::StringRef)> findAccessor =
             [&](ClassInfo::TypePtr classInfo, mlir::StringRef name) -> AccessorInfo * {
@@ -7318,6 +7349,29 @@ genContext);
                         return member == given || (isa<mlir_ts::NumberType>(member) && isa<mlir::IntegerType>(given));
                     });
                 };
+                // (`scale(k): Square` in a class derived from the one that implements `Scalable<Shape>`, #3063)
+                // (the class this table is of may not have it among those it implements yet)
+                std::function<bool(const ClassInfo::TypePtr &, mlir::Type)> isGivenAsInterface =
+                    [&](const ClassInfo::TypePtr &givenInfo, mlir::Type wanted) {
+                        return (wanted == newInterfacePtr->interfaceType
+                                && (givenInfo == newClassPtr || givenInfo->hasBase(newClassPtr->classType)))
+                            || llvm::any_of(givenInfo->implements, [&](auto &implement) { return implement.interface->interfaceType == wanted; })
+                            || llvm::any_of(givenInfo->baseClasses, [&](auto &base) { return isGivenAsInterface(base, wanted); });
+                    };
+                auto isSubclassOf = [&](mlir::Type given, mlir::Type wanted) {
+                    auto givenClass = dyn_cast<mlir_ts::ClassType>(given);
+                    auto givenInfo = givenClass ? getClassInfoByFullName(givenClass.getName().getValue()) : ClassInfo::TypePtr();
+                    wanted = mth.stripOptionalType(wanted);
+                    auto unionType = dyn_cast<mlir_ts::UnionType>(wanted);
+                    return givenInfo && llvm::any_of(unionType ? unionType.getTypes() : llvm::ArrayRef<mlir::Type>(wanted), [&](mlir::Type member) {
+                        if (auto wantedClass = dyn_cast<mlir_ts::ClassType>(member))
+                        {
+                            return givenClass == wantedClass || givenInfo->hasBase(wantedClass);
+                        }
+
+                        return isGivenAsInterface(givenInfo, member);
+                    });
+                };
                 auto resultsAdapt = !interfaceResult || isa<mlir_ts::VoidType>(interfaceResult)
                     || (methodResult && mth.stripLiteralType(methodResult) == mth.stripLiteralType(interfaceResult))
                     // `setup() { }` or `setup() { return () => ...; }` for `setup(): void | (() => void)`: undefined, or the
@@ -7326,6 +7380,7 @@ genContext);
                         && (!methodResult || isa<mlir_ts::VoidType>(methodResult) || isOneOfResults(methodResult, interfaceResult)))
                     // (`*[Symbol.iterator](): Generator<T>` for `[Symbol.iterator](): Iterator<T>`, #3024)
                     || (methodResult && isIteratorGivenAs(methodResult, interfaceResult))
+                    || (methodResult && isSubclassOf(methodResult, interfaceResult))
                     // (`run() { return "s"; }` for `run(): number | string`, #2705)
                     || (methodResult && mth.isOneOfResults(methodResult, interfaceResult));
                 // two rest parameters that begin at different places (`on(a: any, ...r: any[])` for `on(...r: any[])`): an array
@@ -7341,7 +7396,21 @@ genContext);
                                            .str() + "..adapt";
                     auto adapterType = getFunctionType(funcType.getInputs(), funcType.getResults(), funcType.isVarArg());
                     // made in this module (a discovery pass's module is thrown away)
-                    if (lookupModuleSymbol<mlir_ts::FuncOp>(adapterName)
+                    auto givesInterface = [&]() {
+                        auto wanted = interfaceResult ? mth.stripOptionalType(interfaceResult) : mlir::Type();
+                        auto unionType = dyn_cast_or_null<mlir_ts::UnionType>(wanted);
+                        return isa_and_nonnull<mlir_ts::ClassType>(methodResult)
+                            && llvm::any_of(unionType ? unionType.getTypes() : llvm::ArrayRef<mlir::Type>(wanted),
+                                            llvm::IsaPred<mlir_ts::InterfaceType>);
+                    };
+                    auto made = !!lookupModuleSymbol<mlir_ts::FuncOp>(adapterName);
+                    if (!made && givesInterface())
+                    {
+                        methodAdapters.push_back({name, adapterName, adapterType, foundMethodFunctionType});
+                        made = true;
+                    }
+
+                    if (made
                         || mlir::succeeded(generateSynthMethodToCallField(location, newClassPtr->classType, name,
                                                                           adapterName, adapterType, genContext, ~0u,
                                                                           foundMethodFunctionType)))
@@ -7850,6 +7919,16 @@ genContext);
             }
         }
 
+        for (auto &adapter : methodAdapters)
+        {
+            if (registeredType && mlir::failed(generateSynthMethodToCallField(location, newClassPtr->classType, adapter.methodName,
+                                                                              adapter.adapterName, adapter.type, genContext, ~0u,
+                                                                              adapter.methodType)))
+            {
+                return mlir::failure();
+            }
+        }
+
         return registeredType ? mlir::success() : mlir::failure();
     }
 
@@ -7866,23 +7945,34 @@ genContext);
             return mlir::success();
         }
 
-        for (auto &baseClass : newClassPtr->baseClasses)
-        {
-            for (auto &implement : baseClass->implements)
+        // (of every class above, as its virtual table has a slot for: only the nearest one's were made, and a class whose
+        // grandparent implements an interface named a table that was not there)
+        std::function<mlir::LogicalResult(const ClassInfo::TypePtr &)> tablesOfBases = [&](const ClassInfo::TypePtr &classInfo) {
+            for (auto &baseClass : classInfo->baseClasses)
             {
-                if (newClassPtr->isDeclaration)
-                {
-                    noteHeldByInterface(newClassPtr, implement.interface);
-                }
-                else if (mlir::failed(mlirGenClassVirtualTableDefinitionForInterface(location, newClassPtr,
-                                                                                implement.interface, genContext)))
+                if (mlir::failed(tablesOfBases(baseClass)))
                 {
                     return mlir::failure();
                 }
-            }
-        }
 
-        return mlir::success();
+                for (auto &implement : baseClass->implements)
+                {
+                    if (newClassPtr->isDeclaration)
+                    {
+                        noteHeldByInterface(newClassPtr, implement.interface);
+                    }
+                    else if (mlir::failed(mlirGenClassVirtualTableDefinitionForInterface(location, newClassPtr,
+                                                                                         implement.interface, genContext)))
+                    {
+                        return mlir::failure();
+                    }
+                }
+            }
+
+            return mlir::success();
+        };
+
+        return tablesOfBases(newClassPtr);
     }
 
     mlir::LogicalResult MLIRGenImpl::mlirGenClassHeritageClauseImplements(ClassLikeDeclaration classDeclarationAST,

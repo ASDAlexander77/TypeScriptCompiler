@@ -188,6 +188,13 @@ mlir::Value LogicOp(Operation *binOp, SyntaxKind op, mlir::Value left, mlir::Typ
         return builder.create<StdIOpTy>(loc, v1, pointerWord, zero).getResult();
     };
 
+    // `(() => void) | null`, which is held as the function
+    auto isFunctionOrNull = [&](mlir::Location loc, mlir_ts::UnionType unionType) {
+        ::typescript::MLIRTypeHelper mth(builder.getContext(), compileOptions);
+        mlir::Type baseType;
+        return !mth.isUnionTypeNeedsTag(loc, unionType, baseType) && mth.isAnyFunctionType(baseType);
+    };
+
     // a value of a literal type (`false` out of a `false | undefined`, "s" out of a `"s" | undefined`) is compared as what it
     // is a literal of: no case below is a literal's, and the comparison was constant false
     auto withoutLiteral = [&](mlir::Value &value, mlir::Type &type) {
@@ -495,6 +502,15 @@ mlir::Value LogicOp(Operation *binOp, SyntaxKind op, mlir::Value left, mlir::Typ
         mlir::Value zero = builder.create<LLVM::ConstantOp>(loc, intPtrType, builder.getIntegerAttr(intPtrType, 0));
         return builder.create<StdIOpTy>(loc, v1, different, zero);
     }
+    // `f === h` of a function and an `h: (() => void) | null`
+    else if (auto rightUnionType = dyn_cast<mlir_ts::UnionType>(rightType);
+             rightUnionType && isa<mlir_ts::HybridFunctionType, mlir_ts::BoundFunctionType, mlir_ts::FunctionType>(leftType)
+             && isFunctionOrNull(loc, rightUnionType))
+    {
+        mlir::Type rightBaseType;
+        ::typescript::MLIRTypeHelper(builder.getContext(), compileOptions).isUnionTypeNeedsTag(loc, rightUnionType, rightBaseType);
+        return LogicOp<StdIOpTy, V1, v1, StdFOpTy, V2, v2>(binOp, op, left, leftType, right, rightBaseType, builder, typeConverter, compileOptions);
+    }
     // ...and a plain function's pointer (`h == null` of a `typeof f | null`): it was constant false (TSLANG 191)
     else if (isa<mlir_ts::FunctionType>(leftType)
              && (right.getDefiningOp<mlir_ts::NullOp>() || right.getDefiningOp<LLVM::ZeroOp>() || matchPattern(right, m_Zero())))
@@ -532,6 +548,14 @@ mlir::Value LogicOp(Operation *binOp, SyntaxKind op, mlir::Value left, mlir::Typ
             {
                 return compared;
             }
+        }
+
+        // (`a === b` of two `(() => void) | null`: a function and a function. It was constant false, #3081)
+        mlir::Type rightBaseType;
+        if (auto rightUnionType = dyn_cast<mlir_ts::UnionType>(rightType);
+            rightUnionType && mth.isAnyFunctionType(baseType) && !mth.isUnionTypeNeedsTag(loc, rightUnionType, rightBaseType))
+        {
+            rightType = rightBaseType;
         }
 
         return LogicOp<StdIOpTy, V1, v1, StdFOpTy, V2, v2>(binOp, op, left, baseType, right, rightType, builder, typeConverter, compileOptions);

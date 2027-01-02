@@ -94,6 +94,8 @@ Write the type and all of them give Node's result: `let s: number = 0`, `{ n: nu
   `Array.prototype` are compile errors.
 - **A key that `{ ... } as T` leaves out is there all the same**, unless it is optional: `{} as Record<"a" | "b", number>` prints as
   `{"a":0,"b":0}`, and `"a" in o` is true. It is `0`, `""`, `false` or `null`. Use `Partial<T>`, or a `Map`, for keys that may be missing.
+- **A name an enum does not have gives 0.** `Op["none" as keyof typeof Op]`, asserted to be one of its keys, is `undefined` in Node. Look it up
+  in a list of the names first.
 - **An object has the keys of its type.** A new key on `{ a: 1 }` held as `any` throws a `TypeError`. For keys
   known only at run time use `Record<string, T>`, `Map`, or an empty `{}` typed `any`.
 - `Object.keys` follows the order of the declared type, not the order the literal was written in; an interface's methods come first.

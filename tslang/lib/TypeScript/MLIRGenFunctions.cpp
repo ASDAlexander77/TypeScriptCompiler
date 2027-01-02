@@ -2115,6 +2115,12 @@ namespace mlirgen
             auto value = symbolTable.lookup(name);
             if (!value.first || !value.second)
             {
+                // a local function: the arrow captures what that one does, `function t() { return q; } const e = (): number => t();`
+                if (!own.contains(name) && !parameters.contains(name) && localFunctionNames.contains(name))
+                {
+                    return false;
+                }
+
                 continue;
             }
 

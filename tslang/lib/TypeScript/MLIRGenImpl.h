@@ -1716,7 +1716,7 @@ class MLIRGenImpl
 
     // (`inBlock`: of a block, whose `let` and `const` are not hoisted as a function body's are (declareFunctionVars): every
     // function a function before it names has to be declared so, with what its declaration's type says of it, #2687)
-    static void forwardArrowsAsFunctions(NodeArray<Statement> &statements, bool inBlock = false)
+    static void forwardArrowsAsFunctions(NodeArray<Statement> &statements, bool thisIsObject, bool inBlock = false)
     {
         // the arrows that could be declared so, by their statement's place; and the names of all `const` arrows
         std::map<size_t, std::pair<std::string, FunctionLikeDeclarationBase>> candidates;
@@ -1782,20 +1782,47 @@ class MLIRGenImpl
                 }
             }
 
-            if (!arrow->type || arrow->asteriskToken
-                || llvm::any_of(arrow->parameters, [](auto parameter) { return !parameter->type || parameter->name != SyntaxKind::Identifier; }))
+            // (its result is inferred as a local function's is where it says none; a parameter's type is not, unless by its default)
+            if (arrow->asteriskToken
+                || llvm::any_of(arrow->parameters, [](auto parameter) {
+                       return !parameter->type && !parameter->initializer || parameter->name != SyntaxKind::Identifier; }))
             {
                 continue;
             }
 
+            // (`this` and `super` of the function around it: a local function's are those too, but where it is called in a
+            // function with a `this` of its own, an object's method, that one would be taken for it)
             auto lexical = false;
-            FilterVisitorAST<Node> thisReads(SyntaxKind::ThisKeyword, [&](auto) { lexical = true; });
-            FilterVisitorAST<Node> superReads(SyntaxKind::SuperKeyword, [&](auto) { lexical = true; });
+            auto readsThis = false;
+            FilterVisitorAST<Node> thisReads(SyntaxKind::ThisKeyword, [&](auto) { readsThis = true; });
+            FilterVisitorAST<Node> superReads(SyntaxKind::SuperKeyword, [&](auto) { readsThis = true; });
+            thisReads.visit(arrow->body);
+            superReads.visit(arrow->body);
+            if (readsThis && !thisIsObject)
+            {
+                // (a static method's is the class, which a local function has not)
+                lexical = true;
+            }
+            else if (readsThis)
+            {
+                auto name = MLIRHelper::getName(declaration->name.as<Identifier>());
+                auto reads = 0;
+                auto count = [&](auto identifier) { reads += MLIRHelper::getName(identifier.template as<Identifier>()) == name ? 1 : 0; };
+                auto uncount = [&](auto identifier) { reads -= MLIRHelper::getName(identifier.template as<Identifier>()) == name ? 1 : 0; };
+                FilterVisitorAST<Node> allReads(SyntaxKind::Identifier, count);
+                FilterVisitorSkipOwnThisAST<Node> readsWithThis(SyntaxKind::Identifier, uncount);
+                for (auto anyStatement : statements)
+                {
+                    allReads.visit(anyStatement);
+                    readsWithThis.visit(anyStatement);
+                }
+
+                lexical = reads != 0;
+            }
+
             FilterVisitorAST<Node> argumentsReads(SyntaxKind::Identifier, [&](auto node) {
                 lexical |= MLIRHelper::getName(node.template as<Identifier>()) == "arguments";
             });
-            thisReads.visit(arrow->body);
-            superReads.visit(arrow->body);
             argumentsReads.visit(arrow->body);
             if (!lexical)
             {
@@ -6893,7 +6920,7 @@ class MLIRGenImpl
     // Does a function inside `node` name `name`? Compared as text: a "yes" too many costs a local.
     static bool closureNames(Node node, const std::string &name);
 
-    static void moveClosuresAfterWhatTheyRead(NodeArray<Statement> &statements);
+    void moveClosuresAfterWhatTheyRead(NodeArray<Statement> &statements);
 
     bool loopVariablesBorrow(ForStatement forStatementAST, const GenContext &genContext);
 
@@ -11514,6 +11541,13 @@ class MLIRGenImpl
             unionType && isa<mlir_ts::ClassType>(safeType) && !llvm::is_contained(unionType.getTypes(), safeType)
             && llvm::any_of(unionType.getTypes(), [](mlir::Type member) { return isa<mlir_ts::InterfaceType>(member); }))
         {
+            // (`Shape | null` has no tag, it is the interface: cast as a union, the class's fields were read out of the wrong object)
+            mlir::Type baseType;
+            if (!mth.isUnionTypeNeedsTag(location, unionType, baseType) && isa_and_nonnull<mlir_ts::InterfaceType>(baseType))
+            {
+                exprValue = builder.create<mlir_ts::GetValueFromUnionOp>(location, baseType, exprValue);
+            }
+
             auto result = cast(location, safeType, exprValue, genContext);
             return result.failed_or_no_value() ? mlir::Value() : V(result);
         }
@@ -11590,6 +11624,22 @@ class MLIRGenImpl
         return mlir_ts::OptionalType::get(getUnionType(rest));
     }
 
+    // a number (a string, a boolean) of a union held as one of its members, which is none: `(() => void) | null`, `string | null`
+    bool isNeverOfPrimitive(mlir::Location location, mlir_ts::UnionType unionType, mlir::Type type)
+    {
+        auto isPrimitive = [&](mlir::Type member) {
+            return isa<mlir_ts::NumberType, mlir_ts::StringType, mlir_ts::BooleanType, mlir_ts::BigIntType, mlir::IntegerType,
+                       mlir::FloatType, mlir::IndexType>(mth.stripLiteralType(member));
+        };
+        mlir::Type baseType;
+        return isPrimitive(type) && !mth.isUnionTypeNeedsTag(location, unionType, baseType)
+            && llvm::all_of(unionType.getTypes(), [&](mlir::Type member) {
+                   return mth.isAnyFunctionType(member)
+                       || (isa<mlir_ts::StringType>(mth.stripLiteralType(member)) && !isa<mlir_ts::StringType>(mth.stripLiteralType(type)))
+                       || isa<mlir_ts::NullType, mlir_ts::UndefinedType, mlir_ts::ArrayType, mlir_ts::ClassType>(member);
+               });
+    }
+
     mlir::LogicalResult addSafeCastStatement(mlir::Location location, StringRef parameterName, mlir::Value exprValue, mlir::Type safeType, bool inverse, ElseSafeCase* elseSafeCase, const GenContext &genContext)
     {
         // the narrowing is an `instanceof` test's: taken here, for its cast below only
@@ -11620,8 +11670,38 @@ class MLIRGenImpl
                 narrowingGenContext, false, true) ? mlir::success() : mlir::failure();
         }
 
+        // `if (typeof x !== "string") return;` of an `unknown` (or an `any`): what follows, and the else, has the string
+        // (#3062). Only what the test is said of: a kind that names no type ("function") says nothing of what it is.
+        if (inverse && elseSafeCase && isa<mlir_ts::AnyType, mlir_ts::UnknownType>(exprValue.getType())
+            && !isInHelperSource(location, genContext)
+            && isa<mlir_ts::StringType, mlir_ts::NumberType, mlir_ts::BooleanType, mlir_ts::BigIntType, mlir_ts::ClassType,
+                   mlir_ts::UndefinedType>(safeType))
+        {
+            elseSafeCase->safeType = safeType;
+            elseSafeCase->checkedByInstanceOf = checkedByInstanceOf;
+            return mlir::failure();
+        }
+
         mlir::Value castedValue;
-        if (isa<mlir_ts::UnknownType>(exprValue.getType()) && !inverse && isa<mlir_ts::ClassType>(safeType))
+        // (and of an `o: object | null`)
+        if (auto unionType = dyn_cast<mlir_ts::UnionType>(exprValue.getType()); unionType && !inverse && isa<mlir_ts::ClassType>(safeType))
+        {
+            mlir::Type baseType;
+            if (!mth.isUnionTypeNeedsTag(location, unionType, baseType) && isa_and_nonnull<mlir_ts::ObjectType>(baseType)
+                && isa<mlir_ts::AnyType>(mlir::cast<mlir_ts::ObjectType>(baseType).getStorageType()))
+            {
+                exprValue = builder.create<mlir_ts::GetValueFromUnionOp>(location, baseType, exprValue);
+            }
+        }
+
+        // (`if (o instanceof A) o.r` of an `o: object`, which holds what an `any` does, #3075)
+        if (auto objectType = dyn_cast<mlir_ts::ObjectType>(exprValue.getType());
+            objectType && isa<mlir_ts::AnyType>(objectType.getStorageType()) && !inverse && isa<mlir_ts::ClassType>(safeType))
+        {
+            CAST(exprValue, location, getAnyType(), exprValue, genContext);
+        }
+
+        if (isa<mlir_ts::UnknownType>(exprValue.getType()) && !inverse && isa<mlir_ts::ClassType, mlir_ts::UnionType>(safeType))
         {
             exprValue = builder.create<mlir_ts::CastOp>(location, getAnyType(), exprValue);
         }
@@ -11638,7 +11718,17 @@ class MLIRGenImpl
                 return mlir::success();
             }
 
-            castedValue = unboxNarrowedAny(location, exprValue, safeType, genContext);
+            if (isa<mlir_ts::UnionType>(safeType))
+            {
+                // (the box says which of them it is)
+                auto asUnion = cast(location, safeType, exprValue, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(asUnion);
+                castedValue = V(asUnion);
+            }
+            else
+            {
+                castedValue = unboxNarrowedAny(location, exprValue, safeType, genContext);
+            }
         }
         else if (isa<mlir_ts::OptionalType>(exprValue.getType()) 
                  && mlir::cast<mlir_ts::OptionalType>(exprValue.getType()).getElementType() == safeType)
@@ -11714,6 +11804,12 @@ class MLIRGenImpl
                     // was the array struct cast to a pointer, and under --di its debug record kept that
                     // cast alive ("LLVM Translation failed for operation: builtin.unrealized_conversion_cast")
                     castedValue = builder.create<mlir_ts::NullOp>(location, getNullType());
+                }
+                else if (isNeverOfPrimitive(location, unionType, safeType))
+                {
+                    // `typeof a == "number" && a != a` of an `a: (() => void) | null`, as a generic helper asks: never so, and the
+                    // function was read as a number ("LLVM Translation failed for operation: builtin.unrealized_conversion_cast")
+                    castedValue = builder.create<mlir_ts::UndefOp>(location, safeType);
                 }
                 else
                 {
@@ -12286,7 +12382,8 @@ class MLIRGenImpl
         // object's fields can't be walked through Opaque. Not in the helper, which returns what it is given.
         // (and several interfaces, of which nothing can be read through it either, #1744)
         // (and several arrays, whose elements were read as bare pointers: JSON.stringify of a `string[] | number[]`, #2429)
-        if (members.size() > 1 && (typeOfName == "tuple" || typeOfName == "object" || typeOfName == "interface" || typeOfName == "array") && !isInHelperSource(loc(expr), genContext))
+        // (and several classes: `"toJSON" in v` was false of each, and JSON.stringify wrote {}, #3084)
+        if (members.size() > 1 && (typeOfName == "tuple" || typeOfName == "object" || typeOfName == "interface" || typeOfName == "array" || typeOfName == "class") && !isInHelperSource(loc(expr), genContext))
         {
             return members.size() == unionType.getTypes().size() ? mlir::Type(unionType) : getUnionType(members);
         }
@@ -13238,9 +13335,30 @@ class MLIRGenImpl
                 // `a && b` is true when both are: each side narrows the then branch, also when the other
                 // is no test (`k && x !== undefined` stopped at `k`). It is false when either is, so
                 // neither narrows the else branch: in the else of `x === undefined && k`, x was read as
-                // defined
-                auto leftResult = checkSafeCast(binExpr->left, conditionValue, nullptr, genContext);
-                auto rightResult = checkSafeCast(binExpr->right, conditionValue, nullptr, genContext);
+                // defined. But two tests of one value (`typeof x !== "string" && typeof x !== "number"`, #3062): it is what
+                // the first or the second leaves of it
+                ElseSafeCases leftCases;
+                ElseSafeCases rightCases;
+                auto leftResult = checkSafeCast(binExpr->left, conditionValue, elseSafeCases ? &leftCases : nullptr, genContext);
+                auto rightResult = checkSafeCast(binExpr->right, conditionValue, elseSafeCases ? &rightCases : nullptr, genContext);
+                auto isTypeOnly = [&](const ElseSafeCase &elseCase) {
+                    return elseCase.safeType && !elseCase.anyIsArray && !elseCase.presentOnly
+                        && !isa<mlir_ts::NeverType, mlir_ts::AnyType, mlir_ts::UnknownType, mlir_ts::NullType, mlir_ts::UndefinedType,
+                                mlir_ts::OptionalType>(elseCase.safeType)
+                        && isNarrowableReference(elseCase.expr);
+                };
+                for (auto &leftCase : leftCases)
+                {
+                    auto same = llvm::find_if(rightCases, [&](ElseSafeCase &rightCase) {
+                        return isTypeOnly(leftCase) && isTypeOnly(rightCase) && print(leftCase.expr) == print(rightCase.expr);
+                    });
+                    if (same != rightCases.end())
+                    {
+                        SmallVector<mlir::Type> either{leftCase.safeType, same->safeType};
+                        elseSafeCases->push_back(ElseSafeCase{leftCase.expr, getUnionType(either)});
+                    }
+                }
+
                 return mlir::success(mlir::succeeded(leftResult) || mlir::succeeded(rightResult));
             }
 
@@ -15955,6 +16073,12 @@ class MLIRGenImpl
             return mlirGenDictionaryCall(location, rightExpressionValue, "has", operands, genContext);
         }
 
+        // (an `object` holds what an `any` does: a key known here was said to be in every one of them)
+        if (isBoxedObject(rightExpressionValue.getType()))
+        {
+            CAST(rightExpressionValue, location, getAnyType(), rightExpressionValue, genContext);
+        }
+
         // `k in x` of `x: any`: asked of the keys of the value it holds, at run time (user ruling 11-19)
         if (isa<mlir_ts::AnyType>(rightExpressionValue.getType()))
         {
@@ -16281,7 +16405,8 @@ class MLIRGenImpl
     {
         if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(type))
         {
-            return isa<mlir_ts::ClassType>(optionalType.getElementType()) || mayHoldClass(optionalType.getElementType());
+            // (an interface may hold one: `m.get("a") instanceof Rect` of a Map<string, Shape> was false of every one, #3083)
+            return isa<mlir_ts::ClassType, mlir_ts::InterfaceType>(optionalType.getElementType()) || mayHoldClass(optionalType.getElementType());
         }
 
         if (auto unionType = dyn_cast<mlir_ts::UnionType>(type))
@@ -16354,6 +16479,8 @@ class MLIRGenImpl
                     auto inner = builder.create<mlir_ts::ValueOp>(location, optionalType.getElementType(), value);
                     return isa<mlir_ts::ClassType>(inner.getType())
                         ? askInstance(inner.getResult())
+                        : isa<mlir_ts::InterfaceType>(inner.getType())
+                        ? mlirGenInstanceOfInterface(location, inner, classRefVal, genContext)
                         : mlirGenInstanceOfMaybeClass(location, inner, classRefVal, genContext);
                 },
                 notInstance);
@@ -17080,15 +17207,38 @@ class MLIRGenImpl
         LLVM_DEBUG(llvm::dbgs() << "!! instanceOf precalc value: " << (resultLeftfType == rightType) << " '" << resultLeftfType
                                 << "' is '" << rightType << "'\n";);
 
-        // an `object` is a pointer with nothing to say what it points to (a class's object, a literal, an
-        // array): which class it is can't be asked at run time, and the comparison of types below said
-        // false for every object of the class
-        if (auto objectType = dyn_cast<mlir_ts::ObjectType>(resultLeftfType);
-            objectType && isa<mlir_ts::AnyType>(objectType.getStorageType()) && isa<mlir_ts::ClassType>(rightType))
+        // an `object` may be of any class: asked as of the `any` it is made into, which is what `(o as any) instanceof C` says
+        // (and an `object | null`, an `object | undefined`)
+        auto isObjectOfAny = [](mlir::Type type) {
+            auto objectType = dyn_cast<mlir_ts::ObjectType>(type);
+            return objectType && isa<mlir_ts::AnyType>(objectType.getStorageType());
+        };
+        auto leftUnionType = dyn_cast<mlir_ts::UnionType>(mth.stripOptionalType(resultLeftfType));
+        if (isa<mlir_ts::ClassType>(rightType)
+            && (leftUnionType ? llvm::any_of(leftUnionType.getTypes(), isObjectOfAny) : isObjectOfAny(mth.stripOptionalType(resultLeftfType))))
         {
-            emitError(location) << TSLANG_CODE(20588) << "'instanceof' of a value of type 'object' is not supported: an 'object' carries no type "
-                                   "information; give the value the type 'any', the class, or a union of classes";
-            return mlir::failure();
+            auto refType = dyn_cast<mlir_ts::RefType>(resultLeftValue.getType());
+            auto leftValue = refType
+                ? builder.create<mlir_ts::LoadOp>(location, refType.getElementType(), resultLeftValue).getResult()
+                : resultLeftValue;
+            // (`object | null` is the object, a null one where it is null)
+            mlir::Type baseType;
+            if (auto unionType = dyn_cast<mlir_ts::UnionType>(leftValue.getType());
+                unionType && !mth.isUnionTypeNeedsTag(location, unionType, baseType) && baseType && isObjectOfAny(baseType))
+            {
+                CAST_A(isSet, location, getBooleanType(), leftValue, genContext);
+                return conditionalValue(location, isSet,
+                    [&]() -> ValueOrLogicalResult {
+                        CAST_A(box, location, getAnyType(), builder.create<mlir_ts::GetValueFromUnionOp>(location, baseType, leftValue), genContext);
+                        return mlirGenInstanceOfAny(location, box, resultRightValue, genContext);
+                    },
+                    [&](mlir::Type) -> ValueOrLogicalResult {
+                        return V(builder.create<mlir_ts::ConstantOp>(location, getBooleanType(), builder.getBoolAttr(false)));
+                    });
+            }
+
+            CAST_A(box, location, getAnyType(), leftValue, genContext);
+            return mlirGenInstanceOfAny(location, box, resultRightValue, genContext);
         }
 
         // default logic
@@ -22043,11 +22193,21 @@ class MLIRGenImpl
 
                             ss << S("function __bin_op_") << stows(opName(opCode)) << S("<L, R>(l: L, r: R) {\n");
 
-                            auto printRightPart = [&] () {
+                            auto isEquals = opCode == SyntaxKind::EqualsEqualsToken || opCode == SyntaxKind::EqualsEqualsEqualsToken;
+                            auto isNotEquals = opCode == SyntaxKind::ExclamationEqualsToken || opCode == SyntaxKind::ExclamationEqualsEqualsToken;
+                            auto printRightPart = [&] (StringRef typeOfNameLeft) {
                                 for (auto rightSubType : rightUnionType.getTypes())
                                 {
                                     auto typeOfNameRight = toh.typeOfAsString(rightSubType);
                                     ss << S("if (typeof(r) == \"") << stows(typeOfNameRight) << S("\") ");
+
+                                    // a function is equal to nothing that is none (the one was cast to the other: "Can't cast a value to a
+                                    // type it is not of", #3081)
+                                    if ((isEquals || isNotEquals) && (typeOfNameLeft == "function") != (typeOfNameRight == "function"))
+                                    {
+                                        ss << S("return ") << (isNotEquals ? S("true") : S("false")) << S(";\n");
+                                        continue;
+                                    }
 
                                     if (typeOfNameRight == "class")
                                     {
@@ -22076,13 +22236,13 @@ class MLIRGenImpl
                                         ss << S("if (l instanceof TYPE_INST_LEFT_ALIAS");
                                         ss << index;
                                         ss << S(") {\n");
-                                        printRightPart();
+                                        printRightPart(typeOfNameLeft);
                                         ss << S("}\n");
                                     }                                        
                                 }
                                 else
                                 {
-                                    printRightPart();
+                                    printRightPart(typeOfNameLeft);
                                 }
 
                                 ss << S("}\n");
@@ -26488,6 +26648,8 @@ class MLIRGenImpl
     mlir::Value functionNameText(mlir::Location location, mlir::Value value);
     // set while a function known to be there is printed (mlirGenInspectMarked)
     bool printsPresentFunction = false;
+    // casting a union with an `object` in it to `any`, where it holds another of its members
+    bool boxesBesidesObject = false;
     void makeFunctionNameText();
     // `f.length` of such a value (#2304), asked the same way. A function that is not of the module has what its type says
     static constexpr const char *FUNCTION_LENGTH_NAME = ".function_length";
@@ -26621,6 +26783,92 @@ class MLIRGenImpl
     SmallVector<mlir::Type> typesHeldBy(InterfaceInfo::TypePtr interfaceInfo);
 
     // a class of another module: its interface vtables, and so what they are made of, are that module's
+    // the names of the classes another class of the program extends
+    llvm::StringSet<> extendedClassNames;
+
+    // a value of the class may be an object of a subclass, which has keys of its own (#3067). Not under -mm=own, which reads no
+    // `any` by key
+    bool mayHoldSubclass(mlir_ts::ClassType classType)
+    {
+        if (compileOptions.memoryModel == MemoryModelOwn)
+        {
+            return false;
+        }
+
+        auto classInfo = getClassInfoByFullName(classType.getName().getValue());
+        if (!classInfo || classInfo->isImport || classInfo->isDynamicImport || classInfo->isDeclaration || classInfo->isStatic
+            || classInfo->isCppVTable || !classInfo->getHasVirtualTable())
+        {
+            return false;
+        }
+
+        auto name = StringRef(classInfo->fullName).take_until([](char c) { return c == '<'; });
+        return extendedClassNames.contains(name.rsplit('.').second.empty() ? name : name.rsplit('.').second);
+    }
+
+    // the object is of the class itself, not of a subclass (or null): its first word is the class's virtual table
+    ValueOrLogicalResult mlirGenIsOfClassItself(mlir::Location location, mlir::Value object, mlir_ts::ClassType classType, const GenContext &genContext)
+    {
+        auto classInfo = getClassInfoByFullName(classType.getName().getValue());
+        auto compared = [&](mlir::Value left, mlir::Value right, SyntaxKind op) -> mlir::Value {
+            return builder.create<mlir_ts::LogicalBinaryOp>(location, getBooleanType(), builder.getI32IntegerAttr((int)op), left, right);
+        };
+        CAST_A(thisPtr, location, getOpaqueType(), object, genContext);
+        mlir::Value nullPtr =
+            builder.create<mlir_ts::CastOp>(location, getOpaqueType(), builder.create<mlir_ts::NullOp>(location, getNullType()));
+        return conditionalValue(location, compared(thisPtr, nullPtr, SyntaxKind::EqualsEqualsToken),
+            [&]() -> ValueOrLogicalResult { return cast(location, getBooleanType(), V(mlirGenBooleanValue(location, true)), genContext); },
+            [&](mlir::Type) -> ValueOrLogicalResult {
+                // (a method of the class is made before its table)
+                auto vtableName = concat(classInfo->fullName, VTABLE_NAME);
+                auto vtableAddress = resolveFullNameIdentifier(location, vtableName, true, genContext);
+                mlir::Value vtable = vtableAddress
+                    ? mlir::Value(builder.create<mlir_ts::CastOp>(location, getOpaqueType(), vtableAddress))
+                    : mlir::Value(builder.create<mlir_ts::AddressOfOp>(location, getOpaqueType(), vtableName, ::mlir::IntegerAttr()));
+                auto held = builder.create<mlir_ts::VTableOffsetRefOp>(location, getOpaqueType(), thisPtr, 0 /*VTABLE index*/);
+                return compared(held, vtable, SyntaxKind::EqualsEqualsToken);
+            });
+    }
+
+    // `Circle | Square`, or null or undefined too: which of the classes an object is of, and its keys, are known at run time only,
+    // as an `any`'s (#3066). Not under -mm=own, which reads no `any` by key
+    bool isUnionOfClasses(mlir::Type type, const GenContext &genContext)
+    {
+        auto unionType = dyn_cast_or_null<mlir_ts::UnionType>(type);
+        if (!unionType || compileOptions.memoryModel == MemoryModelOwn)
+        {
+            return false;
+        }
+
+        auto classes = 0;
+        for (auto member : unionType.getTypes())
+        {
+            if (isa<mlir_ts::NullType, mlir_ts::UndefinedType>(member))
+            {
+                continue;
+            }
+
+            auto classType = dyn_cast<mlir_ts::ClassType>(member);
+            if (!classType || dictionaryClassInfoOf(classType, genContext))
+            {
+                return false;
+            }
+
+            requestMemberTable(classType);
+            classes++;
+        }
+
+        return classes > 0;
+    }
+
+    // `string`, `"kind"` or `"kind" | "side"`, what `k as keyof typeof u` is
+    bool isStringOrStringLiterals(mlir::Type type)
+    {
+        auto isString = [&](mlir::Type member) { return isa<mlir_ts::StringType>(mth.stripLiteralType(mth.getBaseType(member))); };
+        auto unionType = dyn_cast<mlir_ts::UnionType>(type);
+        return unionType ? llvm::all_of(unionType.getTypes(), isString) : isString(type);
+    }
+
     void noteHeldByInterface(ClassInfo::TypePtr classInfo, InterfaceInfo::TypePtr interfaceInfo)
     {
         heldObjectTypes.push_back({interfaceInfo, classInfo->classType});
@@ -29208,6 +29456,18 @@ class MLIRGenImpl
                 }
 
                 receiverType = getTupleType(elementFields);
+            }
+
+            // given for an `Iterable<[string, number]>`: its elements are made as an array of them would have them (#3061)
+            if (auto interfaceType = dyn_cast_or_null<mlir_ts::InterfaceType>(mth.stripOptionalType(receiverType)))
+            {
+                auto interfaceInfo = getInterfaceInfoByFullName(interfaceType.getName().getValue());
+                if (interfaceInfo && interfaceInfo->originInterfaceType
+                    && interfaceInfo->originInterfaceType.getName().getValue() == "Iterable" && !interfaceInfo->typeArgs.empty()
+                    && interfaceInfo->typeArgs.front())
+                {
+                    receiverType = getArrayType(interfaceInfo->typeArgs.front());
+                }
             }
 
             // TODO: isGenericType is applied as hack here, find out the issue
@@ -37005,6 +37265,8 @@ class MLIRGenImpl
 
     void addInterfaceMembers(InterfaceInfo::TypePtr dest, InterfaceInfo::TypePtr src);
 
+    mlir::LogicalResult addClassMembers(InterfaceInfo::TypePtr dest, ClassInfo::TypePtr src);
+
     mlir::Type indexSignatureValueType(mlir::Type type, mlir::Type indexType, const GenContext &genContext);
 
     mlir::Type getIntersectionType(mlir::Type type1, mlir::Type type2);
@@ -40124,6 +40386,20 @@ class MLIRGenImpl
 
     // the statements of the block being generated, and whether the captures of its functions are being settled
     const NodeArray<Statement> *statementsOfBlock = nullptr;
+
+    // the names of the functions declared in a function or a block: what one captures is captured by an arrow that reads its
+    // name (scanArrowCaptures)
+    llvm::StringSet<> localFunctionNames;
+    void noteLocalFunctions(const NodeArray<Statement> &statements)
+    {
+        for (auto statement : statements)
+        {
+            if (statement == SyntaxKind::FunctionDeclaration && statement.as<FunctionDeclaration>()->name)
+            {
+                localFunctionNames.insert(MLIRHelper::getName(statement.as<FunctionDeclaration>()->name));
+            }
+        }
+    }
     bool settlingCaptures = false;
     void settleCapturesOfBlockFunctions(FunctionDeclaration functionDeclarationAST, const GenContext &genContext);
 
@@ -40424,7 +40700,9 @@ class MLIRGenImpl
     // how many of them are around the function type being read
     size_t typeAliasesAroundFunction = 0;
     // whether one of them was named in it
-    bool aliasNamedInFunction = false;
+    // (the outermost of them, by its place in typeAliasStack)
+    static constexpr size_t NO_ALIAS_NAMED = ~size_t(0);
+    size_t aliasNamedInFunction = NO_ALIAS_NAMED;
     llvm::StringSet<> recursiveTypeAliases;
     // ...and as the values of a dictionary inside themselves (recursiveAliasDictionary)
     llvm::StringSet<> recursiveDictionaryAliases;

@@ -2859,7 +2859,16 @@ class MLIRTypeHelper
         auto firstAsSecond = isFunctionGivenAs(first, second);
         if (secondAsFirst && firstAsSecond)
         {
-            return llvm::any_of(GetFunctionType(first).getInputs(), llvm::IsaPred<mlir_ts::AnyType, mlir_ts::UnknownType>) ? first : second;
+            auto takesAny = [&](mlir::Type type) {
+                return llvm::any_of(GetFunctionType(type).getInputs(), llvm::IsaPred<mlir_ts::AnyType, mlir_ts::UnknownType>);
+            };
+            if (takesAny(first) || takesAny(second))
+            {
+                return takesAny(first) ? first : second;
+            }
+
+            // (and the one that may hold a closure too: `hs.indexOf(f)` of a `(() => void)[]` and a function f, #3081)
+            return isa<mlir_ts::HybridFunctionType>(first) ? first : second;
         }
 
         return secondAsFirst ? first : firstAsSecond ? second : mlir::Type();

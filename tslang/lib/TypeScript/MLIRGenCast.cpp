@@ -3840,6 +3840,30 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         // boxed whole it had no `typeof` name, and lowering made a box with no tag. So is any other optional
         // (`b?: string` given to an `any`, TSLANG 186): the value it holds boxed, or undefined - boxed whole, one
         // holding nothing was a string with no text, which crashed where it was read
+        // (the `object` of a `Named | object` is such a box already: boxed once more with the others, its keys were not known)
+        if (auto unionType = dyn_cast<mlir_ts::UnionType>(valueType); unionType && isa<mlir_ts::AnyType>(type) && !boxesBesidesObject)
+        {
+            auto objectMember = llvm::find_if(unionType.getTypes(), [&](mlir::Type member) { return isBoxedObject(member); });
+            mlir::Type baseType;
+            if (objectMember != unionType.getTypes().end() && mth.isUnionTypeNeedsTag(location, unionType, baseType))
+            {
+                auto objectType = *objectMember;
+                auto tag = builder.create<mlir_ts::GetTypeInfoFromUnionOp>(location, getStringType(), value);
+                auto name = builder.create<mlir_ts::ConstantOp>(location, getStringType(), builder.getStringAttr(TypeOfOpHelper(builder).typeOfAsString(objectType)));
+                auto isObject = builder.create<mlir_ts::StringCompareOp>(location, getBooleanType(), tag, name,
+                                                                         builder.getI32IntegerAttr((int)SyntaxKind::EqualsEqualsToken));
+                return conditionalValue(location, isObject,
+                    [&]() -> ValueOrLogicalResult {
+                        return cast(location, type, builder.create<mlir_ts::GetValueFromUnionOp>(location, objectType, value), genContext);
+                    },
+                    [&](mlir::Type) -> ValueOrLogicalResult {
+                        MLIRValueGuard<bool> besidesGuard(boxesBesidesObject);
+                        boxesBesidesObject = true;
+                        return cast(location, type, value, genContext);
+                    });
+            }
+        }
+
         if (isa<mlir_ts::AnyType>(type))
         {
             if (auto optType = dyn_cast<mlir_ts::OptionalType>(valueType))
@@ -12853,7 +12877,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             auto isObject = callInspectHelper(location, "holds_object",
                 "function __holds_object<THoldsObject>(__v: THoldsObject): boolean {\n"
                 "    const __t = typeof __v;\n"
-                "    return __t == 'object' || __t == 'tuple';\n"
+                "    return __t == 'object' || __t == 'tuple' || __t == 'array';\n"
                 "}\n", value, genContext);
             if (isObject.failed_or_no_value())
             {
@@ -14122,6 +14146,10 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 // class need not be told - the only class of the union, or tested for truth, as
                 // `h && n == 3` with h a `Handle | null` is - `typeof` has already narrowed t enough.
                 // Otherwise only the other classes are tested.
+                // `v as A | B` of a `v: A | B | string`: some of its members asserted
+                auto asUnionType = dyn_cast<mlir_ts::UnionType>(type);
+                auto isPartOfUnion = asUnionType && llvm::all_of(asUnionType.getTypes(), [&](mlir::Type member) {
+                    return llvm::is_contained(unionType.getTypes(), member) && !isa<mlir_ts::OpaqueType>(member); });
                 auto writeClassTests = [&]() {
                     auto hasCppClass = llvm::any_of(classInstances, [&](mlir::Type classType) { return isCppVTableClass(classType); });
                     // (nor is a dictionary told by `instanceof`: the only class of the union, it is the one)
@@ -14149,7 +14177,10 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                         }
 
                         // (a class that can't be made the target is none: thrown below, #2394)
-                        if (isa<mlir_ts::ClassType>(type) && classType != type && !castCompiles(location, classType, type, genContext))
+                        // (nor one the smaller union asserted has not: `v as A | number` of an `A | B | number`)
+                        if ((isa<mlir_ts::ClassType>(type) || isPartOfUnion) && classType != type
+                            && !(isPartOfUnion && llvm::is_contained(mlir::cast<mlir_ts::UnionType>(type).getTypes(), classType))
+                            && !castCompiles(location, classType, type, genContext))
                         {
                             continue;
                         }
@@ -14228,6 +14259,12 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                     auto isMember = llvm::is_contained(unionType.getTypes(), type)
                         && llvm::none_of(unionType.getTypes(), llvm::IsaPred<mlir_ts::OpaqueType>);
                     auto isOfAnotherKind = [&](StringRef kind) {
+                        if (isPartOfUnion && llvm::is_contained({"string", "number", "boolean", "bigint", "symbol", "array", "function", "class"}, kind))
+                        {
+                            TypeOfOpHelper toh(builder);
+                            return llvm::none_of(asUnionType.getTypes(), [&](mlir::Type member) { return toh.typeOfAsString(member) == kind; });
+                        }
+
                         if (!isMember || kind == "null" || kind == "undefined")
                         {
                             return false;
@@ -14802,10 +14839,16 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
 
     std::string MLIRGenImpl::throwTypeErrorSource(StringRef message)
     {
+        // (the message may name a type, printed with quotes: `Entry<{"name": string}>`)
+        std::string text;
+        for (auto character : message)
+        {
+            text += character == '"' || character == '\\' ? std::string("\\") + character : std::string(1, character);
+        }
+
         // without the default library, a string, as a failed cast from `any` throws
-        return getClassInfoByFullName("TypeError")
-                   ? ("throw new TypeError(\"" + message + "\");").str()
-                   : ("throw \"TypeError: " + message + "\";").str();
+        return getClassInfoByFullName("TypeError") ? "throw new TypeError(\"" + text + "\");"
+                                                   : "throw \"TypeError: " + text + "\";";
     }
 
     // The adapter of a function type F with n parameters, `required` of them not optional:

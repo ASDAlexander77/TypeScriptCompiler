@@ -4746,7 +4746,14 @@ namespace mlirgen
         // object an interface value holds (#1663)
         if (method == "keys")
         {
-            isAny = isAny || isInterfaceOrMissing(objectValue.getType());
+            isAny = isAny || isInterfaceOrMissing(objectValue.getType()) || isUnionOfClasses(objectValue.getType(), genContext);
+            // (and an object of a class with subclasses: those of its own class, #3067)
+            if (auto classType = dyn_cast<mlir_ts::ClassType>(objectValue.getType()); classType && !isAny && mayHoldSubclass(classType))
+            {
+                requestMemberTable(classType);
+                isAny = true;
+            }
+
             if (auto objectType = dyn_cast<mlir_ts::ObjectType>(objectValue.getType()))
             {
                 isAny = isAny || isa<mlir_ts::AnyType>(objectType.getStorageType());
@@ -11866,6 +11873,15 @@ namespace mlirgen
             auto argument = isTypedArray && onlyReadsArrays(typeExpression, true, genContext)
                 ? tupleAsReadonlyArray(newExpression->arguments[0], genContext) : Expression(newExpression->arguments[0]);
             auto argumentType = evaluate(argument, genContext);
+            // (`new Set(items)` of an `items?: Iterable<T>`: none, when it is not given. A name only, as it is read twice)
+            auto isOptional = false;
+            if (!isTypedArray && argumentType && stripParentheses(argument) == SyntaxKind::Identifier)
+            {
+                auto givenType = mth.stripOptionalType(argumentType);
+                isOptional = givenType != argumentType && isa<mlir_ts::InterfaceType, mlir_ts::ClassType, mlir_ts::ObjectType>(givenType);
+                argumentType = isOptional ? givenType : argumentType;
+            }
+
             auto isIterable = [&]() -> bool {
                 if (auto classType = dyn_cast<mlir_ts::ClassType>(argumentType))
                 {
@@ -11957,7 +11973,20 @@ namespace mlirgen
                 arrayLiteral->pos = newExpression->arguments[0]->pos;
                 arrayLiteral->_end = newExpression->arguments[0]->_end;
                 NodeArray<Expression> arguments;
-                arguments.push_back(arrayLiteral);
+                if (isOptional)
+                {
+                    auto items = nf.createConditionalExpression(newExpression->arguments[0], nf.createToken(SyntaxKind::QuestionToken), arrayLiteral,
+                                                                nf.createToken(SyntaxKind::ColonToken),
+                                                                nf.createArrayLiteralExpression(NodeArray<Expression>(), false));
+                    items->pos = arrayLiteral->pos;
+                    items->_end = arrayLiteral->_end;
+                    arguments.push_back(items);
+                }
+                else
+                {
+                    arguments.push_back(arrayLiteral);
+                }
+
                 auto ofCharacters = nf.createNewExpression(typeExpression, newExpression->typeArguments, arguments);
                 ofCharacters->pos = newExpression->pos;
                 ofCharacters->_end = newExpression->_end;

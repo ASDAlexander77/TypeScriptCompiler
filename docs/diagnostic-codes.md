@@ -597,7 +597,6 @@ In the text, `…` stands for the parts of the message made at compile time (nam
 | 20585 | error | The right-hand side of an 'instanceof' expression must be a class, not '…' | MLIRGenImpl.h |
 | 20586 | error | instanceof can't be used with a @… class: its objects are C++ objects, with no type information | MLIRGenImpl.h |
 | 20587 | error | instanceof can't be used with the @… class '…': its values have no type information | MLIRGenImpl.h |
-| 20588 | error | 'instanceof' of a value of type 'object' is not supported: an 'object' carries no type information; give the value the type 'any', the class, or a union of classes | MLIRGenImpl.h |
 | 20589 | error | can't do binary operation on constants: … and … | MLIRGenImpl.h |
 | 20590 | error | an optional function-typed interface field can't be assigned through the interface; assign it on the object | MLIRGenImpl.h |
 | 20591 | error | indexing a 'Ref<T>' gives a reference to the element; store through it with 'Deref(p[i]) = value' | MLIRGenImpl.h |
@@ -911,3 +910,4 @@ In the text, `…` stands for the parts of the message made at compile time (nam
 | 20905 | warning | a '…' is given for the parameter '…', an integer, so any fraction is dropped. Declare it 'number' (e.g. `…: number`) to keep it, or give a whole number | MLIRGenExpressions.cpp |
 | 20906 | error | an object literal can have only the fields of its type, and '…' is not a field of '…' | MLIRGenExpressions.cpp |
 | 20907 | error | an object with the fields of more than one type of '…' can't be given to it: it is kept as one of them, '…', which has no '…'. Add a type with all of its fields to the union | MLIRGenCast.cpp |
+| 20908 | error | '…' is still being declared: it can't be joined with an interface by '&' here | MLIRGenTypes.cpp |
