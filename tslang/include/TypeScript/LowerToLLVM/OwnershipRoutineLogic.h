@@ -307,7 +307,7 @@ class OwnershipRoutineLogic
 
         auto instanceValue = rewriter.create<LLVM::LoadOp>(loc, th.getPtrType(), entryBlock->getArgument(0));
         emitIfLastReference(instanceValue, [&]() {
-            releaseFields(objectType.getStorageType(), instanceValue, /*nullReleased=*/false, borrowed);
+            releaseFields(objectType.getStorageType(), instanceValue, /*nullReleased=*/false, borrowed, {}, /*ofObject=*/true);
             emitRestOfObject(objectType.getStorageType(), instanceValue, REST_RELEASE);
             emitFreeBlock(instanceValue);
         });
@@ -413,7 +413,8 @@ class OwnershipRoutineLogic
                                                  rewriter.create<LLVM::ConstantOp>(loc, i32Type, rewriter.getI32IntegerAttr(what)));
         };
 
-        emitIfTrueBlock(isWhat(REST_RELEASE), [&]() { releaseFields(recordType, object, /*nullReleased=*/false, borrowed, from); });
+        emitIfTrueBlock(isWhat(REST_RELEASE), [&]() { releaseFields(recordType, object, /*nullReleased=*/false, borrowed, from,
+                                                                       /*ofObject=*/true); });
         if (sharesBlocks())
         {
             emitIfTrueBlock(isWhat(REST_SHARE), [&]() { shareFields(recordType, object, from); });
@@ -671,6 +672,34 @@ class OwnershipRoutineLogic
     void emitReleaseContents(mlir::Type storageType, mlir::Value payloadPtr)
     {
         releaseFields(storageType, payloadPtr, /*nullReleased=*/true);
+    }
+
+    // a function value in a field of the object it is bound to, a method of a literal made for a type with a function field
+    // (MLIRGenImpl::setHeldMethods): the object does not count itself, so there is nothing to give back. `then` for any other
+    void emitIfNotBoundTo(mlir::Value object, mlir::Type fieldType, mlir::Value fieldPtr, llvm::function_ref<void()> then)
+    {
+        auto optionalType = dyn_cast<mlir_ts::OptionalType>(fieldType);
+        auto funcType = optionalType ? optionalType.getElementType() : fieldType;
+        if (!object || !isa<mlir_ts::HybridFunctionType>(funcType) || compileOptions.memoryModel == MemoryModelOwn)
+        {
+            then();
+            return;
+        }
+
+        TypeHelper th(rewriter);
+        TypeConverterHelper tch(typeConverter);
+        auto loc = op->getLoc();
+        auto valuePtr = fieldPtr;
+        if (optionalType)
+        {
+            valuePtr = rewriter.create<LLVM::GEPOp>(loc, th.getPtrType(), tch.convertType(optionalType), fieldPtr,
+                                                    ArrayRef<LLVM::GEPArg>{0, OPTIONAL_VALUE_INDEX});
+        }
+
+        auto thisPtr = rewriter.create<LLVM::GEPOp>(loc, th.getPtrType(), tch.convertType(funcType), valuePtr,
+                                                    ArrayRef<LLVM::GEPArg>{0, THIS_VALUE_INDEX});
+        auto boundTo = rewriter.create<LLVM::LoadOp>(loc, th.getPtrType(), thisPtr);
+        emitIfTrue(rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::ne, boundTo, object), then);
     }
 
     // Drops one reference held by the value in `slotPtr`, whose TypeScript type is `type`.
@@ -2423,8 +2452,9 @@ class OwnershipRoutineLogic
     // `nullReleased`, each field released is then zeroed. `left` names fields a borrowing record's box
     // does not own (own spec 32): their values are someone else's.
     // With `from`, only the fields at or past that offset (the rest of an object).
+    // `ofObject`: basePtr is the object whose fields they are (emitIfNotBoundTo)
     void releaseFields(mlir::Type recordType, mlir::Value basePtr, bool nullReleased = false,
-                       ArrayRef<int32_t> left = {}, mlir::Value from = {})
+                       ArrayRef<int32_t> left = {}, mlir::Value from = {}, bool ofObject = false)
     {
         TypeHelper th(rewriter);
         TypeConverterHelper tch(typeConverter);
@@ -2493,9 +2523,10 @@ class OwnershipRoutineLogic
             emitIfFieldFrom(recordType, static_cast<int32_t>(index), from, [&]() {
                 auto fieldPtr = rewriter.create<LLVM::GEPOp>(loc, th.getPtrType(), llvmRecordType, basePtr,
                                                              ArrayRef<LLVM::GEPArg>{0, (int32_t)index});
-                rewriter.create<LLVM::CallOp>(loc, TypeRange{},
-                                              FlatSymbolRefAttr::get(rewriter.getContext(), routineName),
-                                              ValueRange{fieldPtr});
+                emitIfNotBoundTo(ofObject ? basePtr : mlir::Value(), fieldType, fieldPtr, [&]() {
+                    rewriter.create<LLVM::CallOp>(loc, TypeRange{}, FlatSymbolRefAttr::get(rewriter.getContext(), routineName),
+                                                  ValueRange{fieldPtr});
+                });
                 if (nullReleased)
                 {
                     auto llvmFieldType = tch.convertType(fieldType);
@@ -3102,7 +3133,7 @@ class OwnershipRoutineLogic
                 }
                 else
                 {
-                    releaseFields(storageType, instanceValue);
+                    releaseFields(storageType, instanceValue, false, {}, {}, /*ofObject=*/true);
                     emitRestOfObject(storageType, instanceValue, REST_RELEASE);
                 }
                 // under own, an object WeakRefs still refer to stays as a tombstone (spec 84)

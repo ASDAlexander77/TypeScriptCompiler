@@ -1344,7 +1344,12 @@ class ReleaseSlotOpLowering : public TsLlvmPattern<mlir_ts::ReleaseSlotOp>
                     return;
                 }
 
-                orl.emitReleaseSlot(elementType, transformed.getSlot());
+                // (a field written over: not one that holds a function bound to the object itself)
+                auto fieldRef = op.getSlot().getDefiningOp<mlir_ts::PropertyRefOp>();
+                auto object = fieldRef && isa<mlir_ts::ObjectType>(fieldRef.getObjectRef().getType())
+                                  ? rewriter.getRemappedValue(fieldRef.getObjectRef()) : mlir::Value();
+                orl.emitIfNotBoundTo(object, elementType, transformed.getSlot(),
+                                     [&]() { orl.emitReleaseSlot(elementType, transformed.getSlot()); });
             };
 
             // an interface's field filled by a setter has no slot: the setter lets go of what it held
