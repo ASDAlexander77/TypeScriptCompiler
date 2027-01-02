@@ -61,6 +61,7 @@ add_mlir_dialect_library(MLIRTypeScript
     OwnershipSignatureRecords.cpp
     OwnershipSignatureResolve.cpp
     LostTupleWritePass.cpp
+    InterfaceTupleReadsPass.cpp
     OwnedReturnConsumptionPass.cpp
     StackPromotionPass.cpp
     UnwindReleasePass.cpp
