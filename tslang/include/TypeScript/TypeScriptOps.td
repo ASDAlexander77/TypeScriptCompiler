@@ -2740,7 +2740,7 @@ def TypeScript_GCMakeDescriptorOp : TypeScript_Op<"GCMakeDescriptor"> {
 }
 
 def TypeScript_GCNewExplicitlyTypedOp : TypeScript_Op<"GCNewExplicitlyTyped"> {
-  let summary = "GC new exmplicitly typed operation";
+  let summary = "GC new explicitly typed operation";
 
   // Same GC_descr contract as GCMakeDescriptorOp above: pointer-wide, not a fixed 64 bits.
   let arguments = (ins AnySignlessInteger:$typeDescr);

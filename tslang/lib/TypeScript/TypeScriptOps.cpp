@@ -693,7 +693,7 @@ LogicalResult mlir_ts::CastOp::verify()
                     return success();
                 }
 
-                return emitOpError("not all types in [") << inUnionType << "] can be casted to [" << resType << "] type";
+                return emitOpError("not all types in [") << inUnionType << "] can be cast to [" << resType << "] type";
             }
 
             return success();

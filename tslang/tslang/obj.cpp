@@ -80,7 +80,7 @@ static cl::opt<std::string>
 
 static cl::opt<bool>
     PreserveComments("preserve-as-comments", cl::Hidden,
-                     cl::desc("Preserve Comments in outputted assembly"),
+                     cl::desc("Preserve comments in the assembly written"),
                      cl::init(true), cl::cat(ObjOrAssemblyCategory));
 
 cl::opt<std::string> TargetTriple("mtriple", 

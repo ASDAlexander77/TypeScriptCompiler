@@ -3188,7 +3188,7 @@ namespace mlirgen
             // than a specific literal key. Real TS only allows this when the indexed type has
             // a string index signature; this compiler's indexed-access resolution only handles
             // literal keys. Fail cleanly instead of crashing.
-            LLVM_DEBUG(llvm::dbgs() << "\n!! IndexedAccessType for : " << type << " index " << indexType << " is not implemeneted, index type should not be 'string' it should be literal type \n";);
+            LLVM_DEBUG(llvm::dbgs() << "\n!! IndexedAccessType for : " << type << " index " << indexType << " is not implemented, index type should not be 'string' it should be literal type \n";);
             emitError(location) << TSLANG_CODE(20727) << "indexing a type by 'string' is not supported; use a literal key";
             return mlir::Type();
         }
@@ -3310,7 +3310,7 @@ namespace mlirgen
             return type;
         }
 
-        LLVM_DEBUG(llvm::dbgs() << "\n!! IndexedAccessType for : \n\t" << type << " \n\tindex " << indexType << " is not implemeneted \n";);
+        LLVM_DEBUG(llvm::dbgs() << "\n!! IndexedAccessType for : \n\t" << type << " \n\tindex " << indexType << " is not implemented \n";);
 
         emitError(location) << TSLANG_CODE(20728) << "indexed access is not supported on type: " << to_print(type);
         return mlir::Type();

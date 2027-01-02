@@ -50,7 +50,7 @@ class MLIRCodeLogic
 
     mlir::Attribute ExtractAttr(mlir::Value value)
     {
-        LLVM_DEBUG(dbgs() << "\n!! ExtractAttr fron : " << value << "\n");
+        LLVM_DEBUG(dbgs() << "\n!! ExtractAttr from : " << value << "\n");
 
         if (auto constOp = value.getDefiningOp<mlir_ts::ConstantOp>())
         {

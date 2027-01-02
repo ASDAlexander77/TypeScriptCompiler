@@ -18083,7 +18083,7 @@ namespace mlirgen
                 }
             }
 
-            LLVM_DEBUG(llvm::dbgs() << "\n!! Recevier type: " << oli.receiverType << "\n";);
+            LLVM_DEBUG(llvm::dbgs() << "\n!! Receiver type: " << oli.receiverType << "\n";);
 
             // (`{ l: t }` of a tuple t and a field `l: readonly T[]`: `{ l: [...t] }`, while this literal is made)
             SmallVector<mlir_ts::FieldInfo> wantedFields;

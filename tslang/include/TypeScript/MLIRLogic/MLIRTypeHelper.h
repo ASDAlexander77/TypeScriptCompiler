@@ -3729,7 +3729,7 @@ class MLIRTypeHelper
             typeParamsWithArgs.insert({name, std::make_pair(typeParam, srcType)});
         }
 
-        LLVM_DEBUG(llvm::dbgs() << "\n!! infered type for '" << name << "' = [" << typeParamsWithArgs[name].second << "]\n";);
+        LLVM_DEBUG(llvm::dbgs() << "\n!! inferred type for '" << name << "' = [" << typeParamsWithArgs[name].second << "]\n";);
 
         return ExtendsResult::True;        
     }
@@ -5008,7 +5008,7 @@ class MLIRTypeHelper
         }        
 
         // TODO: finish Function Types, etc
-        LLVM_DEBUG(llvm::dbgs() << "\n!! extendsType [FLASE]\n";);
+        LLVM_DEBUG(llvm::dbgs() << "\n!! extendsType [FALSE]\n";);
         return ExtendsResult::False;
     }
 
