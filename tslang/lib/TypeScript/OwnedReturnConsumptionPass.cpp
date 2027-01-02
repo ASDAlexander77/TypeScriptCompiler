@@ -159,10 +159,12 @@ class OwnedReturnConsumptionPass
             // An abstract member's is never run: what a call finds in the slot is an override. Counted as one that
             // hands back what it does not own, one abstract getter of a string kept the result of every call through a
             // function value, and of every override's (#2402). Under -mm=own one no class of this module overrides is
-            // left unclassified: what another module puts in the slot is not known here.
+            // left unclassified: what another module puts in the slot is not known here. So is one that lends its result,
+            // as an abstract field does.
             if (funcOp->hasAttr(ABSTRACT_MEMBER_ATTR_NAME) &&
                 (compileOptions.isRefCounted() ||
-                 (compileOptions.memoryModel == MemoryModelOwn && isOverridden(funcOp))))
+                 (compileOptions.memoryModel == MemoryModelOwn && !funcOp->hasAttr(OWN_DECLARED_LENDS_ATTR_NAME) &&
+                  isOverridden(funcOp))))
             {
                 return;
             }
