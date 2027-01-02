@@ -8119,6 +8119,7 @@ genContext);
         struct ConvertedSlot
         {
             std::string methodName;
+            std::string symbolName;
             std::string thunkName;
             mlir_ts::FunctionType type;
             mlir_ts::FunctionType methodType;
@@ -8331,7 +8332,7 @@ genContext);
                         {
                             // an override with another result than the slot's: made below, when the class has its table
                             auto thunkName = (newClassPtr->fullName + "." + vtRecord.convertedName + ".slot" + std::to_string(fieldIndex)).str();
-                            convertedSlots.push_back({vtRecord.convertedName, thunkName, vtRecord.methodInfo.funcType, vtRecord.adaptTo});
+                            convertedSlots.push_back({vtRecord.convertedName, vtRecord.methodInfo.funcName, thunkName, vtRecord.methodInfo.funcType, vtRecord.adaptTo});
                             methodOrFieldNameRef = builder.create<mlir_ts::SymbolRefOp>(
                                 location, slotType, mlir::FlatSymbolRefAttr::get(builder.getContext(), thunkName));
                         }
@@ -8364,6 +8365,8 @@ genContext);
 
         for (auto &slot : convertedSlots)
         {
+            MLIRValueGuard<std::string> calleeGuard(directSlotCallee);
+            directSlotCallee = slot.symbolName;
             if (vtableRegisteredType && !lookupModuleSymbol<mlir_ts::FuncOp>(slot.thunkName)
                 && mlir::failed(generateSynthMethodToCallField(location, newClassPtr->classType, slot.methodName, slot.thunkName, slot.type, genContext,
                                                                slot.methodType.isVarArg() ? ~0u : slot.methodType.getNumInputs() - 1,

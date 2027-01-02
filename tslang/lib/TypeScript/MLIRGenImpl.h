@@ -23071,8 +23071,9 @@ class MLIRGenImpl
             // class defined in this module: one declared here (an import, lib.d.ts) may have no
             // symbol to link against - a base its library does not export, a DLL loaded at run
             // time - and a C++ binding is called through the C++ vtable.
-            auto direct = finalReceiver && !methodInfo.isAbstract && !classInfo->isDeclaration && !classInfo->isImport &&
-                          !classInfo->isDynamicImport && !classInfo->isCppVTable;
+            // ...and so is what a slot's function calls, which is in the table of one class only (directSlotCallee, #3090)
+            auto direct = (finalReceiver || (!directSlotCallee.empty() && funcName == directSlotCallee))
+                          && !methodInfo.isAbstract && !classInfo->isDeclaration && !classInfo->isImport && !classInfo->isDynamicImport && !classInfo->isCppVTable;
             if (!direct && (methodInfo.isAbstract || /*!baseClass &&*/ methodInfo.isVirtual && !isStorageType))
             {
                 LLVM_DEBUG(dbgs() << "\n!! Virtual call: func '" << funcName << "'\n";);
@@ -26656,6 +26657,8 @@ class MLIRGenImpl
     bool printsPresentFunction = false;
     // casting a union with an `object` in it to `any`, where it holds another of its members
     bool boxesBesidesObject = false;
+    // the method the slot's function being made calls (mlirGenClassVirtualTableDefinition), by its symbol
+    std::string directSlotCallee;
     void makeFunctionNameText();
     // `f.length` of such a value (#2304), asked the same way. A function that is not of the module has what its type says
     static constexpr const char *FUNCTION_LENGTH_NAME = ".function_length";

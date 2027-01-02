@@ -1341,9 +1341,7 @@ struct ClassInfo
                     VirtualMethodOrInterfaceVTableInfo record{method, false};
                     // a field of its own name in the vtable's tuple, beside the slot of the other arity
                     record.methodInfo.name = method.name + ".args" + std::to_string(method.funcType.getNumInputs());
-                    if (llvm::any_of(vtable, [&](auto &other) { return !other.isStaticField && other.methodInfo.name == record.methodInfo.name; })
-                        || llvm::any_of(slots, [&](size_t index) {
-                               return index < vtable.size() && vtable[index].slotType && sameSlotArity(vtable[index].slotType, method.funcType); }))
+                    if (llvm::any_of(vtable, [&](auto &other) { return !other.isStaticField && other.methodInfo.name == record.methodInfo.name; }))
                     {
                         record.methodInfo.name += ".result" + std::to_string(vtable.size());
                     }
