@@ -3202,6 +3202,32 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             noteIntegerInstancesReadAs(type);
         }
 
+        // -mm=own: an `object` is its bare pointer, and where the fields of an interface are in it is not known. One that may
+        // be null was taken for the interface value itself (#3119)
+        if (compileOptions.memoryModel == MemoryModelOwn)
+        {
+            auto presentOf = [&](mlir::Type maybeMissing) {
+                auto present = mth.stripOptionalType(maybeMissing);
+                if (auto unionType = dyn_cast<mlir_ts::UnionType>(present))
+                {
+                    llvm::SmallVector<mlir::Type> members(llvm::make_filter_range(unionType.getTypes(), [](mlir::Type member) {
+                        return !isa<mlir_ts::NullType, mlir_ts::UndefinedType>(member); }));
+                    return members.size() == 1 ? members.front() : present;
+                }
+
+                return present;
+            };
+
+            auto interfaceType = dyn_cast<mlir_ts::InterfaceType>(presentOf(type));
+            if (interfaceType && isUntypedObject(presentOf(valueType)))
+            {
+                emitError(location) << TSLANG_CODE(20910) << "an 'object' can't be read as the interface '"
+                                    << interfaceType.getName().getValue() << "' under -mm=own: what it was made as is not known there. "
+                                    "Read it as an object type (`as { a: string }`), or declare it as the interface";
+                return mlir::failure();
+            }
+        }
+
         // `o as { a: string }` of an `o: object`: read out of the box it is, as out of an `any`. The box was taken for the
         // object itself (#3105)
         if (auto orNull = isBoxedObjectOrNull(valueType); (isBoxedObject(valueType) || orNull) && !isBoxedObject(type)

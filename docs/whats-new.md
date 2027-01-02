@@ -3,6 +3,7 @@
 - `-mm=own`: what an abstract method or getter returns is freed by its caller. Nothing freed it, so memory grew with every call. A function value returning
   an array or an object can be called in a program with an abstract class: that was refused (#3118).
 - `-mm=own`: an object held as `object` is freed with what its fields hold, also when the function that made it is not known (#3094).
+- `-mm=own`: an `object | null` read as an interface is an error, as an `object` is (20910): it compiled and crashed (#3119).
 - An object literal's method in a field of a function type, `const c: { n: number; inc: () => void } = { n: 0, inc() { this.n++; } }`, works on the object itself
   under gc and rc: it worked on a copy made before, and `c.n` stayed 0 (#3112). The method may take fewer parameters than the field's function, and return a
   value where the field's returns none.

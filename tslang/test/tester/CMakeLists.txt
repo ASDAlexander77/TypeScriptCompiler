@@ -16035,6 +16035,7 @@ foreach(alias_cell_mm "-mm=rc" "-mm=own")
 endforeach()
 tslang_add_test(NAME test-compile-own-const-alias-captured-cell-element-popped COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/own/own_const_alias_captured_cell_element_popped.ts")
 foreach(alias_cell_err
+    "own_err_object_or_null_as_interface|:4:19: error: an 'object' can't be read as the interface 'I' under -mm=own"
     "own_err_const_alias_captured_reassigned|:9:17: error: 's' borrows 'xs' but is used here after 'xs' is released or overwritten"
     "own_err_const_alias_captured_assigned_by_closure|:6:11: error: 's' takes a second reference"
     "own_err_const_alias_captured_changed_by_closure|:6:11: error: 's' takes a second reference")
