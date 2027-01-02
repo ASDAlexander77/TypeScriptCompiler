@@ -44,18 +44,21 @@ struct FieldInfo
     // of a tuple's last field: it is the tuple's rest element (`[name: string, ...nums: number[]]`), an array of the
     // values after the others (#2018); part of the type's identity
     bool isRest = false;
+    // an optional field the program asserts to be there, `o as Required<T>`: laid out as the object has it, and read as a
+    // value of its type (sameObjectAsserted); part of the type's identity
+    bool isAsserted = false;
 
     FieldInfo() = default;
     //FieldInfo(Attribute id, Type type) : id{id}, type{type}, isConditional{false}, accessLevel{AccessLevel::Public} {};
     //FieldInfo(Attribute id, Type type, bool isConditional) : id{id}, type{type}, isConditional{isConditional}, accessLevel{AccessLevel::Public} {};
-    FieldInfo(Attribute id, Type type, bool isConditional, AccessLevel accessLevel, bool isRest = false)
-        : id{id}, type{type}, isConditional{isConditional}, accessLevel{accessLevel}, isRest{isRest} {};
+    FieldInfo(Attribute id, Type type, bool isConditional, AccessLevel accessLevel, bool isRest = false, bool isAsserted = false)
+        : id{id}, type{type}, isConditional{isConditional}, accessLevel{accessLevel}, isRest{isRest}, isAsserted{isAsserted} {};
 
     // Custom allocation called from generated constructor code
     FieldInfo allocateInto(TypeStorageAllocator &alloc) const
     {
         // return FieldInfo{alloc.copyInto(name), type};
-        return FieldInfo{id, type, isConditional, accessLevel, isRest};
+        return FieldInfo{id, type, isConditional, accessLevel, isRest, isAsserted};
     }
 };
 

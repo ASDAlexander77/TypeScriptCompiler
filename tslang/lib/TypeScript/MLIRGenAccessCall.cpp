@@ -622,6 +622,22 @@ namespace mlirgen
                 .Case<mlir_ts::ObjectType>([&](auto objectType) {
                     if (auto value = cl.Object(objectType))
                     {
+                        // (a field asserted to be there: its value, and a write goes to its place, sameObjectAsserted)
+                        auto storage = dyn_cast<mlir_ts::TupleType>(objectType.getStorageType());
+                        auto optionalType = dyn_cast<mlir_ts::OptionalType>(value.getType());
+                        if (storage && optionalType && llvm::any_of(storage.getFields(), [&](const mlir_ts::FieldInfo &field) {
+                                return field.isAsserted && field.id == cl.getAttribute(); }))
+                        {
+                            // (one that is missing all the same is undefined where its type can say so)
+                            auto present = cast(location, optionalType.getElementType(), value, genContext);
+                            if (present.failed_or_no_value())
+                            {
+                                return mlir::Value();
+                            }
+
+                            return V(builder.create<mlir_ts::SafeCastOp>(location, optionalType.getElementType(), V(present), value));
+                        }
+
                         return value;
                     }
 
