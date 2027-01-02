@@ -3403,6 +3403,37 @@ namespace mlirgen
                 || (sentType == SyntaxKind::UnionType && llvm::any_of(sentType.as<UnionTypeNode>()->types, isUndefined));
             return holdsUndefined ? nf.createIdentifier(S(GENERATOR_SENT_OR_UNDEFINED_NAME)) : nf.createIdentifier(S(GENERATOR_SENT_NAME));
         };
+        // what the yields whose value is used are given to, `const r: boolean = yield x` a boolean, else an `any`: none where none is used
+        auto sentToYields = [&]() -> TypeNode {
+            auto yields = 0;
+            auto unused = 0;
+            SmallVector<TypeNode> givenTo;
+            // (a yield* too, not under -mm=own: what next() is given is handed on to its delegate, #1953)
+            FilterVisitorSkipFuncsAST<YieldExpression> yieldsVisitor(SyntaxKind::YieldExpression, [&](auto yieldExpression) {
+                yields += yieldExpression->asteriskToken && compileOptions.memoryModel == MemoryModelOwn ? 0 : 1;
+            });
+            yieldsVisitor.visit(functionLikeDeclarationBaseAST->body);
+            auto isYield = [](Node node) {
+                return node == SyntaxKind::YieldExpression && !node.as<YieldExpression>()->asteriskToken;
+            };
+            FilterVisitorSkipFuncsAST<ExpressionStatement> statementsVisitor(SyntaxKind::ExpressionStatement, [&](auto statement) {
+                unused += isYield(statement->expression) ? 1 : 0;
+            });
+            statementsVisitor.visit(functionLikeDeclarationBaseAST->body);
+            FilterVisitorSkipFuncsAST<VariableDeclaration> variablesVisitor(SyntaxKind::VariableDeclaration, [&](auto variable) {
+                if (variable->type && variable->initializer && isYield(variable->initializer))
+                {
+                    givenTo.push_back(variable->type);
+                }
+            });
+            variablesVisitor.visit(functionLikeDeclarationBaseAST->body);
+            if (yields <= unused)
+            {
+                return undefined;
+            }
+
+            return givenTo.size() == 1 && yields - unused == 1 ? givenTo.front() : nf.createToken(SyntaxKind::AnyKeyword).as<TypeNode>();
+        };
         // Generator<T, ...>: return(value: T) and throw(e) besides next() (generatorResumeMethods)
         TypeNode resumableYieldType = undefined;
         auto optionalReturnValue = false;
@@ -3438,6 +3469,17 @@ namespace mlirgen
                             ? nf.createToken(SyntaxKind::UndefinedKeyword).as<TypeNode>() : TypeNode(typeReference->typeArguments[2]);
                         nextParameters.push_back(nf.createParameterDeclaration(
                             undefined, undefined, sentName(sentType), nf.createToken(SyntaxKind::QuestionToken), sentType));
+                    }
+                    // ...and of a `Generator<T>` whose yields' values are used: TNext is the library's default, an `any` (#3100)
+                    else if (typeName == "Generator" && genContext && functionLikeDeclarationBaseAST->body && sentToYields())
+                    {
+                        auto generatorType = dyn_cast_or_null<mlir_ts::InterfaceType>(getType(declaredType, *genContext));
+                        if (generatorType && isa_and_nonnull<mlir_ts::AnyType>(sentToIterator(generatorType)))
+                        {
+                            auto sentType = nf.createToken(SyntaxKind::AnyKeyword).as<TypeNode>();
+                            nextParameters.push_back(nf.createParameterDeclaration(undefined, undefined, sentName(sentType),
+                                                                                   nf.createToken(SyntaxKind::QuestionToken), sentType));
+                        }
                     }
                 }
                 // a program's own iterator interface (`interface It<T> { next(): { value: T; done: boolean } }`,
@@ -3496,32 +3538,8 @@ namespace mlirgen
         else if (!functionLikeDeclarationBaseAST->type && functionLikeDeclarationBaseAST->body
                  && !hasModifier(functionLikeDeclarationBaseAST, SyntaxKind::AsyncKeyword))
         {
-            auto yields = 0;
-            auto unused = 0;
-            SmallVector<TypeNode> givenTo;
-            // (a yield* too, not under -mm=own: what next() is given is handed on to its delegate, #1953)
-            FilterVisitorSkipFuncsAST<YieldExpression> yieldsVisitor(SyntaxKind::YieldExpression, [&](auto yieldExpression) {
-                yields += yieldExpression->asteriskToken && compileOptions.memoryModel == MemoryModelOwn ? 0 : 1;
-            });
-            yieldsVisitor.visit(functionLikeDeclarationBaseAST->body);
-            auto isYield = [](Node node) {
-                return node == SyntaxKind::YieldExpression && !node.as<YieldExpression>()->asteriskToken;
-            };
-            FilterVisitorSkipFuncsAST<ExpressionStatement> statementsVisitor(SyntaxKind::ExpressionStatement, [&](auto statement) {
-                unused += isYield(statement->expression) ? 1 : 0;
-            });
-            statementsVisitor.visit(functionLikeDeclarationBaseAST->body);
-            FilterVisitorSkipFuncsAST<VariableDeclaration> variablesVisitor(SyntaxKind::VariableDeclaration, [&](auto variable) {
-                if (variable->type && variable->initializer && isYield(variable->initializer))
-                {
-                    givenTo.push_back(variable->type);
-                }
-            });
-            variablesVisitor.visit(functionLikeDeclarationBaseAST->body);
-            if (yields > unused)
+            if (auto sentType = sentToYields())
             {
-                TypeNode sentType = givenTo.size() == 1 && yields - unused == 1 ? givenTo.front()
-                                                                                : nf.createToken(SyntaxKind::AnyKeyword).as<TypeNode>();
                 nextParameters.push_back(nf.createParameterDeclaration(undefined, undefined, sentName(sentType),
                                                                        nf.createToken(SyntaxKind::QuestionToken), sentType));
             }

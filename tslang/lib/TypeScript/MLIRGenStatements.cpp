@@ -1084,7 +1084,11 @@ namespace mlirgen
         // (those that name each other are the block's functions: no order of them would do, #2687)
         forwardArrowsAsFunctions(statements, symbolTable.count(THIS_NAME) && symbolTable.lookup(THIS_NAME).first, true);
         noteLocalFunctions(statements);
+        moveClosuresBehindWhatTheyRead(statements);
+    }
 
+    void MLIRGenImpl::moveClosuresBehindWhatTheyRead(NodeArray<Statement> &statements)
+    {
         auto names = [](Node node, const std::string &name) {
             auto found = false;
             ts::visitPreorder(node, [&](Node inner) {
@@ -2365,6 +2369,14 @@ namespace mlirgen
         {
             // (of a TReturn other than T: computed, and dropped, as what runs the generator to its end does)
             auto isOfOtherType = !!(returnStatementAST->internalFlags & InternalFlags::GeneratorReturnOfOtherType);
+            // (`return print("end")`, a call that gives nothing: made, and undefined given, #3102)
+            if (!isOfOtherType && returnStatementAST->expression
+                && stripParentheses(returnStatementAST->expression) == SyntaxKind::CallExpression)
+            {
+                auto givesValue = false;
+                isOfOtherType = evaluate(returnStatementAST->expression, [&](mlir::Value) { givesValue = true; }, genContext) && !givesValue;
+            }
+
             if (isOfOtherType)
             {
                 GenContext droppedGenContext(genContext);

@@ -6529,7 +6529,16 @@ genContext);
                                                      const GenContext &genContext)
     {
         GenContext adapterGenContext(genContext);
+        // (its name says the types it is called with: a class has a slot for each base's method)
         auto thunkName = (calleeName + ".slot" + std::to_string(thunkType.getNumInputs())).str();
+        auto givesAnother = thunkType.getNumResults() > 0 && calleeType.getNumResults() > 0
+            && !isa<mlir_ts::VoidType>(calleeType.getResult(0)) && !isa<mlir_ts::VoidType>(thunkType.getResult(0))
+            && thunkType.getResult(0) != calleeType.getResult(0);
+        if (givesAnother || (thunkType.getNumInputs() == calleeType.getNumInputs() && thunkType.getInputs() != calleeType.getInputs()))
+        {
+            thunkName += "." + std::to_string(static_cast<size_t>(hash_value(to_print(thunkType))));
+        }
+
         if (!lookupModuleSymbol(thunkName))
         {
             mlir::OpBuilder::InsertionGuard guard(builder);
@@ -6565,7 +6574,7 @@ genContext);
             auto &entryBlock = *funcOp.addEntryBlock();
             builder.setInsertionPointToStart(&entryBlock);
 
-            auto results = calleeType.getResults();
+            auto results = (givesAnother ? thunkType : calleeType).getResults();
             auto hasResult = !results.empty() && !isa<mlir_ts::VoidType>(results.front());
             auto entryOp = builder.create<mlir_ts::EntryOp>(
                 noLocation, hasResult ? mlir::Type(mlir_ts::RefType::get(results.front())) : mlir::Type());
@@ -6701,15 +6710,33 @@ genContext);
             auto callOp = builder.create<mlir_ts::CallIndirectOp>(noLocation, callee, operands);
             if (hasResult)
             {
+                mlir::Value returned = callOp.getResult(0);
+                if (givesAnother)
+                {
+                    if (mth.ownsHeapMemory(noLocation, calleeType.getResult(0)))
+                    {
+                        callOp->setAttr(OWNED_RESULT_ATTR_NAME, builder.getUnitAttr());
+                    }
+
+                    auto given = cast(noLocation, results.front(), callOp.getResult(0), adapterGenContext);
+                    if (given.failed_or_no_value())
+                    {
+                        eraseGeneratedFunction(funcOp);
+                        return mlir::Value();
+                    }
+
+                    returned = V(given);
+                    mlirGenRetainCaptured(noLocation, mlir::ValueRange{returned});
+                }
                 // handed on as `return this.m(x)` hands it: the return's count, and the temporary's, released as any call's result
                 // (-mm=own counts a borrow it returns only where it finds both, #3093)
-                if (mth.ownsHeapMemory(noLocation, results.front()))
+                else if (mth.ownsHeapMemory(noLocation, results.front()))
                 {
                     callOp->setAttr(OWNED_RESULT_ATTR_NAME, builder.getUnitAttr());
                     builder.create<mlir_ts::RetainOp>(noLocation, callOp.getResult(0));
                 }
 
-                builder.create<mlir_ts::ReturnValOp>(noLocation, callOp.getResult(0), entryOp.getReference());
+                builder.create<mlir_ts::ReturnValOp>(noLocation, returned, entryOp.getReference());
             }
 
             builder.create<mlir_ts::ExitOp>(noLocation, hasResult ? entryOp.getReference() : mlir::Value());
@@ -8134,6 +8161,43 @@ genContext);
             return mlir::success();
         }
 
+        // (asked before anything is made: the class is tried again after a failure, and what was made is there then)
+        for (auto &vtRecord : virtualTable)
+        {
+            if (!vtRecord.adaptTo || vtRecord.convertedName.empty() || newClassPtr->isDeclaration)
+            {
+                continue;
+            }
+
+            auto slotType = vtRecord.methodInfo.funcType;
+            auto refused = [&](mlir::Type from, mlir::Type to, StringRef what) {
+                if (!from || !to || from == to || isa<mlir_ts::VoidType>(from) || isa<mlir_ts::VoidType>(to) || castCompiles(location, from, to, genContext))
+                {
+                    return false;
+                }
+
+                emitError(location) << TSLANG_CODE(20909) << "'" << vtRecord.convertedName << "' of '" << newClassPtr->fullName
+                                    << "' can't be called as the method it overrides: " << what << " of type '" << to_print(from)
+                                    << "' can't be given as '" << to_print(to) << "'. Declare the types of the method it overrides";
+                return true;
+            };
+            for (unsigned index = 1; index < std::min(slotType.getNumInputs(), vtRecord.adaptTo.getNumInputs()); index++)
+            {
+                auto isRest = [&](mlir_ts::FunctionType type) { return type.isVarArg() && index + 1 == type.getNumInputs(); };
+                if (isRest(slotType) == isRest(vtRecord.adaptTo)
+                    && refused(slotType.getInput(index), vtRecord.adaptTo.getInput(index), "an argument"))
+                {
+                    return mlir::failure();
+                }
+            }
+
+            if (slotType.getNumResults() > 0 && vtRecord.adaptTo.getNumResults() > 0
+                && refused(vtRecord.adaptTo.getResult(0), slotType.getResult(0), "a result"))
+            {
+                return mlir::failure();
+            }
+        }
+
         // register global
         VariableClass varClass = newClassPtr->isDeclaration ? VariableType::External : VariableType::Var;
         varClass.isExport = newClassPtr->isExport;
@@ -9174,6 +9238,22 @@ genContext);
             classType = mlir::cast<mlir_ts::ClassType>(valueClassValueType.getClassType());
             classValue = value;
         }
+        // `show(c ? A : B)` of `show(k: typeof A)`: one of several classes, each of which must be one of the base's. They are
+        // stored alike, so what the union holds is read as any of them (#3098)
+        else if (auto unionType = dyn_cast<mlir_ts::UnionType>(value.getType());
+                 unionType && llvm::all_of(unionType.getTypes(), [](mlir::Type member) { return isa<mlir_ts::ClassValueType>(member); }))
+        {
+            mlir::Value result;
+            for (auto member : unionType.getTypes())
+            {
+                auto memberResult = castToClassValue(location, classValueType,
+                                                     builder.create<mlir_ts::GetValueFromUnionOp>(location, member, value), genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(memberResult)
+                result = V(memberResult);
+            }
+
+            return result;
+        }
         // the value of a class expression (`const P = class { ... }; make(P, 3)`): an instance standing for the class
         // (mlirGen(ClassExpression)), given as its class (#1861)
         else if (auto instanceType = dyn_cast<mlir_ts::ClassType>(value.getType());
@@ -9700,8 +9780,15 @@ genContext);
             }
 
             // (a number for an integer and a number: the call converts it)
-            auto suits = [&](mlir::Type type, mlir::Type other) {
+            std::function<bool(mlir::Type, mlir::Type)> suits = [&](mlir::Type type, mlir::Type other) {
                 auto present = mth.stripOptionalType(other);
+                // (a number[] for a (number | string)[], converted as one given for it alone is, #3099)
+                auto arrayType = dyn_cast<mlir_ts::ArrayType>(type);
+                if (auto otherArrayType = dyn_cast<mlir_ts::ArrayType>(present); arrayType && otherArrayType && type != other)
+                {
+                    return suits(arrayType.getElementType(), otherArrayType.getElementType());
+                }
+
                 auto isPresent = !isa<mlir_ts::OptionalType>(type) || isa<mlir_ts::OptionalType>(other);
                 return type == other || givenFitsCallbackParameter(type, other)
                     || (isPresent && isa<mlir_ts::NumberType>(mth.stripOptionalType(type)) && mth.isNumericType(present)
@@ -9825,6 +9912,20 @@ genContext);
             if (!sameParameters && !methodType.isVarArg() && callOperands.size() + 1 > methodType.getNumInputs())
             {
                 callOperands.truncate(methodType.getNumInputs() - 1);
+            }
+
+            // (an array of fewer types than this one takes: converted element by element)
+            auto declaredCount = methodType.getNumInputs() - 1 - (methodType.isVarArg() ? 1 : 0);
+            for (auto [position, operand] : llvm::enumerate(callOperands))
+            {
+                auto parameterType = position < declaredCount ? mth.stripOptionalType(methodType.getInput(position + 1)) : mlir::Type();
+                if (isa_and_nonnull<mlir_ts::ArrayType>(parameterType) && isa<mlir_ts::ArrayType>(operand.getType())
+                    && operand.getType() != parameterType)
+                {
+                    auto converted = cast(location, parameterType, operand, genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(converted)
+                    operand = V(converted);
+                }
             }
 
             auto result = mlirGenCallExpression(location, V(method), callExpression->typeArguments, callOperands, genContext);

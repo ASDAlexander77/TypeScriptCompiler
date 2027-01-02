@@ -45,6 +45,9 @@ function laterConst(s: string) {
     const twice = (x: number) => x * 2;
     return f() + r + twice(s.length);
 }
+// ...at the end of a chain (#3096)
+function chain() { const a = () => b() + 1; const b = () => c(); const k = 3; const c = () => k; return a(); }
+function crossing() { const a = () => b() + c(); const b = () => d(); const k = 3; const c = () => k; const m = 4; const d = () => m * k; return a(); }
 function inLoop() {
     let n = 0;
     for (let i = 0; i < 2; i++) { const g = () => h(i); const h = (x = 1) => x + w; const w = 10; n += g(); }
@@ -52,6 +55,7 @@ function inLoop() {
 }
 function main() {
     assert(laterConst("ab") == 10 && inLoop() == 21, "a const declared later");
+    assert(chain() == 4 && crossing() == 15, "at the end of a chain");
     assert(new Calc().run("1+2*(3+k)") == 11, "a parser of arrows");
     assert(new Sized<number>().add(1) == 2 && new Sized<string>().add("a") == 2, "generic");
     assert(parity(10) && !parity(7), "no result types");

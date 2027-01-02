@@ -5119,11 +5119,23 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             }
 
             // a generator with no type written given where an iterator is wanted: its return() takes and gives an `any`, the
-            // interface's the element, so the interface had none and a loop left early did not close the generator (#2356)
+            // interface's the element, so the interface had none and a loop left early did not close the generator (#2356) -
+            // a Generator of a wider type too, `const g: Generator<number | string> = words()` (#3092)
             if (isa<mlir_ts::ObjectType>(valueType) && compileOptions.memoryModel != MemoryModelOwn
                 && iteratorElementType(interfaceType) && withScopeHasProperty(valueType, ITERATOR_NEXT)
                 && withScopeHasProperty(valueType, "return") && withScopeHasProperty(valueType, GENERATOR_STEP)
-                && returnTakesAny(location, value, genContext) && !withScopeHasProperty(interfaceType, "throw"))
+                && returnTakesAny(location, value, genContext) && sendsTheSame(location, value, interfaceType, genContext))
+            {
+                if (auto iterated = castIteratorToIterator(location, value, valueType, interfaceType, genContext))
+                {
+                    return *iterated;
+                }
+            }
+
+            // (-mm=own: of another type than the interface's, by a generator that keeps it; of the same type it is the interface's)
+            if (isa<mlir_ts::ObjectType>(valueType) && compileOptions.memoryModel == MemoryModelOwn
+                && withScopeHasProperty(valueType, GENERATOR_STEP) && iteratorElementType(interfaceType)
+                && givesAnotherElement(location, value, interfaceType, genContext) && sendsTheSame(location, value, interfaceType, genContext))
             {
                 if (auto iterated = castIteratorToIterator(location, value, valueType, interfaceType, genContext))
                 {
@@ -5696,6 +5708,39 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         return !parameters.empty() && isa<mlir_ts::AnyType>(parameters.back());
     }
 
+    // what next() of an iterator takes, `value?: TNext`: none where it takes nothing
+    mlir::Type MLIRGenImpl::sentToIterator(mlir::Type nextType)
+    {
+        auto parameters = nextType ? mth.getParamsFromFuncRef(nextType) : ArrayRef<mlir::Type>();
+        return !parameters.empty() && !isa<mlir_ts::OpaqueType, mlir_ts::ObjectType>(parameters.back()) ? mth.stripOptionalType(parameters.back())
+                                                                                                        : mlir::Type();
+    }
+
+    mlir::Type MLIRGenImpl::sentToIterator(mlir_ts::InterfaceType interfaceType)
+    {
+        auto interfaceInfo = getInterfaceInfoByFullName(interfaceType.getName().getValue());
+        auto *field = interfaceInfo ? interfaceInfo->findField(builder.getStringAttr(ITERATOR_NEXT)) : nullptr;
+        return field ? sentToIterator(field->type) : mlir::Type();
+    }
+
+    // does a generator's object give another type than the interface's T, `yield "b"` for a `Generator<number | string>`?
+    bool MLIRGenImpl::givesAnotherElement(mlir::Location location, mlir::Value generator, mlir_ts::InterfaceType interfaceType, const GenContext &genContext)
+    {
+        auto wantedType = iteratorElementType(interfaceType);
+        auto next = evaluateProperty(location, generator, ITERATOR_NEXT, genContext);
+        auto resultType = next ? mth.getReturnTypeFromFuncRef(next) : mlir::Type();
+        auto givenType = resultType ? mth.getFieldTypeByFieldName(resultType, MLIRHelper::TupleFieldName("value", builder.getContext())) : mlir::Type();
+        return wantedType && givenType && mth.stripLiteralType(givenType) != mth.stripLiteralType(wantedType);
+    }
+
+    // can a generator's object be seen as the interface with nothing sent lost: its next() takes nothing, or the same?
+    bool MLIRGenImpl::sendsTheSame(mlir::Location location, mlir::Value generator, mlir_ts::InterfaceType interfaceType, const GenContext &genContext)
+    {
+        auto next = evaluateProperty(location, generator, ITERATOR_NEXT, genContext);
+        auto sentType = sentToIterator(next);
+        return !sentType || sentType == sentToIterator(interfaceType);
+    }
+
     // `sum(g)` of `sum(v: Iterable<number>)` and a `g: Generator<number, void, number>`: its `next` takes a value,
     // `(value?: number) =>`, the Iterable's none, `() =>` - one function type can't be read as the other (wasm's
     // "function signature mismatch"; natively a yield read a value never given). A generator over its values is
@@ -5722,46 +5767,64 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                        && closes(interfaceType);
         // (a generator with no type written, an object: its return() takes an `any`, #2356)
         auto closingObject = closing && !srcInterfaceType;
-        if (!closing && !srcInterfaceType)
+        auto ownObject = compileOptions.memoryModel == MemoryModelOwn && !srcInterfaceType;
+        // (one with a `finally` to run has a __close())
+        auto closingOwnObject = ownObject && withScopeHasProperty(srcType, GENERATOR_CLOSE_NAME);
+        if (!closing && !srcInterfaceType && !ownObject)
         {
             return std::nullopt;
         }
 
+        // (what next() is given is handed on to the one it reads, where both take the same; throw() is where it has one)
+        mlir::Type sentType;
+        if (closing)
+        {
+            auto givenType = srcInterfaceType ? sentToIterator(srcInterfaceType) : sentToIterator(evaluateProperty(location, value, ITERATOR_NEXT, genContext));
+            sentType = givenType && givenType == sentToIterator(interfaceType) ? givenType : mlir::Type();
+        }
+
+        auto throwing = closing && closes(interfaceType, "throw") && (!srcInterfaceType || closes(srcInterfaceType, "throw"));
         auto closingOwn = compileOptions.memoryModel == MemoryModelOwn && srcInterfaceType
                           && closes(srcInterfaceType, GENERATOR_CLOSE_NAME) && closes(interfaceType, GENERATOR_CLOSE_NAME);
-        auto funcName = closingOwn ? ".iterator_values_closed" : closingObject ? ".object_iterator_values_closing" : closing ? ".iterator_values_closing" : ".iterator_values";
+        auto closingName = std::string(closingObject ? "object_" : "") + "iterator_values_closing" + (sentType ? "_sent" : "") + (throwing ? "_thrown" : "");
+        auto funcName = closingOwnObject ? std::string(".object_iterator_values_closed") : closingOwn ? std::string(".iterator_values_closed") : closing ? "." + closingName : std::string(".iterator_values");
         auto funcRef = resolveIdentifier(location, funcName, genContext);
         if (!funcRef)
         {
             // (a while over next(), not a for...of: under -mm=own the for...of's read of the kept iterator was "a
             // value that borrows a field ... may be released" across the yield)
             std::string src = closing
-                            ? std::string("function ") + (closingObject ? "__object_iterator_values_closing" : "__iterator_values_closing")
-                              + "<T, S, I>(g: S): I {\n"
+                            ? "function __" + closingName + "<T, S, I" + (sentType ? ", N" : "") + ">(g: S): I {\n"
                               "return <I>{\n"
-                              "next: (): { value: T, done: boolean } => { const r = g.next(); return { value: <T>r.value, done: r.done }; },\n"
-                              "return: (v?: T): { value: T, done: boolean } => { "
+                              "next: (" + (sentType ? "x?: N" : "") + "): { value: T, done: boolean } => { const r = g.next(" + (sentType ? "x" : "")
+                              + "); return { value: <T>r.value, done: r.done }; },\n"
+                              + (!throwing ? ""
+                                 : closingObject ? "throw: (e: any): { value: T, done: boolean } => { const r = g.throw(e); return { value: <T>r.value, done: r.done }; },\n"
+                                 : "throw: (e: any): { value: T, done: boolean } => { const r = g.throw?.(e); if (r === undefined) throw e; "
+                                   "return { value: <T>r.value, done: r.done }; },\n")
+                              + "return: (v?: T): { value: T, done: boolean } => { "
                               + (closingObject ? "g.return(<any>v);" : "g.return?.(<T>v);")
                               + " return { value: <T>v, done: true }; }\n"
                               "};\n"
                               "}\n"
-                            : closingOwn ? "@keeps(\"g\")\n"
-                              "function* __iterator_values_closed<T, S, I>(g: S): I {\n"
+                            : closingOwn || closingOwnObject ? std::string("@keeps(\"g\")\n")
+                              + (closingOwnObject ? "function* __object_iterator_values_closed<T, S, I>(g: S): I {\n"
+                                                  : "function* __iterator_values_closed<T, S, I>(g: S): I {\n") +
                               "let left = true;\n"
                               "try {\n"
                               "while (true) {\n"
                               "const r = g.next();\n"
                               "if (r.done) { left = false; break; }\n"
-                              "yield <T>r.value;\n"
+                              "const v: T = <T>r.value;\nyield v;\n"
                               "}\n"
-                              "} finally { if (left) g[\"__close\"]?.(); }\n"
+                              "} finally { if (left) g[\"__close\"]" + (closingOwnObject ? "" : "?.") + "(); }\n"
                               "}\n"
                             : "@keeps(\"g\")\n"
                               "function* __iterator_values<T, S, I>(g: S): I {\n"
                               "while (true) {\n"
                               "const r = g.next();\n"
                               "if (r.done) break;\n"
-                              "yield <T>r.value;\n"
+                              "const v: T = <T>r.value;\nyield v;\n"
                               "}\n"
                               "}\n";
             MLIRLocationGuard vgLoc(overwriteLoc);
@@ -5787,6 +5850,11 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         typeArguments.push_back(nf.createTypeReferenceNode(nf.createIdentifier(S(".ITER_S")).as<Node>()));
         iterGenContext.typeAliasMap.insert_or_assign(".ITER_I", interfaceType);
         typeArguments.push_back(nf.createTypeReferenceNode(nf.createIdentifier(S(".ITER_I")).as<Node>()));
+        if (sentType)
+        {
+            iterGenContext.typeAliasMap.insert_or_assign(".ITER_N", sentType);
+            typeArguments.push_back(nf.createTypeReferenceNode(nf.createIdentifier(S(".ITER_N")).as<Node>()));
+        }
 
         SmallVector<mlir::Value, 4> operands{value};
         auto generator = mlirGenCallExpression(location, funcRef, typeArguments, operands, iterGenContext);
