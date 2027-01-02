@@ -37,6 +37,7 @@
 - A member is read straight from a call of an overloaded function, `pipe(5, String).padStart(4, "0")` (#3052).
 - A value of a union with a list in it is cast to a list of some of its types, `e as string[]` of a `type Expr = number | string | Expr[]`, and so are lists of such lists and a tuple's elements; `e as string | number` too. A value that is no list throws a TypeError (#3055).
 - A dictionary read out of a union in a callback, `[j].map((x) => (x as { [k: string]: J })["a"]).join()`, compiles (#3056).
+- A dictionary of any values held as `unknown` or `any`, a `Record<string, string>` too, is cast to an object type or an interface: its keys are read (#3058).
 - A generator of a declared type, declared in a function, can use the function's variables; the program crashed (#3028).
 - A type parameter is found through the interface a generic class implements, `comp(new Ob(20))` of `comp<A>(a: R<A>)` (#3005). `const o: Opt<number> = new Some(2)` is
   made for a `number`; it was made for an integer and gave wrong values (#3021).
