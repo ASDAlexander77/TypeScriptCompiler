@@ -8157,6 +8157,10 @@ class MLIRGenImpl
         // a variable or a called function there
         std::vector<Node> uses;
         llvm::StringMap<SmallVector<unsigned, 2>> usesOf;
+        // the values a field of is read or written right there, `(o as T).d`, and the names, where they are used, and those of them
+        // that are so or only name something, `y.d` (sameObjectAsserted)
+        llvm::DenseSet<const void *> fieldsUsedOf, namesOnlyForFields;
+        llvm::StringMap<SmallVector<Node, 2>> namesUsed;
         // the names whose fields the file writes, and those it assigns (addNamesWritten)
         llvm::StringSet<> written, assigned;
         // the async functions (and variables holding one) and methods of the file, and the names it awaits or calls `catch`
@@ -8165,6 +8169,8 @@ class MLIRGenImpl
     };
     llvm::DenseMap<const void *, std::shared_ptr<SourceFileUses>> sourceFileUses;
     const SourceFileUses &usesOfSourceFile();
+
+    mlir::Value sameObjectAsserted(mlir::Location location, AsExpression asExpressionAST, mlir::Type type, mlir::Value value);
     static void addAsyncNames(Node node, SourceFileUses &uses);
     static bool isLiteralOfNumbers(ts::ArrayLiteralExpression arrayLiteral);
     mlir::Type fieldListType(mlir::Type type, PropertyDeclaration field);
