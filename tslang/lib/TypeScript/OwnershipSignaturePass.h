@@ -818,6 +818,8 @@ class OwnershipSignaturePass : public mlir::PassWrapper<OwnershipSignaturePass, 
     // `B.get` -> `get`: the symbol with the longest class name that prefixes it taken off. An
     // override keeps its base's method name, which is what puts both in one family.
     std::string methodName(llvm::StringRef symbol);
+    // ...and the length of that class name with its dot
+    size_t classPrefix(llvm::StringRef symbol);
 
     // The class a class's chain of bases ends in (a base is the first field of a class's storage),
     // or "" when its storage is not known here or the chain is too deep to follow. A virtual call

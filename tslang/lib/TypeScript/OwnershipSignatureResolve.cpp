@@ -103,6 +103,16 @@ namespace own_signature
 
     std::string OwnershipSignaturePass::methodName(llvm::StringRef symbol)
     {
+        // a slot's function that calls an override of another arity or result (`B.get.slot3`, virtualSlotAdapterThunk) is
+        // what the slot's calls reach, in the override's place: of the family, which it was not (#3093)
+        auto name = symbol.drop_front(classPrefix(symbol));
+        auto slot = name.rfind(".slot");
+        auto isSlot = slot != llvm::StringRef::npos && slot > 0 && slot + 5 < name.size() && llvm::isDigit(name[slot + 5]);
+        return (isSlot ? name.take_front(slot) : name).str();
+    }
+
+    size_t OwnershipSignaturePass::classPrefix(llvm::StringRef symbol)
+    {
         size_t best = 0;
         for (auto &entry : classNames)
         {
@@ -114,7 +124,7 @@ namespace own_signature
             }
         }
 
-        return symbol.drop_front(best).str();
+        return best;
     }
 
     llvm::SmallVector<mlir::StringAttr, 2> OwnershipSignaturePass::familyOf(int64_t index, mlir::StringAttr identifier)
@@ -122,8 +132,8 @@ namespace own_signature
         // the family of the identifier's class's root, or the slot's one family of an unknown root
         llvm::SmallVector<mlir::StringAttr, 2> members;
         auto name = methodName(identifier.getValue());
-        auto className =
-            name.size() < identifier.getValue().size() ? identifier.getValue().drop_back(name.size() + 1) : llvm::StringRef();
+        auto prefix = classPrefix(identifier.getValue());
+        auto className = prefix > 0 ? identifier.getValue().take_front(prefix - 1) : llvm::StringRef();
         auto found = families.find({index, name, familyRoot(className)});
         if (found == families.end())
         {

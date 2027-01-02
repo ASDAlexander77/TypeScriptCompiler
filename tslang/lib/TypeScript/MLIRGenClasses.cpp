@@ -1,5 +1,6 @@
 // Class declaration/member/vtable code generation methods of MLIRGenImpl (see MLIRGenImpl.h).
 
+#include <deque>
 #include "MLIRGenImpl.h"
 
 namespace typescript
@@ -6555,6 +6556,11 @@ genContext);
                 funcOp->setLoc(mdi.getSubprogram(plainLocation, thunkName, thunkName, plainLocation, /*glue=*/true));
                 noLocation = locFuseWithScope(plainLocation);
             }
+            else
+            {
+                // (-mm=own's report of it has a place)
+                noLocation = fileLoc;
+            }
 
             auto &entryBlock = *funcOp.addEntryBlock();
             builder.setInsertionPointToStart(&entryBlock);
@@ -6695,11 +6701,12 @@ genContext);
             auto callOp = builder.create<mlir_ts::CallIndirectOp>(noLocation, callee, operands);
             if (hasResult)
             {
-                // handed on as `return this.m(x)` hands it: owned, and taken over by the return
+                // handed on as `return this.m(x)` hands it: the return's count, and the temporary's, released as any call's result
+                // (-mm=own counts a borrow it returns only where it finds both, #3093)
                 if (mth.ownsHeapMemory(noLocation, results.front()))
                 {
                     callOp->setAttr(OWNED_RESULT_ATTR_NAME, builder.getUnitAttr());
-                    callOp->setAttr(OWNED_RESULT_CONSUMED_ATTR_NAME, builder.getUnitAttr());
+                    builder.create<mlir_ts::RetainOp>(noLocation, callOp.getResult(0));
                 }
 
                 builder.create<mlir_ts::ReturnValOp>(noLocation, callOp.getResult(0), entryOp.getReference());
@@ -6845,6 +6852,8 @@ genContext);
             mlir_ts::FunctionType methodType;
         };
         llvm::SmallVector<MethodAdapter, 1> methodAdapters;
+        // the adapters as the table's slots take them, by reference
+        std::deque<MethodInfo> adapterMembers;
         // the class's accessor of a name, or its nearest base class's
         std::function<AccessorInfo *(ClassInfo::TypePtr, mlir::StringRef)> findAccessor =
             [&](ClassInfo::TypePtr classInfo, mlir::StringRef name) -> AccessorInfo * {
@@ -7399,7 +7408,8 @@ genContext);
                         }
 
                         llvm::StringMap<std::pair<ts::TypeParameterDOM::TypePtr, mlir::Type>> typeParamsWithArgs;
-                        return isObject
+                        // (a class too, for an interface it meets and does not name)
+                        return (isObject || (isa<mlir_ts::ClassType>(given) && isa<mlir_ts::InterfaceType>(member)))
                             && (isa<mlir_ts::InterfaceType>(member) || isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(fieldsOf(member)))
                             && isTrue(mth.extendsType(location, fieldsOf(given), isa<mlir_ts::InterfaceType>(member) ? member : fieldsOf(member),
                                                       typeParamsWithArgs));
@@ -7449,14 +7459,21 @@ genContext);
                                                                           adapterName, adapterType, genContext, ~0u,
                                                                           foundMethodFunctionType)))
                     {
+                        // (the table's slot has the member's name, which a call through the interface asks for: -mm=own
+                        // resolves the call by it, #3093)
+                        auto asMember = [&](const MethodInfo &adapter) -> std::pair<MethodInfo &, mlir::LogicalResult> {
+                            adapterMembers.push_back(adapter);
+                            adapterMembers.back().name = name;
+                            return {adapterMembers.back(), mlir::success()};
+                        };
                         if (auto existing = newClassPtr->findMethod(adapterName))
                         {
-                            return {*existing, mlir::success()};
+                            return asMember(*existing);
                         }
 
                         newClassPtr->methods.push_back({adapterName, adapterType, adapterName, false, false, false, -1,
                                                         interfacePosIndex, mlir_ts::AccessLevel::Public});
-                        return {newClassPtr->methods.back(), mlir::success()};
+                        return asMember(newClassPtr->methods.back());
                     }
                 }
 
@@ -8313,7 +8330,7 @@ genContext);
                         else if (!vtRecord.isStaticField && vtRecord.adaptTo && !vtRecord.convertedName.empty())
                         {
                             // an override with another result than the slot's: made below, when the class has its table
-                            auto thunkName = (newClassPtr->fullName + "." + vtRecord.methodInfo.name + ".slot" + std::to_string(fieldIndex)).str();
+                            auto thunkName = (newClassPtr->fullName + "." + vtRecord.convertedName + ".slot" + std::to_string(fieldIndex)).str();
                             convertedSlots.push_back({vtRecord.convertedName, thunkName, vtRecord.methodInfo.funcType, vtRecord.adaptTo});
                             methodOrFieldNameRef = builder.create<mlir_ts::SymbolRefOp>(
                                 location, slotType, mlir::FlatSymbolRefAttr::get(builder.getContext(), thunkName));

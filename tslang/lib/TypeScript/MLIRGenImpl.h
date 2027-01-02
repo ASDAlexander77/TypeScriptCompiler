@@ -16078,6 +16078,12 @@ class MLIRGenImpl
         {
             CAST(rightExpressionValue, location, getAnyType(), rightExpressionValue, genContext);
         }
+        else if (compileOptions.memoryModel == MemoryModelOwn
+                 && isUntypedObject(mth.stripOptionalType(rightExpressionValue.getType())))
+        {
+            // (-mm=own boxes none and reads no keys at run time: refused, as of an any; every key was in it, #3085)
+            return mlirGenAnyKey(location, rightExpressionValue, leftExpressionValue, ANY_KEYS_OP_HAS, genContext);
+        }
 
         // `k in x` of `x: any`: asked of the keys of the value it holds, at run time (user ruling 11-19)
         if (isa<mlir_ts::AnyType>(rightExpressionValue.getType()))
@@ -34259,6 +34265,15 @@ class MLIRGenImpl
         // ...and where both have one, at different places: what is called takes an array of its own (restArrayOnto, #1536)
         auto restsDiffer = calledType && funcType.isVarArg() && calledType.isVarArg() && calledType.getNumInputs() != funcType.getNumInputs();
 
+        // a class's: `this` is the object, as in the method it stands for. Of an opaque one -mm=own does not see that the
+        // result is its field's, and the caller freed it (#3093)
+        if (isa<mlir_ts::ClassType>(thisType) && funcType.getNumInputs() > 0 && isa<mlir_ts::OpaqueType>(funcType.getInput(0)))
+        {
+            SmallVector<mlir::Type> inputs(funcType.getInputs());
+            inputs.front() = thisType;
+            funcType = getFunctionType(inputs, funcType.getResults(), funcType.isVarArg());
+        }
+
         auto retType = mth.getReturnTypeFromFuncRef(funcType);
 
         mlir::OpBuilder::InsertionGuard guard(builder);
@@ -34277,7 +34292,11 @@ class MLIRGenImpl
             [&](mlir::Location location, const GenContext &genContext) -> mlir::LogicalResult {
                 // the interface passes the object as an opaque `this`
                 auto funcOp = genContext.funcOp;
-                auto opaqueThis = funcOp.getBody().front().getArgument(0);
+                // (read out of its own slot, as a method's: -mm=own follows what the result borrows to there, #3093)
+                mlir::Value opaqueThis = funcOp.getBody().front().getArgument(0);
+                auto thisSlot = builder.create<mlir_ts::ParamOp>(location, mlir_ts::RefType::get(opaqueThis.getType()), opaqueThis,
+                                                                 builder.getBoolAttr(false), builder.getIndexAttr(1));
+                opaqueThis = builder.create<mlir_ts::LoadOp>(location, opaqueThis.getType(), thisSlot);
                 auto thisValue = builder.create<mlir_ts::CastOp>(location, thisType, opaqueThis);
                 auto thisDecl = std::make_shared<VariableDeclarationDOM>(THIS_NAME, thisType, location);
                 DECLARE(thisDecl, thisValue);

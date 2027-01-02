@@ -1,5 +1,7 @@
 # What's new
 
+- `-mm=own`: an object in a field stays there when a method gives it through an interface or a base class as `T | null`, or through an override with another number
+  of parameters. It was freed after the first call (#3093). `"k" in x` of an `object` is refused under `-mm=own`, where it was always true (#3085).
 - An override with a narrower result than its base's method, `text() { return "q"; }` for `text(): string | undefined`, is converted where it is called through
   the base. It gave garbage or crashed (#3090). A class's method may give an object literal for an interface's object type, `object`, `unknown` or `any` (#3091).
 - A class whose grandparent implements an interface compiles (#3068), and so does one whose method gives a class where the interface gives an interface or a base

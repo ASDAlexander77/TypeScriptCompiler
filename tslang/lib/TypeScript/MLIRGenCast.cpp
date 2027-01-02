@@ -16996,7 +16996,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 return mlir::failure();
             }
 
-            emitError(location) << TSLANG_CODE(20382) << (op == ANY_KEYS_OP_HAS      ? "'k in x' of a value of type 'any'"
+            emitError(location) << TSLANG_CODE(20382) << (op == ANY_KEYS_OP_HAS      ? "'k in x' of a value of type 'any' or 'object'"
                                     : op == ANY_KEYS_OP_KEYS   ? "'for...in' or Object.keys of a value of type 'any'"
                                     : op == ANY_KEYS_OP_DELETE ? "'delete x[k]' of a value of type 'any'"
                                     : op == ANY_KEYS_OP_CLOSED || op == ANY_KEYS_OP_CLOSE

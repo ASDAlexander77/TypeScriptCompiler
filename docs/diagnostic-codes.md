@@ -393,7 +393,7 @@ In the text, `…` stands for the parts of the message made at compile time (nam
 | 20378 | error | can't find interface '…' | MLIRGenCast.cpp |
 | 20379 | warning | …Cloned object is used. Ensure all types are matching to interface:  | MLIRGenCast.cpp |
 | 20380 | error | field ' | MLIRGenCast.cpp |
-| 20382 | error | 'k in x' of a value of type 'any'…'for...in' or Object.keys of a value of type 'any'…'delete x[k]' of a value of type 'any'…Object.isExtensible, isSealed, isFrozen, preventExtensions, seal or freeze of a value of type 'any'…element access of a value of type 'any' ('x[k]')… is not supported under -mm=own: cast it to its type first | MLIRGenCast.cpp |
+| 20382 | error | 'k in x' of a value of type 'any' or 'object'…'for...in' or Object.keys of a value of type 'any'…'delete x[k]' of a value of type 'any'…Object.isExtensible, isSealed, isFrozen, preventExtensions, seal or freeze of a value of type 'any'…element access of a value of type 'any' ('x[k]')… is not supported under -mm=own: cast it to its type first | MLIRGenCast.cpp |
 | 20383 | error | class '…' is a class of the default library, which a program's class cannot be named as: give it another name | MLIRGenClasses.cpp |
 | 20384 | error | @… class '…' cannot have type parameters | MLIRGenClasses.cpp |
 | 20385 | error | class '…' cannot be both @… and …abstract…@ | MLIRGenClasses.cpp |
