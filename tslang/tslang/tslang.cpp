@@ -174,53 +174,53 @@ void reportCompileTiming()
 extern cl::OptionCategory ObjOrAssemblyCategory;
 extern cl::opt<std::string> TargetTriple;
 cl::OptionCategory TypeScriptCompilerCategory("Compiler Options");
-cl::OptionCategory TypeScriptCompilerDebugCategory("JIT Debug Options");
-cl::OptionCategory TypeScriptCompilerBuildCategory("Executable/Shared library Build Options(used in -emit=exe and -emit=dll)");
+cl::OptionCategory TypeScriptCompilerDebugCategory("Debugging Options");
+cl::OptionCategory TypeScriptCompilerBuildCategory("Executable/Shared Library Build Options (used with --emit=exe and --emit=dll)");
 
 cl::opt<std::string> inputFilename(cl::Positional, cl::desc("<input TypeScript>"), cl::init("-"), cl::value_desc("filename"), cl::cat(TypeScriptCompilerCategory));
 // must stay declared after inputFilename: positional options match in declaration order, and an unbounded list has to be last
 cl::list<std::string> programArgs(cl::Positional, cl::desc("<program arguments>... (--emit=jit: passed to 'main' after the input file, which is argv[0]; put them after '--' if they start with '-')"), cl::ZeroOrMore, cl::cat(TypeScriptCompilerCategory));
 cl::opt<std::string> outputFilename("o", cl::desc("Output filename"), cl::value_desc("filename"), cl::cat(TypeScriptCompilerCategory));
 
-cl::opt<enum Action> emitAction("emit", cl::desc("Select the kind of output desired"),
+cl::opt<enum Action> emitAction("emit", cl::desc("The kind of output to produce (default: jit)"),
                                        cl::values(clEnumValN(DumpAST, "ast", "output AST dump")),
                                        cl::values(clEnumValN(DumpMLIR, "mlir", "output MLIR dump")),
                                        cl::values(clEnumValN(DumpMLIRAffine, "mlir-affine", "output MLIR dump after affine lowering")),
-                                       cl::values(clEnumValN(DumpMLIRLLVM, "mlir-llvm", "output MLIR dump after llvm lowering")),
+                                       cl::values(clEnumValN(DumpMLIRLLVM, "mlir-llvm", "output MLIR dump after LLVM lowering")),
                                        cl::values(clEnumValN(DumpLLVMIR, "llvm", "output LLVM IR dump")),
-                                       cl::values(clEnumValN(DumpByteCode, "bc", "output LLVM ByteCode dump")),
-                                       cl::values(clEnumValN(DumpObj, "obj", "output Object file")),
-                                       cl::values(clEnumValN(DumpAssembly, "asm", "output LLVM Assembly file")),
+                                       cl::values(clEnumValN(DumpByteCode, "bc", "output LLVM bitcode")),
+                                       cl::values(clEnumValN(DumpObj, "obj", "output object file")),
+                                       cl::values(clEnumValN(DumpAssembly, "asm", "output assembly file")),
 #ifdef WIN32                                       
-                                       cl::values(clEnumValN(BuildExe, "exe", "build Executable (.exe) file")),
+                                       cl::values(clEnumValN(BuildExe, "exe", "build executable (.exe) file")),
 #else                                       
-                                       cl::values(clEnumValN(BuildExe, "exe", "build Executable file")),
+                                       cl::values(clEnumValN(BuildExe, "exe", "build executable file")),
 #endif
 #ifdef WIN32                                       
-                                       cl::values(clEnumValN(BuildDll, "dll", "build Dynamic Link Library (.dll) file")),
+                                       cl::values(clEnumValN(BuildDll, "dll", "build dynamic-link library (.dll) file")),
 #else                                       
-                                       cl::values(clEnumValN(BuildDll, "dll", "build Shared library (.so/.dylib) file")),
+                                       cl::values(clEnumValN(BuildDll, "dll", "build shared library (.so/.dylib) file")),
 #endif
-                                       cl::values(clEnumValN(RunJIT, "jit", "JIT code and run it by invoking main function")),
+                                       cl::values(clEnumValN(RunJIT, "jit", "compile in memory and run the program, by calling its main function (default)")),
                                        cl::values(clEnumValN(Check, "check", "check the file: report the errors and warnings a build would, and write nothing (for editors)")),
                                        cl::init(RunJIT),
                                        cl::cat(TypeScriptCompilerCategory));
 
 cl::opt<bool> enableOpt{"opt", cl::desc("Enable optimizations (on by default with --emit=jit, unless --opt_level=0 or --di; --opt=false turns it off)"), cl::init(false), cl::cat(TypeScriptCompilerCategory), cl::cat(TypeScriptCompilerCategory)};
 
-cl::opt<int> optLevel{"opt_level", cl::desc("Optimization level"), cl::ZeroOrMore, cl::value_desc("0-3"), cl::init(3), cl::cat(TypeScriptCompilerCategory)};
-cl::opt<int> sizeLevel{"size_level", cl::desc("Optimization size level, with --opt: 0 - optimize for speed at --opt_level, 1 - for size (-Os), 2 - for minimal size (-Oz)"), cl::ZeroOrMore, cl::value_desc("0-2"), cl::init(0), cl::cat(TypeScriptCompilerCategory)};
+cl::opt<int> optLevel{"opt_level", cl::desc("Optimization level, with --opt (default: 3)"), cl::ZeroOrMore, cl::value_desc("0-3"), cl::init(3), cl::cat(TypeScriptCompilerCategory)};
+cl::opt<int> sizeLevel{"size_level", cl::desc("Optimize for size, with --opt: 0 - for speed, at --opt_level (default), 1 - for size (-Os), 2 - for the smallest size (-Oz)"), cl::ZeroOrMore, cl::value_desc("0-2"), cl::init(0), cl::cat(TypeScriptCompilerCategory)};
 
 // dump obj
-cl::list<std::string> clSharedLibs{"shared-libs", cl::desc("Libraries to link dynamically. (used in --emit=jit)"), cl::ZeroOrMore, cl::MiscFlags::CommaSeparated,
+cl::list<std::string> clSharedLibs{"shared-libs", cl::desc("Shared libraries to load before the program runs, comma separated (used with --emit=jit)"), cl::ZeroOrMore, cl::MiscFlags::CommaSeparated,
                                    cl::cat(TypeScriptCompilerCategory)};
 
-cl::opt<std::string> mainFuncName{"e", cl::desc("The function to be called (default=main)"), cl::value_desc("function name"), cl::init(MAIN_ENTRY_NAME), cl::cat(TypeScriptCompilerCategory)};
+cl::opt<std::string> mainFuncName{"e", cl::desc("--emit=jit: the function to call (default: main)"), cl::value_desc("function name"), cl::init(MAIN_ENTRY_NAME), cl::cat(TypeScriptCompilerCategory)};
 
-cl::opt<bool> dumpObjectFile{"dump-object-file", cl::Hidden, cl::desc("Dump JITted-compiled object to file specified with "
-        "-object-filename (<input file>.o by default)."), cl::init(false), cl::cat(TypeScriptCompilerDebugCategory)};
+cl::opt<bool> dumpObjectFile{"dump-object-file", cl::Hidden, cl::desc("Write the object the JIT compiled to the file given by "
+        "--object-filename (default: <input file>.o)"), cl::init(false), cl::cat(TypeScriptCompilerDebugCategory)};
 
-cl::opt<std::string> objectFilename{"object-filename", cl::Hidden, cl::desc("Dump JITted-compiled object to file <input file>.o"), cl::cat(TypeScriptCompilerDebugCategory)};
+cl::opt<std::string> objectFilename{"object-filename", cl::Hidden, cl::desc("The file --dump-object-file writes (default: <input file>.o)"), cl::cat(TypeScriptCompilerDebugCategory)};
 
 cl::opt<bool> jitCache{"jit-cache", cl::desc("--emit=jit: compile the program and each .ts module it imports into an object of its own, kept in a cache folder and loaded from there while its sources do not change (on by default; --jit-cache=false compiles everything into one module every run)"), cl::init(true), cl::cat(TypeScriptCompilerCategory)};
 cl::opt<bool> jitNative{"jit-native", cl::desc("--emit=jit on Windows: link the JIT cache's objects into a DLL with a PDB and load it with the system loader, so that WinDbg and Visual Studio can debug the program with its symbols and source (implies --di unless --opt is given; needs a linker and the JIT cache)"), cl::cat(TypeScriptCompilerCategory)};
@@ -236,19 +236,19 @@ cl::opt<std::string> keepObjects{"keep-objects", cl::Hidden, cl::desc("--emit=ex
 cl::opt<bool> verbose{"verbose", cl::desc("Verbose output: print the linker's command line and what else is run"), cl::init(false), cl::cat(TypeScriptCompilerDebugCategory)};
 // the linker's own failure message says "use -v to see invocation" (TSLANG_ISSUES 36)
 cl::alias verboseShort{"v", cl::desc("Alias for --verbose"), cl::aliasopt(verbose)};
-cl::opt<bool> printOp{"print-op", cl::Hidden, cl::desc("Print Op on Diagnostic"), cl::init(false), cl::cat(TypeScriptCompilerDebugCategory)};
-cl::opt<bool> printStackTrace{"print-stack-trace", cl::Hidden, cl::desc("Print stack trace on Diagnostic"), cl::init(false), cl::cat(TypeScriptCompilerDebugCategory)};
+cl::opt<bool> printOp{"print-op", cl::Hidden, cl::desc("Print the operation with each diagnostic"), cl::init(false), cl::cat(TypeScriptCompilerDebugCategory)};
+cl::opt<bool> printStackTrace{"print-stack-trace", cl::Hidden, cl::desc("Print a stack trace with each diagnostic"), cl::init(false), cl::cat(TypeScriptCompilerDebugCategory)};
 
 // cl::opt<std::string> targetTriple("mtriple", cl::desc("Override target triple for module"));
 
-cl::opt<enum MemoryModel> memoryModelOpt("mm", cl::desc("Memory management of compiled code"),
+cl::opt<enum MemoryModel> memoryModelOpt("mm", cl::desc("Memory management of the compiled code"),
                                        cl::values(clEnumValN(MemoryModelGC, "gc", "garbage collection (default)")),
                                        cl::values(clEnumValN(MemoryModelRC, "rc", "reference counting, no collector (in development; cycles and anything the counts miss leak)")),
                                        cl::values(clEnumValN(MemoryModelNone, "none", "no reclamation, leak everything")),
                                        cl::values(clEnumValN(MemoryModelOwn, "own", "single ownership inferred at compile time, no counting (in development; ownership that cannot be proven is a compile error)")),
                                        cl::init(MemoryModelGC), cl::cat(TypeScriptCompilerCategory));
 cl::opt<bool> atomicRCOpt("atomic-rc", cl::desc("-mm=rc: change reference counts with atomic operations, so objects can be shared between threads"), cl::cat(TypeScriptCompilerCategory));
-cl::opt<bool> disableWarnings("nowarn", cl::desc("Disable Warnings"), cl::cat(TypeScriptCompilerCategory));
+cl::opt<bool> disableWarnings("nowarn", cl::desc("Disable warnings"), cl::cat(TypeScriptCompilerCategory));
 cl::opt<bool> verifyOwnership("verify-ownership", cl::desc("Check that every slot taking a reference gives it back on every path out of the function, unwind paths included"), cl::cat(TypeScriptCompilerCategory));
 cl::opt<OwnFallback> ownFallbackOpt("own-fallback", cl::desc("-mm=own: where inference cannot prove a move or a borrow, report an error (error) or keep rc's count for that object, with a warning (count); ignored under every other -mm"),
                                     cl::values(clEnumValN(OwnFallback::Error, "error", "report an error (default)")),
@@ -265,41 +265,41 @@ cl::opt<bool> noBorrowFactsExport("no-borrow-facts-export", cl::desc("Do not wri
 // Debugging and tests: what a program linked against the file would read.
 cl::opt<std::string> printBorrowFacts("print-borrow-facts", cl::desc("Print the borrow facts (__tsborrow_ symbols) of an object file or static library, then exit"), cl::value_desc("file"), cl::Hidden, cl::cat(TypeScriptCompilerCategory));
 cl::opt<bool> ownSkipInference("own-skip-inference", cl::Hidden, cl::desc("Under -mm=own, skip ownership inference so the lowering backstop can be tested"), cl::cat(TypeScriptCompilerDebugCategory));
-cl::opt<bool> generateDebugInfo("di", cl::desc("Generate Debug Infomation"), cl::cat(TypeScriptCompilerCategory));
-cl::opt<bool> lldbDebugInfo("lldb", cl::desc("Debug Infomation for LLDB"), cl::cat(TypeScriptCompilerCategory));
-cl::list<std::string> exportFilters("export", cl::desc("Export Symbols, comma separated: 'all', 'none', names or globs (short or namespaced, e.g. 'add' or 'M.*') to export, '!name' to exclude. Without an including filter the 'export' keyword decides. (Useful to compile the same code into 'lib' (static library) and/or 'dll/so' (dynamic library))"),
+cl::opt<bool> generateDebugInfo("di", cl::desc("Generate debug information"), cl::cat(TypeScriptCompilerCategory));
+cl::opt<bool> lldbDebugInfo("lldb", cl::desc("Generate debug information for LLDB"), cl::cat(TypeScriptCompilerCategory));
+cl::list<std::string> exportFilters("export", cl::desc("Symbols to export, comma separated: 'all', 'none', names or globs (short or namespaced, e.g. 'add' or 'M.*') to export, '!name' to exclude. When no filter names what to export, the 'export' keyword decides. Useful to build a static and a shared library from the same code"),
                                        cl::value_desc("all|none|name|!name"), cl::ZeroOrMore, cl::MiscFlags::CommaSeparated,
                                        cl::cat(TypeScriptCompilerCategory));
 
-cl::opt<bool> embedExportDeclarationsAction("embed-declarations", cl::desc("Write the exported declarations beside the object or shared library (<name>.d.ts), where 'import' reads them"), cl::init(true), cl::cat(TypeScriptCompilerCategory));
+cl::opt<bool> embedExportDeclarationsAction("embed-declarations", cl::desc("Write the exported declarations beside the object or shared library (<name>.d.ts), where 'import' reads them (on by default)"), cl::init(true), cl::cat(TypeScriptCompilerCategory));
 
-cl::opt<std::string> defaultlibpath("default-lib-path", cl::desc("JS library path. Should point to folder/directory with subfolder '" DEFAULT_LIB_DIR "' or DEFAULT_LIB_PATH environmental variable"), cl::value_desc("defaultlibpath"), cl::cat(TypeScriptCompilerBuildCategory));
-cl::opt<std::string> gclibpath("gc-lib-path", cl::desc("GC library path. Should point to file 'gc.lib' or GC_LIB_PATH environmental variable"), cl::value_desc("gclibpath"), cl::cat(TypeScriptCompilerBuildCategory));
-cl::opt<std::string> gcsharedlibpath("gc-shared-lib-path", cl::desc("Shared GC library path: the directory with gc.dll's import library 'gc.lib' (gc.dll beside it or in '../bin'). Used under -mm=gc for --emit=dll and for executables that import a shared library, so the process has one collector. Or GC_SHARED_LIB_PATH environmental variable; defaults to '<gc-lib-path>/gcdll'"), cl::value_desc("gcsharedlibpath"), cl::cat(TypeScriptCompilerBuildCategory));
-cl::opt<std::string> llvmlibpath("llvm-lib-path", cl::desc("LLVM library path (or LLVM_LIB_PATH environmental variable). Not needed any more: programs no longer link an LLVM library. Accepted so older scripts keep working"), cl::value_desc("llvmlibpath"), cl::cat(TypeScriptCompilerBuildCategory));
-cl::opt<std::string> tslanglibpath("tslang-lib-path", cl::desc("TypeScript Compiler Runtime library path. Should point to file 'TypeScriptAsyncRuntime.lib' or TSLANG_LIB_PATH environmental variable"), cl::value_desc("tslanglibpath"), cl::cat(TypeScriptCompilerBuildCategory));
-cl::opt<std::string> emsdksysrootpath("emsdk-sysroot-path", cl::desc("TypeScript Compiler Runtime library path. Should point to dir '<...>/emsdk/upstream/emscripten/cache/sysroot' or EMSDK_SYSROOT_PATH environmental variable. (used when '-mtriple=wasm32-pc-emscripten')"), cl::value_desc("emsdksysrootpath"), cl::cat(TypeScriptCompilerBuildCategory));
-cl::opt<std::string> androidndkpath("android-ndk-path", cl::desc("Android NDK path, the directory holding 'toolchains/llvm/prebuilt', or ANDROID_NDK_HOME environmental variable. (used when '-mtriple=<arch>-linux-android<api>')"), cl::value_desc("androidndkpath"), cl::cat(TypeScriptCompilerBuildCategory));
+cl::opt<std::string> defaultlibpath("default-lib-path", cl::desc("Default library path: the folder that holds the subfolder '" DEFAULT_LIB_DIR "' (or DEFAULT_LIB_PATH environment variable)"), cl::value_desc("defaultlibpath"), cl::cat(TypeScriptCompilerBuildCategory));
+cl::opt<std::string> gclibpath("gc-lib-path", cl::desc("GC library path: the folder with 'gc.lib' (or GC_LIB_PATH environment variable)"), cl::value_desc("gclibpath"), cl::cat(TypeScriptCompilerBuildCategory));
+cl::opt<std::string> gcsharedlibpath("gc-shared-lib-path", cl::desc("Shared GC library path: the directory with gc.dll's import library 'gc.lib' (gc.dll beside it or in '../bin'). Used under -mm=gc for --emit=dll and for executables that import a shared library, so the process has one collector (or GC_SHARED_LIB_PATH environment variable; default: '<gc-lib-path>/gcdll')"), cl::value_desc("gcsharedlibpath"), cl::cat(TypeScriptCompilerBuildCategory));
+cl::opt<std::string> llvmlibpath("llvm-lib-path", cl::desc("LLVM library path (or LLVM_LIB_PATH environment variable). Not needed any more: programs no longer link an LLVM library. Accepted so older scripts keep working"), cl::value_desc("llvmlibpath"), cl::cat(TypeScriptCompilerBuildCategory));
+cl::opt<std::string> tslanglibpath("tslang-lib-path", cl::desc("tslang runtime library path: the folder with 'TypeScriptAsyncRuntime.lib' (or TSLANG_LIB_PATH environment variable)"), cl::value_desc("tslanglibpath"), cl::cat(TypeScriptCompilerBuildCategory));
+cl::opt<std::string> emsdksysrootpath("emsdk-sysroot-path", cl::desc("Emscripten sysroot path: the folder '<...>/emsdk/upstream/emscripten/cache/sysroot' (or EMSDK_SYSROOT_PATH environment variable), used with --mtriple=wasm32-pc-emscripten"), cl::value_desc("emsdksysrootpath"), cl::cat(TypeScriptCompilerBuildCategory));
+cl::opt<std::string> androidndkpath("android-ndk-path", cl::desc("Android NDK path: the folder that holds 'toolchains/llvm/prebuilt' (or ANDROID_NDK_HOME environment variable), used with --mtriple=<arch>-linux-android<api>"), cl::value_desc("androidndkpath"), cl::cat(TypeScriptCompilerBuildCategory));
 cl::list<std::string> gpuArchs{"gpu-arch", cl::desc("GPUs gpuLaunch's kernels are compiled for, comma separated: sm_<n> (NVIDIA, e.g. sm_75), gfx<n> or gfx<n>-generic (AMD, e.g. gfx1100), intel (Intel, SPIR-V). Each goes into the program and the one a driver on the machine runs is used. Default: every GPU this tslang can compile for (or TSLANG_GPU_ARCH). See docs/gpu.md"), cl::ZeroOrMore, cl::MiscFlags::CommaSeparated, cl::cat(TypeScriptCompilerCategory)};
-cl::list<std::string> libs{"lib", cl::desc("Libraries to link statically. (used in --emit=exe)"), cl::ZeroOrMore, cl::MiscFlags::CommaSeparated, cl::cat(TypeScriptCompilerBuildCategory)};
-cl::list<std::string> objs{"obj", cl::desc("Object files to link statically. (used in --emit=exe and --emit=dll)"), cl::ZeroOrMore, cl::MiscFlags::CommaSeparated, cl::cat(TypeScriptCompilerBuildCategory)};
+cl::list<std::string> libs{"lib", cl::desc("Libraries to link, comma separated"), cl::ZeroOrMore, cl::MiscFlags::CommaSeparated, cl::cat(TypeScriptCompilerBuildCategory)};
+cl::list<std::string> objs{"obj", cl::desc("Object files to link, comma separated"), cl::ZeroOrMore, cl::MiscFlags::CommaSeparated, cl::cat(TypeScriptCompilerBuildCategory)};
 // Windows, every memory model but gc: the heap a program allocates from. An executable links mimalloc
 // (TypeScriptMimalloc.lib), and the JIT gives the program it runs mimalloc, unless the program loads a
 // library tslang built - such a library allocates from the process heap, and so must the program.
 cl::opt<bool> processHeap("process-heap", cl::desc("Windows: allocate from the process heap (HeapAlloc) instead of mimalloc, in an executable (--emit=exe) and under --emit=jit. For heap debugging tools such as page heap"), cl::init(false), cl::cat(TypeScriptCompilerBuildCategory));
-cl::list<std::string> ownFacts{"own-facts", cl::desc("Objects (or static libraries) of the modules this one imports, compiled under -mm=own and linked with it: their ownership facts are trusted for calls into them. (used with -mm=own)"), cl::ZeroOrMore, cl::MiscFlags::CommaSeparated, cl::cat(TypeScriptCompilerBuildCategory)};
+cl::list<std::string> ownFacts{"own-facts", cl::desc("Objects (or static libraries) of the modules this one imports, compiled under -mm=own and linked with it: their ownership facts are trusted for calls into them (used with -mm=own)"), cl::ZeroOrMore, cl::MiscFlags::CommaSeparated, cl::cat(TypeScriptCompilerBuildCategory)};
 
-cl::opt<bool> noDefaultLib("no-default-lib", cl::desc("Disable loading default lib"), cl::init(false), cl::cat(TypeScriptCompilerCategory));
+cl::opt<bool> noDefaultLib("no-default-lib", cl::desc("Do not load the default library"), cl::init(false), cl::cat(TypeScriptCompilerCategory));
 cl::opt<enum DefaultLibAdapters> defaultLibAdapters("default-lib-adapters", cl::desc("The functions that read an error held in a value of type 'any' by key: taken from the static default library, or generated in the program, which compiles slower"),
                                        cl::values(clEnumValN(DefaultLibAdaptersAuto, "auto", "taken with --emit=exe, generated otherwise (default)")),
                                        cl::values(clEnumValN(DefaultLibAdaptersOn, "on", "taken: the build links the static default library with the output. Not with --emit=jit or --emit=dll")),
                                        cl::values(clEnumValN(DefaultLibAdaptersOff, "off", "generated")),
                                        cl::init(DefaultLibAdaptersAuto), cl::cat(TypeScriptCompilerCategory));
-cl::opt<bool> enableBuiltins("builtins", cl::desc("Builtin functionality (needed if Default lib is not provided)"), cl::init(true), cl::cat(TypeScriptCompilerCategory));
+cl::opt<bool> enableBuiltins("builtins", cl::desc("Built-in functions, needed when the default library is not used (on by default)"), cl::init(true), cl::cat(TypeScriptCompilerCategory));
 cl::opt<bool> entryPoint("entry-point", cl::desc("This file holds the program's entry point, so give it a 'main' even when its root only declares and initializes variables. Implied by --emit=jit and --emit=exe; pass it for the program's own file when building with --emit=obj and linking yourself, and leave it off for the libraries linked beside it"), cl::init(false), cl::cat(TypeScriptCompilerCategory));
-cl::opt<bool> appendGCtorsToMethod("gctors-as-method", cl::desc("Creeate method (" MLIR_GCTORS ") to initialize Static Objects instead of Global Constructors (gctors)"), cl::init(false), cl::cat(TypeScriptCompilerCategory));
+cl::opt<bool> appendGCtorsToMethod("gctors-as-method", cl::desc("Create a function (" MLIR_GCTORS ") that initializes static objects, instead of global constructors (gctors)"), cl::init(false), cl::cat(TypeScriptCompilerCategory));
 
-cl::opt<bool> strictNullChecks("strict-null-checks", cl::desc("Strict Null Checks"), cl::init(true), cl::cat(TypeScriptCompilerCategory));
+cl::opt<bool> strictNullChecks("strict-null-checks", cl::desc("Strict null checks, as tsc's \"strictNullChecks\" (on by default)"), cl::init(true), cl::cat(TypeScriptCompilerCategory));
 
 // JSX (.tsx): an element is a call of the factory, as tsc's "jsx": "react" emits it (docs/jsx.md)
 cl::opt<std::string> jsxMode("jsx", cl::desc("How JSX is compiled, as tsc's \"jsx\" option: react (the default), preserve and react-native are a call of the --jsx-factory; react-jsx and react-jsxdev (the automatic runtime) are not supported"), cl::init(""), cl::cat(TypeScriptCompilerCategory));
@@ -339,9 +339,9 @@ cl::opt<bool> noLoopSplitting("no-loop-splitting", cl::desc("Do not split array 
                                                            "and for a typed array's window); by default an optimized build does"),
                               cl::init(false), cl::cat(TypeScriptCompilerCategory));
 
-cl::opt<bool> newVSCodeFolder("new", cl::desc("New VS Code Project"), cl::cat(TypeScriptCompilerCategory));
-cl::opt<bool> newCMakeFolder("cmake", cl::desc("New CMake Project"), cl::cat(TypeScriptCompilerCategory));
-cl::opt<bool> installDefaultLibCmd("install-default-lib", cl::desc("Install Default Library. use default-lib-path to provide path where to install the lib"), cl::cat(TypeScriptCompilerCategory));
+cl::opt<bool> newVSCodeFolder("new", cl::desc("Create a new VS Code project"), cl::cat(TypeScriptCompilerCategory));
+cl::opt<bool> newCMakeFolder("cmake", cl::desc("Create a new CMake project"), cl::cat(TypeScriptCompilerCategory));
+cl::opt<bool> installDefaultLibCmd("install-default-lib", cl::desc("Install the default library, into the folder given by --default-lib-path"), cl::cat(TypeScriptCompilerCategory));
 
 // What a build script stages into and a CMake project links from, so neither has to spell out the
 // layout (see getDefaultLibSubDir): the subfolder of --default-lib-path for -mtriple, --di and -mm.

@@ -2714,6 +2714,12 @@ namespace mlirgen
                 return mlirGenPropertyAccessExpression(location, expression, attr, isConditionalAccess, genContext);
             }
 
+            // (`default: throw new Error(Op[op])` of a switch every member has a case in: no value is left for the key)
+            if (isa<mlir_ts::NeverType>(argumentExpression.getType()))
+            {
+                return V(builder.create<mlir_ts::UndefOp>(location, getUndefinedType()));
+            }
+
             // a key known at run time: `Color[n]` of a number is the name of the member with that value (the reverse
             // mapping of a numeric enum, "" when none has it), `Color[s]` of a string the value of the member with that
             // name (0 when none has it) - each member compared in turn
@@ -2740,6 +2746,14 @@ namespace mlirgen
         {
             // looked up at run time (user ruling 11-19)
             return mlirGenAnyKey(location, expression, argumentExpression, ANY_KEYS_OP_GET, genContext);
+        }
+        else if (isUnionOfClasses(arrayType, genContext) && !argumentExpression.getDefiningOp<mlir_ts::ConstantOp>()
+                 && isStringOrStringLiterals(argumentExpression.getType()))
+        {
+            // `u[key]` of a `u: Circle | Square` and a key known at run time only: of the object's own class
+            CAST_A(box, location, getAnyType(), expression, genContext);
+            CAST_A(key, location, getStringType(), argumentExpression, genContext);
+            return mlirGenAnyKey(location, box, key, ANY_KEYS_OP_GET, genContext);
         }
         else if (auto constantIndex = argumentExpression.getDefiningOp<mlir_ts::ConstantOp>();
                  isa<mlir_ts::UnionType>(arrayType) && constantIndex && isa<mlir::IntegerAttr>(constantIndex.getValue())
@@ -14924,6 +14938,12 @@ function __gpu_sort_T(__a: T[]) {
             return Node();
         };
 
+        // (`object` names no field: its keys are those of the `any` it is, #3064)
+        auto isObjectOfUnknownFields = [](mlir::Type type) {
+            auto objectType = dyn_cast_or_null<mlir_ts::ObjectType>(type);
+            return objectType && isa<mlir_ts::AnyType>(objectType.getStorageType());
+        };
+
         // A spread of a dictionary makes one too (`{ ...m }` of `m: { [k: string]: T }`), and so does a spread of an `any`,
         // whose keys are known at run time only: a dictionary of `any`, given as an `any`, which is its type in TypeScript
         // (#2237). Not under -mm=own, which reads no `any` by key
@@ -14941,7 +14961,7 @@ function __gpu_sort_T(__a: T[]) {
             {
                 spreadsDictionary = true;
             }
-            else if (compileOptions.memoryModel != MemoryModelOwn && isa_and_nonnull<mlir_ts::AnyType>(spreadType))
+            else if (compileOptions.memoryModel != MemoryModelOwn && (isa_and_nonnull<mlir_ts::AnyType>(spreadType) || isObjectOfUnknownFields(spreadType)))
             {
                 spreadsDictionary = true;
                 spreadsAny = true;
@@ -15243,6 +15263,11 @@ function __gpu_sort_T(__a: T[]) {
                 }
 
                 auto spreadValue = V(spreadResult);
+                if (isObjectOfUnknownFields(spreadValue.getType()))
+                {
+                    CAST(spreadValue, spreadLocation, getAnyType(), spreadValue, genContext);
+                }
+
                 if (mlir::failed(mlirGenSpreadIntoDictionary(spreadLocation, dictionary, spreadValue, genContext)))
                 {
                     return ValueOrLogicalResult(mlir::failure());

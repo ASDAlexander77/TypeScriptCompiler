@@ -781,7 +781,7 @@ namespace own_signature
         // its object (`b.forEach(f)`), reaches it alone. A family holds every method of a slot's
         // name, of any class: another member overrides it when its class extends this one (a base is
         // the first field of a class's storage), or may, when its storage is not known here.
-        auto classOf = [&](llvm::StringRef symbol) { return symbol.drop_back(methodName(symbol).size() + 1); };
+        auto classOf = [&](llvm::StringRef symbol) { return symbol.take_front(std::max<size_t>(classPrefix(symbol), 1) - 1); };
         auto extends = [&](llvm::StringRef derived, llvm::StringRef base) { return extendsClass(classStorages, derived, base); };
 
         auto notOverridden = [&](mlir_ts::FuncOp funcOp) {

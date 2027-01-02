@@ -62,14 +62,14 @@ static cl::opt<bool>
                     cl::desc("Discard names from Value (other than GlobalValue)."),
                     cl::init(false), cl::Hidden, cl::cat(ObjOrAssemblyCategory));
 
-static cl::list<std::string> IncludeDirs("I", cl::desc("include search path"), cl::cat(ObjOrAssemblyCategory));
+static cl::list<std::string> IncludeDirs("I", cl::desc("Include search path"), cl::cat(ObjOrAssemblyCategory));
 
 static cl::opt<std::string>
     BinutilsVersion("binutils-version", cl::Hidden,
                     cl::desc("Produced object files can use all ELF features "
-                             "supported by this binutils version and newer."
+                             "supported by this binutils version and newer. "
                              "If -no-integrated-as is specified, the generated "
-                             "assembly will consider GNU as support."
+                             "assembly will consider GNU as support. "
                              "'none' means that all ELF features can be used, "
                              "regardless of binutils support"), cl::cat(ObjOrAssemblyCategory));
 
@@ -80,15 +80,15 @@ static cl::opt<std::string>
 
 static cl::opt<bool>
     PreserveComments("preserve-as-comments", cl::Hidden,
-                     cl::desc("Preserve Comments in outputted assembly"),
+                     cl::desc("Preserve comments in the assembly written"),
                      cl::init(true), cl::cat(ObjOrAssemblyCategory));
 
 cl::opt<std::string> TargetTriple("mtriple", 
-                                  cl::desc("Override target triple for module"), 
+                                  cl::desc("The target to compile for, as a triple (default: this machine)"), 
                                   cl::cat(ObjOrAssemblyCategory));
 
 static cl::opt<std::string> SplitDwarfFile("split-dwarf-file", 
-                                            cl::desc("Specify the name of the .dwo file to encode in the DWARF output"), cl::cat(ObjOrAssemblyCategory));
+                                            cl::desc("The name of the .dwo file to write into the DWARF output"), cl::cat(ObjOrAssemblyCategory));
 
 static cl::opt<bool> NoVerify("disable-verify", cl::Hidden,
                               cl::desc("Do not verify input module"), cl::cat(ObjOrAssemblyCategory));
@@ -104,7 +104,7 @@ static cl::opt<bool> DwarfDirectory("dwarf-directory", cl::Hidden,
                                     cl::init(true), cl::cat(ObjOrAssemblyCategory));
 
 static cl::opt<bool> AsmVerbose("asm-verbose",
-                                cl::desc("Add comments to directives."),
+                                cl::desc("Add comments to the assembly (on by default)"),
                                 cl::init(true), cl::cat(ObjOrAssemblyCategory));
 
 

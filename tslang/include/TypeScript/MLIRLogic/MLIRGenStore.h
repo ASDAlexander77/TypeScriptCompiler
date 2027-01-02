@@ -246,6 +246,8 @@ struct VirtualMethodOrInterfaceVTableInfo
     mlir_ts::FunctionType slotType;
     // the override's own type when the slot holds a thunk calling it (methodInfo.funcName); null otherwise
     mlir_ts::FunctionType adaptTo;
+    // ...and its name, where its result is not the slot's: the thunk calls it by name, and casts what it gives (#3090)
+    std::string convertedName;
 };
 
 struct AccessorInfo
@@ -1170,6 +1172,29 @@ struct ClassInfo
                && slotType.isVarArg() == funcType.isVarArg();
     }
 
+    // ...and the override's result is what a call through the slot reads: `text() { return "q"; }` for the base's
+    // `text(): string | undefined` is not (#3090). Every object of a class is a pointer to it, every function a function.
+    static bool sameSlotResult(mlir_ts::FunctionType slotType, mlir_ts::FunctionType funcType)
+    {
+        if (slotType.getNumResults() == 0 || funcType.getNumResults() == 0)
+        {
+            return true;
+        }
+
+        auto plain = [](mlir::Type type) {
+            auto literalType = mlir::dyn_cast_or_null<mlir_ts::LiteralType>(type);
+            return literalType ? literalType.getElementType() : type;
+        };
+        auto slotResult = plain(slotType.getResult(0));
+        auto result = plain(funcType.getResult(0));
+        auto bothAre = [&](auto isKind) { return isKind(slotResult) && isKind(result); };
+        return !slotResult || !result || slotResult == result
+            || mlir::isa<mlir_ts::VoidType>(slotResult) || mlir::isa<mlir_ts::VoidType>(result)
+            || bothAre([](mlir::Type type) { return mlir::isa<mlir_ts::ClassType>(type); })
+            || bothAre([](mlir::Type type) {
+                   return mlir::isa<mlir_ts::FunctionType, mlir_ts::HybridFunctionType, mlir_ts::BoundFunctionType>(type); });
+    }
+
     void getVirtualTable(llvm::SmallVector<VirtualMethodOrInterfaceVTableInfo, 1> &vtable,
                          llvm::StringMap<size_t> &methodSlots, llvm::StringMap<size_t> &interfaceSlots,
                          llvm::StringMap<llvm::SmallVector<size_t, 1>> &methodSlotsOfArity)
@@ -1272,7 +1297,10 @@ struct ClassInfo
                     auto slotType = record.slotType ? record.slotType : record.methodInfo.funcType;
                     record.methodInfo.funcName = method.funcName;
                     record.methodInfo.isAbstract = method.isAbstract;
-                    if (!slotType || sameSlotArity(slotType, method.funcType))
+                    auto sameArity = !slotType || sameSlotArity(slotType, method.funcType);
+                    auto sameResult = !slotType || method.isStatic || sameSlotResult(slotType, method.funcType);
+                    record.convertedName = sameResult ? std::string() : method.name;
+                    if (sameArity && sameResult)
                     {
                         record.methodInfo.funcType = method.funcType;
                         record.adaptTo = mlir_ts::FunctionType();
@@ -1294,7 +1322,7 @@ struct ClassInfo
                             inputs.append(slotType.getInputs().begin() + 1, slotType.getInputs().end());
                         }
                         record.methodInfo.funcType = mlir_ts::FunctionType::get(
-                            method.funcType.getContext(), inputs, method.funcType.getResults(), slotType.isVarArg());
+                            method.funcType.getContext(), inputs, sameResult ? method.funcType.getResults() : slotType.getResults(), slotType.isVarArg());
                         record.adaptTo = method.funcType;
                     }
                 }
@@ -1313,6 +1341,11 @@ struct ClassInfo
                     VirtualMethodOrInterfaceVTableInfo record{method, false};
                     // a field of its own name in the vtable's tuple, beside the slot of the other arity
                     record.methodInfo.name = method.name + ".args" + std::to_string(method.funcType.getNumInputs());
+                    if (llvm::any_of(vtable, [&](auto &other) { return !other.isStaticField && other.methodInfo.name == record.methodInfo.name; }))
+                    {
+                        record.methodInfo.name += ".result" + std::to_string(vtable.size());
+                    }
+
                     record.slotType = method.funcType;
                     vtable.push_back(record);
                 }

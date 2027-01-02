@@ -1,0 +1,9 @@
+short ok3 no A 2.0 other
+A B A no
+{"a":1,"b":2}
+{"id":1,"a":2} {"id":5,"n":null}
+0,1:number 0:number a:undefined no no q:undefined
+$.a,$.b.c.0,$.b.c.1
+true,false,true,false,false,false false,false,true,false,false,false
+false A
+done.

@@ -2115,6 +2115,12 @@ namespace mlirgen
             auto value = symbolTable.lookup(name);
             if (!value.first || !value.second)
             {
+                // a local function: the arrow captures what that one does, `function t() { return q; } const e = (): number => t();`
+                if (!own.contains(name) && !parameters.contains(name) && localFunctionNames.contains(name))
+                {
+                    return false;
+                }
+
                 continue;
             }
 
@@ -5749,6 +5755,14 @@ namespace mlirgen
                                              refValue.getDefiningOp<mlir_ts::ParamOp>() ||
                                              refValue.getDefiningOp<mlir_ts::ParamOptionalOp>() ||
                                              isCapturedCellSlot(refValue));
+            // Nor is the slot of another variable that the const was read from (`const prev = state; state = next(state);`,
+            // both of an outer function or of this one): only a name bound to a slot has one.
+            if (isOwnStorage && !capturedByRef)
+            {
+                auto named = symbolTable.lookup(item.first());
+                isOwnStorage = !named.first || isa<mlir_ts::RefType>(named.first.getType()) || named.first.getDefiningOp<mlir_ts::ParamOp>();
+            }
+
             if (refValue && !capturedByRef && !isOwnStorage)
             {
                 refValue = mlir::Value();

@@ -56,6 +56,17 @@ namespace mlirgen
             currentType = functionType;
             results[name] = currentType;
         }
+        else if (auto unionType = dyn_cast_or_null<mlir_ts::UnionType>(existType);
+                 unionType && existType != currentType && !isa<mlir_ts::UnionType>(currentType)
+                 && !inferringCallbackParameters && !inferredFromCallback.contains(name)
+                 && llvm::any_of(unionType.getTypes(), [&](mlir::Type member) {
+                        return member == currentType || mth.functionTypeOfBoth(member, currentType) == member;
+                    }))
+        {
+            // `hs.indexOf(f)`, `hs.includes(null)` of a `((() => void) | null)[]`: one of them already (-1 for a function that is
+            // there, #3081)
+            currentType = existType;
+        }
         else if (existType && existType != currentType && inferringCallbackParameters && givenFitsCallbackParameter(existType, currentType))
         {
             // `each([1, 2], (v: number | string) => ...)`, `each(dogs, (a: Animal) => ...)`: a callback may take more than it is
@@ -1654,7 +1665,8 @@ namespace mlirgen
         funcGenContext.instantiateSpecializedFunction = true;
         funcGenContext.typeParamsWithArgs = functionGenericTypeInfo->typeParamsWithArgs;
 
-        auto savedErrorMessagesCount = funcGenContext.postponedMessages->size();
+        // (a class made where it is first looked up has no messages to roll back)
+        auto savedErrorMessagesCount = funcGenContext.postponedMessages ? funcGenContext.postponedMessages->size() : 0;
 
         if (mlir::failed(processTypeArgumentsFromFunctionParameters(
             functionGenericTypeInfo->functionDeclaration, funcGenContext)))
@@ -1663,7 +1675,10 @@ namespace mlirgen
             return mlir::failure();
         }
 
-        rollbackPostponedErrorMessages(funcGenContext.postponedMessages, savedErrorMessagesCount);
+        if (funcGenContext.postponedMessages)
+        {
+            rollbackPostponedErrorMessages(funcGenContext.postponedMessages, savedErrorMessagesCount);
+        }
 
         inferTypeParamsOfGenericFunctionValue(location, functionGenericTypeInfo, recieverType, funcGenContext);
 
@@ -1739,6 +1754,13 @@ namespace mlirgen
             // TODO: append captures vars to generic arrow function
             auto newOpWithCapture = resolveFunctionWithCapture(
                 location, StringRef(specFuncName), specFuncOp.getFunctionType(), mlir::Value(), false, genContext);
+            // (what it captures is not known here)
+            if (!newOpWithCapture)
+            {
+                emitError(location) << TSLANG_CODE(20531) << "can't instantiate specialized function.";
+                return mlir::failure();
+            }
+
             if (!newOpWithCapture.getDefiningOp<mlir_ts::SymbolRefOp>())
             {
                 // symbolOp will be removed as unsed

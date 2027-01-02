@@ -610,13 +610,16 @@ namespace mlirgen
                     return;
                 }
 
-                // a slot of another arity than the one it overrides (`get.args1`, ClassInfo::getVirtualTable) is
-                // read by the method's name
+                // a slot of another arity than the one it overrides, or another result (`get.args1`, `get.args1.result5`,
+                // ClassInfo::getVirtualTable) is read by the method's name
                 auto slotName = fieldName.getValue();
-                auto [head, tail] = slotName.rsplit(".args");
-                if (!tail.empty() && llvm::all_of(tail, llvm::isDigit))
+                for (auto suffix : {".result", ".args"})
                 {
-                    slotName = head;
+                    auto [head, tail] = slotName.rsplit(suffix);
+                    if (!tail.empty() && llvm::all_of(tail, llvm::isDigit))
+                    {
+                        slotName = head;
+                    }
                 }
 
                 slots.push_back(mlir::ArrayAttr::get(

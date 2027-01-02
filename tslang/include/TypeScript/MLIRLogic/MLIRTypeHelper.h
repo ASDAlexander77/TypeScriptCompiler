@@ -2859,7 +2859,16 @@ class MLIRTypeHelper
         auto firstAsSecond = isFunctionGivenAs(first, second);
         if (secondAsFirst && firstAsSecond)
         {
-            return llvm::any_of(GetFunctionType(first).getInputs(), llvm::IsaPred<mlir_ts::AnyType, mlir_ts::UnknownType>) ? first : second;
+            auto takesAny = [&](mlir::Type type) {
+                return llvm::any_of(GetFunctionType(type).getInputs(), llvm::IsaPred<mlir_ts::AnyType, mlir_ts::UnknownType>);
+            };
+            if (takesAny(first) || takesAny(second))
+            {
+                return takesAny(first) ? first : second;
+            }
+
+            // (and the one that may hold a closure too: `hs.indexOf(f)` of a `(() => void)[]` and a function f, #3081)
+            return isa<mlir_ts::HybridFunctionType>(first) ? first : second;
         }
 
         return secondAsFirst ? first : firstAsSecond ? second : mlir::Type();
@@ -3729,7 +3738,7 @@ class MLIRTypeHelper
             typeParamsWithArgs.insert({name, std::make_pair(typeParam, srcType)});
         }
 
-        LLVM_DEBUG(llvm::dbgs() << "\n!! infered type for '" << name << "' = [" << typeParamsWithArgs[name].second << "]\n";);
+        LLVM_DEBUG(llvm::dbgs() << "\n!! inferred type for '" << name << "' = [" << typeParamsWithArgs[name].second << "]\n";);
 
         return ExtendsResult::True;        
     }
@@ -5008,7 +5017,7 @@ class MLIRTypeHelper
         }        
 
         // TODO: finish Function Types, etc
-        LLVM_DEBUG(llvm::dbgs() << "\n!! extendsType [FLASE]\n";);
+        LLVM_DEBUG(llvm::dbgs() << "\n!! extendsType [FALSE]\n";);
         return ExtendsResult::False;
     }
 

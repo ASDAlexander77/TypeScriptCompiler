@@ -4919,7 +4919,8 @@ namespace mlirgen
             // (the properties a local function is given after it, #1937)
             lowerLocalExpandoProperties(body.as<ts::Block>()->statements);
             // (an arrow read so is the local function it stands for first, #1871)
-            forwardArrowsAsFunctions(body.as<ts::Block>()->statements);
+            forwardArrowsAsFunctions(body.as<ts::Block>()->statements, symbolTable.count(THIS_NAME) && symbolTable.lookup(THIS_NAME).first);
+            noteLocalFunctions(body.as<ts::Block>()->statements);
             if (compileOptions.memoryModel != MemoryModelOwn)
             {
                 functionsReadAsValuesAsConsts(body.as<ts::Block>()->statements);
@@ -6047,7 +6048,7 @@ namespace mlirgen
             {
                 if (typeAliasStack[index].first == fullName)
                 {
-                    aliasNamedInFunction = true;
+                    aliasNamedInFunction = std::min(aliasNamedInFunction, index);
                     return getAnyType();
                 }
             }
@@ -6070,6 +6071,11 @@ namespace mlirgen
             typeAliasStack.push_back({fullName, typeNode});
             type = expand();
             typeAliasStack.pop_back();
+            // (known now: what names it, `type Code = (env: Env) => Val`, holds a Val, not an `any`)
+            if (aliasNamedInFunction >= typeAliasStack.size())
+            {
+                aliasNamedInFunction = NO_ALIAS_NAMED;
+            }
         }
 
         typeAliasesInProgress.erase(fullName);

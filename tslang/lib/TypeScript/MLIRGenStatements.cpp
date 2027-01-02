@@ -1082,7 +1082,8 @@ namespace mlirgen
     void MLIRGenImpl::moveClosuresAfterWhatTheyRead(NodeArray<Statement> &statements)
     {
         // (those that name each other are the block's functions: no order of them would do, #2687)
-        forwardArrowsAsFunctions(statements, true);
+        forwardArrowsAsFunctions(statements, symbolTable.count(THIS_NAME) && symbolTable.lookup(THIS_NAME).first, true);
+        noteLocalFunctions(statements);
 
         auto names = [](Node node, const std::string &name) {
             auto found = false;
@@ -2925,9 +2926,8 @@ namespace mlirgen
 
         // `if (s.k === "c") return a; else if (s.k === "s") return b;`: what is after a branch that leaves is only reached where
         // its test failed, the `else if` too: made after this `if`, its narrowing goes on for the rest of the block, as with
-        // no `else` written (`return assertNever(s)`, #2290)
-        auto elseAfter = hasElse && !literalValue.has_value() && genContext.funcOp
-            && ifStatementAST->elseStatement == SyntaxKind::IfStatement && statementAlwaysExits(ifStatementAST->thenStatement);
+        // no `else` written (`return assertNever(s)`, #2290). So is what follows `if (typeof x !== "string") return; else { ... }` (#3062)
+        auto elseAfter = hasElse && !literalValue.has_value() && genContext.funcOp && statementAlwaysExits(ifStatementAST->thenStatement);
         if (elseAfter)
         {
             hasElse = false;
@@ -5380,7 +5380,7 @@ namespace mlirgen
         }
 
         if (iteratedType && (isa<mlir_ts::AnyType, mlir_ts::UnknownType>(iteratedType) || isBoxedObject(iteratedType)
-                             || interfaceValue || dictionary))
+                             || interfaceValue || dictionary || isUnionOfClasses(iteratedType, genContext)))
         {
             auto iteratedLocation = loc(forInStatementAST->expression);
             auto iterated = mlirGen(forInStatementAST->expression, genContext);
@@ -5468,6 +5468,58 @@ namespace mlirgen
                 builder.setInsertionPointAfter(ifOp);
             }
 
+            return mlir::success();
+        }
+
+        // `for (const k in shape)` of a `shape: Shape` that may be a Circle, which has keys of its own (#3067): the loop of the
+        // fields known from the type where the object is of that class itself, of the keys found at run time where it is not.
+        // (the flag marks the first of the two, made here)
+        if (auto classType = dyn_cast_if_present<mlir_ts::ClassType>(iteratedType);
+            classType && (forInStatementAST->internalFlags & InternalFlags::ForInFieldCopy) != InternalFlags::ForInFieldCopy
+            && mayHoldSubclass(classType))
+        {
+            requestMemberTable(classType);
+            auto walked = stripParentheses(forInStatementAST->expression);
+            auto iterated = mlirGen(walked, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(iterated)
+            auto iteratedValue = V(iterated);
+            if (walked != SyntaxKind::Identifier && walked != SyntaxKind::ThisKeyword && walked != SyntaxKind::PropertyAccessExpression)
+            {
+                declare(location, std::make_shared<VariableDeclarationDOM>(StringRef(".for_in_object"), iteratedValue.getType(), location),
+                        iteratedValue, genContext);
+                walked = nf.createIdentifier(S(".for_in_object"));
+            }
+
+            auto isOfClass = mlirGenIsOfClassItself(location, iteratedValue, classType, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(isOfClass)
+
+            auto loopOver = [&](Expression object, bool ofClassItself) {
+                auto forIn = nf.createForInStatement(forInStatementAST->initializer, object, forInStatementAST->statement);
+                forIn->pos = forInStatementAST->pos;
+                forIn->_end = forInStatementAST->_end;
+                forIn->parent = forInStatementAST->parent;
+                forIn->internalFlags |= ofClassItself ? InternalFlags::ForInFieldCopy : InternalFlags::None;
+                NodeArray<ts::Statement> statements;
+                statements.push_back(forIn);
+                auto block = nf.createBlock(statements);
+                // (what its body makes, an arrow function, is its own: the other loop makes another)
+                block->internalFlags |= ofClassItself ? InternalFlags::None : InternalFlags::ForInFieldCopy;
+                SymbolTableScopeT loopScope(symbolTable);
+                SafeTypesMapScopeT safeTypesMapScope(safeTypesMap);
+                return mlirGenBranchStatement(block, genContext);
+            };
+
+            auto ifOp = builder.create<mlir_ts::IfOp>(location, V(isOfClass), true);
+            builder.setInsertionPointToStart(&ifOp.getThenRegion().front());
+            EXIT_IF_FAILED(loopOver(walked, true))
+
+            builder.setInsertionPointToStart(&ifOp.getElseRegion().front());
+            auto asAny = nf.createAsExpression(walked, nf.createToken(SyntaxKind::AnyKeyword));
+            asAny->pos = forInStatementAST->expression->pos;
+            asAny->_end = forInStatementAST->expression->_end;
+            EXIT_IF_FAILED(loopOver(asAny, false))
+
+            builder.setInsertionPointAfter(ifOp);
             return mlir::success();
         }
 

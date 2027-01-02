@@ -53,7 +53,7 @@ struct CompositeSizesTrack
         }
         else
         {
-            llvm_unreachable("not implemeneted");
+            llvm_unreachable("not implemented");
         }
 
         calculateSizeAndOffset();
