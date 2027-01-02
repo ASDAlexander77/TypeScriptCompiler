@@ -1,0 +1,13 @@
+1 2 none false id,name
+1.5 T none false id,tag
+3 1 4 true id,name,size
+1 4 [{"id":2,"name":"n2"},{"id":2.5,"tag":"t"},{"id":3,"name":"z","size":4}]
+1 5 undefined undefined undefined
+2 undefined 8 undefined undefined
+3 undefined undefined 0 1
+3 9 undefined { x: 7, y: 8 }
+1,2
+zz zz,a 2
+aundefined,bundefined
+2 b
+done.

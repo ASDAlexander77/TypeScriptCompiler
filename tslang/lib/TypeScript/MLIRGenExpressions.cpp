@@ -13668,13 +13668,17 @@ namespace mlirgen
 
     ValueOrLogicalResult MLIRGenImpl::mlirGen(ts::ArrayLiteralExpression arrayLiteral, const GenContext &genContext)
     {
-        // (each element made for the type they have together, in which the method is a function value bound to the element: made as
-        // it is written, it was copied into that type, and its method read the first object)
+        // (each element made for the type they have together, in which a method is a function value bound to the element: made as
+        // it is written, it was copied into that type, and its method read the first object. Under -mm=own the copy borrowed)
+        llvm::SaveAndRestore<bool> shapesApart(mergesShapesApart, !genContext.receiverType && isArrayOfObjectLiterals(arrayLiteral));
         const void *asked = arrayLiteral.operator->();
-        if (!genContext.receiverType && !arraysAskedForTheirType.contains(asked) && hasMethodOfSomeElements(arrayLiteral))
+        if (!genContext.receiverType && !arraysAskedForTheirType.contains(asked) && hasFieldOfSomeElements(arrayLiteral))
         {
             arraysAskedForTheirType.insert(asked);
-            auto type = evaluate(arrayLiteral, genContext);
+            // (its functions not entered: an arrow is a method of its literal here, and a function value where the elements are made)
+            GenContext askedGenContext(genContext);
+            askedGenContext.evaluatingParameterDefault = true;
+            auto type = evaluate(arrayLiteral, askedGenContext);
             arraysAskedForTheirType.erase(asked);
             auto arrayType = type ? dyn_cast<mlir_ts::ArrayType>(mth.convertConstArrayTypeToArrayType(type)) : mlir_ts::ArrayType();
             if (arrayType && isa<mlir_ts::ObjectType>(arrayType.getElementType()))

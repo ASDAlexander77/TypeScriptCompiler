@@ -6593,10 +6593,18 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 return false;
             }
 
+            // (objects of one shape said to be of several, `list as Shape[]` of `[{ kind: "circle", r: 2 }, { kind: "sq", s: 3 }]`:
+            // each the one its tag names, castToShapeOfTag)
+            mlir::Type srcBaseType;
+            if (auto shapes = dyn_cast<mlir_ts::UnionType>(elementType);
+                shapes && isa<mlir_ts::ObjectType>(srcElementType) && llvm::all_of(shapes.getTypes(), llvm::IsaPred<mlir_ts::ObjectType>))
+            {
+                return mth.isUnionTypeNeedsTag(location, shapes, srcBaseType);
+            }
+
             // (a union with no tag - classes, `T | null` of a reference - is laid out as its members are: cast as it is,
             // the same array, as before)
             auto srcUnionType = dyn_cast<mlir_ts::UnionType>(srcElementType);
-            mlir::Type srcBaseType;
             if (!srcUnionType || !mth.isUnionTypeNeedsTag(location, srcUnionType, srcBaseType))
             {
                 return false;
@@ -6821,6 +6829,22 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 && widensFields(srcElementType, elementType);
         };
 
+        // ...and an array of objects given as an array of an object type of fewer fields, or of others (`first(xs)` of `xs = [{ k: "a",
+        // go: 1 }]` and `first(list: { k: string }[])`, #3113): each element as one object is, the same object where the type's
+        // fields are its first ones. Not the same array: a smaller object put into it was read and released as a larger one
+        auto viewsObjects = [&]() {
+            auto fieldsOf = [&](mlir::Type type) {
+                auto unionType = dyn_cast<mlir_ts::UnionType>(type);
+                mlir::Type baseType;
+                auto objectType = dyn_cast<mlir_ts::ObjectType>(
+                    unionType && !mth.isUnionTypeNeedsTag(location, unionType, baseType) && baseType ? baseType : type);
+                return objectType ? dyn_cast<mlir_ts::TupleType>(objectType.getStorageType()) : mlir_ts::TupleType();
+            };
+            auto srcFields = fieldsOf(srcElementType);
+            auto destFields = fieldsOf(elementType);
+            return srcFields && destFields && srcFields != destFields;
+        };
+
         // ...and an array of a type given as an array of a union it is a member of, or of what may be undefined (`const u:
         // (number | string)[] = names` of a `string[]`): each element is made the union's, which is laid out with its tag.
         // It was refused when lowered, "cast from array type ... is not supported"; an `s32[]` was taken
@@ -6866,7 +6890,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
 
         if (srcElementType == elementType
             || !((isNumericSource(srcElementType) && isNumericTarget(elementType)) || boxesElements() || (assertsElements = narrowsElements())
-                 || adaptsFunctions() || boxesTuples() || makesInterfaces() || unboxesElements() || widensObjects() || joinsUnion()))
+                 || adaptsFunctions() || boxesTuples() || makesInterfaces() || unboxesElements() || widensObjects() || joinsUnion() || viewsObjects()))
         {
             return std::nullopt;
         }
@@ -7696,6 +7720,108 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         return mlir::success();
     }
 
+    // `x as Shape` of an `x` out of `[{ kind: "circle", r: 2 }, { kind: "sq", s: 3 }]`, a `{ kind: string; r?: number; s?: number }`,
+    // and a `type Shape = { kind: "circle"; r: number } | { kind: "sq"; s: number }`: the member its `kind` names, asked at run time
+    std::optional<ValueOrLogicalResult> MLIRGenImpl::castToShapeOfTag(mlir::Location location, mlir_ts::UnionType unionType, mlir::Value value,
+                                                                      const GenContext &genContext)
+    {
+        auto fieldsOf = [](mlir::Type type) {
+            auto objectType = dyn_cast<mlir_ts::ObjectType>(type);
+            auto tupleType = objectType ? dyn_cast<mlir_ts::TupleType>(objectType.getStorageType()) : mlir_ts::TupleType();
+            return tupleType ? tupleType.getFields() : ArrayRef<mlir_ts::FieldInfo>();
+        };
+        auto fieldOf = [](ArrayRef<mlir_ts::FieldInfo> fields, mlir::Attribute id) {
+            auto found = llvm::find_if(fields, [&](auto &field) { return field.id == id; });
+            return found == fields.end() ? nullptr : &*found;
+        };
+        auto tagOf = [](const mlir_ts::FieldInfo *field) {
+            auto literalType = field ? dyn_cast<mlir_ts::LiteralType>(field->type) : mlir_ts::LiteralType();
+            return literalType ? dyn_cast<mlir::StringAttr>(literalType.getValue()) : mlir::StringAttr();
+        };
+
+        auto members = unionType.getTypes();
+        auto valueFields = fieldsOf(value.getType());
+        if (valueFields.empty() || llvm::none_of(valueFields, [&](auto &field) { return isDeclaredOptionalField(field.id, field.type); }))
+        {
+            return std::nullopt;
+        }
+
+        // the field of a text in the object, and of another one in each member
+        auto isTag = [&](const mlir_ts::FieldInfo &field) {
+            llvm::SmallDenseSet<mlir::Attribute> tags;
+            return isa_and_nonnull<mlir::StringAttr>(field.id) && isa<mlir_ts::StringType>(field.type)
+                && llvm::all_of(members, [&](mlir::Type member) {
+                       auto tag = tagOf(fieldOf(fieldsOf(member), field.id));
+                       return tag && tags.insert(tag).second;
+                   });
+        };
+        auto tag = llvm::find_if(valueFields, isTag);
+        auto canBeMade = [&](mlir::Type member) {
+            return llvm::all_of(fieldsOf(member), [&](const mlir_ts::FieldInfo &field) {
+                auto *given = fieldOf(valueFields, field.id);
+                return isa_and_nonnull<mlir::StringAttr>(field.id)
+                    && (given ? given == &*tag || mth.canCastFromTo(location, mth.stripOptionalType(given->type), mth.stripOptionalType(field.type))
+                              : isa<mlir_ts::OptionalType>(field.type));
+            });
+        };
+        if (tag == valueFields.end() || !llvm::all_of(members, canBeMade))
+        {
+            return std::nullopt;
+        }
+
+        SymbolTableScopeT varScope(symbolTable);
+        auto objectDecl = std::make_shared<VariableDeclarationDOM>(".shaped", value.getType(), location);
+        DECLARE(objectDecl, value);
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        GenContext shapeGenContext(genContext);
+        shapeGenContext.clearReceiverTypes();
+        shapeGenContext.typeAliasMap.insert_or_assign(".SHAPES_T", unionType);
+        auto fieldRead = [&](mlir::Attribute id) {
+            return nf.createPropertyAccessExpression(nf.createIdentifier(S(".shaped")),
+                                                     nf.createIdentifier(stows(mlir::cast<mlir::StringAttr>(id).getValue().str())));
+        };
+        auto typeNamed = [&](std::string name) { return nf.createTypeReferenceNode(nf.createIdentifier(stows(name)).as<Node>()); };
+
+        Expression chosen;
+        for (auto index = (int)members.size() - 1; index >= 0; index--)
+        {
+            auto memberName = ".SHAPE_" + std::to_string(index) + "_T";
+            shapeGenContext.typeAliasMap.insert_or_assign(memberName, members[index]);
+            auto memberFields = fieldsOf(members[index]);
+            auto text = stows(tagOf(fieldOf(memberFields, tag->id)).getValue().str());
+            NodeArray<ObjectLiteralElementLike> properties;
+            for (auto &field : memberFields)
+            {
+                auto *given = fieldOf(valueFields, field.id);
+                if (!given)
+                {
+                    continue;
+                }
+
+                Expression read = given == &*tag ? nf.createStringLiteral(text).as<Expression>() : fieldRead(field.id).as<Expression>();
+                if (isa<mlir_ts::OptionalType>(given->type) && !isa<mlir_ts::OptionalType>(field.type))
+                {
+                    read = nf.createNonNullExpression(read);
+                }
+
+                properties.push_back(nf.createPropertyAssignment(
+                    nf.createIdentifier(stows(mlir::cast<mlir::StringAttr>(field.id).getValue().str())), read));
+            }
+
+            Expression made = nf.createAsExpression(nf.createAsExpression(nf.createObjectLiteralExpression(properties, false), typeNamed(memberName)),
+                                                    typeNamed(".SHAPES_T"));
+            chosen = !chosen ? made
+                             : nf.createConditionalExpression(
+                                   nf.createBinaryExpression(fieldRead(tag->id), nf.createToken(SyntaxKind::EqualsEqualsEqualsToken), nf.createStringLiteral(text)),
+                                   nf.createToken(SyntaxKind::QuestionToken), made, nf.createToken(SyntaxKind::ColonToken), chosen).as<Expression>();
+        }
+
+        auto result = mlirGen(chosen, shapeGenContext);
+        EXIT_IF_FAILED_OR_NO_VALUE(result)
+        return V(result);
+    }
+
     std::optional<ValueOrLogicalResult> MLIRGenImpl::castToTaggedUnionType(mlir::Location location, mlir::Type type, mlir::Value value, mlir::Type valueType, const GenContext &genContext)
     {
         if (auto unionType = dyn_cast<mlir_ts::UnionType>(type))
@@ -7709,6 +7835,11 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                     if (auto members = castUnionToItsMembers(location, type, value, genContext))
                     {
                         return *members;
+                    }
+
+                    if (auto shape = castToShapeOfTag(location, unionType, value, genContext))
+                    {
+                        return *shape;
                     }
                 }
 

@@ -85,6 +85,8 @@ Write the type and all of them give Node's result: `let s: number = 0`, `{ n: nu
 
 - **An object given to an object type laid out differently is copied**, with the warning "Cloned object is used": `const o = { a: 1.5,
   b: 2.5 }; const p: { b: number } = o; p.b = 5` leaves `o.b` as it was. An `interface` with the same fields shares the object.
+- A list of objects given for a list of ones with fewer fields, `const ys: { k: string }[] = xs` of `{ k: string; go: number }[]`, is
+  another list of the same objects: what is written to `ys[0].k` is seen in `xs[0]`, what is pushed to `ys` is not in `xs`.
 - A class held in a field without a written type (`const m = { sq: Square }`) cannot be given as a constructor type (`new (n: number)
   => Shape`): error 20341. Write the type, `const m: { sq: new (n: number) => Shape } = { sq: Square }`.
 - **A value of a union of object types is one of them.** `{ x: 1, y: 2 }` can't be given to a
