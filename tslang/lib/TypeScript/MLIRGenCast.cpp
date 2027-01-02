@@ -3197,6 +3197,11 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
 
         auto valueType = value.getType();
 
+        if (isa<mlir_ts::ClassType>(type) && (isa<mlir_ts::AnyType, mlir_ts::UnknownType>(valueType) || isUntypedObject(valueType)))
+        {
+            noteIntegerInstancesReadAs(type);
+        }
+
         // `o as { a: string }` of an `o: object`: read out of the box it is, as out of an `any`. The box was taken for the
         // object itself (#3105)
         if (auto orNull = isBoxedObjectOrNull(valueType); (isBoxedObject(valueType) || orNull) && !isBoxedObject(type)
@@ -3432,6 +3437,15 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                     "    return __r;\n"
                     "}\n", {value}, genContext);
             }
+        }
+
+        // `Object.entries({ a: 1 })` given for a `[string, number][]`: a new array of its pairs, as an `int[]` given for a
+        // `number[]` is (#3106)
+        if (auto fromArrayType = dyn_cast<mlir_ts::ArrayType>(valueType), toArrayType = dyn_cast<mlir_ts::ArrayType>(type);
+            fromArrayType && toArrayType && fromArrayType != toArrayType && isa<mlir_ts::TupleType>(fromArrayType.getElementType())
+            && integersAsNumbers(fromArrayType.getElementType()) == toArrayType.getElementType())
+        {
+            return elementsAs(location, value, toArrayType.getElementType(), genContext);
         }
 
         // Under -mm=own a global's initializer given the object of another global that may be assigned again (a `var`,
@@ -10717,7 +10731,9 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 // run time - `a.reduce((acc, x) => acc.concat(...), [])` given as a `number[]`, #1840)
                 if (extendsResult != ExtendsResult::True
                     && !(isBox(valueArrayType.getElementType()) && isBox(arrayType.getElementType()))
-                    && !isa<mlir_ts::AnyType>(valueArrayType.getElementType()))
+                    && !isa<mlir_ts::AnyType>(valueArrayType.getElementType())
+                    // (pairs with whole numbers given for pairs of numbers, as an `int[]` is given for a `number[]`)
+                    && integersAsNumbers(valueArrayType.getElementType()) != arrayType.getElementType())
                 {
                     emitError(location) << TSLANG_CODE(20370) << "invalid cast from " << to_print(valueType) << " to " << to_print(type)
                         << " as element type " << to_print(arrayType.getElementType()) << " is not base of type "
@@ -10740,6 +10756,11 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 if (classInfo && valueClassInfo && classInfo->originClassType
                     && classInfo->originClassType == valueClassInfo->originClassType)
                 {
+                    if (noteIntegerInstanceGivenAs(valueType, type))
+                    {
+                        return mlir::success();
+                    }
+
                     llvm::StringMap<std::pair<ts::TypeParameterDOM::TypePtr,mlir::Type>> typeParamsWithArgs;
                     if (!isTrue(mth.extendsType(location, valueType, type, typeParamsWithArgs))
                         && !isTrue(mth.extendsType(location, type, valueType, typeParamsWithArgs)))

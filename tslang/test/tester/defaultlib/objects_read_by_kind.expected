@@ -1,0 +1,14 @@
+list of 3 keys a,b
+a 1
+b {"c":[1,2]}
+2
+q none none
+text 3 number list object
+{"a":1,"t":"x"} {"a":1,"t":"x","z":2}
+1,a,true
+{"a":1,"b":"z"}
+{"x":1} {"y":2,"x":1}
+2
+true 2
+a1,b2,c2.5
+done.

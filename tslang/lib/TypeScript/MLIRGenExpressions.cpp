@@ -4741,7 +4741,8 @@ namespace mlirgen
             }
         }
 
-        auto isAny = isa<mlir_ts::AnyType, mlir_ts::UnknownType>(objectValue.getType());
+        auto isAny = isa<mlir_ts::AnyType, mlir_ts::UnknownType>(objectValue.getType())
+                     || (isBoxedObject(objectValue.getType()) && (method == "values" || method == "entries"));
         // a value of type `object` (object<any>): its keys, as an `any`'s, are known at run time only. So are those of the
         // object an interface value holds (#1663)
         if (method == "keys")
@@ -4905,9 +4906,13 @@ namespace mlirgen
         }
 
         // its values and entries, read by those keys (#2236). Not under -mm=own, which reads no `any` by key
-        if (isa<mlir_ts::AnyType>(objectValue.getType()) && (method == "values" || method == "entries")
-            && compileOptions.memoryModel != MemoryModelOwn)
+        if (isAny && (method == "values" || method == "entries") && compileOptions.memoryModel != MemoryModelOwn)
         {
+            if (!isa<mlir_ts::AnyType>(objectValue.getType()))
+            {
+                CAST(objectValue, location, getAnyType(), objectValue, genContext);
+            }
+
             auto entries = method == "entries";
             auto read = helperFunction(entries ? ".any_entries" : ".any_values",
                 entries ? "function __any_entries<T>(o: T): [string, any][] {\nconst r: [string, any][] = [];\n"
@@ -10131,6 +10136,11 @@ namespace mlirgen
             callGenContext->inspectArguments = genContext.inspectArguments;
         }
 
+        if (mlir::failed(checkGivenToIntegerInstance(location, funcResult, funcResult.getType(), callExpression->arguments, genContext)))
+        {
+            return mlir::failure();
+        }
+
         if (mlir::failed(mlirGenOperands(callExpression->arguments, operands, operandsFuncType, operandsGenContext, offsetArgs,
                                          noReceiverTypesForGenericCall, argumentReceivers, constraintReceivers)))
         {
@@ -12322,6 +12332,7 @@ namespace mlirgen
                     if (auto inferredClassType = inferClassTypeFromConstructorArguments(
                             location, genericClassInfo, newExpression->arguments, genContext))
                     {
+                        inferredClassType = instanceOfNumbers(location, newExpression, genericClassInfo, inferredClassType, genContext);
                         value = builder.create<mlir_ts::ClassRefOp>(
                             location, inferredClassType,
                             mlir::FlatSymbolRefAttr::get(builder.getContext(), inferredClassType.getName().getValue()));
@@ -16208,6 +16219,437 @@ namespace mlirgen
         return mlir::success();
     }
 
+    // Asks for the instance's type arguments to be numbers in the next generation, and for those of the instances it holds
+    bool MLIRGenImpl::noteIntegerInstance(mlir::Type type)
+    {
+        auto classType = dyn_cast_or_null<mlir_ts::ClassType>(type);
+        if (!classType || !wholeNumberPlaces || wholeNumberPlacesAreFinal)
+        {
+            return false;
+        }
+
+        auto noted = false;
+        if (integerInstances.contains(classType.getName().getValue()))
+        {
+            wholeNumberPlaces->insert(integerInstanceKey(classType.getName().getValue()));
+            noted = true;
+        }
+
+        if (auto classInfo = getClassInfoByFullName(classType.getName().getValue()))
+        {
+            for (auto &typeArg : classInfo->typeParamsWithArgs)
+            {
+                auto argument = typeArg.getValue().second;
+                // (a class's own instances name it: `Node<Node<..>>` ends, each is a part of the one before)
+                noted |= argument && argument != type && noteIntegerInstance(argument);
+            }
+        }
+
+        return noted;
+    }
+
+    // ...when it is given as `type`, another instance of its class, which has a number where it has an integer
+    bool MLIRGenImpl::noteIntegerInstanceGivenAs(mlir::Type valueType, mlir::Type type)
+    {
+        if (integerInstances.empty() || valueType == type)
+        {
+            return false;
+        }
+
+        auto classInfo = getClassInfoByFullName(mlir::cast<mlir_ts::ClassType>(type).getName().getValue());
+        auto valueClassInfo = getClassInfoByFullName(mlir::cast<mlir_ts::ClassType>(valueType).getName().getValue());
+        for (auto &typeArg : valueClassInfo->typeParamsWithArgs)
+        {
+            auto given = typeArg.getValue().second;
+            auto found = classInfo->typeParamsWithArgs.find(typeArg.getKey());
+            auto asked = found != classInfo->typeParamsWithArgs.end() ? found->getValue().second : mlir::Type();
+            if (!given || !asked || given == asked)
+            {
+                continue;
+            }
+
+            auto ofInstances = isa<mlir_ts::ClassType>(given) && isa<mlir_ts::ClassType>(asked);
+            if (ofInstances || instanceArgumentOfNumbers(given) == instanceArgumentOfNumbers(asked))
+            {
+                return noteIntegerInstance(valueType);
+            }
+        }
+
+        return false;
+    }
+
+    // ...when it holds a list or an object of one of the types, which is given a `number`
+    bool MLIRGenImpl::noteIntegerInstancesHolding(ArrayRef<mlir::Type> types)
+    {
+        auto noted = false;
+        for (auto &instance : integerInstances)
+        {
+            auto instanceInfo = getClassInfoByFullName(instance.getKey());
+            if (instanceInfo && llvm::any_of(instanceInfo->typeParamsWithArgs, [&](auto &typeArg) {
+                    auto argument = typeArg.getValue().second;
+                    return argument && instanceArgumentOfNumbers(argument) != argument && llvm::is_contained(types, argument);
+                }))
+            {
+                noted |= noteIntegerInstance(instanceInfo->classType);
+            }
+        }
+
+        return noted;
+    }
+
+    // The type argument with numbers for its integers, those of objects too
+    mlir::Type MLIRGenImpl::instanceArgumentOfNumbers(mlir::Type type)
+    {
+        if (auto objectType = dyn_cast<mlir_ts::ObjectType>(type))
+        {
+            return isa<mlir_ts::TupleType>(objectType.getStorageType())
+                ? mlir::Type(getObjectType(instanceArgumentOfNumbers(objectType.getStorageType()))) : type;
+        }
+
+        if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(type))
+        {
+            return getArrayType(instanceArgumentOfNumbers(arrayType.getElementType()));
+        }
+
+        if (auto tupleType = dyn_cast<mlir_ts::TupleType>(type))
+        {
+            SmallVector<mlir_ts::FieldInfo> fields(tupleType.getFields().begin(), tupleType.getFields().end());
+            for (auto &field : fields)
+            {
+                field.type = instanceArgumentOfNumbers(field.type);
+            }
+
+            return getTupleType(fields);
+        }
+
+        return integersAsNumbers(type);
+    }
+
+    // Is the value written here in full, but for plain values: `[["a", { n: 1, of: name }]]`?
+    bool MLIRGenImpl::holdsOnlyLiterals(Node value, const GenContext &genContext, int depth)
+    {
+        if (!value || depth > 16)
+        {
+            return false;
+        }
+
+        if (value == SyntaxKind::ParenthesizedExpression)
+        {
+            return holdsOnlyLiterals(value.as<ParenthesizedExpression>()->expression, genContext, depth + 1);
+        }
+
+        if (value == SyntaxKind::ArrayLiteralExpression)
+        {
+            return llvm::all_of(value.as<ts::ArrayLiteralExpression>()->elements,
+                                [&](auto element) { return holdsOnlyLiterals(element, genContext, depth + 1); });
+        }
+
+        if (value == SyntaxKind::ObjectLiteralExpression)
+        {
+            return llvm::all_of(value.as<ObjectLiteralExpression>()->properties, [&](Node property) {
+                return property == SyntaxKind::PropertyAssignment
+                           ? holdsOnlyLiterals(property.as<PropertyAssignment>()->initializer, genContext, depth + 1)
+                       : property == SyntaxKind::ShorthandPropertyAssignment
+                           ? holdsOnlyLiterals(property.as<ShorthandPropertyAssignment>()->name, genContext, depth + 1)
+                           : false;
+            });
+        }
+
+        if (value == SyntaxKind::SpreadElement)
+        {
+            return false;
+        }
+
+        auto type = evaluate(value.as<Expression>(), genContext);
+        type = type ? mth.stripLiteralType(type) : type;
+        return type && (mth.isNumericType(type) || isa<mlir_ts::StringType, mlir_ts::BooleanType, mlir_ts::NullType, mlir_ts::UndefinedType>(type));
+    }
+
+    // `m.set(k, v)` of an instance whose type arguments were inferred from whole numbers, by what is written for its arguments:
+    // `{ n: 2.5 }` and a rest parameter's are made as the type asked for, and were cut before the call saw them. One that
+    // stays so is no place for a `number`, as a variable of a whole number is none (checkStoredInWholeNumber)
+    mlir::LogicalResult MLIRGenImpl::checkGivenToIntegerInstance(mlir::Location location, mlir::Value callee, mlir::Type calleeType,
+                                                                 NodeArray<Expression> arguments, const GenContext &genContext)
+    {
+        if ((integerInstances.empty() && keptIntegerInstances.empty()) || !callee || !sourceFile || isGeneratingDefaultLib()
+            || isInHelperSource(location, genContext))
+        {
+            return mlir::success();
+        }
+
+        auto *calleeOp = callee.getDefiningOp();
+        auto identifier = calleeOp && calleeOp->getNumOperands() > 0 ? calleeOp->getAttrOfType<mlir::FlatSymbolRefAttr>("identifier")
+                                                                     : mlir::FlatSymbolRefAttr();
+        auto classType = identifier ? dyn_cast<mlir_ts::ClassType>(calleeOp->getOperand(0).getType()) : mlir_ts::ClassType();
+        if (!classType)
+        {
+            return mlir::success();
+        }
+
+        auto isKept = !integerInstances.contains(classType.getName().getValue());
+        auto classInfo = getClassInfoByFullName(classType.getName().getValue());
+        auto genericClassInfo = classInfo && classInfo->originClassType
+            ? getGenericClassInfoByFullName(classInfo->originClassType.getName().getValue()) : GenericClassInfo::TypePtr();
+        if ((isKept && !keptIntegerInstances.contains(classType.getName().getValue())) || !genericClassInfo || !genericClassInfo->classDeclaration)
+        {
+            return mlir::success();
+        }
+
+        auto inputs = mth.getParamsFromFuncRef(calleeType);
+        auto methodName = identifier.getValue().rsplit('.').second;
+        for (auto member : genericClassInfo->classDeclaration->members)
+        {
+            if (member != SyntaxKind::MethodDeclaration || MLIRHelper::getName(member.as<MethodDeclaration>()->name) != methodName)
+            {
+                continue;
+            }
+
+            auto parameters = member.as<MethodDeclaration>()->parameters;
+            auto hidden = inputs.size() > parameters.size() ? inputs.size() - parameters.size() : 0;
+            for (auto [index, argument] : llvm::enumerate(arguments))
+            {
+                if (parameters.empty() || argument == SyntaxKind::SpreadElement)
+                {
+                    break;
+                }
+
+                auto parameterIndex = std::min<size_t>(index, parameters.size() - 1);
+                auto isRest = !!parameters[parameterIndex]->dotDotDotToken;
+                if ((index > parameterIndex && !isRest) || parameterIndex + hidden >= inputs.size()
+                    || !namesTypeParameter(parameters[parameterIndex]->type, classType))
+                {
+                    continue;
+                }
+
+                auto asked = mth.stripOptionalType(inputs[parameterIndex + hidden]);
+                if (auto restType = isRest ? dyn_cast<mlir_ts::ArrayType>(asked) : mlir_ts::ArrayType())
+                {
+                    asked = restType.getElementType();
+                }
+
+                std::set<std::string> paths;
+                numberPaths(argument, genContext, paths, 0);
+                for (auto &path : paths)
+                {
+                    // the type at the path
+                    auto type = asked;
+                    StringRef rest(path);
+                    while (type && !rest.empty())
+                    {
+                        type = mth.stripOptionalType(type);
+                        if (auto objectType = dyn_cast<mlir_ts::ObjectType>(type))
+                        {
+                            type = objectType.getStorageType();
+                        }
+
+                        auto arrayType = dyn_cast<mlir_ts::ArrayType>(type);
+                        auto tupleType = dyn_cast<mlir_ts::TupleType>(type);
+                        type = mlir::Type();
+                        if (arrayType && rest.consume_front("[]"))
+                        {
+                            type = arrayType.getElementType();
+                        }
+                        else if (tupleType && rest.consume_front("."))
+                        {
+                            auto name = rest.take_until([](char c) { return c == '.' || c == '[' || c == '('; });
+                            rest = rest.drop_front(name.size());
+                            for (auto &field : tupleType.getFields())
+                            {
+                                auto fieldName = dyn_cast_or_null<mlir::StringAttr>(field.id);
+                                type = fieldName && fieldName.getValue() == name ? field.type : type;
+                            }
+                        }
+                    }
+
+                    type = type ? mth.stripOptionalType(type) : type;
+                    if (!type || integersAsNumbers(type) == type)
+                    {
+                        continue;
+                    }
+
+                    if (!isKept)
+                    {
+                        noteIntegerInstance(classType);
+                        return mlir::success();
+                    }
+
+                    emitError(location) << TSLANG_CODE(20904) << "a 'number' can't be put into a '" << to_print(classType)
+                                        << "': its type arguments came from whole numbers, and it is made where other files can read it. "
+                                        << "Write them (e.g. `new Map<string, number>([[\"a\", 0]])`)";
+                    return mlir::failure();
+                }
+            }
+
+            break;
+        }
+
+        return mlir::success();
+    }
+
+    // ...when a value that may be one, an `any`, is read as `type`: `a as Set<number>`
+    void MLIRGenImpl::noteIntegerInstancesReadAs(mlir::Type type)
+    {
+        auto classType = integerInstances.empty() ? mlir_ts::ClassType() : dyn_cast<mlir_ts::ClassType>(type);
+        auto classInfo = classType ? getClassInfoByFullName(classType.getName().getValue()) : ClassInfo::TypePtr();
+        if (!classInfo || !classInfo->originClassType)
+        {
+            return;
+        }
+
+        for (auto &instance : integerInstances)
+        {
+            auto instanceInfo = getClassInfoByFullName(instance.getKey());
+            if (instanceInfo && instanceInfo->originClassType == classInfo->originClassType)
+            {
+                noteIntegerInstanceGivenAs(instanceInfo->classType, type);
+            }
+        }
+    }
+
+    // Is a type parameter of the instance's class named in the type?
+    bool MLIRGenImpl::namesTypeParameter(Node type, mlir::Type instanceType)
+    {
+        auto classInfo = getClassInfoByFullName(mlir::cast<mlir_ts::ClassType>(instanceType).getName().getValue());
+        auto found = false;
+        if (type && classInfo)
+        {
+            ts::visitPreorder(type, [&](Node node) {
+                found |= node == SyntaxKind::Identifier && classInfo->typeParamsWithArgs.count(MLIRHelper::getName(node));
+                return !found;
+            });
+        }
+
+        return found;
+    }
+
+    // ...when a method of it is given a `number` for a parameter of its class's type parameter: `m.set("a", 0.5)`
+    bool MLIRGenImpl::noteGivenToIntegerInstance(mlir::Value callee, mlir::Value thisValue, ArrayRef<mlir::Type> inputs, ArrayRef<mlir::Value> operands)
+    {
+        auto classType = thisValue && !integerInstances.empty() ? dyn_cast<mlir_ts::ClassType>(thisValue.getType()) : mlir_ts::ClassType();
+        if (!classType || !integerInstances.contains(classType.getName().getValue()))
+        {
+            return false;
+        }
+
+        auto *calleeOp = callee ? callee.getDefiningOp() : nullptr;
+        if (auto getMethodOp = dyn_cast_or_null<mlir_ts::GetMethodOp>(calleeOp))
+        {
+            calleeOp = getMethodOp.getOperand().getDefiningOp();
+        }
+
+        auto identifier = calleeOp ? calleeOp->getAttrOfType<mlir::FlatSymbolRefAttr>("identifier") : mlir::FlatSymbolRefAttr();
+        auto classInfo = getClassInfoByFullName(classType.getName().getValue());
+        auto genericClassInfo = classInfo && classInfo->originClassType
+            ? getGenericClassInfoByFullName(classInfo->originClassType.getName().getValue()) : GenericClassInfo::TypePtr();
+        if (!identifier || !genericClassInfo || !genericClassInfo->classDeclaration)
+        {
+            return false;
+        }
+
+        auto methodName = identifier.getValue().rsplit('.').second;
+        for (auto at = (size_t)0; at < operands.size() && at < inputs.size(); at++)
+        {
+            auto asked = dyn_cast<mlir::IntegerType>(mth.stripOptionalType(inputs[at]));
+            auto givenType = mth.stripLiteralType(mth.stripOptionalType(operands[at].getType()));
+            auto givenInteger = dyn_cast<mlir::IntegerType>(givenType);
+            auto isWider = givenInteger && asked && givenInteger.getWidth() > asked.getWidth() && operands[at].getDefiningOp<mlir_ts::ConstantOp>();
+            if (!asked || (!isWider && (!isa<mlir_ts::NumberType, mlir::FloatType>(givenType) || isWholeNumber(operands[at]))))
+            {
+                continue;
+            }
+
+            for (auto member : genericClassInfo->classDeclaration->members)
+            {
+                if (member != SyntaxKind::MethodDeclaration || MLIRHelper::getName(member.as<MethodDeclaration>()->name) != methodName)
+                {
+                    continue;
+                }
+
+                // (`this` is before them)
+                auto parameters = member.as<MethodDeclaration>()->parameters;
+                auto hidden = inputs.size() > parameters.size() ? inputs.size() - parameters.size() : 0;
+                if (at >= hidden && at - hidden < parameters.size() && namesTypeParameter(parameters[at - hidden]->type, classType))
+                {
+                    return noteIntegerInstance(classType);
+                }
+            }
+        }
+
+        return false;
+    }
+
+    // The type `new C(..)` makes, its type arguments inferred: of numbers where the generation before this one found that the
+    // integers inferred do not do. In a file that exports, only one made in a block, as of a variable (wholeNumberKey)
+    mlir_ts::ClassType MLIRGenImpl::instanceOfNumbers(mlir::Location location, NewExpression newExpression, GenericClassInfo::TypePtr genericClassInfo,
+                                                      mlir_ts::ClassType classType, const GenContext &genContext)
+    {
+        // (in a generic's body the types are its type arguments')
+        if (!wholeNumberPlaces || !sourceFile || isGeneratingDefaultLib() || !genContext.typeParamsWithArgs.empty()
+            || isInHelperSource(location, genContext))
+        {
+            return classType;
+        }
+
+        auto &uses = usesOfSourceFile();
+        auto made = uses.instancesMade.find((int64_t)(number)newExpression->pos);
+        if (made == uses.instancesMade.end())
+        {
+            return classType;
+        }
+
+        auto isKept = (uses.isModule || convertWideToUTF8(sourceFile->fileName) != wholeNumberFile) && !made->second;
+
+        auto classInfo = getClassInfoByFullName(classType.getName().getValue());
+        if (!classInfo)
+        {
+            return classType;
+        }
+
+        auto hasIntegers = false;
+        SmallVector<mlir::Type> typeArguments;
+        for (auto &typeParam : genericClassInfo->typeParams)
+        {
+            auto found = classInfo->typeParamsWithArgs.find(typeParam->getName());
+            auto argument = found != classInfo->typeParamsWithArgs.end() ? found->getValue().second : mlir::Type();
+            if (!argument)
+            {
+                return classType;
+            }
+
+            // (objects made elsewhere are the instance's as they are: another type of them would be a copy)
+            auto ofNumbers = integersAsNumbers(argument);
+            if (ofNumbers == argument && instanceArgumentOfNumbers(argument) != argument
+                && llvm::all_of(newExpression->arguments, [&](auto given) { return holdsOnlyLiterals(given, genContext); }))
+            {
+                ofNumbers = instanceArgumentOfNumbers(argument);
+            }
+
+            typeArguments.push_back(ofNumbers);
+            hasIntegers |= ofNumbers != argument;
+        }
+
+        if (!hasIntegers)
+        {
+            return classType;
+        }
+
+        if (isKept)
+        {
+            keptIntegerInstances.insert(classType.getName().getValue());
+            return classType;
+        }
+
+        if (!wholeNumberPlaces->count(integerInstanceKey(classType.getName().getValue())))
+        {
+            integerInstances.insert(classType.getName().getValue());
+            return classType;
+        }
+
+        auto [result, specType] = instantiateSpecializedClassType(location, genericClassInfo->classType, typeArguments, genContext);
+        auto ofNumbers = dyn_cast_or_null<mlir_ts::ClassType>(specType);
+        return mlir::succeeded(result) && ofNumbers ? ofNumbers : classType;
+    }
+
     std::vector<VariableDeclarationDOM::IntegerPlace> MLIRGenImpl::integerPlacesOfValue(Node value, const std::string &key, bool ofWhole, int depth)
     {
         std::vector<VariableDeclarationDOM::IntegerPlace> places;
@@ -17256,6 +17698,11 @@ namespace mlirgen
             while (blocks.size() > 1 && (number)node->pos >= blocks.back().second)
             {
                 blocks.pop_back();
+            }
+
+            if (node == SyntaxKind::NewExpression)
+            {
+                uses.instancesMade[(int64_t)(number)node->pos] = blocks.back().first > 0;
             }
 
             if (node == SyntaxKind::BindingElement)
