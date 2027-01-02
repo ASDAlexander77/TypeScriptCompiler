@@ -14938,10 +14938,10 @@ function __gpu_sort_T(__a: T[]) {
             return Node();
         };
 
-        // (`object` names no field: its keys are those of the `any` it is, #3064)
+        // (`object` names no field: its keys are those of the `any` it is, #3064. Nor does `{}`, an `unknown`)
         auto isObjectOfUnknownFields = [](mlir::Type type) {
             auto objectType = dyn_cast_or_null<mlir_ts::ObjectType>(type);
-            return objectType && isa<mlir_ts::AnyType>(objectType.getStorageType());
+            return isa_and_nonnull<mlir_ts::UnknownType>(type) || (objectType && isa<mlir_ts::AnyType>(objectType.getStorageType()));
         };
 
         // A spread of a dictionary makes one too (`{ ...m }` of `m: { [k: string]: T }`), and so does a spread of an `any`,

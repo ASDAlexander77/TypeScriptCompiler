@@ -68,6 +68,14 @@ namespace mlirgen
             // (`[x: number]`) stays a value. The other forms a type literal resolves to (a dictionary, a
             // function type, an array) are what they are.
             auto type = getTupleType(typeReferenceAST.as<TypeLiteralNode>(), genContext);
+            // (`{}` takes any value but null and undefined, and keeps what it is: as an `unknown`. It was an object without
+            // fields, which a text or a number given lost everything in)
+            if (type && isa<mlir_ts::TupleType>(type) && mlir::cast<mlir_ts::TupleType>(type).getFields().empty() && objectTypesAreReferences
+                && !(typeReferenceAST->internalFlags & InternalFlags::NotAValuesType))
+            {
+                return getUnknownType();
+            }
+
             // ...except an iterator's result, `{ value: T, done: boolean }`: a value on purpose, made on every step
             // of a for-of, a spread or a generator (USER RULING 2026-12-11)
             if (type && isa<mlir_ts::TupleType>(type) && objectTypesAreReferences
@@ -2784,6 +2792,7 @@ namespace mlirgen
         });
         inferVisitor.visit(conditionalTypeNode->extendsType);
 
+        noteNotAValuesType(conditionalTypeNode->extendsType);
         auto extendsType = getType(conditionalTypeNode->extendsType, condTypeGenContext);
         if (!checkType || !extendsType)
         {
@@ -5422,6 +5431,7 @@ namespace mlirgen
             // more members it is the interface they are added to (`F & { foo: number }`, it was `never`, TSLANG 191)
             auto savedKeepCallableInterface = keepCallableInterface;
             keepCallableInterface = typeItem == SyntaxKind::TypeReference;
+            noteNotAValuesType(typeItem);
             auto type = getType(typeItem, genContext);
             keepCallableInterface = savedKeepCallableInterface;
             if (!type)

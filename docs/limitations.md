@@ -22,6 +22,8 @@ A variable, field, array or parameter with no written type that starts as a whol
 integer (`s32`) as long as only whole numbers are seen going in. Where its file stores a `number` in it
 (`let s = 0; s += 0.5`), it is a `number`. Other files can read an exported declaration, so only the text of
 its own file chooses there; a `number` stored in one that stayed an integer is a compile error (20904): write the type.
+The same holds for the type arguments of an instance made from whole numbers, `new Map([["a", 0]])`: write
+`new Map<string, number>(...)` for an exported one.
 A parameter whose default is a whole number is an integer (`int`) always, as if it said so: a `number` given for it is made one, with a
 warning (20905), and storing a `number` in it is error 20904.
 

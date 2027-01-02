@@ -5680,12 +5680,21 @@ class MLIRGenImpl
         SmallVector<std::pair<std::string, std::string>, 1> found;
         std::string key;
         std::string named;
+        // (of a list or an object no declaration is found for: one an instance holds, `groups.get(k)!.push(2.5)`, #3106)
+        SmallVector<mlir::Type> places;
+        auto ofInstance = [&]() {
+            noteIntegerInstancesHolding(places);
+            return mlir::success();
+        };
         for (auto depth = 0;; depth++)
         {
+            auto placeType = place.getType();
+            auto placeRefType = dyn_cast<mlir_ts::RefType>(placeType);
+            places.push_back(placeRefType ? placeRefType.getElementType() : placeType);
             auto *definingOp = place.getDefiningOp();
             if (!definingOp || depth == 32)
             {
-                return mlir::success();
+                return ofInstance();
             }
 
             if (auto places = definingOp->getAttrOfType<mlir::ArrayAttr>(INTEGER_LITERAL_PLACES_ATTR_NAME))
@@ -5734,6 +5743,13 @@ class MLIRGenImpl
             }
             else if (auto propertyRefOp = mlir::dyn_cast<mlir_ts::PropertyRefOp>(definingOp))
             {
+                // a field of an instance whose type argument a whole number gave: `new Box(1).v = 2.5` (#3106)
+                if (auto instanceType = dyn_cast<mlir_ts::ClassType>(propertyRefOp.getObjectRef().getType());
+                    instanceType && integerInstances.contains(instanceType.getName().getValue()) && noteIntegerInstance(instanceType))
+                {
+                    return mlir::success();
+                }
+
                 // a class field typed by its initializer (`safe = 2`): `this.safe -= dt` (GitHub #1144 item 1)
                 if (auto fieldName = fieldInferredFromIntegerLiteral(propertyRefOp, inPlace, &key); !fieldName.empty())
                 {
@@ -5772,7 +5788,7 @@ class MLIRGenImpl
             }
             else
             {
-                return mlir::success();
+                return ofInstance();
             }
         }
 
@@ -5847,6 +5863,29 @@ class MLIRGenImpl
     // The places of whole numbers in a value written so, each with its declaration: `key`'s for the literals in it, and for
     // a variable or a field named in it (`const b = a`, `const r = g[1]`, `{ l: a }`) that one's, whose value it is
     std::vector<VariableDeclarationDOM::IntegerPlace> integerPlacesOfValue(Node value, const std::string &key, bool ofWhole = true, int depth = 0);
+
+    // The instances whose type arguments were inferred from whole numbers, `new Map([["a", 0]])`: one of them given a `number`, or
+    // given where one of numbers is wanted, is one of numbers when the file is generated again (#3106)
+    llvm::StringSet<> integerInstances;
+    // ...and those that stay so: what an exporting file makes outside of a block is read by others
+    llvm::StringSet<> keptIntegerInstances;
+    static std::pair<std::string, std::string> integerInstanceKey(StringRef className)
+    {
+        return {(".instance:" + className).str(), "<>"};
+    }
+
+    void noteIntegerInstancesReadAs(mlir::Type type);
+    bool noteIntegerInstance(mlir::Type type);
+    bool noteIntegerInstanceGivenAs(mlir::Type valueType, mlir::Type type);
+    bool namesTypeParameter(Node type, mlir::Type instanceType);
+    bool noteIntegerInstancesHolding(ArrayRef<mlir::Type> types);
+    mlir::Type instanceArgumentOfNumbers(mlir::Type type);
+    bool holdsOnlyLiterals(Node value, const GenContext &genContext, int depth = 0);
+    bool noteGivenToIntegerInstance(mlir::Value callee, mlir::Value thisValue, ArrayRef<mlir::Type> inputs, ArrayRef<mlir::Value> operands);
+    mlir::LogicalResult checkGivenToIntegerInstance(mlir::Location location, mlir::Value callee, mlir::Type calleeType,
+                                                    NodeArray<Expression> arguments, const GenContext &genContext);
+    mlir_ts::ClassType instanceOfNumbers(mlir::Location location, NewExpression newExpression, GenericClassInfo::TypePtr genericClassInfo,
+                                         mlir_ts::ClassType classType, const GenContext &genContext);
 
     // Names a declaration whose type a whole number gave, for its file generated again with a `number` there
     // (checkStoredInWholeNumber). None where another file may read the declaration, which would not know: in a file that
@@ -8078,6 +8117,8 @@ class MLIRGenImpl
         llvm::DenseSet<const void *> declarations;
         // the names of patterns declared in a block (`let { x } = o`)
         llvm::DenseSet<const void *> elementsInBlock;
+        // its `new` expressions, by their places: is it in a block?
+        llvm::DenseMap<int64_t, bool> instancesMade;
         // has it an `export` of any kind?
         bool isModule = false;
         // the function a `return` is of
@@ -12211,6 +12252,14 @@ class MLIRGenImpl
             auto typeOfOp = typeOfVal.as<TypeOfExpression>();
             // strip parenthesizes
             auto expr = stripParentheses(typeOfOp->expression);
+            // (`typeof (o as any) === "array"`, which Array.isArray of an `object` is)
+            auto isBox = [&](mlir::Type type) { return type && (isBoxedObject(type) || isBoxedObjectOrNull(type)); };
+            if (expr == SyntaxKind::AsExpression && expr.as<AsExpression>()->type == SyntaxKind::AnyKeyword
+                && isBox(evaluate(stripParentheses(expr.as<AsExpression>()->expression), genContext)))
+            {
+                expr = stripParentheses(expr.as<AsExpression>()->expression);
+            }
+
             // a field is narrowed as a name is (`typeof this._x === "number" ? this._x : this._x.bar`): its reads
             // in the branch take the narrowed type (safeTypesMap), as `instanceof` narrows one
             if (expr != SyntaxKind::Identifier && expr != SyntaxKind::PropertyAccessExpression && !isElementAtNumber(expr, genContext))
@@ -12265,7 +12314,8 @@ class MLIRGenImpl
                 {
                     typeToken = nf.createToken(SyntaxKind::SymbolKeyword);
                 }
-                else if ((text == S("object") || text == S("array")) && isa_and_nonnull<mlir_ts::AnyType, mlir_ts::UnknownType>(evaluate(expr, genContext))
+                else if (((text == S("object") || text == S("array")) && isa_and_nonnull<mlir_ts::AnyType, mlir_ts::UnknownType>(evaluate(expr, genContext))
+                          || text == S("array") && isBox(evaluate(expr, genContext)))
                          && !isInHelperSource(loc(expr), genContext))
                 {
                     // an `any` that is an object of some kind, or an array: still read by key (an array's elements, of no type known
@@ -13146,14 +13196,24 @@ class MLIRGenImpl
                 });
             }
 
-            auto key = std::make_pair(static_cast<const void *>(expr.operator->()), ofTuple ? 1u : 0u);
+            // (an `object` is a box of what it is: asked as an `any` is, whose typeof names an array. Its own is "object")
+            auto ofBox = testedType && (isBoxedObject(testedType) || isBoxedObjectOrNull(testedType));
+            auto key = std::make_pair(static_cast<const void *>(expr.operator->()), ofTuple ? 1u : ofBox ? 2u : 0u);
             if (auto known = arrayIsArrayRewrites.find(key); known != arrayIsArrayRewrites.end())
             {
                 return known->second;
             }
 
             NodeFactory nf(NodeFactoryFlags::None);
-            auto typeOf = nf.createTypeOfExpression(tested);
+            auto asked = tested;
+            if (ofBox)
+            {
+                asked = nf.createAsExpression(tested, nf.createToken(SyntaxKind::AnyKeyword).as<TypeNode>());
+                asked->pos = expr->pos;
+                asked->_end = expr->_end;
+            }
+
+            auto typeOf = nf.createTypeOfExpression(asked);
             typeOf->pos = expr->pos;
             typeOf->_end = expr->_end;
             auto arrayName = nf.createStringLiteral(ofTuple ? S("tuple") : S("array"));
@@ -24680,7 +24740,8 @@ class MLIRGenImpl
             calledNever = true;
         }
 
-        if (mlir::failed(warnGivenToIntegers(location, funcRefValue, calledFuncType.getInputs(), operands)))
+        if (!noteGivenToIntegerInstance(funcRefValue, thisValue, calledFuncType.getInputs(), operands)
+            && mlir::failed(warnGivenToIntegers(location, funcRefValue, calledFuncType.getInputs(), operands)))
         {
             return mlir::failure();
         }
@@ -30028,6 +30089,31 @@ class MLIRGenImpl
         return builder.create<mlir_ts::CreateArrayOp>(location, getArrayType(elementType), elements);
     }
 
+    // a new array of an array's elements, each converted to `type`
+    ValueOrLogicalResult elementsAs(mlir::Location location, mlir::Value memberValue, mlir::Type type, const GenContext &genContext)
+    {
+        auto funcRef = ensureSourceHelper(location, "elements_as",
+            "function __elements_as<TFrom, TTo>(__a: TFrom[]): TTo[] {\n"
+            "    const __r: TTo[] = [];\n"
+            "    for (let __i = 0; __i < __a.length; __i++) __r.push(<TTo>__a[__i]);\n"
+            "    return __r;\n"
+            "}\n", genContext);
+        if (!funcRef)
+        {
+            return mlir::failure();
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        GenContext elementsGenContext(genContext);
+        elementsGenContext.typeAliasMap.insert_or_assign(".ELEMENTS_FROM", mlir::cast<mlir_ts::ArrayType>(memberValue.getType()).getElementType());
+        elementsGenContext.typeAliasMap.insert_or_assign(".ELEMENTS_TO", type);
+        NodeArray<TypeNode> typeArguments;
+        typeArguments.push_back(nf.createTypeReferenceNode(nf.createIdentifier(S(".ELEMENTS_FROM")).as<Node>()));
+        typeArguments.push_back(nf.createTypeReferenceNode(nf.createIdentifier(S(".ELEMENTS_TO")).as<Node>()));
+        SmallVector<mlir::Value, 4> operands{memberValue};
+        return mlirGenCallExpression(location, funcRef, typeArguments, operands, elementsGenContext);
+    }
+
     // A union of tuples of unnamed elements as an array (`x.slice(1)` of `[number, string] | [number, string, string]`):
     // the array of the member the value holds, told by the layout of its tag as castFromUnion tells them, of the union
     // of all members' element types. Null when a member is no such tuple. (Read as the first member, a shorter one
@@ -30037,29 +30123,6 @@ class MLIRGenImpl
     {
         auto members = unionType.getTypes();
         SmallVector<mlir::Type> elementTypes;
-        // a new array of an array's elements, each converted to `type`
-        auto elementsAs = [&](mlir::Value memberValue, mlir::Type type) -> ValueOrLogicalResult {
-            auto funcRef = ensureSourceHelper(location, "elements_as",
-                "function __elements_as<TFrom, TTo>(__a: TFrom[]): TTo[] {\n"
-                "    const __r: TTo[] = [];\n"
-                "    for (let __i = 0; __i < __a.length; __i++) __r.push(<TTo>__a[__i]);\n"
-                "    return __r;\n"
-                "}\n", genContext);
-            if (!funcRef)
-            {
-                return mlir::failure();
-            }
-    
-            NodeFactory nf(NodeFactoryFlags::None);
-            GenContext elementsGenContext(genContext);
-            elementsGenContext.typeAliasMap.insert_or_assign(".ELEMENTS_FROM", mlir::cast<mlir_ts::ArrayType>(memberValue.getType()).getElementType());
-            elementsGenContext.typeAliasMap.insert_or_assign(".ELEMENTS_TO", type);
-            NodeArray<TypeNode> typeArguments;
-            typeArguments.push_back(nf.createTypeReferenceNode(nf.createIdentifier(S(".ELEMENTS_FROM")).as<Node>()));
-            typeArguments.push_back(nf.createTypeReferenceNode(nf.createIdentifier(S(".ELEMENTS_TO")).as<Node>()));
-            SmallVector<mlir::Value, 4> operands{memberValue};
-            return mlirGenCallExpression(location, funcRef, typeArguments, operands, elementsGenContext);
-        };
         auto isOwnedElement = [&](mlir::Type type) {
             return !mth.isNumericType(type) && !isa<mlir_ts::StringType, mlir_ts::BooleanType>(type);
         };
@@ -30080,7 +30143,7 @@ class MLIRGenImpl
 
             auto unionElementType = mth.getUnionTypeWithMerge(location, elementTypes);
             return mlirGenOfUnionMember(location, getArrayType(unionElementType), unionValue, [&](mlir::Value memberValue) {
-                return elementsAs(memberValue, unionElementType);
+                return elementsAs(location, memberValue, unionElementType, genContext);
             }, genContext);
         }
 
@@ -30117,7 +30180,7 @@ class MLIRGenImpl
                 auto memberValue = builder.create<mlir_ts::GetValueFromUnionOp>(location, members[index], unionValue);
                 if (isa<mlir_ts::ArrayType>(members[index]))
                 {
-                    return elementsAs(memberValue, elementType);
+                    return elementsAs(location, memberValue, elementType, genContext);
                 }
 
                 auto arrayValue = mlirGenTupleAsArray(location, memberValue, genContext, elementType);
@@ -33142,6 +33205,17 @@ class MLIRGenImpl
 
     ValueOrLogicalResult mlirGen(mlir::Location location, StringRef name, const GenContext &genContext);
 
+    // `{}` as a type parameter's constraint or default, a member of an intersection (`T & {}`) or what a conditional type
+    // asks for (`T extends {}`): no value is declared with it, so it stays an object's type without fields and is not read
+    // as an `unknown` (see getType of a TypeLiteral)
+    void noteNotAValuesType(TypeNode typeNode)
+    {
+        if (typeNode == SyntaxKind::TypeLiteral)
+        {
+            typeNode->internalFlags |= InternalFlags::NotAValuesType;
+        }
+    }
+
     TypeParameterDOM::TypePtr processTypeParameter(TypeParameterDeclaration typeParameter, const GenContext &genContext)
     {
         auto namePtr = MLIRHelper::getName(typeParameter->name, stringAllocator);
@@ -33150,11 +33224,13 @@ class MLIRGenImpl
             auto typeParameterDOM = std::make_shared<TypeParameterDOM>(namePtr.str());
             if (typeParameter->constraint)
             {
+                noteNotAValuesType(typeParameter->constraint);
                 typeParameterDOM->setConstraint(typeParameter->constraint);
             }
 
             if (typeParameter->_default)
             {
+                noteNotAValuesType(typeParameter->_default);
                 typeParameterDOM->setDefault(typeParameter->_default);
             }
 

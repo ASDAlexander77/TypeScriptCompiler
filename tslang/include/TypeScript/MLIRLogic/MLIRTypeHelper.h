@@ -4475,6 +4475,14 @@ class MLIRTypeHelper
             return ExtendsResult::False;
         }        
 
+        // `{}`: any value but null and undefined
+        if (auto tupleType = dyn_cast<mlir_ts::TupleType>(extendType);
+            tupleType && tupleType.getFields().empty()
+            && isa_and_nonnull<mlir_ts::UndefinedType, mlir_ts::NullType, mlir_ts::OptionalType>(srcType))
+        {
+            return ExtendsResult::False;
+        }
+
         if (auto unknownType = dyn_cast<mlir_ts::UnknownType>(extendType))
         {
             return ExtendsResult::True;

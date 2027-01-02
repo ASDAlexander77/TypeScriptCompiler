@@ -1,5 +1,16 @@
 # What's new
 
+- A union two of whose members have the same fields (`{ t: "op"; v: string } | { t: "id"; v: string } | ...`) is walked by `for...in`, `Object.keys` and
+  `JSON.stringify`: it did not compile (#3110).
+- `yield { t: "a", v: m[1] }` in a generator of a union, a field's value one that may be missing, compiles (#3111).
+- `new Map([["a", 0]])`, `new Set([1, 2])`, `new Box(1)`: an instance whose type arguments were inferred from whole numbers is one of numbers when its file
+  puts a `number` into it, or gives it where one of numbers is wanted. The fraction was cut without a word, and the instance was refused. In a file that
+  exports, one made outside of a block stays one of integers, and a `number` put into it is error 20904 (#3106).
+- A value given for the type `{}` keeps what it is, as one given for `unknown` does (#3107). `undefined` and `null` do not extend `{}`.
+- `Array.isArray(o)`, `Object.entries(o)` and `Object.values(o)` of an `o: object` under gc and rc (#3108).
+- `Object.entries({ a: 1 })` can be given for a `[string, number][]` (#3106).
+- A value of type `object` is read by `as`: an object type, a class, an interface, an array, a function, and out of an `object | null`. It gave garbage or
+  crashed, or was refused, under gc and rc (#3105).
 - An override may take a wider parameter than its base's method, `half(x = 4)` or `show(x: string | number)` for `half(x: number)` and `show(x: string)`: called
   through the base it read garbage or crashed. One that can't be converted is an error (#3095).
 - `-mm=own`: an array of texts given for a `(string | number)[]` parameter is freed with its texts (#3097).
