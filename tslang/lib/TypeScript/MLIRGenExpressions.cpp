@@ -740,6 +740,22 @@ namespace mlirgen
             return same;
         }
 
+        MLIRValueGuard<bool> optionalsGuard(optionalsAsserted, isa<mlir_ts::InterfaceType>(exprValue.getType()));
+        if (auto same = interfaceAssertedAsObject(location, asExpressionAST, typeInfo, exprValue, genContext))
+        {
+            return *same;
+        }
+
+        // (used itself, or an optional member under -mm=own)
+        if (auto assertedObject = dyn_cast<mlir_ts::ObjectType>(typeInfo);
+            assertedObject && isa<mlir_ts::TupleType>(assertedObject.getStorageType()) && isa<mlir_ts::InterfaceType>(exprValue.getType())
+            && !isInHelperSource(location, genContext))
+        {
+            emitWarning(location) << TSLANG_CODE(20344) << "" << "Cloned object is used: the fields of '" << to_print(exprValue.getType())
+                                  << "' are copied into a new '" << to_print(typeInfo)
+                                  << "', and a change through either is not seen through the other";
+        }
+
         // (and an array in it, `o as { b: [number, number, string] }`: cast does so there, #2361)
         MLIRValueGuard<bool> nestedGuard(arraysAssertedAsTuples, true);
 
@@ -799,6 +815,75 @@ namespace mlirgen
             return mlir::Value();
         }
 
+        return isUsedByFieldsOnly(asExpressionAST)
+            ? V(builder.create<mlir_ts::CastOp>(location, getObjectType(getTupleType(fields)), value)) : mlir::Value();
+    }
+
+    // `s as { name: string }` of an interface `s`: what is read and written through it is the object's that `s` holds: read as an
+    // interface of those members (it was copied, #3123). No value where it is not that, as in sameObjectAsserted
+    std::optional<ValueOrLogicalResult> MLIRGenImpl::interfaceAssertedAsObject(mlir::Location location, AsExpression asExpressionAST,
+                                                                               mlir::Type type, mlir::Value value, const GenContext &genContext)
+    {
+        auto interfaceType = dyn_cast<mlir_ts::InterfaceType>(value.getType());
+        auto assertedType = dyn_cast<mlir_ts::ObjectType>(type);
+        auto assertedFields = assertedType ? dyn_cast<mlir_ts::TupleType>(assertedType.getStorageType()) : mlir_ts::TupleType();
+        auto interfaceInfo = interfaceType ? getInterfaceInfoByFullName(interfaceType.getName().getValue()) : InterfaceInfo::TypePtr();
+        if (!interfaceInfo || !assertedFields || assertedFields.size() == 0 || !sourceFile || !isUsedByFieldsOnly(asExpressionAST))
+        {
+            return std::nullopt;
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        GenContext assertedGenContext(genContext);
+        assertedGenContext.clearReceiverTypes();
+        NodeArray<TypeNode> typeArguments;
+        std::string parameters, members;
+        for (auto [index, field] : llvm::enumerate(assertedFields.getFields()))
+        {
+            auto name = dyn_cast_or_null<mlir::StringAttr>(field.id);
+            auto *held = name ? interfaceInfo->findField(field.id) : nullptr;
+            auto isIdentifier = name && !name.getValue().empty() && !isDigit(name.getValue().front())
+                && llvm::all_of(name.getValue(), [](char c) { return isAlnum(c) || c == '_' || c == '$'; });
+            if (!held || !isIdentifier || held->narrowedType || mth.isAnyFunctionType(mth.stripOptionalType(field.type))
+                || mth.stripOptionalType(held->type) != field.type
+                || (held->isConditional && compileOptions.memoryModel == MemoryModelOwn))
+            {
+                return std::nullopt;
+            }
+
+            auto parameter = "T" + std::to_string(index);
+            parameters += (index ? ", " : "") + parameter;
+            members += name.getValue().str() + ": " + parameter + ";\n";
+            auto alias = ".ASSERTED_" + parameter;
+            assertedGenContext.typeAliasMap.insert_or_assign(alias, field.type);
+            typeArguments.push_back(nf.createTypeReferenceNode(nf.createIdentifier(stows(alias)).as<Node>()));
+        }
+
+        auto id = llvm::utohexstr(llvm::xxh3_64bits(members));
+        auto interfaceName = ".Asserted" + id;
+        if (!getGenericInterfaceInfoByFullName(interfaceName))
+        {
+            MLIRLocationGuard vgLoc(overwriteLoc);
+            overwriteLoc = location;
+            if (mlir::failed(parsePartialStatements(stows("interface __Asserted" + id + "<" + parameters + "> {\n" + members + "}\n"))))
+            {
+                return ValueOrLogicalResult(mlir::failure());
+            }
+        }
+
+        auto reference = nf.createTypeReferenceNode(nf.createIdentifier(stows(interfaceName)).as<Node>(), typeArguments);
+        auto assertedInterface = getType(reference, assertedGenContext);
+        if (!assertedInterface || !isa<mlir_ts::InterfaceType>(assertedInterface))
+        {
+            return ValueOrLogicalResult(mlir::failure());
+        }
+
+        return cast(location, assertedInterface, value, genContext);
+    }
+
+    // are only the fields of the asserted value used, `(o as T).d`, or of the variable made of it, `const y = o as T; y.d`?
+    bool MLIRGenImpl::isUsedByFieldsOnly(AsExpression asExpressionAST)
+    {
         auto &uses = usesOfSourceFile();
         auto usedByFields = uses.fieldsUsedOf.contains(asExpressionAST.operator->());
         if (auto variable = uses.variableOf.lookup(asExpressionAST.operator->()); !usedByFields && variable)
@@ -816,7 +901,7 @@ namespace mlirgen
                               || (number)use->pos >= binding->end; });
         }
 
-        return usedByFields ? V(builder.create<mlir_ts::CastOp>(location, getObjectType(getTupleType(fields)), value)) : mlir::Value();
+        return usedByFields;
     }
 
     std::optional<ValueOrLogicalResult> MLIRGenImpl::arrayAssertedAsTuple(mlir::Location location, mlir_ts::TupleType tupleType,

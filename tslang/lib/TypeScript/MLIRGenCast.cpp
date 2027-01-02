@@ -5573,7 +5573,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
     // a class made from source, once for the members' names. No value where there is no such class
     std::optional<ValueOrLogicalResult> MLIRGenImpl::castInterfaceByView(mlir::Location location, mlir::Value value,
         const InterfaceInfo::TypePtr &srcInterfaceInfo, mlir_ts::InterfaceType srcInterfaceType,
-        const InterfaceInfo::TypePtr &interfaceInfo, mlir_ts::InterfaceType interfaceType, const GenContext &genContext)
+        const InterfaceInfo::TypePtr &interfaceInfo, mlir_ts::InterfaceType interfaceType, const GenContext &genContext, bool assertsOptionals)
     {
         // (own frees what a getter gives where it is read)
         if (compileOptions.memoryModel == MemoryModelOwn)
@@ -5673,7 +5673,8 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             {
                 auto fieldName = dyn_cast<mlir::StringAttr>(field.id);
                 auto *srcField = srcInterfaceInfo->findField(field.id);
-                if (!fieldName || !srcField || (srcField->isConditional && !field.isConditional) || !isIdentifier(fieldName.getValue())
+                auto isAsserted = srcField && srcField->isConditional && !field.isConditional;
+                if (!fieldName || !srcField || (isAsserted && !assertsOptionals) || !isIdentifier(fieldName.getValue())
                     || !isGiven(srcField->type, field.type))
                 {
                     return false;
@@ -5696,7 +5697,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
 
                 auto type = nameOfType(field.type);
                 auto srcType = nameOfType(srcField->type);
-                members += "get " + name + "(): " + type + " { return <" + type + ">this.held__." + name + "; }\n"
+                members += "get " + name + "(): " + type + " { return <" + type + ">this.held__." + name + (isAsserted ? "!" : "") + "; }\n"
                            + "set " + name + "(v: " + type + ") { this.held__." + name + " = <" + srcType + ">v; }\n";
             }
 
@@ -6361,7 +6362,9 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             problem = "has another type";
         }
 
-        if (problemMember && (!laidOutTheSame || refusedMember))
+        // (an optional member's slot says whether the object has it, which a read of one that is always there does not ask: it crashed,
+        // #3122)
+        if (problemMember && (!laidOutTheSame || refusedMember || problem == "is optional"))
         {
             // an iterator given as another whose `next` has another type (a Generator's `next(value?)` for an
             // Iterable's `next()`): a generator over its values instead
@@ -6374,9 +6377,11 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                 }
             }
 
-            if (problem == "has another type")
+            auto isOptional = problem == "is optional" && (optionalsAsserted || laidOutTheSame);
+            if (problem == "has another type" || isOptional)
             {
-                if (auto seen = castInterfaceByView(location, value, srcInterfaceInfo, srcInterfaceType, interfaceInfo, interfaceType, genContext))
+                if (auto seen = castInterfaceByView(location, value, srcInterfaceInfo, srcInterfaceType, interfaceInfo, interfaceType, genContext,
+                                                    isOptional))
                 {
                     return *seen;
                 }

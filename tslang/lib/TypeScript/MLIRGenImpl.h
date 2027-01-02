@@ -8171,6 +8171,11 @@ class MLIRGenImpl
     const SourceFileUses &usesOfSourceFile();
 
     mlir::Value sameObjectAsserted(mlir::Location location, AsExpression asExpressionAST, mlir::Type type, mlir::Value value);
+    std::optional<ValueOrLogicalResult> interfaceAssertedAsObject(mlir::Location location, AsExpression asExpressionAST, mlir::Type type,
+                                                                  mlir::Value value, const GenContext &genContext);
+    bool isUsedByFieldsOnly(AsExpression asExpressionAST);
+    // an interface is asserted to be one whose members are there, `s as Required<S>` (castInterfaceByView)
+    bool optionalsAsserted = false;
     static void addAsyncNames(Node node, SourceFileUses &uses);
     static bool isLiteralOfNumbers(ts::ArrayLiteralExpression arrayLiteral);
     mlir::Type fieldListType(mlir::Type type, PropertyDeclaration field);
@@ -36470,7 +36475,8 @@ class MLIRGenImpl
     bool returnTakesAny(mlir::Location location, mlir::Value iterator, const GenContext &genContext);
     std::optional<ValueOrLogicalResult> castInterfaceByView(mlir::Location location, mlir::Value value,
         const InterfaceInfo::TypePtr &srcInterfaceInfo, mlir_ts::InterfaceType srcInterfaceType,
-        const InterfaceInfo::TypePtr &interfaceInfo, mlir_ts::InterfaceType interfaceType, const GenContext &genContext);
+        const InterfaceInfo::TypePtr &interfaceInfo, mlir_ts::InterfaceType interfaceType, const GenContext &genContext,
+        bool assertsOptionals = false);
 
     std::optional<ValueOrLogicalResult> castIteratorToIterator(mlir::Location location, mlir::Value value,
         mlir::Type srcType, mlir_ts::InterfaceType interfaceType, const GenContext &genContext);

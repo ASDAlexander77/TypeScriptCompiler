@@ -20,6 +20,9 @@ namespace
 // program crashed (#3120). The read of the whole tuple calls the getter: an element that is only read comes out of it.
 //
 // One that is written, `x.m[1] = 2`, needs the place, and is left as it is.
+//
+// A list is a reference, so `x.items.push(v)` is done on the list the read gives, held in a variable, as on what a class's getter
+// gives: push and the like took the slot for the list's place.
 class InterfaceTupleReadsPass : public mlir::PassWrapper<InterfaceTupleReadsPass, mlir::OperationPass<mlir::ModuleOp>>
 {
   public:
@@ -31,9 +34,18 @@ class InterfaceTupleReadsPass : public mlir::PassWrapper<InterfaceTupleReadsPass
     void runOnOperation() override
     {
         llvm::SmallVector<std::pair<mlir_ts::LoadOp, mlir_ts::LoadOp>> reads;
+        llvm::SmallVector<ListUse> lists;
+        llvm::SmallVector<std::pair<mlir_ts::LoadOp, mlir_ts::LoadOp>> again;
         getOperation().walk([&](mlir_ts::InterfaceSymbolRefOp slotOp) {
             auto slot = slotOp.getResult();
             auto refType = mlir::dyn_cast<mlir_ts::RefType>(slot.getType());
+            readOnce(slotOp, again);
+            if (refType && mlir::isa<mlir_ts::ArrayType>(refType.getElementType()))
+            {
+                collectOfList(slotOp, lists);
+                return;
+            }
+
             if (!refType || !mlir::isa<mlir_ts::TupleType>(refType.getElementType()))
             {
                 return;
@@ -46,19 +58,102 @@ class InterfaceTupleReadsPass : public mlir::PassWrapper<InterfaceTupleReadsPass
                 return;
             }
 
-            collect(slot, whole, reads);
+            collect(slot, whole, reads, lists);
         });
+
+        for (auto [read, first] : again)
+        {
+            read.replaceAllUsesWith(first.getResult());
+            read.erase();
+        }
 
         for (auto [read, whole] : reads)
         {
             replace(read, whole);
         }
+
+        for (auto [user, place, list] : lists)
+        {
+            mlir::OpBuilder builder(user);
+            auto value = elementOf(builder, user->getLoc(), place, list);
+            if (auto optionalType = mlir::dyn_cast<mlir_ts::OptionalType>(value.getType()))
+            {
+                value = builder.create<mlir_ts::ValueOp>(user->getLoc(), optionalType.getElementType(), value);
+            }
+
+            auto variable = builder.create<mlir_ts::VariableOp>(user->getLoc(), mlir_ts::RefType::get(value.getType()), value);
+            user->replaceUsesOfWith(place, variable);
+        }
     }
 
   private:
+    // an operation that takes the place of a list, in the slot or in the tuple there, and the read of what the slot has
+    struct ListUse
+    {
+        mlir::Operation *user;
+        mlir::Value place;
+        mlir_ts::LoadOp whole;
+    };
+
+    // `for (const k in x.items)`, `x.items[0] = v`: one use of `x.items`, whose slot is read at each step: the getter was called each
+    // time (#3125). Nothing is stored there, so what the first read gave is what each gives
+    static void readOnce(mlir_ts::InterfaceSymbolRefOp slotOp, llvm::SmallVectorImpl<std::pair<mlir_ts::LoadOp, mlir_ts::LoadOp>> &again)
+    {
+        auto slot = slotOp.getResult();
+        auto first = mlir::dyn_cast_or_null<mlir_ts::LoadOp>(slotOp->getNextNode());
+        if (!first || first.getReference() != slot || llvm::any_of(slot.getUsers(), [](auto *user) { return mlir::isa<mlir_ts::StoreOp>(user); }))
+        {
+            return;
+        }
+
+        auto valueType = first.getType();
+        if (auto optionalType = mlir::dyn_cast<mlir_ts::OptionalType>(valueType))
+        {
+            valueType = optionalType.getElementType();
+        }
+
+        if (!mlir::isa<mlir_ts::ArrayType, mlir_ts::TupleType>(valueType))
+        {
+            return;
+        }
+
+        for (auto *user : slot.getUsers())
+        {
+            if (auto read = mlir::dyn_cast<mlir_ts::LoadOp>(user); read && read != first && read.getType() == first.getType())
+            {
+                again.push_back({read, first});
+            }
+        }
+    }
+
+    // what changes the list at the slot
+    static void collectOfList(mlir_ts::InterfaceSymbolRefOp slotOp, llvm::SmallVectorImpl<ListUse> &lists)
+    {
+        auto slot = slotOp.getResult();
+        auto list = mlir::dyn_cast_or_null<mlir_ts::LoadOp>(slotOp->getNextNode());
+        if (!list || list.getReference() != slot)
+        {
+            return;
+        }
+
+        addListUses(slot, list, lists);
+    }
+
+    // (one that only reads or is given another list is done by its lowering, which asks the slot)
+    static void addListUses(mlir::Value place, mlir_ts::LoadOp whole, llvm::SmallVectorImpl<ListUse> &lists)
+    {
+        for (auto *user : place.getUsers())
+        {
+            if (!mlir::isa<mlir_ts::LoadOp, mlir_ts::StoreOp>(user) && llvm::none_of(lists, [&](auto &use) { return use.user == user; }))
+            {
+                lists.push_back({user, place, whole});
+            }
+        }
+    }
+
     // the reads of elements of the tuple at `reference`, and of tuples in it
     static void collect(mlir::Value reference, mlir_ts::LoadOp whole,
-                        llvm::SmallVectorImpl<std::pair<mlir_ts::LoadOp, mlir_ts::LoadOp>> &reads)
+                        llvm::SmallVectorImpl<std::pair<mlir_ts::LoadOp, mlir_ts::LoadOp>> &reads, llvm::SmallVectorImpl<ListUse> &lists)
     {
         for (auto *user : reference.getUsers())
         {
@@ -82,7 +177,13 @@ class InterfaceTupleReadsPass : public mlir::PassWrapper<InterfaceTupleReadsPass
             }
             else if (mlir::isa<mlir_ts::TupleType>(refElement(elementOp)))
             {
-                collect(elementOp, whole, reads);
+                collect(elementOp, whole, reads, lists);
+            }
+            // (`x.pair[0].push(v)`)
+            else if (mlir::isa<mlir_ts::ArrayType>(refElement(elementOp)) &&
+                     llvm::none_of(elementOp->getUsers(), [](mlir::Operation *elementUser) { return mlir::isa<mlir_ts::StoreOp>(elementUser); }))
+            {
+                addListUses(elementOp, whole, lists);
             }
         }
     }
@@ -92,31 +193,31 @@ class InterfaceTupleReadsPass : public mlir::PassWrapper<InterfaceTupleReadsPass
         return mlir::cast<mlir_ts::RefType>(elementOp.getType()).getElementType();
     }
 
-    static void replace(mlir_ts::LoadOp read, mlir_ts::LoadOp whole)
+    // the element at `reference` of the value `whole`
+    static mlir::Value elementOf(mlir::OpBuilder &builder, mlir::Location location, mlir::Value reference, mlir_ts::LoadOp whole)
     {
         llvm::SmallVector<mlir_ts::PropertyRefOp> path;
-        for (auto reference = read.getReference(); reference != whole.getReference(); reference = path.back()->getOperand(0))
+        for (; reference != whole.getReference(); reference = path.back()->getOperand(0))
         {
             path.push_back(reference.getDefiningOp<mlir_ts::PropertyRefOp>());
         }
 
-        mlir::OpBuilder builder(read);
         mlir::Value value = whole;
         for (auto elementOp : llvm::reverse(path))
         {
-            value = builder.create<mlir_ts::ExtractPropertyOp>(read.getLoc(), refElement(elementOp), value,
+            value = builder.create<mlir_ts::ExtractPropertyOp>(location, refElement(elementOp), value,
                                                                builder.getDenseI64ArrayAttr({static_cast<int64_t>(elementOp.getPosition())}));
         }
 
-        read.replaceAllUsesWith(value);
+        return value;
+    }
+
+    // (the address is left: nothing reads it, and it is no access)
+    static void replace(mlir_ts::LoadOp read, mlir_ts::LoadOp whole)
+    {
+        mlir::OpBuilder builder(read);
+        read.replaceAllUsesWith(elementOf(builder, read.getLoc(), read.getReference(), whole));
         read.erase();
-        for (auto elementOp : path)
-        {
-            if (elementOp->use_empty())
-            {
-                elementOp.erase();
-            }
-        }
     }
 };
 
