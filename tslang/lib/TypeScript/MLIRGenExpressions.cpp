@@ -6239,6 +6239,32 @@ namespace mlirgen
             writtenTypes.push_back(argumentType);
         }
 
+        // (a callback whose parameters are not typed keeps the types the call gave it, the implementation's: asked again, as
+        // `pipe(5, String).padStart(4, "0")` asks, the call gave an `unknown`. What was said first is said again, #3052)
+        // (types by their addresses: they are unique)
+        std::string answerKey;
+        if (llvm::is_contained(argumentTypes, mlir::Type()))
+        {
+            llvm::raw_string_ostream keyStream(answerKey);
+            keyStream << static_cast<const void *>(callExpression.operator->()) << ":" << callExpression->pos.pos << ":" << name;
+            for (auto argumentType : argumentTypes)
+            {
+                keyStream << "|" << argumentType.getAsOpaquePointer();
+            }
+
+            SmallVector<StringRef> typeParamNames(genContext.typeParamsWithArgs.keys());
+            llvm::sort(typeParamNames);
+            for (auto typeParamName : typeParamNames)
+            {
+                keyStream << "|" << typeParamName << "=" << genContext.typeParamsWithArgs.lookup(typeParamName).second.getAsOpaquePointer();
+            }
+
+            if (auto answered = overloadAnswers.find(answerKey); answered != overloadAnswers.end())
+            {
+                return answered->second;
+            }
+        }
+
         // (a literal parameter takes that literal first: `mk("b")` was one of `mk(tag: "a")`, a text like any other. A text not
         // known to be one of them is asked about again, loosely)
         auto takesLiterals = [&](mlir::Type type) {
@@ -6301,7 +6327,18 @@ namespace mlirgen
                     continue;
                 }
 
-                return isa<mlir_ts::VoidType>(type) || mth.isGenericType(type) ? mlir::Type() : mth.wideStorageType(mth.stripLiteralType(type));
+                if (isa<mlir_ts::VoidType>(type) || mth.isGenericType(type))
+                {
+                    return mlir::Type();
+                }
+
+                type = mth.wideStorageType(mth.stripLiteralType(type));
+                if (!answerKey.empty())
+                {
+                    overloadAnswers[answerKey] = type;
+                }
+
+                return type;
             }
 
             auto matches = true;
