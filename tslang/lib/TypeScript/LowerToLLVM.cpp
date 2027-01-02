@@ -10136,7 +10136,6 @@ struct InterfaceSymbolRefOpLowering : public TsLlvmPattern<mlir_ts::InterfaceSym
                 auto intPtrType = rewriter.getIntegerType(sizeBits);
                 auto negative1 = rewriter.create<LLVM::ConstantOp>(loc, intPtrType, rewriter.getIntegerAttr(intPtrType, -1));
                 auto methodOrFieldIntPtrValue = rewriter.create<LLVM::PtrToIntOp>(loc, intPtrType, methodOrFieldPtr);
-                auto writesOptional = interfaceSymbolRefOp->hasAttr(INTERFACE_OPTIONAL_WRITE_ATTR);
                 mlir::Value condVal;
                 if (isFunctionField)
                 {
