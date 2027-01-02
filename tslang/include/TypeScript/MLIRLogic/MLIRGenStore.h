@@ -1176,20 +1176,41 @@ struct ClassInfo
     // `text(): string | undefined` is not (#3090). Every object of a class is a pointer to it, every function a function.
     static bool sameSlotResult(mlir_ts::FunctionType slotType, mlir_ts::FunctionType funcType)
     {
-        if (slotType.getNumResults() == 0 || funcType.getNumResults() == 0)
+        return slotType.getNumResults() == 0 || funcType.getNumResults() == 0
+            || mlir::isa_and_nonnull<mlir_ts::VoidType>(slotType.getResult(0)) || mlir::isa_and_nonnull<mlir_ts::VoidType>(funcType.getResult(0))
+            || sameStorage(slotType.getResult(0), funcType.getResult(0));
+    }
+
+    // ...and the override's parameters are what such a call passes: `half(x = 4)` for the base's `half(x: number)` are not (#3095)
+    static bool sameSlotInputs(mlir_ts::FunctionType slotType, mlir_ts::FunctionType funcType, bool isStatic)
+    {
+        for (unsigned index = isStatic ? 0 : 1; index < slotType.getNumInputs() && index < funcType.getNumInputs(); index++)
         {
-            return true;
+            if (!sameStorage(slotType.getInput(index), funcType.getInput(index)))
+            {
+                return false;
+            }
         }
 
+        return true;
+    }
+
+    // a value of one type is stored as one of the other
+    static bool sameStorage(mlir::Type first, mlir::Type second)
+    {
         auto plain = [](mlir::Type type) {
-            auto literalType = mlir::dyn_cast_or_null<mlir_ts::LiteralType>(type);
-            return literalType ? literalType.getElementType() : type;
+            if (auto literalType = mlir::dyn_cast_or_null<mlir_ts::LiteralType>(type))
+            {
+                type = literalType.getElementType();
+            }
+
+            auto enumType = mlir::dyn_cast_or_null<mlir_ts::EnumType>(type);
+            return enumType ? enumType.getElementType() : type;
         };
-        auto slotResult = plain(slotType.getResult(0));
-        auto result = plain(funcType.getResult(0));
-        auto bothAre = [&](auto isKind) { return isKind(slotResult) && isKind(result); };
-        return !slotResult || !result || slotResult == result
-            || mlir::isa<mlir_ts::VoidType>(slotResult) || mlir::isa<mlir_ts::VoidType>(result)
+        first = plain(first);
+        second = plain(second);
+        auto bothAre = [&](auto isKind) { return isKind(first) && isKind(second); };
+        return !first || !second || first == second
             || bothAre([](mlir::Type type) { return mlir::isa<mlir_ts::ClassType>(type); })
             || bothAre([](mlir::Type type) {
                    return mlir::isa<mlir_ts::FunctionType, mlir_ts::HybridFunctionType, mlir_ts::BoundFunctionType>(type); });
@@ -1298,9 +1319,11 @@ struct ClassInfo
                     record.methodInfo.funcName = method.funcName;
                     record.methodInfo.isAbstract = method.isAbstract;
                     auto sameArity = !slotType || sameSlotArity(slotType, method.funcType);
-                    auto sameResult = !slotType || method.isStatic || sameSlotResult(slotType, method.funcType);
-                    record.convertedName = sameResult ? std::string() : method.name;
-                    if (sameArity && sameResult)
+                    auto sameResult = !slotType || sameSlotResult(slotType, method.funcType);
+                    auto sameInputs = !slotType || !sameArity || sameSlotInputs(slotType, method.funcType, method.isStatic);
+                    // (a static has no `this` to call it by: virtualSlotAdapterThunk converts for it)
+                    record.convertedName = method.isStatic || (sameResult && sameInputs) ? std::string() : method.name;
+                    if (sameArity && sameResult && sameInputs)
                     {
                         record.methodInfo.funcType = method.funcType;
                         record.adaptTo = mlir_ts::FunctionType();

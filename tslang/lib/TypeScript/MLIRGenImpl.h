@@ -34392,7 +34392,26 @@ class MLIRGenImpl
                     : restsDiffer ? std::min(funcType.getNumInputs(), calledType.getNumInputs()) - 1 : funcType.getNumInputs();
                 for (unsigned index = 1; index < argumentsEnd && index - 1 < maxArguments; index++)
                 {
-                    argumentsArray.push_back(parameter(index));
+                    // (what the slot's calls pass, as the override takes it: a class of its own too, `eq(o: Part)` for `eq(o: Base)`)
+                    auto paramType = calledType && index < calledType.getNumInputs() ? calledType.getInput(index) : mlir::Type();
+                    auto passed = funcOp.getBody().front().getArgument(index);
+                    // (the rest array of the one is given as the rest array of the other)
+                    auto isRest = calledType && calledType.isVarArg() && !funcType.isVarArg() && index + 1 == calledType.getNumInputs();
+                    if (!paramType || paramType == passed.getType() || directSlotCallee.empty() || isRest)
+                    {
+                        argumentsArray.push_back(parameter(index));
+                        continue;
+                    }
+
+                    auto given = mlirGen(parameter(index), genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(given);
+                    auto converted = cast(location, paramType, V(given), genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(converted);
+                    auto argumentName = ".given" + std::to_string(index);
+                    auto argumentDecl = std::make_shared<VariableDeclarationDOM>(
+                        mlir::StringRef(argumentName).copy(stringAllocator), paramType, location);
+                    DECLARE(argumentDecl, V(converted));
+                    argumentsArray.push_back(nf.createIdentifier(stows(argumentName)));
                 }
 
                 // ...and an element of the rest array for each parameter past the fixed ones, `undefined` past its end for an

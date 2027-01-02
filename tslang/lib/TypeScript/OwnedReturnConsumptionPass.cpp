@@ -1025,6 +1025,16 @@ class OwnedReturnConsumptionPass
 
                 auto stored = storeOp.getValue();
                 auto *storedOp = stored.getDefiningOp();
+                // (a text read out of the other array is stored as a copy of it, `size(words)` of a `string[]` given as a
+                // `(string | number)[]`: the copy is the array's, #3097)
+                if (own_facts::isCopyableString(stored.getType()) && !(storedOp && storedOp->hasAttr(OWNED_RESULT_ATTR_NAME))
+                    && llvm::all_of(stored.getUsers(), [&](mlir::Operation *storedUser) {
+                           return storedUser == storeOp.getOperation() || mlir::isa<mlir_ts::RetainOp>(storedUser);
+                       }))
+                {
+                    continue;
+                }
+
                 auto innerArray = mlir::dyn_cast_or_null<mlir_ts::NewArrayOp>(storedOp);
                 auto made = storedOp && ((storedOp->hasAttr(OWNED_RESULT_ATTR_NAME) && storedOp->hasAttr(OWNED_RESULT_CONSUMED_ATTR_NAME)) ||
                                          (innerArray && holdsOnlyConvertedElements(mth, stored)));
