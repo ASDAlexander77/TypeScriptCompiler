@@ -8157,6 +8157,10 @@ class MLIRGenImpl
         // a variable or a called function there
         std::vector<Node> uses;
         llvm::StringMap<SmallVector<unsigned, 2>> usesOf;
+        // the values a field of is read or written right there, `(o as T).d`, and the names, where they are used, and those of them
+        // that are so or only name something, `y.d` (sameObjectAsserted)
+        llvm::DenseSet<const void *> fieldsUsedOf, namesOnlyForFields;
+        llvm::StringMap<SmallVector<Node, 2>> namesUsed;
         // the names whose fields the file writes, and those it assigns (addNamesWritten)
         llvm::StringSet<> written, assigned;
         // the async functions (and variables holding one) and methods of the file, and the names it awaits or calls `catch`
@@ -8165,6 +8169,8 @@ class MLIRGenImpl
     };
     llvm::DenseMap<const void *, std::shared_ptr<SourceFileUses>> sourceFileUses;
     const SourceFileUses &usesOfSourceFile();
+
+    mlir::Value sameObjectAsserted(mlir::Location location, AsExpression asExpressionAST, mlir::Type type, mlir::Value value);
     static void addAsyncNames(Node node, SourceFileUses &uses);
     static bool isLiteralOfNumbers(ts::ArrayLiteralExpression arrayLiteral);
     mlir::Type fieldListType(mlir::Type type, PropertyDeclaration field);
@@ -28697,14 +28703,23 @@ class MLIRGenImpl
                         : type;
     }
 
-    // the array literals whose elements' type is asked for (hasMethodOfSomeElements)
+    // the array literal being made is of object literals only: `[{ a: 1, b: "x" }, { a: 2, c: 3.5 }]` is a list of `{ a; b?; c? }`, as
+    // TypeScript types it. A field the object lacked was read as 0, false or null (#3114). Objects of types of their own
+    // (`[circle, square]`) stay a union of those
+    bool mergesShapesApart = false;
+
+    bool isArrayOfObjectLiterals(ts::ArrayLiteralExpression arrayLiteral)
+    {
+        return llvm::all_of(arrayLiteral->elements, [&](auto element) { return stripParentheses(element) == SyntaxKind::ObjectLiteralExpression; });
+    }
+
+    // the array literals whose elements' type is asked for (hasFieldOfSomeElements)
     llvm::SmallPtrSet<const void *, 4> arraysAskedForTheirType;
 
-    // An array literal of object literals, one of which has a method another has not
-    bool hasMethodOfSomeElements(ts::ArrayLiteralExpression arrayLiteral)
+    // An array literal of object literals, one of which has a field or a method another has not
+    bool hasFieldOfSomeElements(ts::ArrayLiteralExpression arrayLiteral)
     {
         llvm::StringMap<size_t> counts;
-        llvm::StringSet<> methods;
         for (auto element : arrayLiteral->elements)
         {
             auto object = stripParentheses(element);
@@ -28721,17 +28736,11 @@ class MLIRGenImpl
                     return false;
                 }
 
-                auto name = MLIRHelper::getName(property.as<NamedDeclaration>()->name);
-                counts[name]++;
-                if (isMethod || (property == SyntaxKind::PropertyAssignment
-                                 && property.as<PropertyAssignment>()->initializer == SyntaxKind::FunctionExpression))
-                {
-                    methods.insert(name);
-                }
+                counts[MLIRHelper::getName(property.as<NamedDeclaration>()->name)]++;
             }
         }
 
-        return llvm::any_of(methods, [&](auto &method) { return counts.lookup(method.getKey()) < arrayLiteral->elements.size(); });
+        return llvm::any_of(counts, [&](auto &count) { return count.getValue() < arrayLiteral->elements.size(); });
     }
 
     mlir::Type mergeNumericShapes(mlir::Type left, mlir::Type right, bool ofObjects = false)
@@ -28817,6 +28826,11 @@ class MLIRGenImpl
                 }
 
                 fieldType = fieldType ? mlir::Type(getOptionalType(fieldType)) : mlir::Type();
+                // (of integers so far, and now of numbers: still one an object may lack)
+                if (fieldType && (isDeclaredOptionalField(leftField.id, leftField.type) || isDeclaredOptionalField(rightField.id, rightField.type)))
+                {
+                    declareOptionalField(leftField.id, fieldType);
+                }
             }
 
             return fieldType;
@@ -28825,27 +28839,41 @@ class MLIRGenImpl
         // objects one of which has fields the other has not (`[{ age: 3 }, {}]`): the one shape with those fields
         // optional, as TypeScript types the literal (`{ age?: number }`); `{}`'s `age` read undefined, and given for
         // `{ age?: number }` the first's 3 was lost (#1774, #1776). Only where every field of the smaller one is the
-        // larger one's: shapes apart (`{ a: 1 }`, `{ b: "x" }`) stay a union told apart by its tag
-        if (ofObjects && leftTuple.size() != rightTuple.size())
+        // larger one's: shapes apart (`{ a: 1 }`, `{ b: "x" }`) stay a union told apart by its tag, but for those of an array
+        // literal of object literals, which TypeScript types so too (mergesShapesApart)
+        auto sameIds = leftTuple.size() == rightTuple.size()
+            && llvm::all_of(llvm::zip(leftTuple.getFields(), rightTuple.getFields()),
+                            [](auto fields) { return std::get<0>(fields).id == std::get<1>(fields).id; });
+        if (ofObjects && (leftTuple.size() != rightTuple.size() || (mergesShapesApart && !sameIds)))
         {
-            auto larger = leftTuple.size() > rightTuple.size() ? leftTuple : rightTuple;
+            auto larger = leftTuple.size() >= rightTuple.size() ? leftTuple : rightTuple;
             auto smaller = larger == leftTuple ? rightTuple : leftTuple;
             auto smallerFields = smaller.getFields();
             SmallVector<mlir_ts::FieldInfo> fields;
             auto matched = 0;
+            auto addMissing = [&](const mlir_ts::FieldInfo &field) {
+                if (!field.id || field.isConditional)
+                {
+                    return false;
+                }
+
+                auto optionalType = isa<mlir_ts::OptionalType>(field.type)
+                                        ? field.type : getOptionalType(literalMethodAsFunctionField(field.type));
+                fields.push_back({field.id, optionalType, false, field.accessLevel});
+                // (`"go" in x` and Object.keys ask the object, #3115)
+                declareOptionalField(field.id, optionalType);
+                return true;
+            };
             for (auto &field : larger.getFields())
             {
                 auto inSmaller = llvm::find_if(smallerFields, [&](auto &other) { return other.id == field.id; });
                 if (inSmaller == smallerFields.end())
                 {
-                    if (!field.id || field.isConditional)
+                    if (!addMissing(field))
                     {
                         return mlir::Type();
                     }
 
-                    auto optionalType = isa<mlir_ts::OptionalType>(field.type)
-                                            ? field.type : getOptionalType(literalMethodAsFunctionField(field.type));
-                    fields.push_back({field.id, optionalType, false, field.accessLevel});
                     continue;
                 }
 
@@ -28866,7 +28894,19 @@ class MLIRGenImpl
 
             if (matched != (int)smallerFields.size())
             {
-                return mlir::Type();
+                if (!mergesShapesApart)
+                {
+                    return mlir::Type();
+                }
+
+                for (auto &field : smallerFields)
+                {
+                    auto inLarger = llvm::any_of(larger.getFields(), [&](auto &other) { return other.id == field.id; });
+                    if (!inLarger && !addMissing(field))
+                    {
+                        return mlir::Type();
+                    }
+                }
             }
 
             return getTupleType(fields);
@@ -37065,6 +37105,9 @@ class MLIRGenImpl
                                                                          mlir_ts::UnionType unionType, const GenContext &genContext);
 
     // one or several of a union's members asked of it, when another of its members can't be made one (#2394)
+    std::optional<ValueOrLogicalResult> castToShapeOfTag(mlir::Location location, mlir_ts::UnionType unionType, mlir::Value value,
+                                                         const GenContext &genContext);
+
     std::optional<ValueOrLogicalResult> castUnionToItsMembers(mlir::Location location, mlir::Type type, mlir::Value value,
                                                               const GenContext &genContext);
 

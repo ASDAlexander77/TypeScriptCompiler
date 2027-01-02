@@ -4,7 +4,13 @@
   under gc and rc: it worked on a copy made before, and `c.n` stayed 0 (#3112). The method may take fewer parameters than the field's function, and return a
   value where the field's returns none.
 - A list of object literals of which only some have a method, `[{ a: 1, m(k: number) { ... } }, { a: 2 }]`: `x.m?.(1)` is called with its arguments (#3088).
-- `[{ a: 1 }, { a: 2, b: "x", c: 1.5 }, { a: 3, b: "z" }]` is a list of `{ a; b?; c? }`: a field an object has not was 0 or false (#3088).
+- `[{ a: 1, b: "x" }, { a: 2, c: 1.5 }, { a: 3 }]` is a list of `{ a; b?; c? }`, as in TypeScript: a field an object has not was read as 0, false or null,
+  or crashed the program (#3114), and `"c" in x` was true for it (#3115). One of such a list said to be a shape of a union, `x as Shape` of
+  `{ kind: "circle"; r: number } | { kind: "sq"; s: number }`, is the one its `kind` names.
+- A list of objects is given for a list of ones with fewer fields, `names(xs)` of `names(list: { k: string }[])` and an `xs` of `{ k: string; go: number }[]`: it
+  did not compile, and the error had no place in the program (#3113).
+- `const y = o as Required<T>; y.d = 9`, and `(list[0] as { d: number }).d = 9`, writes to `o`: an object with an optional field was copied, and the write was
+  lost without a message (#3121). Where the object itself is used, given for a `Required<T>`, it is still copied, with a warning.
 - A union two of whose members have the same fields (`{ t: "op"; v: string } | { t: "id"; v: string } | ...`) is walked by `for...in`, `Object.keys` and
   `JSON.stringify`: it did not compile (#3110).
 - `yield { t: "a", v: m[1] }` in a generator of a union, a field's value one that may be missing, compiles (#3111).

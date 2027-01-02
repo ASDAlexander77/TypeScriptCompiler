@@ -531,11 +531,11 @@ static llvm::hash_code hash_value(const FieldInfo &fi);
 // compulsory.
 static bool mlir_ts::operator==(const FieldInfo &a, const FieldInfo &b)
 {
-    return a.id == b.id && a.type == b.type && a.isRest == b.isRest;
+    return a.id == b.id && a.type == b.type && a.isRest == b.isRest && a.isAsserted == b.isAsserted;
 }
 
 // FieldInfo is used as part of a parameter, so a hash will be computed.
 static llvm::hash_code mlir_ts::hash_value(const FieldInfo &fi)
 {
-    return llvm::hash_combine(fi.id, fi.type, fi.isRest);
+    return llvm::hash_combine(fi.id, fi.type, fi.isRest, fi.isAsserted);
 }

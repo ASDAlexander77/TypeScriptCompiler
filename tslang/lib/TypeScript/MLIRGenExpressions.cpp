@@ -735,6 +735,11 @@ namespace mlirgen
             }
         }
 
+        if (auto same = sameObjectAsserted(location, asExpressionAST, typeInfo, exprValue))
+        {
+            return same;
+        }
+
         // (and an array in it, `o as { b: [number, number, string] }`: cast does so there, #2361)
         MLIRValueGuard<bool> nestedGuard(arraysAssertedAsTuples, true);
 
@@ -746,6 +751,72 @@ namespace mlirgen
         MLIRValueGuard<bool> memberGuard(memberIsAsserted, assertedUnion && llvm::is_contained(assertedUnion.getTypes(), typeInfo));
         CAST_A(castedValue, location, typeInfo, exprValue, genContext);
         return castedValue;
+    }
+
+    // `o as Required<T>`, `list[0] as { d: number }` of an object whose `d` may be missing: the same object, as in JavaScript, its
+    // `d` said to be there. An optional field is laid out with its flag, so the asserted type's own layout is another one: the
+    // object was copied into it, and what was written through the assertion was lost, with no message (#3121). Null where it is not
+    // that: where the object itself is used, given for a value of the asserted type, it has to have that type's layout.
+    mlir::Value MLIRGenImpl::sameObjectAsserted(mlir::Location location, AsExpression asExpressionAST, mlir::Type type, mlir::Value value)
+    {
+        auto objectType = dyn_cast<mlir_ts::ObjectType>(value.getType());
+        auto assertedType = dyn_cast<mlir_ts::ObjectType>(type);
+        auto fieldsOf = objectType ? dyn_cast<mlir_ts::TupleType>(objectType.getStorageType()) : mlir_ts::TupleType();
+        auto assertedFields = assertedType ? dyn_cast<mlir_ts::TupleType>(assertedType.getStorageType()) : mlir_ts::TupleType();
+        if (!fieldsOf || !assertedFields || !sourceFile)
+        {
+            return mlir::Value();
+        }
+
+        SmallVector<mlir_ts::FieldInfo> fields(fieldsOf.getFields().begin(), fieldsOf.getFields().end());
+        auto isAnyAsserted = false;
+        for (auto &assertedField : assertedFields.getFields())
+        {
+            auto field = llvm::find_if(fields, [&](auto &field) { return field.id == assertedField.id; });
+            if (field == fields.end() || mth.isAnyFunctionType(assertedField.type))
+            {
+                return mlir::Value();
+            }
+
+            if (field->type == assertedField.type)
+            {
+                field->isAsserted = false;
+                continue;
+            }
+
+            auto optionalType = dyn_cast<mlir_ts::OptionalType>(field->type);
+            if (!optionalType || optionalType.getElementType() != assertedField.type)
+            {
+                return mlir::Value();
+            }
+
+            field->isAsserted = true;
+            isAnyAsserted = true;
+        }
+
+        if (!isAnyAsserted)
+        {
+            return mlir::Value();
+        }
+
+        auto &uses = usesOfSourceFile();
+        auto usedByFields = uses.fieldsUsedOf.contains(asExpressionAST.operator->());
+        if (auto variable = uses.variableOf.lookup(asExpressionAST.operator->()); !usedByFields && variable)
+        {
+            auto declaration = variable.as<VariableDeclaration>();
+            auto name = declaration->name == SyntaxKind::Identifier ? MLIRHelper::getName(declaration->name) : std::string();
+            auto bindings = uses.bindings.find(name);
+            auto binding = bindings == uses.bindings.end() ? nullptr : llvm::find_if(bindings->second, [&](auto &binding) {
+                return binding.declaration == variable; });
+            auto names = uses.namesUsed.find(name);
+            // (another variable of the name inside its block counts as it)
+            usedByFields = !declaration->type && !name.empty() && binding && binding != bindings->second.end() && names != uses.namesUsed.end()
+                && llvm::all_of(names->second, [&](Node use) {
+                       return uses.namesOnlyForFields.contains(use.operator->()) || (number)use->pos < binding->begin
+                              || (number)use->pos >= binding->end; });
+        }
+
+        return usedByFields ? V(builder.create<mlir_ts::CastOp>(location, getObjectType(getTupleType(fields)), value)) : mlir::Value();
     }
 
     std::optional<ValueOrLogicalResult> MLIRGenImpl::arrayAssertedAsTuple(mlir::Location location, mlir_ts::TupleType tupleType,
@@ -13668,13 +13739,17 @@ namespace mlirgen
 
     ValueOrLogicalResult MLIRGenImpl::mlirGen(ts::ArrayLiteralExpression arrayLiteral, const GenContext &genContext)
     {
-        // (each element made for the type they have together, in which the method is a function value bound to the element: made as
-        // it is written, it was copied into that type, and its method read the first object)
+        // (each element made for the type they have together, in which a method is a function value bound to the element: made as
+        // it is written, it was copied into that type, and its method read the first object. Under -mm=own the copy borrowed)
+        llvm::SaveAndRestore<bool> shapesApart(mergesShapesApart, !genContext.receiverType && isArrayOfObjectLiterals(arrayLiteral));
         const void *asked = arrayLiteral.operator->();
-        if (!genContext.receiverType && !arraysAskedForTheirType.contains(asked) && hasMethodOfSomeElements(arrayLiteral))
+        if (!genContext.receiverType && !arraysAskedForTheirType.contains(asked) && hasFieldOfSomeElements(arrayLiteral))
         {
             arraysAskedForTheirType.insert(asked);
-            auto type = evaluate(arrayLiteral, genContext);
+            // (its functions not entered: an arrow is a method of its literal here, and a function value where the elements are made)
+            GenContext askedGenContext(genContext);
+            askedGenContext.evaluatingParameterDefault = true;
+            auto type = evaluate(arrayLiteral, askedGenContext);
             arraysAskedForTheirType.erase(asked);
             auto arrayType = type ? dyn_cast<mlir_ts::ArrayType>(mth.convertConstArrayTypeToArrayType(type)) : mlir_ts::ArrayType();
             if (arrayType && isa<mlir_ts::ObjectType>(arrayType.getElementType()))
@@ -17831,6 +17906,50 @@ namespace mlirgen
             if (node == SyntaxKind::VariableDeclaration || node == SyntaxKind::Parameter || node == SyntaxKind::PropertyDeclaration)
             {
                 uses.declarations.insert(node.operator->());
+            }
+
+            auto named = [&](Node name) {
+                if (name && name == SyntaxKind::Identifier)
+                {
+                    uses.namesOnlyForFields.insert(name.operator->());
+                }
+            };
+            auto fieldUsedOf = [&](Node object) {
+                while (object == SyntaxKind::ParenthesizedExpression || object == SyntaxKind::NonNullExpression)
+                {
+                    object = object == SyntaxKind::ParenthesizedExpression ? object.as<ParenthesizedExpression>()->expression
+                                                                           : object.as<NonNullExpression>()->expression;
+                }
+
+                uses.fieldsUsedOf.insert(object.operator->());
+                named(object);
+            };
+            switch ((SyntaxKind)node)
+            {
+            case SyntaxKind::Identifier:
+                uses.namesUsed[MLIRHelper::getName(node)].push_back(node);
+                break;
+            case SyntaxKind::PropertyAccessExpression:
+                fieldUsedOf(node.as<PropertyAccessExpression>()->expression);
+                named(node.as<PropertyAccessExpression>()->name);
+                break;
+            case SyntaxKind::ElementAccessExpression:
+                fieldUsedOf(node.as<ElementAccessExpression>()->expression);
+                break;
+            case SyntaxKind::VariableDeclaration:
+                named(node.as<VariableDeclaration>()->name);
+                break;
+            case SyntaxKind::PropertyAssignment:
+                named(node.as<PropertyAssignment>()->name);
+                break;
+            case SyntaxKind::PropertySignature:
+                named(node.as<PropertySignature>()->name);
+                break;
+            case SyntaxKind::PropertyDeclaration:
+                named(node.as<PropertyDeclaration>()->name);
+                break;
+            default:
+                break;
             }
 
             addListsGiven(node, onlyElements, uses);
