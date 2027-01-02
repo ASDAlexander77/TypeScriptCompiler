@@ -139,12 +139,18 @@ class InterfaceTupleReadsPass : public mlir::PassWrapper<InterfaceTupleReadsPass
         addListUses(slot, list, lists);
     }
 
-    // (one that only reads or is given another list is done by its lowering, which asks the slot)
+    // (`x.items = v` releases what the slot has and stores there: its lowering asks the slot)
+    static bool changesList(mlir::Operation *op)
+    {
+        return mlir::isa<mlir_ts::ArrayPushOp, mlir_ts::ArrayPopOp, mlir_ts::ArrayUnshiftOp, mlir_ts::ArrayShiftOp, mlir_ts::ArraySpliceOp,
+                         mlir_ts::SetLengthOfOp>(op);
+    }
+
     static void addListUses(mlir::Value place, mlir_ts::LoadOp whole, llvm::SmallVectorImpl<ListUse> &lists)
     {
         for (auto *user : place.getUsers())
         {
-            if (!mlir::isa<mlir_ts::LoadOp, mlir_ts::StoreOp>(user) && llvm::none_of(lists, [&](auto &use) { return use.user == user; }))
+            if (changesList(user) && llvm::none_of(lists, [&](auto &use) { return use.user == user; }))
             {
                 lists.push_back({user, place, whole});
             }

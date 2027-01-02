@@ -16,6 +16,7 @@ class Made implements I {
     get m(): [string, number] { this.c++; return ["a" + this.c, 5]; }
     get k(): [[string, number], string[]] { return [["n" + 1, 7], this.names]; }
     get l(): string[] { this.c++; return this.list; }
+    set l(v: string[]) { this.list = v; }
     get n(): number[] { return this.numbers; }
     get make(): () => string { return () => "f" + 1; }
 }
@@ -45,6 +46,8 @@ function lists(x: I) {
     x.l.push("b" + 1);
     x.l.push("c" + 1);
     assert(x.l.length === 3 && x.l.pop() === "c1" && x.l.shift() === "a1" && x.l.length === 1);
+    x.l = ["s" + 1, "u" + 1];
+    assert(x.l.pop() === "u1" && x.l[0] === "s1");
     x.l[0] = "q" + 1;
     x.l[0] += "r";
     assert(x.l[0] === "q1r");
