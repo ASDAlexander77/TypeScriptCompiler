@@ -616,6 +616,9 @@ enum class InternalFlags : number
     NamesItselfInFunction = 1 << 29,
     // `a.map(f)` of an `any` that holds no array and no string: looked up in what it holds (mlirGenMethodOfAny)
     CallOfAnyAsIs = 1 << 30,
+    // `{}` where no value is declared with it: a type parameter's constraint or default, a member of an intersection,
+    // what a conditional type asks for (noteNotAValuesType)
+    NotAValuesType = 1 << 31,
 };
 
 ENUM_OPS(InternalFlags)

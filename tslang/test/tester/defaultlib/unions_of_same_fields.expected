@@ -1,0 +1,14 @@
+[{"t":"id","v":"x"},{"t":"num","v":1},{"t":"op","v":"+"},{"t":"num","v":2.5},{"t":"op","v":"*"},{"t":"op","v":"("},{"t":"id","v":"y"},{"t":"op","v":")"}]
+t,v id x
+t,v num 1
+t,v op +
+t,v num 2.5
+t,v op *
+t,v op (
+t,v id y
+t,v op )
+{"t":"id","v":"a"} {"one":{"t":"id","v":"a"},"list":[{"t":"id","v":"a"}]}
+w
+2
+abc 3 1-b-2.5 [1,"b",2.5]
+done.

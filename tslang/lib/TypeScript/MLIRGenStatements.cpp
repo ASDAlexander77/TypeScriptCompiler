@@ -5435,7 +5435,7 @@ namespace mlirgen
         if (auto unionType = dyn_cast_if_present<mlir_ts::UnionType>(iteratedType);
             unionType && llvm::any_of(unionType.getTypes(), [](mlir::Type member) {
                 return isa<mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::ObjectType>(member); })
-            && isUnionToldApartByTag(location, unionType))
+            && isUnionToldApartByTag(location, unionType, false, true))
         {
             auto walked = stripParentheses(forInStatementAST->expression);
             auto iterated = mlirGen(walked, genContext);
@@ -5450,10 +5450,17 @@ namespace mlirgen
             }
 
             auto tag = builder.create<mlir_ts::GetTypeInfoFromUnionOp>(location, getStringType(), iteratedValue);
+            llvm::SmallDenseSet<uint32_t> walkedLayouts;
             for (auto member : unionType.getTypes())
             {
                 // a number, a boolean, null or undefined has no keys
                 if (mth.isNumericType(member) || isa<mlir_ts::BooleanType, mlir_ts::NullType, mlir_ts::UndefinedType>(member))
+                {
+                    continue;
+                }
+
+                // (nor is one of the same fields as another walked again: `{ t: "op", v: string } | { t: "id", v: string }`, #3110)
+                if (!walkedLayouts.insert(TypeOfOpHelper::layoutIdOf(TypeOfOpHelper::typeOfBaseType(member))).second)
                 {
                     continue;
                 }

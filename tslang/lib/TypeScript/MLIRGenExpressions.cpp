@@ -874,7 +874,9 @@ namespace mlirgen
         // `yield [k, v]` of a `Generator<[string, number]>`: a tuple, as `return` gives a literal its type. Made of its own
         // type, an array of a union, it ended the generator with nothing given
         GenContext yieldGenContext(genContext);
-        if (yieldExpressionAST->expression == SyntaxKind::ArrayLiteralExpression)
+        // (and an object literal of a union's member, `yield { k: "a", s: d[key] }`, #3111)
+        auto yielded = stripParentheses(yieldExpressionAST->expression);
+        if (yielded == SyntaxKind::ArrayLiteralExpression || yielded == SyntaxKind::ObjectLiteralExpression)
         {
             if (auto exactReturnType = getExplicitReturnTypeOfCurrentFunction(genContext))
             {
@@ -4949,7 +4951,7 @@ namespace mlirgen
 
         // the keys of an object of one of several shapes are those of the shape it is (as `for...in` walks them, #1569)
         if (auto unionType = dyn_cast<mlir_ts::UnionType>(objectValue.getType());
-            unionType && method == "keys" && isUnionToldApartByTag(location, unionType)
+            unionType && method == "keys" && isUnionToldApartByTag(location, unionType, false, true)
             && llvm::all_of(unionType.getTypes(), [&](mlir::Type member) {
                    SmallVector<std::string> memberKeys;
                    return forInFieldKeys(member, memberKeys);

@@ -33205,6 +33205,17 @@ class MLIRGenImpl
 
     ValueOrLogicalResult mlirGen(mlir::Location location, StringRef name, const GenContext &genContext);
 
+    // `{}` as a type parameter's constraint or default, a member of an intersection (`T & {}`) or what a conditional type
+    // asks for (`T extends {}`): no value is declared with it, so it stays an object's type without fields and is not read
+    // as an `unknown` (see getType of a TypeLiteral)
+    void noteNotAValuesType(TypeNode typeNode)
+    {
+        if (typeNode == SyntaxKind::TypeLiteral)
+        {
+            typeNode->internalFlags |= InternalFlags::NotAValuesType;
+        }
+    }
+
     TypeParameterDOM::TypePtr processTypeParameter(TypeParameterDeclaration typeParameter, const GenContext &genContext)
     {
         auto namePtr = MLIRHelper::getName(typeParameter->name, stringAllocator);
@@ -33213,11 +33224,13 @@ class MLIRGenImpl
             auto typeParameterDOM = std::make_shared<TypeParameterDOM>(namePtr.str());
             if (typeParameter->constraint)
             {
+                noteNotAValuesType(typeParameter->constraint);
                 typeParameterDOM->setConstraint(typeParameter->constraint);
             }
 
             if (typeParameter->_default)
             {
+                noteNotAValuesType(typeParameter->_default);
                 typeParameterDOM->setDefault(typeParameter->_default);
             }
 
