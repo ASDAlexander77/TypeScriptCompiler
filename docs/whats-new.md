@@ -1,5 +1,10 @@
 # What's new
 
+- An object literal's method in a field of a function type, `const c: { n: number; inc: () => void } = { n: 0, inc() { this.n++; } }`, works on the object itself
+  under gc and rc: it worked on a copy made before, and `c.n` stayed 0 (#3112). The method may take fewer parameters than the field's function, and return a
+  value where the field's returns none.
+- A list of object literals of which only some have a method, `[{ a: 1, m(k: number) { ... } }, { a: 2 }]`: `x.m?.(1)` is called with its arguments (#3088).
+- `[{ a: 1 }, { a: 2, b: "x", c: 1.5 }, { a: 3, b: "z" }]` is a list of `{ a; b?; c? }`: a field an object has not was 0 or false (#3088).
 - A union two of whose members have the same fields (`{ t: "op"; v: string } | { t: "id"; v: string } | ...`) is walked by `for...in`, `Object.keys` and
   `JSON.stringify`: it did not compile (#3110).
 - `yield { t: "a", v: m[1] }` in a generator of a union, a field's value one that may be missing, compiles (#3111).

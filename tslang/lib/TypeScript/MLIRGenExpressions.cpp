@@ -5275,10 +5275,32 @@ namespace mlirgen
         }
 
         auto fieldIndex = receiverTuple.getIndex(TupleFieldName(name, genContext));
-        auto slotType = fieldIndex < 0 ? mlir_ts::FunctionType()
-                                       : dyn_cast<mlir_ts::FunctionType>(receiverTuple.getFieldInfo(fieldIndex).type);
-        if (!slotType || slotType.isVarArg() || slotType.getNumInputs() <= function->parameters.size() + 1
-            || !isa<mlir_ts::OpaqueType>(slotType.getInput(0)))
+        if (fieldIndex < 0)
+        {
+            return;
+        }
+
+        auto fieldType = receiverTuple.getFieldInfo(fieldIndex).type;
+        size_t slotParameters = 0;
+        if (auto slotType = dyn_cast<mlir_ts::FunctionType>(fieldType))
+        {
+            if (slotType.isVarArg() || slotType.getNumInputs() == 0 || !isa<mlir_ts::OpaqueType>(slotType.getInput(0)))
+            {
+                return;
+            }
+
+            slotParameters = slotType.getNumInputs() - 1;
+        }
+        // (a field that holds a function, `{ next: (v: number, w: string) => void }`: a method with a `this` is held in it bound to
+        // the object, holdMethodsAsValues. An arrow is adapted to the field's type)
+        else if (auto heldType = dyn_cast<mlir_ts::HybridFunctionType>(mth.stripOptionalType(fieldType));
+                 heldType && !heldType.isVarArg() && function != SyntaxKind::ArrowFunction
+                 && compileOptions.memoryModel != MemoryModelOwn)
+        {
+            slotParameters = heldType.getNumInputs();
+        }
+
+        if (slotParameters <= function->parameters.size())
         {
             return;
         }
@@ -5294,7 +5316,7 @@ namespace mlirgen
         }
 
         NodeFactory nf(NodeFactoryFlags::None);
-        for (auto index = (unsigned)function->parameters.size(); index < slotType.getNumInputs() - 1; index++)
+        for (auto index = (unsigned)function->parameters.size(); index < slotParameters; index++)
         {
             auto parameterName = nf.createIdentifier(stows(".unused" + std::to_string(index)));
             auto parameter = nf.createParameterDeclaration(undefined, undefined, parameterName);
@@ -13646,6 +13668,38 @@ namespace mlirgen
 
     ValueOrLogicalResult MLIRGenImpl::mlirGen(ts::ArrayLiteralExpression arrayLiteral, const GenContext &genContext)
     {
+        // (each element made for the type they have together, in which the method is a function value bound to the element: made as
+        // it is written, it was copied into that type, and its method read the first object)
+        const void *asked = arrayLiteral.operator->();
+        if (!genContext.receiverType && !arraysAskedForTheirType.contains(asked) && hasMethodOfSomeElements(arrayLiteral))
+        {
+            arraysAskedForTheirType.insert(asked);
+            auto type = evaluate(arrayLiteral, genContext);
+            arraysAskedForTheirType.erase(asked);
+            auto arrayType = type ? dyn_cast<mlir_ts::ArrayType>(mth.convertConstArrayTypeToArrayType(type)) : mlir_ts::ArrayType();
+            if (arrayType && isa<mlir_ts::ObjectType>(arrayType.getElementType()))
+            {
+                // (made for the type, a method that says no `this` becomes an arrow, methodAsFunctionField: as written again after,
+                // for the type to be the same one when it is asked for the next time)
+                SmallVector<std::pair<ObjectLiteralExpression, NodeArray<ObjectLiteralElementLike>>> written;
+                for (auto element : arrayLiteral->elements)
+                {
+                    auto object = stripParentheses(element).template as<ObjectLiteralExpression>();
+                    written.push_back({object, object->properties});
+                }
+
+                GenContext elementsGenContext(genContext);
+                elementsGenContext.receiverType = arrayType;
+                auto result = mlirGen(arrayLiteral, elementsGenContext);
+                for (auto &[object, properties] : written)
+                {
+                    object->properties = properties;
+                }
+
+                return result;
+            }
+        }
+
         llvm::SaveAndRestore<bool> literalElements(castsLiteralElements, true);
         auto result = mlirGenArrayLiteral(arrayLiteral, genContext);
         // (the receiver of a method giving it back, `[1, 2, 3].fill(n)`: its value under -mm=own, #2034)
@@ -18901,6 +18955,7 @@ namespace mlirgen
 
             if (allMatched)
             {
+                holdMethodsAsValues(oli, receiverFields, reorderedFieldInfos, reorderedValues);
                 oli.fieldInfos = std::move(reorderedFieldInfos);
                 oli.values = std::move(reorderedValues);
                 laidOutAsReceiver = true;
@@ -19076,6 +19131,8 @@ namespace mlirgen
             }
         }
 
+        emptyHeldMethods(location, oli);
+
         auto constTupleTypeWithReplacedThis = getConstTupleType(oli.fieldInfos);
 
         auto arrayAttr = mlir::ArrayAttr::get(builder.getContext(), oli.values);
@@ -19108,7 +19165,9 @@ namespace mlirgen
             return V(tupleValue);
         }
 
-        return V(boxTupleAsObject(location, tupleValue));
+        auto object = boxTupleAsObject(location, tupleValue);
+        setHeldMethods(location, oli, object);
+        return V(object);
     }
 
     // A tuple value made an object (object-literal references): a block of its own on the heap that every alias shares

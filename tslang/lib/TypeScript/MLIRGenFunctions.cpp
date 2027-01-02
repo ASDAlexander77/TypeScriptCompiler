@@ -1554,7 +1554,9 @@ namespace mlirgen
                         // a builtin array method's callback)
                         && isa_and_nonnull<mlir_ts::VoidType>(retTypeFromReceiver)
                         && (functionLikeDeclarationBaseAST == SyntaxKind::ArrowFunction
-                            || functionLikeDeclarationBaseAST == SyntaxKind::FunctionExpression))
+                            || functionLikeDeclarationBaseAST == SyntaxKind::FunctionExpression
+                            // (an object literal's: `{ n: 1, h() { return ++this.n; } }` for `{ n: number; h(): void }`)
+                            || functionLikeDeclarationBaseAST == SyntaxKind::MethodDeclaration))
                     {
                         // `(x: string) => void` given `n => n`: TS lets a callback whose result is
                         // ignored return one. Generated as returning nothing, its returns drop the value.

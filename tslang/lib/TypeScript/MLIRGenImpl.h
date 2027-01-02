@@ -28687,11 +28687,64 @@ class MLIRGenImpl
         }
     }
 
+    // a method of an object literal, whose type has the literal first, as the function value an object that may lack it has in its
+    // place (`[{ a: 1, m(k: number) { return k + this.a; } }, { a: 2 }]`, #3088: the literal was one of its arguments)
+    mlir::Type literalMethodAsFunctionField(mlir::Type type)
+    {
+        auto funcType = isLiteralMethodType(type) ? dyn_cast<mlir_ts::FunctionType>(type) : mlir_ts::FunctionType();
+        return funcType ? mlir::Type(mlir_ts::HybridFunctionType::get(builder.getContext(), funcType.getInputs().drop_front(),
+                                                                      funcType.getResults(), funcType.isVarArg()))
+                        : type;
+    }
+
+    // the array literals whose elements' type is asked for (hasMethodOfSomeElements)
+    llvm::SmallPtrSet<const void *, 4> arraysAskedForTheirType;
+
+    // An array literal of object literals, one of which has a method another has not
+    bool hasMethodOfSomeElements(ts::ArrayLiteralExpression arrayLiteral)
+    {
+        llvm::StringMap<size_t> counts;
+        llvm::StringSet<> methods;
+        for (auto element : arrayLiteral->elements)
+        {
+            auto object = stripParentheses(element);
+            if (object != SyntaxKind::ObjectLiteralExpression)
+            {
+                return false;
+            }
+
+            for (auto property : object.as<ObjectLiteralExpression>()->properties)
+            {
+                auto isMethod = property == SyntaxKind::MethodDeclaration;
+                if (!isMethod && property != SyntaxKind::PropertyAssignment && property != SyntaxKind::ShorthandPropertyAssignment)
+                {
+                    return false;
+                }
+
+                auto name = MLIRHelper::getName(property.as<NamedDeclaration>()->name);
+                counts[name]++;
+                if (isMethod || (property == SyntaxKind::PropertyAssignment
+                                 && property.as<PropertyAssignment>()->initializer == SyntaxKind::FunctionExpression))
+                {
+                    methods.insert(name);
+                }
+            }
+        }
+
+        return llvm::any_of(methods, [&](auto &method) { return counts.lookup(method.getKey()) < arrayLiteral->elements.size(); });
+    }
+
     mlir::Type mergeNumericShapes(mlir::Type left, mlir::Type right, bool ofObjects = false)
     {
         if (left == right)
         {
             return left;
+        }
+
+        if (isa<mlir_ts::HybridFunctionType>(left) || isa<mlir_ts::HybridFunctionType>(right))
+        {
+            auto leftFunction = literalMethodAsFunctionField(left);
+            return leftFunction == literalMethodAsFunctionField(right) ? leftFunction : mlir::Type();
         }
 
         if (mth.isNumericType(left) && mth.isNumericType(right)
@@ -28745,6 +28798,30 @@ class MLIRGenImpl
             return mlir::Type();
         }
 
+        // a field made optional by the elements before (`[{ name: "a" }, {}, { name: "b" }]`: `{ name?: string }`
+        // so far, then `{ name: string }`) stays optional: the shape was a union of the two, and the field read
+        // undefined given for `{ name?: string }` (#1851)
+        auto fieldTypeOfBoth = [&](const mlir_ts::FieldInfo &leftField, const mlir_ts::FieldInfo &rightField) {
+            auto fieldType = mergeFieldTypes(leftField.id, leftField.type, rightField.type);
+            if (!fieldType && ofObjects)
+            {
+                auto leftOptional = dyn_cast<mlir_ts::OptionalType>(leftField.type);
+                auto rightOptional = dyn_cast<mlir_ts::OptionalType>(rightField.type);
+                if (leftOptional && !rightOptional)
+                {
+                    fieldType = mergeNumericShapes(leftOptional.getElementType(), rightField.type);
+                }
+                else if (rightOptional && !leftOptional)
+                {
+                    fieldType = mergeNumericShapes(leftField.type, rightOptional.getElementType());
+                }
+
+                fieldType = fieldType ? mlir::Type(getOptionalType(fieldType)) : mlir::Type();
+            }
+
+            return fieldType;
+        };
+
         // objects one of which has fields the other has not (`[{ age: 3 }, {}]`): the one shape with those fields
         // optional, as TypeScript types the literal (`{ age?: number }`); `{}`'s `age` read undefined, and given for
         // `{ age?: number }` the first's 3 was lost (#1774, #1776). Only where every field of the smaller one is the
@@ -28766,7 +28843,8 @@ class MLIRGenImpl
                         return mlir::Type();
                     }
 
-                    auto optionalType = isa<mlir_ts::OptionalType>(field.type) ? field.type : getOptionalType(field.type);
+                    auto optionalType = isa<mlir_ts::OptionalType>(field.type)
+                                            ? field.type : getOptionalType(literalMethodAsFunctionField(field.type));
                     fields.push_back({field.id, optionalType, false, field.accessLevel});
                     continue;
                 }
@@ -28776,7 +28854,7 @@ class MLIRGenImpl
                     return mlir::Type();
                 }
 
-                auto fieldType = mergeFieldTypes(field.id, field.type, inSmaller->type);
+                auto fieldType = fieldTypeOfBoth(field, *inSmaller);
                 if (!fieldType)
                 {
                     return mlir::Type();
@@ -28808,26 +28886,7 @@ class MLIRGenImpl
                 return mlir::Type();
             }
 
-            auto fieldType = mergeFieldTypes(leftField.id, leftField.type, rightField.type);
-            // a field made optional by the elements before (`[{ name: "a" }, {}, { name: "b" }]`: `{ name?: string }`
-            // so far, then `{ name: string }`) stays optional: the shape was a union of the two, and the field read
-            // undefined given for `{ name?: string }` (#1851)
-            if (!fieldType && ofObjects)
-            {
-                auto leftOptional = dyn_cast<mlir_ts::OptionalType>(leftField.type);
-                auto rightOptional = dyn_cast<mlir_ts::OptionalType>(rightField.type);
-                if (leftOptional && !rightOptional)
-                {
-                    fieldType = mergeNumericShapes(leftOptional.getElementType(), rightField.type);
-                }
-                else if (rightOptional && !leftOptional)
-                {
-                    fieldType = mergeNumericShapes(leftField.type, rightOptional.getElementType());
-                }
-
-                fieldType = fieldType ? mlir::Type(getOptionalType(fieldType)) : mlir::Type();
-            }
-
+            auto fieldType = fieldTypeOfBoth(leftField, rightField);
             if (!fieldType)
             {
                 return mlir::Type();
@@ -30839,7 +30898,95 @@ class MLIRGenImpl
         // the accessors' fields, made before the members in order: `this` has them for a method written before one
         // (`{ show() { return this.f; }, get f() { ... } }`, #1931) until the member's own turn adds it
         SmallVector<mlir_ts::FieldInfo> aheadFields;
+        // its methods that are held as function values, where the type it is made for has a function field (holdMethodsAsValues):
+        // the field, the function, and the function's type
+        struct HeldMethod
+        {
+            mlir::Attribute fieldId;
+            mlir::FlatSymbolRefAttr function;
+            mlir_ts::FunctionType functionType;
+        };
+        SmallVector<HeldMethod> heldMethods;
     };
+
+    // `const c: { n: number; inc: () => void } = { n: 0, inc() { this.n++; } }`: the type's field is a function value, and the
+    // method is held in it as one bound to the object itself. As a method the literal was laid out otherwise than the type, and
+    // was copied into it with a function bound to the first object, whose `n` was counted (#3112).
+    // `fieldInfos` and `values` are laid out as the receiver's fields are. Under -mm=own an object can't hold what borrows it
+    void holdMethodsAsValues(ObjectLiteralInfo &oli, ArrayRef<mlir_ts::FieldInfo> receiverFields,
+                             SmallVectorImpl<mlir_ts::FieldInfo> &fieldInfos, SmallVectorImpl<mlir::Attribute> &values)
+    {
+        if (!objectTypesAreReferences || compileOptions.memoryModel == MemoryModelOwn || !isa<mlir_ts::TupleType>(oli.receiverType))
+        {
+            return;
+        }
+
+        auto resultsOf = [](auto type) {
+            auto results = type.getResults();
+            return results.size() == 1 && isa<mlir_ts::VoidType>(results.front()) ? results.drop_front() : results;
+        };
+        for (auto [index, receiverField] : llvm::enumerate(receiverFields))
+        {
+            auto funcType = dyn_cast<mlir_ts::FunctionType>(fieldInfos[index].type);
+            auto function = dyn_cast<mlir::FlatSymbolRefAttr>(values[index]);
+            auto heldType = dyn_cast<mlir_ts::HybridFunctionType>(mth.stripOptionalType(receiverField.type));
+            if (!funcType || !function || !heldType || funcType.getNumInputs() == 0 || funcType.getInput(0) != oli.objThis
+                || funcType.getInputs().drop_front() != heldType.getInputs() || resultsOf(funcType) != resultsOf(heldType)
+                || funcType.isVarArg() != heldType.isVarArg())
+            {
+                continue;
+            }
+
+            oli.heldMethods.push_back({receiverField.id, function, funcType});
+            fieldInfos[index].type = receiverField.type;
+            values[index] = builder.getUnitAttr();
+        }
+    }
+
+    // ...with no function until the object is made,
+    void emptyHeldMethods(mlir::Location location, ObjectLiteralInfo &oli)
+    {
+        for (auto &held : oli.heldMethods)
+        {
+            auto type = heldMethodField(oli, held.fieldId)->type;
+            mlir::Value empty;
+            if (isa<mlir_ts::OptionalType>(type))
+            {
+                empty = builder.create<mlir_ts::OptionalUndefOp>(location, type);
+            }
+            else
+            {
+                empty = builder.create<mlir_ts::CastOp>(location, type, builder.create<mlir_ts::NullOp>(location, getNullType()));
+            }
+
+            oli.fieldsToSet.push_back({held.fieldId, empty});
+        }
+    }
+
+    mlir_ts::FieldInfo *heldMethodField(ObjectLiteralInfo &oli, mlir::Attribute fieldId)
+    {
+        return llvm::find_if(oli.fieldInfos, [&](auto &fieldInfo) { return fieldInfo.id == fieldId; });
+    }
+
+    // ...and the one bound to it then. The object does not count itself: no retain, and the release of its fields and of a field
+    // written over leave out what is bound to the object (OwnershipRoutineLogic::emitIfNotBoundTo)
+    void setHeldMethods(mlir::Location location, ObjectLiteralInfo &oli, mlir::Value object)
+    {
+        for (auto &held : oli.heldMethods)
+        {
+            auto field = heldMethodField(oli, held.fieldId);
+            mlir::Value function = builder.create<mlir_ts::SymbolRefOp>(location, held.functionType, held.function);
+            mlir::Value value = builder.create<mlir_ts::CreateBoundFunctionOp>(location, mth.stripOptionalType(field->type), object, function);
+            if (isa<mlir_ts::OptionalType>(field->type))
+            {
+                value = builder.create<mlir_ts::OptionalValueOp>(location, field->type, value, mlir::Value());
+            }
+
+            auto place = builder.create<mlir_ts::PropertyRefOp>(location, mlir_ts::RefType::get(field->type), object,
+                                                                builder.getI32IntegerAttr(field - oli.fieldInfos.begin()));
+            builder.create<mlir_ts::StoreOp>(location, value, place);
+        }
+    }
 
     bool isClosureMember(const ObjectLiteralInfo &oli, size_t index)
     {
