@@ -13384,8 +13384,8 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
         set_tests_properties(test-compile-rc-sanitize-address-${sanitize_name} PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
     endforeach()
     # ...and under own too: an object given as a type of fewer fields (#2764), a const shared (#2790), an interface seen as
-    # another (#2789), an object asserted through an `unknown` (#2793)
-    foreach(sanitize_name 00object_seen_as_narrower 00const_object_as_interface 00interface_as_wider 00unknown_holds_object)
+    # another (#2789), an object asserted through an `unknown` (#2793), results of abstract methods (#3118) and of type `object` (#3094)
+    foreach(sanitize_name 00abstract_results 00object_results 00object_seen_as_narrower 00const_object_as_interface 00interface_as_wider 00unknown_holds_object)
         add_test(NAME test-compile-own-sanitize-address-${sanitize_name}
                  COMMAND ${CMAKE_COMMAND}
                          "-DTSLANG=$<TARGET_FILE:tslang>"
@@ -14313,7 +14313,7 @@ foreach(mm gc rc own none)
 endforeach()
 # an object given for an interface with an optional union member (#2832), and one with a default named by a generic (#2831),
 # and a generic class used above a class its body names (#2837)
-foreach(round_test 00empty_object_types 00unions_of_same_fields 00integer_instances 00generator_of_wider_type 00chosen_classes 00array_of_nullable_elements 00override_wider_parameter 00converted_array_given 00override_narrower_result 00results_given_through_slots 00tree_changed_in_place 00taken_and_returned 00returned_two_ways_out 00class_default_in_prototype 00list_head_taken 00local_into_literal 00tree_optional_fields 00moved_in_some_arms 00list_step 00function_makes_node 00object_chain_in_array 00swap_through_local 00moved_then_on_some_paths 00object_list_walked 00object_list_by_literal 00object_tree_by_insert 00union_chosen_literal 00text_swapped 00interface_optional_union_given_object 00interface_default_in_generic 00generic_names_later_class 00function_declares_and_reads_later 00any_narrowed_twice 00union_text_or_other 00element_written_by_call 00await_in_branches 00literal_beside_numbers 00integer_list_given_on 00typeof_in_const 00getters_called 00nothing_on_the_right 00undefined_fields_are_keys 00reference_names_later_class 00generic_beside_generic_default 00interface_function_undefined 00getter_made_unread 00literal_fields_accepted)
+foreach(round_test 00abstract_results 00object_results 00empty_object_types 00unions_of_same_fields 00integer_instances 00generator_of_wider_type 00chosen_classes 00array_of_nullable_elements 00override_wider_parameter 00converted_array_given 00override_narrower_result 00results_given_through_slots 00tree_changed_in_place 00taken_and_returned 00returned_two_ways_out 00class_default_in_prototype 00list_head_taken 00local_into_literal 00tree_optional_fields 00moved_in_some_arms 00list_step 00function_makes_node 00object_chain_in_array 00swap_through_local 00moved_then_on_some_paths 00object_list_walked 00object_list_by_literal 00object_tree_by_insert 00union_chosen_literal 00text_swapped 00interface_optional_union_given_object 00interface_default_in_generic 00generic_names_later_class 00function_declares_and_reads_later 00any_narrowed_twice 00union_text_or_other 00element_written_by_call 00await_in_branches 00literal_beside_numbers 00integer_list_given_on 00typeof_in_const 00getters_called 00nothing_on_the_right 00undefined_fields_are_keys 00reference_names_later_class 00generic_beside_generic_default 00interface_function_undefined 00getter_made_unread 00literal_fields_accepted)
 foreach(mm gc rc own none)
     tslang_add_test(NAME test-jit-${round_test}-${mm} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${round_test}.ts")
     tslang_add_test(NAME test-compile-${round_test}-${mm} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${round_test}.ts")

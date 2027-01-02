@@ -462,10 +462,13 @@ class OwnershipRoutineLogic
                                        ch.getStringLengthPtr(loc, object));
     }
 
-    // releases or shares the fields `object` has past those of `seenType`, the record it is seen as
+    // releases or shares the fields `object` has past those of `seenType`, the record it is seen as. One held as `object`
+    // is seen as no record at all: every field is past it (#3094)
     void emitRestOfObject(mlir::Type seenType, mlir::Value object, int32_t what)
     {
-        auto withRest = getRecordWithRest(seenType);
+        auto withRest = isa<mlir_ts::AnyType, mlir_ts::OpaqueType>(seenType)
+                            ? LLVM::LLVMStructType::getLiteral(rewriter.getContext(), {TypeHelper(rewriter).getPtrType()})
+                            : getRecordWithRest(seenType);
         if (!withRest)
         {
             return;
