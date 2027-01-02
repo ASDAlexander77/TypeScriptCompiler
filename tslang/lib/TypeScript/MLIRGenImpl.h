@@ -40542,6 +40542,18 @@ class MLIRGenImpl
 
     bool castIsAssertion = false;
 
+    // is a list, or a union (of what may be undefined, too) with one or of tuples only: `e as string[]` of a `type Expr = number |
+    // string | Expr[]` reads the list it holds so (#3055)
+    bool holdsListToAssert(mlir::Type type)
+    {
+        type = mth.stripOptionalType(type);
+        auto isList = [](mlir::Type member) { return isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType>(member); };
+        auto unionType = dyn_cast<mlir_ts::UnionType>(type);
+        return isList(type)
+            || (unionType && (llvm::any_of(unionType.getTypes(), isList) || llvm::all_of(unionType.getTypes(), [](mlir::Type member) {
+                    return isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(member); })));
+    }
+
     // while an object or an array literal that is asserted (`{ ... } as T`) is generated, and those in it
     bool literalIsAsserted = false;
 

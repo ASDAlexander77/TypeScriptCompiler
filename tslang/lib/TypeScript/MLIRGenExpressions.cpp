@@ -593,12 +593,7 @@ namespace mlirgen
 
         // (asserted: an array of a union may be read as an array of members of it, castArrayElementwise)
         MLIRValueGuard<bool> assertionGuard(castIsAssertion);
-        castIsAssertion = isa<mlir_ts::ArrayType>(typeInfo)
-                          && (isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType>(exprValue.getType())
-                              || (isa<mlir_ts::UnionType>(exprValue.getType())
-                                  && llvm::all_of(mlir::cast<mlir_ts::UnionType>(exprValue.getType()).getTypes(), [](mlir::Type member) {
-                                         return isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType, mlir_ts::TupleType, mlir_ts::ConstTupleType>(member);
-                                     })));
+        castIsAssertion = isa<mlir_ts::ArrayType>(typeInfo) && holdsListToAssert(exprValue.getType());
         MLIRValueGuard<bool> valueGuard(valueIsAsserted, isa<mlir_ts::UnionType>(typeInfo));
         auto assertedUnion = dyn_cast<mlir_ts::UnionType>(mth.stripOptionalType(exprValue.getType()));
         MLIRValueGuard<bool> memberGuard(memberIsAsserted, assertedUnion && llvm::is_contained(assertedUnion.getTypes(), typeInfo));
@@ -745,12 +740,7 @@ namespace mlirgen
 
         // (asserted: an array of a union may be read as an array of members of it, castArrayElementwise)
         MLIRValueGuard<bool> assertionGuard(castIsAssertion);
-        castIsAssertion = isa<mlir_ts::ArrayType>(typeInfo)
-                          && (isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType>(exprValue.getType())
-                              || (isa<mlir_ts::UnionType>(exprValue.getType())
-                                  && llvm::all_of(mlir::cast<mlir_ts::UnionType>(exprValue.getType()).getTypes(), [](mlir::Type member) {
-                                         return isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType, mlir_ts::TupleType, mlir_ts::ConstTupleType>(member);
-                                     })));
+        castIsAssertion = isa<mlir_ts::ArrayType>(typeInfo) && holdsListToAssert(exprValue.getType());
         MLIRValueGuard<bool> valueGuard(valueIsAsserted, isa<mlir_ts::UnionType>(typeInfo));
         auto assertedUnion = dyn_cast<mlir_ts::UnionType>(mth.stripOptionalType(exprValue.getType()));
         MLIRValueGuard<bool> memberGuard(memberIsAsserted, assertedUnion && llvm::is_contained(assertedUnion.getTypes(), typeInfo));
@@ -778,6 +768,9 @@ namespace mlirgen
                                                                       builder.getI32IntegerAttr((int)index));
                 auto element = mlirGenElementAccess(location, value, indexValue, false, genContext);
                 EXIT_IF_FAILED_OR_NO_VALUE(element)
+                // (`e as [string, number[]]`: a list of some of the element's types, #3055)
+                MLIRValueGuard<bool> assertionGuard(castIsAssertion,
+                                                    isa<mlir_ts::ArrayType>(field.type) && holdsListToAssert(V(element).getType()));
                 CAST_A(fieldValue, location, field.type, V(element), genContext);
                 values.push_back(fieldValue);
             }

@@ -6439,6 +6439,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         auto asserted = castIsAssertion;
         MLIRValueGuard<bool> assertionGuard(castIsAssertion);
         castIsAssertion = false;
+        auto assertsElements = false;
 
         // ...and an array of any other elements given as `any[]` (`("a" | "b")[]` for a parameter
         // `ReadonlyArray<T>` inferred `any`): each element is boxed on its own
@@ -6477,7 +6478,14 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             }
 
             return llvm::all_of(members, [&](mlir::Type member) {
-                return llvm::is_contained(srcUnionType.getTypes(), member);
+                if (llvm::is_contained(srcUnionType.getTypes(), member))
+                {
+                    return true;
+                }
+
+                // (a list in it read as a list of some of its types, `rows as string[][]` of an `Expr[]`, #3055)
+                return isa<mlir_ts::ArrayType>(member) && !isa<mlir_ts::UnionType>(elementType)
+                    && llvm::any_of(srcUnionType.getTypes(), llvm::IsaPred<mlir_ts::ArrayType>);
             });
         };
 
@@ -6722,7 +6730,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         };
 
         if (srcElementType == elementType
-            || !((isNumericSource(srcElementType) && isNumericTarget(elementType)) || boxesElements() || narrowsElements()
+            || !((isNumericSource(srcElementType) && isNumericTarget(elementType)) || boxesElements() || (assertsElements = narrowsElements())
                  || adaptsFunctions() || boxesTuples() || makesInterfaces() || unboxesElements() || widensObjects() || joinsUnion()))
         {
             return std::nullopt;
@@ -6761,11 +6769,20 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
 
         auto incr = nf.createPrefixUnaryExpression(nf.createToken(SyntaxKind::PlusPlusToken), _i);
 
-        auto assign = nf.createExpressionStatement(
-            nf.createBinaryExpression(nf.createElementAccessExpression(_dst_array_ident, _i), nf.createToken(SyntaxKind::EqualsToken),
-                                      nf.createElementAccessExpression(_src_array_ident, _i)));
+        // (an array asserted to be one of some of its types: each element is asserted so, `.src_array[.i] as T`. Assigned, a null
+        // or a list among the types was refused, `e as number[]` of a `(number | null | J[])[]`, #3055)
+        GenContext elementGenContext(genContext);
+        Expression element = nf.createElementAccessExpression(_src_array_ident, _i);
+        if (assertsElements)
+        {
+            elementGenContext.typeAliasMap.insert_or_assign(".ELEMENT_T", elementType);
+            element = nf.createAsExpression(element, nf.createTypeReferenceNode(nf.createIdentifier(S(".ELEMENT_T")).as<Node>()));
+        }
 
-        if (mlir::failed(mlirGen(nf.createForStatement(undefined, cond, incr, assign), genContext)))
+        auto assign = nf.createExpressionStatement(
+            nf.createBinaryExpression(nf.createElementAccessExpression(_dst_array_ident, _i), nf.createToken(SyntaxKind::EqualsToken), element));
+
+        if (mlir::failed(mlirGen(nf.createForStatement(undefined, cond, incr, assign), elementGenContext)))
         {
             return mlir::failure();
         }
@@ -13596,11 +13613,20 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             auto tupleType = dyn_cast<mlir_ts::TupleType>(mth.convertConstTupleTypeToTupleType(member));
             auto noClass = tupleType && isa<mlir_ts::ClassType>(type)
                 && llvm::any_of(tupleType.getFields(), [](auto &field) { return !field.id; });
-            if (!isAsked(member) && !isFilled(member) && (noClass || !castCompiles(location, member, type, genContext)))
+            // (nor is a list one of a few plain types, `e as string | number` of a `type Expr = number | string | Expr[]`, nor a
+            // boolean, which a string can be made of, #3055)
+            auto isOtherBoolean = isAsserted && isa<mlir_ts::BooleanType>(member);
+            auto noPlain = targetUnion && (isa<mlir_ts::ArrayType>(member) || isOtherBoolean) && llvm::all_of(targetUnion.getTypes(), [&](mlir::Type target) {
+                target = mth.stripLiteralType(target);
+                return isa<mlir_ts::NumberType, mlir_ts::StringType, mlir_ts::BooleanType, mlir_ts::BigIntType, mlir_ts::NullType,
+                           mlir_ts::UndefinedType, mlir::IntegerType, mlir::FloatType>(target);
+            });
+            if (!isAsked(member) && !isFilled(member) && (noClass || noPlain || !castCompiles(location, member, type, genContext)))
             {
                 others.insert(member);
                 hasOtherObject |= isa<mlir_ts::ArrayType, mlir_ts::ClassType, mlir_ts::InterfaceType, mlir_ts::ObjectType,
                                       mlir_ts::TupleType, mlir_ts::ConstTupleType>(member)
+                    || isOtherBoolean
                     || (isAsserted && (isa<mlir_ts::NullType>(member) || mth.isAnyFunctionType(member)));
             }
         }
@@ -13724,6 +13750,31 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                         return memberValue;
                     }
 
+                    return cast(location, type, memberValue, genContext);
+                }, genContext);
+            }
+
+            // a list among other types said to be a list of some of its types (`e as string[]` of a `type Expr = number | string |
+            // Expr[]`, #3055): the list is made one element by element, as an `Expr[]` is; anything else it holds is none, a
+            // TypeError. The function made below took the one array for the other ("cast from array type ... is not supported")
+            if (castIsAssertion && isa<mlir_ts::ArrayType>(type) && llvm::any_of(unionType.getTypes(), llvm::IsaPred<mlir_ts::ArrayType>)
+                && isUnionToldApartByTag(location, unionType, true))
+            {
+                MLIRValueGuard<bool> otherGuard(castIsAssertion, false);
+                return mlirGenOfUnionMember(location, type, value, [&](mlir::Value memberValue) -> ValueOrLogicalResult {
+                    auto memberType = memberValue.getType();
+                    if (memberType == type)
+                    {
+                        return memberValue;
+                    }
+
+                    auto isList = isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType>(memberType);
+                    if (!isList && !(isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(memberType) && castCompiles(location, memberType, type, genContext)))
+                    {
+                        return mlirGenThrowTypeError(location, type, "Can't cast from union type", genContext);
+                    }
+
+                    MLIRValueGuard<bool> listGuard(castIsAssertion, isList);
                     return cast(location, type, memberValue, genContext);
                 }, genContext);
             }
