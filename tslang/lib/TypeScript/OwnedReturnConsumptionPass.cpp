@@ -121,6 +121,33 @@ class OwnedReturnConsumptionPass
             }
         }
 
+        // the class methods that are run, by the name after the last dot, with the class each takes first
+        llvm::StringMap<llvm::SmallVector<mlir::Type>> implementations;
+        auto memberOf = [](mlir_ts::FuncOp funcOp) -> std::pair<mlir::StringRef, mlir::Type> {
+            auto name = funcOp.getName();
+            auto inputs = funcOp.getFunctionType().getInputs();
+            auto dot = name.rfind('.');
+            if (dot == mlir::StringRef::npos || dot + 1 >= name.size() || inputs.empty() ||
+                !mlir::isa<mlir_ts::ClassType, mlir_ts::ClassStorageType>(inputs.front()))
+            {
+                return {};
+            }
+
+            return {name.substr(dot + 1), inputs.front()};
+        };
+        module.walk([&](mlir_ts::FuncOp funcOp) {
+            if (auto [member, classType] = memberOf(funcOp); classType && !funcOp->hasAttr(ABSTRACT_MEMBER_ATTR_NAME))
+            {
+                implementations[member].push_back(classType);
+            }
+        });
+        auto isOverridden = [&](mlir_ts::FuncOp funcOp) {
+            auto [member, classType] = memberOf(funcOp);
+            auto found = classType ? implementations.find(member) : implementations.end();
+            return found != implementations.end() &&
+                   llvm::any_of(found->second, [&, receiver = classType](mlir::Type candidate) { return onReceiverChain(candidate, receiver); });
+        };
+
         module.walk([&](mlir_ts::FuncOp funcOp) {
             // a method of an interface's null vtable throws, and returns nothing to anyone
             // (mlirGenNullInterfaceVTable)
@@ -131,8 +158,13 @@ class OwnedReturnConsumptionPass
 
             // An abstract member's is never run: what a call finds in the slot is an override. Counted as one that
             // hands back what it does not own, one abstract getter of a string kept the result of every call through a
-            // function value, and of every override's (#2402). -mm=own decides by a member's own facts.
-            if (compileOptions.isRefCounted() && funcOp->hasAttr(ABSTRACT_MEMBER_ATTR_NAME))
+            // function value, and of every override's (#2402). Under -mm=own one no class of this module overrides is
+            // left unclassified: what another module puts in the slot is not known here. So is one that lends its result,
+            // as an abstract field does.
+            if (funcOp->hasAttr(ABSTRACT_MEMBER_ATTR_NAME) &&
+                (compileOptions.isRefCounted() ||
+                 (compileOptions.memoryModel == MemoryModelOwn && !funcOp->hasAttr(OWN_DECLARED_LENDS_ATTR_NAME) &&
+                  isOverridden(funcOp))))
             {
                 return;
             }

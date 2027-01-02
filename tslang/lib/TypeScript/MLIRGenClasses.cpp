@@ -7127,12 +7127,20 @@ genContext);
                 // slot as a method does; it reads the field at each call, so a field assigned later is seen.
                 // An optional field (`fn?: () => int`) fills only an optional one (`fn?: () => int`), and its cell
                 // carries the offset of the field's flag: the cell is shared, the flag is the instance's.
-                auto optionalField = found && isa<mlir_ts::OptionalType>(foundField.type);
-                if (found && isa<mlir_ts::FunctionType>(fieldType) && fieldType != foundField.type
-                    && (!optionalField || isConditional) && mth.isAnyFunctionType(foundField.type))
+                // A getter that gives a function (`get make() { return () => this.t; }`) is called by the thunk so too (#3126)
+                mlir::Type heldFunction = found ? foundField.type : mlir::Type();
+                if (auto *functionGetter = !found && accessorName && isa<mlir_ts::FunctionType>(fieldType)
+                        ? findAccessor(newClassPtr, accessorName.getValue()) : nullptr; functionGetter && functionGetter->get)
+                {
+                    heldFunction = functionGetter->get.funcType.getResult(0);
+                }
+
+                auto optionalField = heldFunction && isa<mlir_ts::OptionalType>(heldFunction);
+                if (heldFunction && isa<mlir_ts::FunctionType>(fieldType) && fieldType != heldFunction
+                    && (!optionalField || isConditional) && mth.isAnyFunctionType(heldFunction))
                 {
                     auto fieldName = dyn_cast<mlir::StringAttr>(id);
-                    auto match = mth.TestFunctionTypesMatchWithObjectMethods(location, foundField.type, fieldType);
+                    auto match = mth.TestFunctionTypesMatchWithObjectMethods(location, heldFunction, fieldType);
                     // (one whose results are among the interface's, or that takes fewer parameters: the thunk's call converts,
                     // `run = () => 2` for `run: () => number`, #2705)
                     auto argumentCount = ~0u;
@@ -7147,7 +7155,7 @@ genContext);
                             withOpaque.append(inputs.begin() + (hasThis ? 1 : 0), inputs.end());
                             return getFunctionType(withOpaque, funcType.getResults(), funcType.isVarArg());
                         };
-                        auto heldType = withThis(foundField.type);
+                        auto heldType = withThis(heldFunction);
                         if (!heldType.isVarArg() && mth.isArityAdaptableObjectMethod(location, heldType, withThis(fieldType)))
                         {
                             argumentCount = heldType.getNumInputs() - 1;
@@ -7160,7 +7168,7 @@ genContext);
                         emitError(location) << TSLANG_CODE(20432) << "field type not matching for " << id << ":" << to_print(fieldType)
                                             << " for interface '" << newInterfacePtr->fullName << "' in class '"
                                             << newClassPtr->fullName << "'. Found field: " << id << ":"
-                                            << to_print(foundField.type);
+                                            << to_print(heldFunction);
                         return {emptyFieldInfo, mlir::failure()};
                     }
 
@@ -7188,7 +7196,7 @@ genContext);
                             optionalFieldsForCells.push_back(id);
                         }
 
-                        if (mth.isInterfaceFieldFunctionPlace(mth.stripOptionalType(foundField.type), funcType))
+                        if (found && mth.isInterfaceFieldFunctionPlace(mth.stripOptionalType(heldFunction), funcType))
                         {
                             writableFieldsForCells.push_back(id);
                         }

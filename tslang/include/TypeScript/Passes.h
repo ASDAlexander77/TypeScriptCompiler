@@ -75,6 +75,8 @@ std::unique_ptr<mlir::Pass> createOwnershipSignaturePass(bool executable = false
 std::unique_ptr<mlir::Pass> createOwnedReturnConsumptionPass(CompileOptions&);
 std::unique_ptr<mlir::Pass> createLostTupleWritePass();
 
+std::unique_ptr<mlir::Pass> createInterfaceTupleReadsPass();
+
 /// The limits stack promotion works within, and whether it reports its decisions. See
 /// docs/superpowers/specs/2026-10-18-stack-promotion-design.md section 5.4.
 struct StackPromotionLimits

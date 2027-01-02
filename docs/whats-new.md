@@ -1,5 +1,9 @@
 # What's new
 
+- `-mm=own`: what an abstract method or getter returns is freed by its caller. Nothing freed it, so memory grew with every call. A function value returning
+  an array or an object can be called in a program with an abstract class: that was refused (#3118).
+- `-mm=own`: an object held as `object` is freed with what its fields hold, also when the function that made it is not known (#3094).
+- `-mm=own`: an `object | null` read as an interface is an error, as an `object` is (20910): it compiled and crashed (#3119).
 - An object literal's method in a field of a function type, `const c: { n: number; inc: () => void } = { n: 0, inc() { this.n++; } }`, works on the object itself
   under gc and rc: it worked on a copy made before, and `c.n` stayed 0 (#3112). The method may take fewer parameters than the field's function, and return a
   value where the field's returns none.
@@ -11,6 +15,11 @@
   did not compile, and the error had no place in the program (#3113).
 - `const y = o as Required<T>; y.d = 9`, and `(list[0] as { d: number }).d = 9`, writes to `o`: an object with an optional field was copied, and the write was
   lost without a message (#3121). Where the object itself is used, given for a `Required<T>`, it is still copied, with a warning.
+- A property of an interface that a getter fills is used as a field is: `x.pair[1]`, `const [a, b] = x.pair`, `x.items.push(v)`, `x.items.length = 0` crashed the
+  program (#3120), and the getter was called at each step of a loop over it and twice for `x.items[0] = v` (#3125). A getter that gives a function fills an
+  interface's `make: () => string` (#3126).
+- `s as Q` of an interface `S` whose `tag?` is `tag` in `Q` crashed where `tag` was read (#3122); `s as Required<S>` and `s as { name: string }` wrote to a copy
+  (#3123). Both are the object `s` holds. `-mm=own` refuses the first, and copies an object with an optional member with a warning.
 - A union two of whose members have the same fields (`{ t: "op"; v: string } | { t: "id"; v: string } | ...`) is walked by `for...in`, `Object.keys` and
   `JSON.stringify`: it did not compile (#3110).
 - `yield { t: "a", v: m[1] }` in a generator of a union, a field's value one that may be missing, compiles (#3111).
