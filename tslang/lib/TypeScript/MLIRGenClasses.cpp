@@ -1350,6 +1350,18 @@ namespace mlirgen
             return {mlir::success(), newClassPtr->classType.getName().getValue()};
         }
 
+        // (one made in its module already, made again in the module an expression is evaluated in for its type, which is erased: it
+        // is its own module's still. Noted as the other's, it was made there a second time: "redefinition of symbol named
+        // 'Map<!ts.string,si32>..instanceOf'" of `[j].map((x) => (x as { [k: string]: J })["a"]).join()`, #3056)
+        auto *madeInModule = isGenericClass && theModule == tempModule && newClassPtr->processing >= ProcessingStages::Processed
+            ? newClassPtr->processingModule : nullptr;
+        auto keepModule = llvm::make_scope_exit([&]() {
+            if (madeInModule)
+            {
+                newClassPtr->processingModule = madeInModule;
+            }
+        });
+
         if (!genContext.allowPartialResolve)
         {
             newClassPtr->processingModule = theModule.getOperation();
