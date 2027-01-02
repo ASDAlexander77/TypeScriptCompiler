@@ -58,6 +58,7 @@ namespace mlirgen
         }
         else if (auto unionType = dyn_cast_or_null<mlir_ts::UnionType>(existType);
                  unionType && existType != currentType && !isa<mlir_ts::UnionType>(currentType)
+                 && !inferringCallbackParameters && !inferredFromCallback.contains(name)
                  && llvm::any_of(unionType.getTypes(), [&](mlir::Type member) {
                         return member == currentType || mth.functionTypeOfBoth(member, currentType) == member;
                     }))

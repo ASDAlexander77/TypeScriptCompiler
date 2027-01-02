@@ -1716,8 +1716,11 @@ class MLIRGenImpl
 
     // (`inBlock`: of a block, whose `let` and `const` are not hoisted as a function body's are (declareFunctionVars): every
     // function a function before it names has to be declared so, with what its declaration's type says of it, #2687)
-    static void forwardArrowsAsFunctions(NodeArray<Statement> &statements, bool thisIsObject, bool inBlock = false)
+    // (`typedOnly`: only arrows that say their result and every parameter's type and read no `this`)
+    static void forwardArrowsAsFunctions(NodeArray<Statement> &statements, bool thisIsObject, bool inBlock = false, bool typedOnly = false)
     {
+        // the candidates `typedOnly` leaves out, by their statement's place
+        std::set<size_t> untyped;
         // the arrows that could be declared so, by their statement's place; and the names of all `const` arrows
         std::map<size_t, std::pair<std::string, FunctionLikeDeclarationBase>> candidates;
         llvm::StringSet<> arrowNames;
@@ -1790,6 +1793,8 @@ class MLIRGenImpl
                 continue;
             }
 
+            auto isUntyped = !arrow->type || llvm::any_of(arrow->parameters, [](auto parameter) { return !parameter->type; });
+
             // (`this` and `super` of the function around it: a local function's are those too, but where it is called in a
             // function with a `this` of its own, an object's method, that one would be taken for it)
             auto lexical = false;
@@ -1824,8 +1829,14 @@ class MLIRGenImpl
                 lexical |= MLIRHelper::getName(node.template as<Identifier>()) == "arguments";
             });
             argumentsReads.visit(arrow->body);
-            if (!lexical)
+            isUntyped |= readsThis;
+            if (!lexical && !(typedOnly && isUntyped))
             {
+                if (isUntyped)
+                {
+                    untyped.insert(index);
+                }
+
                 candidates[index] = {MLIRHelper::getName(declaration->name.as<Identifier>()), arrow};
             }
         }
@@ -1841,7 +1852,25 @@ class MLIRGenImpl
                 found |= MLIRHelper::getName(identifier.template as<Identifier>()) == name;
             });
             names.visit(node);
-            return found;
+            if (!found)
+            {
+                return false;
+            }
+
+            // (not where it is a member's name: `s.test()` before a `const test = ...`)
+            auto count = 0;
+            FilterVisitorAST<Node> allNames(SyntaxKind::Identifier, [&](auto identifier) {
+                count += MLIRHelper::getName(identifier.template as<Identifier>()) == name ? 1 : 0;
+            });
+            auto uncount = [&](Node memberName) {
+                count -= memberName == SyntaxKind::Identifier && MLIRHelper::getName(memberName.as<Identifier>()) == name ? 1 : 0;
+            };
+            FilterVisitorAST<PropertyAccessExpression> accesses(SyntaxKind::PropertyAccessExpression, [&](auto access) { uncount(access->name); });
+            FilterVisitorAST<PropertyAssignment> assignments(SyntaxKind::PropertyAssignment, [&](auto assignment) { uncount(assignment->name); });
+            allNames.visit(node);
+            accesses.visit(node);
+            assignments.visit(node);
+            return count > 0;
         };
 
         // one read before its place; then, until none is added, one whose arrow reads one declared so after it (the
@@ -1915,11 +1944,53 @@ class MLIRGenImpl
                     auto other = llvm::find_if(candidates, [&](auto &entry) { return entry.second.first == name; });
                     if (other == candidates.end())
                     {
+                        if (!untyped.empty())
+                        {
+                            forwardArrowsAsFunctions(statements, thisIsObject, inBlock, true);
+                        }
+
                         return;
                     }
 
                     added |= declared.insert(other->first).second;
                 }
+            }
+        }
+
+        // One that says no types is made where it is first read, for its result: what it captures must be declared by then.
+        // `const f = () => g(); const k = 5; const g = () => k;` stay arrows, made in the order of what they read
+        if (llvm::any_of(declared, [&](auto index) { return untyped.count(index) > 0; }))
+        {
+            auto readsLater = false;
+            for (size_t later = *declared.begin() + 1; later < statements.size() && !readsLater; later++)
+            {
+                if (statements[later] != SyntaxKind::VariableStatement || declared.count(later))
+                {
+                    continue;
+                }
+
+                for (auto declaration : statements[later].as<VariableStatement>()->declarationList->declarations)
+                {
+                    // (the arrow, not its body: that may be the name itself, `() => k`)
+                    auto readByOne = [&](Node identifier) {
+                        auto name = MLIRHelper::getName(identifier.as<Identifier>());
+                        readsLater |= llvm::any_of(declared, [&](auto index) { return reads(candidates[index].second, name); });
+                    };
+                    if (declaration->name == SyntaxKind::Identifier)
+                    {
+                        readByOne(declaration->name);
+                        continue;
+                    }
+
+                    FilterVisitorAST<Node> names(SyntaxKind::Identifier, readByOne);
+                    names.visit(declaration->name);
+                }
+            }
+
+            if (readsLater)
+            {
+                forwardArrowsAsFunctions(statements, thisIsObject, inBlock, true);
+                return;
             }
         }
 
@@ -26657,6 +26728,8 @@ class MLIRGenImpl
     bool printsPresentFunction = false;
     // casting a union with an `object` in it to `any`, where it holds another of its members
     bool boxesBesidesObject = false;
+    // reading the type of a type predicate, `this is (Networked & this)`
+    bool inTypePredicate = false;
     // the method the slot's function being made calls (mlirGenClassVirtualTableDefinition), by its symbol
     std::string directSlotCallee;
     void makeFunctionNameText();

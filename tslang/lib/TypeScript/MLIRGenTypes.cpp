@@ -2476,6 +2476,7 @@ namespace mlirgen
 
     mlir::Type MLIRGenImpl::getTypePredicateType(TypePredicateNode typePredicateNode, const GenContext &genContext)
     {
+        MLIRValueGuard<bool> predicateGuard(inTypePredicate, true);
         auto type = getType(typePredicateNode->type, genContext);
         if (!type)
         {
@@ -5598,6 +5599,12 @@ namespace mlirgen
                 auto classInfo = classType ? getClassInfoByFullName(classType.getName().getValue()) : ClassInfo::TypePtr();
                 if (classType && (!classInfo || std::max(classInfo->processing, classInfo->processingAtEvaluation) < ProcessingStages::ProcessedBody))
                 {
+                    // (a predicate only says what a test tells)
+                    if (inTypePredicate)
+                    {
+                        return getIntersectionType(types);
+                    }
+
                     emitError(location) << TSLANG_CODE(20908) << "'" << to_print(type) << "' is still being declared: "
                                         << "it can't be joined with an interface by '&' here";
                     return mlir::Type();

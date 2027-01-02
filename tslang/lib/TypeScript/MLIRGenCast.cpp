@@ -15635,7 +15635,9 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             : InterfaceInfo::TypePtr();
         // ...and a union's is one of its interfaces: the function asks which one. A type that has none is accepted too, for
         // generic code: `typeof value == "interface"` of a `number | { a: number }` is made, and never true
-        if ((!interfaceInfo && isa<mlir_ts::InterfaceType, mlir_ts::AnyType, mlir_ts::UnknownType, mlir_ts::OpaqueType>(interfaceType)) ||
+        // (so is the `any` of a key known at run time only, `f(value[key])` of a generic f: an `any` holds no interface)
+        auto isAnyOfGeneric = isa<mlir_ts::AnyType>(interfaceType) && !genContext.typeParamsWithArgs.empty();
+        if ((!interfaceInfo && !isAnyOfGeneric && isa<mlir_ts::InterfaceType, mlir_ts::AnyType, mlir_ts::UnknownType, mlir_ts::OpaqueType>(interfaceType)) ||
             !resultType)
         {
             emitError(location) << TSLANG_CODE(20870) << "'__read_held_object' takes an interface value, not one of type '" << to_print(held.getType()) << "'";

@@ -35,7 +35,23 @@ class Registry<T> {
     items: T[] = [];
     has(x: T) { return some(this.items, (i) => i === x); }
 }
+// ...that read a const declared later, and a name that is a member's before it
+function laterConst(s: string) {
+    const f = () => g();
+    const k = 5;
+    const g = () => k;
+    const o = { twice: 1 };
+    const r = o.twice;
+    const twice = (x: number) => x * 2;
+    return f() + r + twice(s.length);
+}
+function inLoop() {
+    let n = 0;
+    for (let i = 0; i < 2; i++) { const g = () => h(i); const h = (x = 1) => x + w; const w = 10; n += g(); }
+    return n;
+}
 function main() {
+    assert(laterConst("ab") == 10 && inLoop() == 21, "a const declared later");
     assert(new Calc().run("1+2*(3+k)") == 11, "a parser of arrows");
     assert(new Sized<number>().add(1) == 2 && new Sized<string>().add("a") == 2, "generic");
     assert(parity(10) && !parity(7), "no result types");

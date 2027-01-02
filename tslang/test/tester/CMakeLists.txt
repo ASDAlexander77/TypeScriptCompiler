@@ -8129,7 +8129,7 @@ foreach(any_call_own_case "call_any|3:5" "call_untyped_parameter|3:16")
 endforeach()
 # `x[k]` and `k in x` of a value of type `any` are looked up at run time (user ruling 11-19), but not under
 # -mm=own yet, as calls of `any` are not
-foreach(any_key_own_case "any_key|2:12|element access of a value of type 'any' \\('x\\[k\\]'\\)" "in_any|2:12|'k in x' of a value of type 'any'")
+foreach(any_key_own_case "any_key|2:12|element access of a value of type 'any' \\('x\\[k\\]'\\)" "in_any|2:12|'k in x' of a value of type 'any' or 'object'")
     string(REPLACE "|" ";" any_key_own_parts "${any_key_own_case}")
     list(GET any_key_own_parts 0 any_key_own_name)
     list(GET any_key_own_parts 1 any_key_own_position)
