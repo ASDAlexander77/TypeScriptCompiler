@@ -1084,7 +1084,11 @@ namespace mlirgen
         // (those that name each other are the block's functions: no order of them would do, #2687)
         forwardArrowsAsFunctions(statements, symbolTable.count(THIS_NAME) && symbolTable.lookup(THIS_NAME).first, true);
         noteLocalFunctions(statements);
+        moveClosuresBehindWhatTheyRead(statements);
+    }
 
+    void MLIRGenImpl::moveClosuresBehindWhatTheyRead(NodeArray<Statement> &statements)
+    {
         auto names = [](Node node, const std::string &name) {
             auto found = false;
             ts::visitPreorder(node, [&](Node inner) {

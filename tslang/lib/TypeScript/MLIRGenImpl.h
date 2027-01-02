@@ -1990,6 +1990,12 @@ class MLIRGenImpl
             if (readsLater)
             {
                 forwardArrowsAsFunctions(statements, thisIsObject, inBlock, true);
+                // (a block's are moved by its caller; `a` of a chain `a`, `b`, `const k`, `c` is made last, #3096)
+                if (!inBlock)
+                {
+                    moveClosuresBehindWhatTheyRead(statements);
+                }
+
                 return;
             }
         }
@@ -6992,6 +6998,8 @@ class MLIRGenImpl
     static bool closureNames(Node node, const std::string &name);
 
     void moveClosuresAfterWhatTheyRead(NodeArray<Statement> &statements);
+
+    static void moveClosuresBehindWhatTheyRead(NodeArray<Statement> &statements);
 
     bool loopVariablesBorrow(ForStatement forStatementAST, const GenContext &genContext);
 

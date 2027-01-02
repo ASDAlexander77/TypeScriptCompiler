@@ -3,6 +3,7 @@
 - An override may take a wider parameter than its base's method, `half(x = 4)` or `show(x: string | number)` for `half(x: number)` and `show(x: string)`: called
   through the base it read garbage or crashed. One that can't be converted is an error (#3095).
 - `-mm=own`: an array of texts given for a `(string | number)[]` parameter is freed with its texts (#3097).
+- A chain of `const` arrows, `a` calls `b` and `b` calls `c`, where `c` reads a `const` declared between them, compiles (#3096).
 - `-mm=own`: an object in a field stays there when a method gives it through an interface or a base class as `T | null`, or through an override with another number
   of parameters. It was freed after the first call (#3093). `"k" in x` of an `object` is refused under `-mm=own`, where it was always true (#3085).
 - An override with a narrower result than its base's method, `text() { return "q"; }` for `text(): string | undefined`, is converted where it is called through
