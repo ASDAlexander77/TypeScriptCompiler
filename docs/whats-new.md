@@ -1,5 +1,7 @@
 # What's new
 
+- A value of type `object` is read by `as`: an object type, a class, an interface, an array, a function, and out of an `object | null`. It gave garbage or
+  crashed, or was refused, under gc and rc (#3105).
 - An override may take a wider parameter than its base's method, `half(x = 4)` or `show(x: string | number)` for `half(x: number)` and `show(x: string)`: called
   through the base it read garbage or crashed. One that can't be converted is an error (#3095).
 - `-mm=own`: an array of texts given for a `(string | number)[]` parameter is freed with its texts (#3097).

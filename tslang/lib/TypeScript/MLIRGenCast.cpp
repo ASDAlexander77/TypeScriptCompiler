@@ -3197,6 +3197,20 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
 
         auto valueType = value.getType();
 
+        // `o as { a: string }` of an `o: object`: read out of the box it is, as out of an `any`. The box was taken for the
+        // object itself (#3105)
+        if (auto orNull = isBoxedObjectOrNull(valueType); (isBoxedObject(valueType) || orNull) && !isBoxedObject(type)
+            && isa<mlir_ts::ObjectType, mlir_ts::TupleType, mlir_ts::ClassType, mlir_ts::InterfaceType, mlir_ts::ArrayType, mlir_ts::UnionType,
+                   mlir_ts::HybridFunctionType>(type)
+            && !(isa<mlir_ts::UnionType>(type) && llvm::any_of(mlir::cast<mlir_ts::UnionType>(type).getTypes(), isUntypedObject)))
+        {
+            // (a null of an `object | null` is the null pointer: a box of null)
+            auto boxed = orNull ? cast(location, getAnyType(), value, genContext, disableStrictNullCheck)
+                                : ValueOrLogicalResult(V(builder.create<mlir_ts::CastOp>(location, getAnyType(), value)));
+            EXIT_IF_FAILED_OR_NO_VALUE(boxed)
+            return cast(location, type, V(boxed), genContext, disableStrictNullCheck);
+        }
+
         // `s[i]` past the end given to an `any` or a `string | undefined` is undefined there (#2699)
         if (mayBeMissingCharacter(value))
         {
