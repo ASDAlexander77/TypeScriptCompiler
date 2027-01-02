@@ -36196,6 +36196,14 @@ class MLIRGenImpl
     ValueOrLogicalResult castLengthToInterface(mlir::Location location, mlir::Value value, mlir::Type baseValueType,
         mlir_ts::InterfaceType interfaceType, const GenContext &genContext);
     mlir::Type elementTypeOfIterated(mlir::Type type);
+    mlir::Type sentToIterator(mlir::Type nextType);
+
+    mlir::Type sentToIterator(mlir_ts::InterfaceType interfaceType);
+
+    bool sendsTheSame(mlir::Location location, mlir::Value generator, mlir_ts::InterfaceType interfaceType, const GenContext &genContext);
+
+    bool givesAnotherElement(mlir::Location location, mlir::Value generator, mlir_ts::InterfaceType interfaceType, const GenContext &genContext);
+
     bool returnTakesAny(mlir::Location location, mlir::Value iterator, const GenContext &genContext);
     std::optional<ValueOrLogicalResult> castInterfaceByView(mlir::Location location, mlir::Value value,
         const InterfaceInfo::TypePtr &srcInterfaceInfo, mlir_ts::InterfaceType srcInterfaceType,

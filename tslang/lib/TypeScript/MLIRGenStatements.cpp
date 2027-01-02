@@ -2369,6 +2369,14 @@ namespace mlirgen
         {
             // (of a TReturn other than T: computed, and dropped, as what runs the generator to its end does)
             auto isOfOtherType = !!(returnStatementAST->internalFlags & InternalFlags::GeneratorReturnOfOtherType);
+            // (`return print("end")`, a call that gives nothing: made, and undefined given, #3102)
+            if (!isOfOtherType && returnStatementAST->expression
+                && stripParentheses(returnStatementAST->expression) == SyntaxKind::CallExpression)
+            {
+                auto givesValue = false;
+                isOfOtherType = evaluate(returnStatementAST->expression, [&](mlir::Value) { givesValue = true; }, genContext) && !givesValue;
+            }
+
             if (isOfOtherType)
             {
                 GenContext droppedGenContext(genContext);
