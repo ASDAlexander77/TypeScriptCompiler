@@ -7372,7 +7372,41 @@ genContext);
                         return isGivenAsInterface(givenInfo, member);
                     });
                 };
+                // (`get() { return { x: 1.5 }; }` for `get(): Point`, `object`, `unknown` or `any`, #3091)
+                auto isObjectGivenAs = [&](mlir::Type given, mlir::Type wanted) {
+                    given = mth.stripLiteralType(given);
+                    if (isa<mlir_ts::AnyType, mlir_ts::UnknownType>(wanted))
+                    {
+                        return true;
+                    }
+
+                    auto fieldsOf = [&](mlir::Type type) {
+                        auto objectType = dyn_cast<mlir_ts::ObjectType>(type);
+                        return objectType ? objectType.getStorageType() : type;
+                    };
+                    auto isObject = isa<mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::ObjectType>(given);
+                    if (isa<mlir_ts::UnionType, mlir_ts::OptionalType>(given))
+                    {
+                        return false;
+                    }
+
+                    wanted = mth.stripOptionalType(wanted);
+                    auto unionType = dyn_cast<mlir_ts::UnionType>(wanted);
+                    return llvm::any_of(unionType ? unionType.getTypes() : llvm::ArrayRef<mlir::Type>(wanted), [&](mlir::Type member) {
+                        if (isUntypedObject(member))
+                        {
+                            return isObject || isa<mlir_ts::ClassType, mlir_ts::InterfaceType, mlir_ts::ArrayType, mlir_ts::ConstArrayType>(given);
+                        }
+
+                        llvm::StringMap<std::pair<ts::TypeParameterDOM::TypePtr, mlir::Type>> typeParamsWithArgs;
+                        return isObject
+                            && (isa<mlir_ts::InterfaceType>(member) || isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(fieldsOf(member)))
+                            && isTrue(mth.extendsType(location, fieldsOf(given), isa<mlir_ts::InterfaceType>(member) ? member : fieldsOf(member),
+                                                      typeParamsWithArgs));
+                    });
+                };
                 auto resultsAdapt = !interfaceResult || isa<mlir_ts::VoidType>(interfaceResult)
+                    || (methodResult && isObjectGivenAs(methodResult, interfaceResult))
                     || (methodResult && mth.stripLiteralType(methodResult) == mth.stripLiteralType(interfaceResult))
                     // `setup() { }` or `setup() { return () => ...; }` for `setup(): void | (() => void)`: undefined, or the
                     // function as one of the two, and `get() { return "x"; }` for `get(): string | undefined` (#2346)
@@ -7399,7 +7433,7 @@ genContext);
                     auto givesInterface = [&]() {
                         auto wanted = interfaceResult ? mth.stripOptionalType(interfaceResult) : mlir::Type();
                         auto unionType = dyn_cast_or_null<mlir_ts::UnionType>(wanted);
-                        return isa_and_nonnull<mlir_ts::ClassType>(methodResult)
+                        return isa_and_nonnull<mlir_ts::ClassType, mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::ObjectType>(methodResult)
                             && llvm::any_of(unionType ? unionType.getTypes() : llvm::ArrayRef<mlir::Type>(wanted),
                                             llvm::IsaPred<mlir_ts::InterfaceType>);
                     };
@@ -8064,6 +8098,16 @@ genContext);
         llvm::SmallVector<VirtualMethodOrInterfaceVTableInfo, 1> virtualTable;
         newClassPtr->getVirtualTable(virtualTable);
 
+        // the slots of a base's methods whose overrides give another result
+        struct ConvertedSlot
+        {
+            std::string methodName;
+            std::string thunkName;
+            mlir_ts::FunctionType type;
+            mlir_ts::FunctionType methodType;
+        };
+        llvm::SmallVector<ConvertedSlot, 1> convertedSlots;
+
         // TODO: this is pure hack, add ability to clean up created globals while "dummyRun = true"
         // look into examnple with class declaraion in generic function
         auto fullClassVTableFieldName = concat(newClassPtr->fullName, VTABLE_NAME);
@@ -8266,6 +8310,14 @@ genContext);
 
                             methodOrFieldNameRef = V(castResult);
                         }
+                        else if (!vtRecord.isStaticField && vtRecord.adaptTo && !vtRecord.convertedName.empty())
+                        {
+                            // an override with another result than the slot's: made below, when the class has its table
+                            auto thunkName = (newClassPtr->fullName + "." + vtRecord.methodInfo.name + ".slot" + std::to_string(fieldIndex)).str();
+                            convertedSlots.push_back({vtRecord.convertedName, thunkName, vtRecord.methodInfo.funcType, vtRecord.adaptTo});
+                            methodOrFieldNameRef = builder.create<mlir_ts::SymbolRefOp>(
+                                location, slotType, mlir::FlatSymbolRefAttr::get(builder.getContext(), thunkName));
+                        }
                         else if (!vtRecord.isStaticField && vtRecord.adaptTo)
                         {
                             // an override of another arity than the slot: a thunk of the slot's type
@@ -8292,6 +8344,17 @@ genContext);
                 return TypeValueInitType{virtTuple, vtableValue, TypeProvided::Yes};
             },
             genContext);
+
+        for (auto &slot : convertedSlots)
+        {
+            if (vtableRegisteredType && !lookupModuleSymbol<mlir_ts::FuncOp>(slot.thunkName)
+                && mlir::failed(generateSynthMethodToCallField(location, newClassPtr->classType, slot.methodName, slot.thunkName, slot.type, genContext,
+                                                               slot.methodType.isVarArg() ? ~0u : slot.methodType.getNumInputs() - 1,
+                                                               slot.methodType)))
+            {
+                return mlir::failure();
+            }
+        }
 
         return (vtableRegisteredType) ? mlir::success() : mlir::failure();
     }

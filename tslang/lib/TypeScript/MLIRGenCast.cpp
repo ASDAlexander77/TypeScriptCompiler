@@ -3845,7 +3845,21 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         {
             auto objectMember = llvm::find_if(unionType.getTypes(), [&](mlir::Type member) { return isBoxedObject(member); });
             mlir::Type baseType;
-            if (objectMember != unionType.getTypes().end() && mth.isUnionTypeNeedsTag(location, unionType, baseType))
+            auto needsTag = mth.isUnionTypeNeedsTag(location, unionType, baseType);
+            // (and `object | null`, which has no tag: the box, or a null pointer)
+            if (objectMember != unionType.getTypes().end() && !needsTag && baseType == *objectMember)
+            {
+                CAST_A(isSet, location, getBooleanType(), value, genContext);
+                return conditionalValue(location, isSet,
+                    [&]() -> ValueOrLogicalResult {
+                        return cast(location, type, builder.create<mlir_ts::GetValueFromUnionOp>(location, baseType, value), genContext);
+                    },
+                    [&](mlir::Type) -> ValueOrLogicalResult {
+                        return cast(location, type, builder.create<mlir_ts::NullOp>(location, getNullType()), genContext);
+                    });
+            }
+
+            if (objectMember != unionType.getTypes().end() && needsTag)
             {
                 auto objectType = *objectMember;
                 auto tag = builder.create<mlir_ts::GetTypeInfoFromUnionOp>(location, getStringType(), value);

@@ -1,5 +1,7 @@
 # What's new
 
+- An override with a narrower result than its base's method, `text() { return "q"; }` for `text(): string | undefined`, is converted where it is called through
+  the base. It gave garbage or crashed (#3090). A class's method may give an object literal for an interface's object type, `object`, `unknown` or `any` (#3091).
 - A class whose grandparent implements an interface compiles (#3068), and so does one whose method gives a class where the interface gives an interface or a base
   class, `clone(): Point` for `clone(): Cloneable` (#3063).
 - `const` arrows that call ones declared after them may leave out their result types and read `this`, as a parser of `expr`, `term` and `atom` does (#3069). An arrow
