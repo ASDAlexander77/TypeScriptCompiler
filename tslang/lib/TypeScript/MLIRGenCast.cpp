@@ -6376,6 +6376,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                                      mlir::ArrayRef<mlir::Type> destInputs, mlir::TypeRange destResults,
                                      mlir::Type restArray, bool &dropResult, size_t &fixedCount);
     static mlir::Type restArrayOf(mlir_ts::FunctionType funcType);
+    static bool isDictionaryClass(mlir::Type type);
 
     std::optional<ValueOrLogicalResult> MLIRGenImpl::castArrayElementwise(mlir::Location location, mlir_ts::ArrayType arrayType, mlir::Value value, mlir_ts::ArrayType srcArrayType, const GenContext &genContext)
     {
@@ -11509,7 +11510,10 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
         // (asked by its fields, not as a class that implements the interface: its index signature is no field of it)
         if (dictionaryClassType)
         {
-            auto isDictionary = [&](ClassInfo::TypePtr classInfo) { return classInfo->classType == dictionaryClassType; };
+            // (nor one of other values, a `Record<string, string>`, #3058)
+            auto isDictionary = [&](ClassInfo::TypePtr classInfo) {
+                return classInfo->classType == dictionaryClassType || isDictionaryClass(classInfo->classType);
+            };
             implementers.erase(std::remove_if(implementers.begin(), implementers.end(), isDictionary), implementers.end());
             others.erase(std::remove_if(others.begin(), others.end(), isDictionary), others.end());
         }
@@ -11545,10 +11549,18 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             throwNotImplemented(ss, other->fullName);
         }
 
-        if (dictionaryClassType)
+        // (one of other values is read by its keys as an `any` is, #3058)
+        for (auto ofAny : {true, false})
         {
+            if (!dictionaryClassType)
+            {
+                break;
+            }
+
             // (`b`, the box: a narrowed by it was read as the dictionary on past the block, in the `return` at the end)
-            ss << S("if (b instanceof TYPE_DICT_ALIAS) {\nconst d = <TYPE_DICT_ALIAS>b;\nconst r: TYPE_IFACE_ALIAS = { ");
+            auto held = ofAny ? S("TYPE_DICT_ALIAS") : S("any");
+            ss << (ofAny ? S("if (b instanceof TYPE_DICT_ALIAS) {\n") : S("if (\".dictionary\" in b) {\n"));
+            ss << S("const d = <") << held << S(">b;\nconst r: TYPE_IFACE_ALIAS = { ");
             for (auto [index, field] : enumerate(dictionaryFields))
             {
                 auto name = nameInGeneratedString(field.first);
@@ -11577,7 +11589,7 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
                     for (auto &inner : objectType.getFields())
                     {
                         auto innerName = nameInGeneratedString(mlir::cast<mlir::StringAttr>(inner.id).getValue().str());
-                        ss << S("\"") << innerName << S("\": <") << convertUTF8toWide(primitiveName(inner.type)) << S(">(<TYPE_DICT_ALIAS>d[\"")
+                        ss << S("\"") << innerName << S("\": <") << convertUTF8toWide(primitiveName(inner.type)) << S(">(<") << held << S(">d[\"")
                            << name << S("\"])[\"") << innerName << S("\"], ");
                     }
 
@@ -12374,11 +12386,13 @@ function __inspect_string<TInspectText>(__v: TInspectText): string {
             }
         }
 
+        // (a dictionary of any values too, `Record<string, string>` in an unknown: its keys adapter says it is one. One of `any`
+        // is read by castAnyToObjectOfTuple. Not a class's object: the type made of its fields would be a copy, #3058)
         auto name = "has_fields_" + std::to_string(MLIRHelper::hashOfType(objectType));
         auto has = callInspectHelper(location, name,
             "function __" + name + "<THasFields>(__v: THasFields): boolean {\n"
             "    const __t = typeof __v;\n"
-            "    return (__t == 'object' || __t == 'tuple')" + conditions + ";\n"
+            "    return (__t == 'object' || __t == 'tuple' || (__t == 'class' && \".dictionary\" in __v))" + conditions + ";\n"
             "}\n", {value}, genContext);
         EXIT_IF_FAILED_OR_NO_VALUE(has)
 
