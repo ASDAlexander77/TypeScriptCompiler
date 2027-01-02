@@ -7,6 +7,9 @@
 - A generator with no type written is given for a `Generator<T>` of a wider type, one of texts for a `Generator<number | string>` (#3092), and a loop over it left
   early closes it, as its `finally` expects (#3101). What `next(v)` sends reaches a `Generator<T>`: it was `undefined`, and under `-mm=own` it is an error now (#3100).
   `return f()` in a generator, of an `f` that gives nothing, compiles (#3102).
+- A `string[]` is given for a `(string | null)[]`, and an array of objects, functions or arrays for one that may hold null (#3103).
+- A class chosen by a condition is given for a `typeof Base` (#3098), and a method is called of objects of two classes, one of which takes an array of a wider
+  element type (#3099).
 - `-mm=own`: an object in a field stays there when a method gives it through an interface or a base class as `T | null`, or through an override with another number
   of parameters. It was freed after the first call (#3093). `"k" in x` of an `object` is refused under `-mm=own`, where it was always true (#3085).
 - An override with a narrower result than its base's method, `text() { return "q"; }` for `text(): string | undefined`, is converted where it is called through

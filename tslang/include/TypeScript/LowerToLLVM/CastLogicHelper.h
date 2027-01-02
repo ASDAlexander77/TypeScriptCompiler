@@ -1426,6 +1426,24 @@ class CastLogicHelper
             return true;
         }
 
+        // (`string[]` given as `(string | null)[]`, an array of objects, functions or arrays too: a null is stored in the
+        // element's own place, #3103)
+        auto withoutNull = [](mlir::Type type) {
+            auto unionType = dyn_cast<mlir_ts::UnionType>(type);
+            SmallVector<mlir::Type> members;
+            if (unionType)
+            {
+                llvm::copy_if(unionType.getTypes(), std::back_inserter(members), [](mlir::Type member) { return !isa<mlir_ts::NullType>(member); });
+            }
+
+            return members.size() == 1 ? members.front() : type;
+        };
+        if (dstArrayType && withoutNull(srcArrayType.getElementType()) == withoutNull(dstArrayType.getElementType())
+            && tch.convertType(srcArrayType.getElementType()) == tch.convertType(dstArrayType.getElementType()))
+        {
+            return true;
+        }
+
         // (`string[]` asserted to be a `("a" | "b")[]`: the same strings)
         auto isText = [](mlir::Type type) {
             auto isString = [](mlir::Type member) {

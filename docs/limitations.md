@@ -61,6 +61,8 @@ Write the type and all of them give Node's result: `let s: number = 0`, `{ n: nu
   `[a, b = "x"]`, and `b ?? "x"` give what they say.
 - A class field `items = [3, 1]` with no type is an array of integers. Given where a `number[]` is expected it is copied, and
   what is pushed there is lost: write `items: number[] = [3, 1]`.
+- An array given for one whose elements are stored differently, a `number[]` for a `(number | null)[]` or a `(number | string)[]`, is copied: what is pushed to it
+  there is lost. One whose elements are stored alike, a `string[]` for a `(string | null)[]`, is the same array.
 - **A tuple is a value, not a reference.** `const q = p; q[0] = 9` does not change `p`. A write that would be lost
   like that is compile error 20895; copy with `[...p]` if you want a copy.
   Given for a `readonly T[]` a tuple is copied to an array of its elements. For a `T[]` it is an error: what is written

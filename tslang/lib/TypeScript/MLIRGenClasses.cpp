@@ -9238,6 +9238,22 @@ genContext);
             classType = mlir::cast<mlir_ts::ClassType>(valueClassValueType.getClassType());
             classValue = value;
         }
+        // `show(c ? A : B)` of `show(k: typeof A)`: one of several classes, each of which must be one of the base's. They are
+        // stored alike, so what the union holds is read as any of them (#3098)
+        else if (auto unionType = dyn_cast<mlir_ts::UnionType>(value.getType());
+                 unionType && llvm::all_of(unionType.getTypes(), [](mlir::Type member) { return isa<mlir_ts::ClassValueType>(member); }))
+        {
+            mlir::Value result;
+            for (auto member : unionType.getTypes())
+            {
+                auto memberResult = castToClassValue(location, classValueType,
+                                                     builder.create<mlir_ts::GetValueFromUnionOp>(location, member, value), genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(memberResult)
+                result = V(memberResult);
+            }
+
+            return result;
+        }
         // the value of a class expression (`const P = class { ... }; make(P, 3)`): an instance standing for the class
         // (mlirGen(ClassExpression)), given as its class (#1861)
         else if (auto instanceType = dyn_cast<mlir_ts::ClassType>(value.getType());
@@ -9764,8 +9780,15 @@ genContext);
             }
 
             // (a number for an integer and a number: the call converts it)
-            auto suits = [&](mlir::Type type, mlir::Type other) {
+            std::function<bool(mlir::Type, mlir::Type)> suits = [&](mlir::Type type, mlir::Type other) {
                 auto present = mth.stripOptionalType(other);
+                // (a number[] for a (number | string)[], converted as one given for it alone is, #3099)
+                auto arrayType = dyn_cast<mlir_ts::ArrayType>(type);
+                if (auto otherArrayType = dyn_cast<mlir_ts::ArrayType>(present); arrayType && otherArrayType && type != other)
+                {
+                    return suits(arrayType.getElementType(), otherArrayType.getElementType());
+                }
+
                 auto isPresent = !isa<mlir_ts::OptionalType>(type) || isa<mlir_ts::OptionalType>(other);
                 return type == other || givenFitsCallbackParameter(type, other)
                     || (isPresent && isa<mlir_ts::NumberType>(mth.stripOptionalType(type)) && mth.isNumericType(present)
@@ -9889,6 +9912,20 @@ genContext);
             if (!sameParameters && !methodType.isVarArg() && callOperands.size() + 1 > methodType.getNumInputs())
             {
                 callOperands.truncate(methodType.getNumInputs() - 1);
+            }
+
+            // (an array of fewer types than this one takes: converted element by element)
+            auto declaredCount = methodType.getNumInputs() - 1 - (methodType.isVarArg() ? 1 : 0);
+            for (auto [position, operand] : llvm::enumerate(callOperands))
+            {
+                auto parameterType = position < declaredCount ? mth.stripOptionalType(methodType.getInput(position + 1)) : mlir::Type();
+                if (isa_and_nonnull<mlir_ts::ArrayType>(parameterType) && isa<mlir_ts::ArrayType>(operand.getType())
+                    && operand.getType() != parameterType)
+                {
+                    auto converted = cast(location, parameterType, operand, genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(converted)
+                    operand = V(converted);
+                }
             }
 
             auto result = mlirGenCallExpression(location, V(method), callExpression->typeArguments, callOperands, genContext);
